@@ -8,7 +8,7 @@
 | 前端 | NSH TSX（`ui/`，nsh CLI 0.9.0） | 原生渲染，TSX 热更新零编译；不用 Electron |
 | 通信 | HTTP 命令面 + SSE 事件面 + HTTP 截图拉取 | 契约复用旧工程已验证的 DTO/路由；SSE 补发语义与长轮询游标一致但连接更干净 |
 | 默认端口 | 60715（开发 60716） | 含生日 0715。60715 在 Windows 临时端口段内，启动做 60715→60724 顺延兜底 |
-| 识别路线 | 自写模板匹配（`@Vector` SIMD）+ ONNX Runtime；不用 OpenCV、不用 YOLO | 与旧工程 `ROADMAP.md` 立场一致（模板+参照定位已覆盖现有场景） |
+| 识别路线 | 纯 Zig 模板匹配为基线（`src/vision.zig` SQDIFF_NORMED+mask，与 Go 金样对拍）；可选裁剪 OpenCV shim 加速（`-Dopencv=true`，静态单 DLL 5.4 MB，动态加载、缺失自动回退）；不用 YOLO 与全量 OpenCV | 2026-12-13 基准：纯标量慢 1.5–240 倍，SIMD+积分图+多线程可追平 ROI 但全屏大模板仍差 FFT 约 6.7 倍；裁剪 shim 与官方全量同性能、体积 −93%（完整记录见 `docs/opencv-trim-integration.md`，操作手册见 `third_party/opencv-shim/README.md`） |
 | OCR | PP-OCRv4 经 ORT 的 C API（`@cImport` + 动态加载 dll），模型沿用 `assets/ocr/` | 与 Rust 方案用同一份 ORT dll，推理性能同级；det 后处理自写，rec-only 先行 |
 | 设备通道 | ADB（screencap\|gzip + input）与 MuMu（nemu DLL FFI）双通道 | 协议与旧版完全一致，移植可对拍 |
 | 生成表 | TSV 数据文件 + `@embedFile`，启动解析 | 避开几千行常量数组的编译开销 |
@@ -161,16 +161,53 @@ data: {"kind":"frame","seq":77,"time":"…"}
     门控真机测试 `FGO_MUMU_TEST=auto` 直跑 test.exe 31/31（实例 0 帧 1280×720、连拍 20 帧 capture 平均约 5ms、tap/swipe/key/text 通）——注：经 `zig build test` 跑时 DLL 的 printf 会污染 runner 的 stdout 协议行（测试本身通过，直跑 exe 为准）；
     HTTP 实测：devices 见 mumu:0 在首位、connect/screenshot 通、ADB↔MuMu 来回切换干净、mumu:9999 报可读错误；
     **翻转正确性实证**：同屏 MuMu 帧 vs ADB 帧采样平均像素差 4.12（翻转版 249.59）。
+- **2026-12-13 模板匹配基线 + 裁剪 OpenCV shim 集成**：
+  - `src/vision.zig` 落地纯 Zig SQDIFF_NORMED+mask（整数累加、严格下界剪枝），
+    移植旧 Go `match_test.go` 四用例 + 区域/中心点/剪枝一致性测试；基准对照中发现
+    Go 版逐像素剪枝条件并非下界、会在“模板不存在”时误剪真实最优点（纯 Zig 复现
+    0.161031 vs 真值 0.158483），已改严格下界并加全算对照 `matchTemplateBruteForce`。
+  - 性能基准（`dev/bench_match.zig`，真实模板贴入 1280×720 帧）：纯标量全屏慢
+    8–240 倍、ROI 慢 1.5–62 倍；SIMD 位置并行+积分图+按行多线程原型可追平 ROI
+    （≤5 ms）、全屏大模板仍差 OpenCV 的 FFT 约 6.7 倍（原型未合入主线）。
+  - 裁剪构建：OpenCV 5.1.0 只编 core+imgproc（关 IPP/OpenCL/FFMPEG，AVX2 派发），
+    静态链接进单个 `fgo_opencv_shim.dll`（5.42 MB，链接器死代码剥离；官方全量
+    79.5 MB、裁剪共享库 19.7 MB），性能与官方全量基本一致；脚本与踩坑见
+    `third_party/opencv-shim/README.md`。期间定位 `cv::minMaxLoc` 含 NaN 时漏最小值
+    的问题，shim 内改手写扫描跳过 NaN/Inf。
+  - 集成形态：`src/opencv_shim.zig` 经 LoadLibraryExW 动态加载（kernel32 自声明，
+    同 MuMu 模式），`zig build -Dopencv=true` 把 DLL 装进 `zig-out/bin`；
+    默认构建不带 DLL 时自动回退纯 Zig 实现，exe 仍可运行。
+  - 验证证据：`zig build test` 全绿（62/62，含 shim 匹配植入模板用例）；
+    `zig build -Dopencv=true` 后 `zig-out/bin/` 有 exe + shim DLL，实机启动
+    `/api/version`、`/api/status` 正常。
 - **2026-12-13 参考项目与文档**：主要参考确定为 MaaFgo、FGO-py、BBChannel、
   MaaFramework，已浅克隆到仓库外临时目录 `D:\Coding\fgo-refs\`
   （MaaFgo `614e1f5c` 约 416 MB、FGO-py `7b0cb32`、MaaFramework `30ec971`、
   BBChannel `e3013ad` 仅 README）；参考用途与许可证注意已写入 `README.md`
   「参考项目」节，agent 工作守则新建 `AGENTS.md`（含许可证红线与 Zig 0.16 踩坑清单）。
+- **2026-12-13 OCR 集成落地（Phase 6 提前，rec+det 全管线）**：选型定版为官方预编译
+  onnxruntime.dll 动态加载 + 现有 fp32 PP-OCRv4 mobile 模型（不走 minimal 自编译/int8，
+  理由见下方基准与取舍）。选型前先做性能实测（`dev/bench_ocr.zig`，Ryzen 5 5600 +
+  System32 ORT 1.17.1 + MuMu 真实帧）：原生纯 Run rec 48×320 默认线程 10.9ms（intra=1
+  慢到 28.9ms，故 rec 用默认线程数、det 用 4 线程 62.5ms）；方案 rec 端到端数字框
+  合计约 7~11ms、det 全帧（预处理+Run+DB 后处理）70ms，均在 300ms 回路预算内；
+  长行裁剪区实测解出「有从者：/228/1000/」conf 0.894、det 检出 65 框。
+  落地：`src/ort.zig` 真实现（LoadLibraryExW→OrtGetApiBase→GetApi(17)，`@cImport`
+  vendored v1.17.1 头文件只取类型，dll 搜索顺序 FGO_ORT_DLL→系统→ocr 目录）、
+  `src/ocr.zig` 接口补 allocator 参数与所有权语义、engine 经 `initOcr(ocr_dir)`
+  接线（失败 warn 降级 NullOcr），main 的 `-ocr` 参数自此真生效。预处理/CTC/DB
+  后处理逐项对齐 ingot 语义（48 高、>1.5× 最近邻、ImageNet 归一、0.3/0.6/1.5 阈值）。
+  验证：`zig build test` 全绿（CTC/数字/裁剪宽单测 + FGO_OCR_TEST 门控管线实测）、
+  ReleaseFast 构建、服务器实启日志「OCR 已加载 (onnxruntime 1.17.1)」、`dev/smoke.ps1` 全绿。
+  未做：minimal-build dll 与 int8 模型未实测（本机 Python 不可用、无现成量化模型），
+  分发体积有硬限制时再以同一基准复测后引入；官方 1.17.2 dll 大小/速度打包时复核。
 
 ## 5. 编译与资源纪律
 
 - 依赖预算：除 `third_party/` 的单头文件外零外部依赖；新增任何库先过
   `zig build --timings` 基线对比（`cargo` 类教训：先量再扩）。
+  例外：裁剪 OpenCV shim 预编译 DLL（先过性能/体积基准后定版，见
+  `third_party/opencv-shim/`），且为可选动态加载、缺失不影响纯 Zig 路径。
 - 开发内循环：`zig build test` 按模块过滤；`zig build run` 用开发端口 60716 + Replay 设备，
   不碰真机正式实例（60715）。发布：`zig build -Doptimize=ReleaseFast -Dort=true`。
 - 资源：帧缓冲复用不逐帧分配；mask bitset；ORT 会话限线程；模板懒加载；
@@ -182,5 +219,5 @@ data: {"kind":"frame","seq":77,"time":"…"}
 2. **Zig 0.16 新 Io 接口**：网络/文件 API 刚换代，骨架已按当前 API 落地并编译验证；
    升级 Zig 版本时 http_server 层是主要适配面。
 3. **NSH 年轻（0.9.0）**：API 有 churn 风险，隔离在 `ui/src/api.ts`；锁版本不追新。
-4. **OCR det 后处理手写量**：500–800 行 DBNet 后处理是 Phase 6 最大工作量，rec-only 先行兜底。
+4. **OCR int8/minimal 未实测**：首发用预编译 dll + fp32（已实测）；int8 模型与 minimal dll 待分发体积有压力时以 `dev/bench_ocr.zig` 复测后引入，注意官方 dll 与 System32 OEM 版的体积差异。
 5. **移植回归**：阈值/矩形常量逐字平移 + 金样对拍，移植期禁止顺手改算法。

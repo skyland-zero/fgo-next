@@ -103,11 +103,15 @@ nsh run .                                   # 开发运行（热更新）
 - 0.16 std.mem 没有 sortBy，实例数少时手写插入排序最干脆；Clock 枚举无 `.monotonic`，用 `.awake`。
 - `std.Io.Dir.openDir` 默认 `.iterate = false`，不显式开则 iterate 直接罢工；
   且 Windows 下 Entry.kind 不可靠，判文件/目录用扩展名 + 试开目录，别信 kind。
+- OpenCV 的 `cv::minMaxLoc` 在结果矩阵含 NaN（窗口能量 0 的 0/0）时会漏掉真实
+  最小值：取最优位置须手写扫描跳过 NaN/Inf（`third_party/opencv-shim/shim.cpp` 已这么做）。
+  裁剪静态构建须加 `-DOPENCV_PYTHON_SKIP_DETECTION=ON`，否则 5.1 的 Python 检测宏报错。
 
 ## 编码与移植纪律
 
 - 移植期阈值/矩形常量**逐字平移**，禁止顺手"优化"；每移植一个文件跑对应旧测试译本。
-- 不引入 OpenCV / YOLO / MaaFramework 运行时（决策见 `PLAN.md` 第 1 节）。
+- 不引入全量 OpenCV / YOLO / MaaFramework 运行时（决策见 `PLAN.md` 第 1 节）；
+  例外是裁剪 OpenCV shim（`third_party/opencv-shim/`，core+imgproc 静态单 DLL、动态加载可选）。
 - 帧缓冲复用不逐帧分配；模板懒加载；mask 目标格式为 bitset；ORT 会话限线程数。
 - 新依赖入场规则：优先 vendored 单头文件 C 库，新增前先量编译时间基线。
 
@@ -118,7 +122,8 @@ nsh run .                                   # 开发运行（热更新）
 - ✅ D2 MuMu 高速通道（2026-12-13）：nemu FFI（自声明 kernel32 加载，std.DynLib 在 Windows 不可用）+ 键码映射 + 版本门槛，实机验证通过。
 - ✅ Phase 2 preview 闭环（2026-12-13）：任务启停接真 + 捕获线程 + SSE 事件枢纽（补发/心跳）+ 模板 reload 计数，实机验证通过。
 - ✅ 功能骨架（2026-12-13）：任务注册表 22 条 + core 占位模块 + 引擎注册表分发，对照见 `docs/feature-matrix.md`。
-- ⏭ 模板匹配切片（stb_image 解码 + SQDIFF_NORMED/mask SIMD，对 Go 金样分数）→ Phase 3 核心移植。
+- ✅ 模板匹配基线（2026-12-13）：纯 Zig SQDIFF_NORMED/mask 已落地并移植 Go 单测（剪枝已改严格下界）；
+  可选裁剪 OpenCV shim 已集成（`-Dopencv=true`，见 `third_party/opencv-shim/README.md`）。SIMD 优化版待基准后择机并入 → Phase 3 核心移植。
+- ✅ OCR 集成（2026-12-13，Phase 6 提前）：`src/ort.zig` 动态加载 onnxruntime.dll 1.17.x + PP-OCRv4 fp32 det/rec 全管线（rec 默认线程/det 4 线程，基准见 `dev/bench_ocr.zig`）；engine `initOcr` 接线 `-ocr`，缺失降级 NullOcr。Context 的 OCRInt/OCRText 随 Phase 3 core 移植接入。
 - ⏳ D3 真机加固：连接指南已入 README；unauthorized/offline 实机验证需真手机配合（当前仅 MuMu 在连）。
-- ⏭ 下一步 Phase 0 探针：NSH 截图 Blob 刷新与 spawn 路径授权、MuMu FFI 取帧、
-  ADB screencap 解码、ORT `@cImport` rec 推理。
+- ⏭ 下一步：Phase 3 核心移植（card→detect→turn/smart/battle→farm，Context 接入 engine.ocr()）；其余 Phase 0 探针（NSH 截图 Blob 刷新与 spawn 路径授权）待打包阶段处理。

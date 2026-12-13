@@ -17,6 +17,7 @@ pub const device_replay = @import("device_replay.zig");
 pub const jpeg = @import("jpeg.zig");
 pub const ocr = @import("ocr.zig");
 pub const ort = @import("ort.zig");
+pub const opencv_shim = @import("opencv_shim.zig");
 
 pub const core_context = @import("core/context.zig");
 pub const core_card = @import("core/card.zig");
@@ -42,6 +43,7 @@ test {
     _ = device;
     _ = ocr;
     _ = ort;
+    _ = opencv_shim;
     _ = core_context;
     _ = core_card;
     _ = core_detect;

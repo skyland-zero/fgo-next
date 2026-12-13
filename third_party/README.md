@@ -9,15 +9,18 @@
 | `stb_image_write.h` | 预览帧 JPEG 编码 | ✅ 已放入 v1.19（D1，2026-12-13，自 github.com/nothings/stb master）；实现 TU 为 `stb_image_write_impl.c`，声明经 `@cImport` 引用。注意该库无 jpg_to_mem，须用 `stbi_write_jpg_to_func` 回调收集 |
 | `stb_image_resize2.h` | 画面 Fit 到 1280x720 的缩放 | 待放入（Phase 2，需与旧版双线性行为对拍） |
 | `miniz.c` | gzip inflate（ADB screencap 协议） | 不需要：Zig 标准库 `std.compress.flate`（gzip 容器）已实测可用，D1 起直接用标准库 |
-| `onnxruntime_c_api.h` | ONNX Runtime C API 头文件，与随包分发的 `onnxruntime.dll` 同版本 | 待放入（Phase 0 探针确认 `@cImport` 可用性） |
+| `onnxruntime_c_api.h` | ONNX Runtime C API 头文件（`@cImport` 只取类型，运行时经 `OrtGetApiBase` 取函数表），与随包分发的 `onnxruntime.dll` 同版本 | ✅ 已放入 v1.17.1（2026-12-13，自 microsoft/onnxruntime tag v1.17.1 `include/onnxruntime/core/session/`）；`src/ort.zig` 动态加载，dll 缺失降级 NullOcr。基准见 `dev/bench_ocr.zig` |
+| `opencv-shim/prebuilt/fgo_opencv_shim.dll` | 裁剪 OpenCV 5.1.0（仅 core+imgproc 静态链接）的模板匹配加速 shim | ✅ 已放入（5.42 MB，2026-12-13 裁剪构建，见 `opencv-shim/README.md`；重建脚本 `opencv-shim/build_opencv_shim.ps1`） |
 
 放入每个文件时在下面登记：版本号或抓取来源 URL、许可证。
 
 - stb 系：Public Domain / MIT 双授权（Sean Barrett）。
 - miniz：MIT / Public Domain 双授权（Rich Geldreich）。
 - ONNX Runtime：MIT License（Microsoft）；dll 版本与头文件必须同版本。
+- OpenCV：Apache-2.0；shim 分发须保留 `opencv-shim/prebuilt/LICENSE-OpenCV.txt`。
 
 ## 不引入的东西（已定版）
 
-- OpenCV：C++ API 无法从 Zig 直连（需 shim），且模板匹配自写足够。
+- 全量 OpenCV：不引入（79.5 MB 全模块包）。例外是上表的裁剪 shim（仅
+  core+imgproc 静态成单个 5.4 MB DLL、动态加载可选启用），决策与基准见 `PLAN.md` 进度记录。
 - ncnn / TensorRT / DirectML：YOLO 不在路线内（见 PLAN.md）。

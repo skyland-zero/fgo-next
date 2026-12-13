@@ -113,6 +113,7 @@ pub fn main(init: std.process.Init) !void {
 
     const page = std.heap.page_allocator;
     var eng = engine_mod.Engine.init(page, io, adb_path, templates_dir);
+    eng.initOcr(ocr_dir);
     const cfg = http_server.Config{ .engine = &eng, .token = token };
 
     while (true) {

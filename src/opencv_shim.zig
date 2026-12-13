@@ -1,0 +1,257 @@
+//! OpenCV 模板匹配 shim 的动态加载绑定（可选加速路径）。
+//!
+//! 背景（2026-12-13 基准结论）：纯 Zig 标量 SQDIFF_NORMED 与 OpenCV 在
+//! 全屏/大模板场景差距过大；裁剪静态构建的 OpenCV shim DLL 只有 5.4 MB
+//! 且性能与官方全量一致，故以可选方式集成：
+//!   - 构建：`zig build -Dopencv=true` 时把预编译 DLL 装进 zig-out/bin；
+//!   - 运行：经 LoadLibraryExW 动态加载（不进链接期），加载失败时调用方
+//!     回退到 vision.matchTemplate 纯 Zig 实现，exe 本身不依赖该 DLL；
+//!   - 重建 DLL：third_party/opencv-shim/build_opencv_shim.ps1。
+//! 与旧 Go 版注记一致：Zig 0.16 的 std.DynLib 在 Windows 上是 compileError，
+//! 故 LoadLibraryExW / GetProcAddress 自声明 extern（同 device_mumu.zig 模式）。
+//!
+//! DLL ABI（third_party/opencv-shim/shim.cpp）：
+//!   ocv_create(rgba, w, h, threads) -> handle   // 内部转 RGB 并持有副本
+//!   ocv_match(handle, templRgba, tw, th, rx, ry, rw, rh, *score, *x, *y) -> 0
+//!   ocv_destroy(handle)                          // alpha>127 为模板掩膜
+
+const std = @import("std");
+const builtin = @import("builtin");
+const build_options = @import("build_options");
+const vision = @import("vision.zig");
+
+/// 构建开关（-Dopencv=true）：开启时打包安装 shim DLL；动态加载代码本身
+/// 恒编译，DLL 缺失时 load 返回 DllNotFound，由调用方回退纯 Zig 实现。
+pub const enabled = build_options.opencv;
+
+pub const supported = builtin.os.tag == .windows;
+
+const HANDLE = std.os.windows.HANDLE;
+
+extern "kernel32" fn LoadLibraryExW(lpLibFileName: [*:0]const u16, hFile: ?HANDLE, dwFlags: u32) ?HANDLE;
+extern "kernel32" fn GetProcAddress(hModule: HANDLE, lpProcName: [*:0]const u8) usize;
+extern "kernel32" fn GetModuleFileNameW(hModule: ?HANDLE, lpFilename: [*]u16, nSize: u32) u32;
+
+const LOAD_WITH_ALTERED_SEARCH_PATH: u32 = 0x0000_0008;
+
+pub const ShimError = error{ DllNotFound, CreateFailed, OutOfMemory };
+
+const FnCreate = *const fn ([*]const u8, i32, i32, i32) callconv(.c) ?*anyopaque;
+const FnMatch = *const fn (*anyopaque, [*]const u8, i32, i32, i32, i32, i32, i32, *f64, *i32, *i32) callconv(.c) i32;
+const FnDestroy = *const fn (*anyopaque) callconv(.c) void;
+
+pub const Api = struct {
+    create: FnCreate,
+    match: FnMatch,
+    destroy: FnDestroy,
+};
+
+// DLL 句柄进程内只加载一次（库永不卸载，与 device_mumu.zig 的 nemu 加载一致）。
+var cached_api: ?Api = null;
+var api_mutex: std.Io.Mutex = .init;
+
+fn bindFn(T: type, addr: usize) T {
+    const p: *const anyopaque = @ptrFromInt(addr);
+    return @ptrCast(@alignCast(p));
+}
+
+fn tryLoad(allocator: std.mem.Allocator, lib_path: []const u8) ?Api {
+    const path16 = std.unicode.utf8ToUtf16LeAllocZ(allocator, lib_path) catch return null;
+    defer allocator.free(path16);
+    const lib = LoadLibraryExW(path16.ptr, null, LOAD_WITH_ALTERED_SEARCH_PATH) orelse return null;
+    const hexec: HANDLE = lib;
+    inline for (.{ "ocv_create", "ocv_match", "ocv_destroy" }) |name| {
+        if (GetProcAddress(hexec, name) == 0) return null;
+    }
+    return .{
+        .create = bindFn(FnCreate, GetProcAddress(hexec, "ocv_create")),
+        .match = bindFn(FnMatch, GetProcAddress(hexec, "ocv_match")),
+        .destroy = bindFn(FnDestroy, GetProcAddress(hexec, "ocv_destroy")),
+    };
+}
+
+fn exeDirAlloc(allocator: std.mem.Allocator) ?[]u8 {
+    var buf: [1024]u16 = undefined;
+    const len = GetModuleFileNameW(null, &buf, buf.len);
+    if (len == 0 or len >= buf.len) return null;
+    const utf8 = std.unicode.utf16LeToUtf8Alloc(allocator, buf[0..len]) catch return null;
+    const dir = std.fs.path.dirname(utf8) orelse {
+        allocator.free(utf8);
+        return null;
+    };
+    const owned = allocator.dupe(u8, dir) catch {
+        allocator.free(utf8);
+        return null;
+    };
+    allocator.free(utf8);
+    return owned;
+}
+
+/// 加载 shim DLL 并缓存（进程级一次）。dll_path 非空时只尝试该路径
+/// （不走缓存，失败返回 DllNotFound）；为空时依次尝试：exe 同目录、
+/// 相对 cwd 的 third_party 预编译路径、裸文件名（系统搜索）。
+pub fn load(io: std.Io, allocator: std.mem.Allocator, dll_path: ?[]const u8) ShimError!*const Api {
+    if (!supported) return error.DllNotFound;
+    api_mutex.lockUncancelable(io);
+    defer api_mutex.unlock(io);
+
+    if (dll_path) |p| {
+        const api = tryLoad(allocator, p) orelse return error.DllNotFound;
+        cached_api = api;
+        return &cached_api.?;
+    }
+    if (cached_api) |*a| return a;
+
+    if (exeDirAlloc(allocator)) |dir| {
+        defer allocator.free(dir);
+        if (std.fs.path.join(allocator, &.{ dir, "fgo_opencv_shim.dll" })) |joined| {
+            defer allocator.free(joined);
+            if (tryLoad(allocator, joined)) |api| {
+                cached_api = api;
+                return &cached_api.?;
+            }
+        } else |_| {}
+    }
+    if (tryLoad(allocator, "third_party/opencv-shim/prebuilt/fgo_opencv_shim.dll")) |api| {
+        cached_api = api;
+        return &cached_api.?;
+    }
+    if (tryLoad(allocator, "fgo_opencv_shim.dll")) |api| {
+        cached_api = api;
+        return &cached_api.?;
+    }
+    return error.DllNotFound;
+}
+
+/// 与 haystack 绑定的匹配器：创建时由 shim 持有转存的 RGB 帧副本，
+/// 之后可反复 match 任意模板（模板 RGBA 转换用内部 scratch 复用缓冲）。
+pub const Matcher = struct {
+    api: *const Api,
+    handle: *anyopaque,
+    allocator: std.mem.Allocator,
+    hay_w: i32,
+    hay_h: i32,
+    scratch: []u8 = &.{},
+
+    pub fn init(allocator: std.mem.Allocator, api: *const Api, hay: *const vision.RgbaImage, threads: i32) ShimError!Matcher {
+        const handle = api.create(hay.pix.ptr, @intCast(hay.width), @intCast(hay.height), threads) orelse return error.CreateFailed;
+        return .{
+            .api = api,
+            .handle = handle,
+            .allocator = allocator,
+            .hay_w = @intCast(hay.width),
+            .hay_h = @intCast(hay.height),
+        };
+    }
+
+    pub fn deinit(self: *Matcher) void {
+        self.api.destroy(self.handle);
+        if (self.scratch.len > 0) self.allocator.free(self.scratch);
+        self.* = undefined;
+    }
+
+    fn ensureScratch(self: *Matcher, needed: usize) ShimError!void {
+        if (self.scratch.len >= needed) return;
+        if (self.scratch.len > 0) self.allocator.free(self.scratch);
+        self.scratch = self.allocator.alloc(u8, needed) catch return error.OutOfMemory;
+    }
+
+    /// 与 vision.matchTemplate 同语义（SQDIFF_NORMED + mask）；OpenCV 内部
+    /// 结果矩阵扫描已跳过 NaN/Inf（见 shim.cpp 注记）。转换/调用失败时
+    /// 返回最差分数（score=1.0），调用方据此回退或判未命中。
+    pub fn match(self: *Matcher, tmpl: *const vision.Template, region: vision.Rect) vision.MatchResult {
+        if (tmpl.width == 0 or tmpl.height == 0) return .{};
+        // 区域裁剪（与 vision.clampRegion 同语义，在全图坐标系内）
+        const x0: i32 = @max(region.x, 0);
+        const y0: i32 = @max(region.y, 0);
+        const x1: i32 = @intCast(@min(@as(i64, region.x) + region.w, @as(i64, self.hay_w)));
+        const y1: i32 = @intCast(@min(@as(i64, region.y) + region.h, @as(i64, self.hay_h)));
+        const rw: i32 = x1 - x0;
+        const rh: i32 = y1 - y0;
+        if (rw < @as(i32, @intCast(tmpl.width)) or rh < @as(i32, @intCast(tmpl.height))) return .{};
+
+        const n: usize = @as(usize, tmpl.width) * tmpl.height;
+        if (tmpl.rgb.len < n * 3 or tmpl.mask.len < n) return .{};
+        self.ensureScratch(n * 4) catch return .{};
+        var i: usize = 0;
+        while (i < n) : (i += 1) {
+            self.scratch[i * 4] = tmpl.rgb[i * 3];
+            self.scratch[i * 4 + 1] = tmpl.rgb[i * 3 + 1];
+            self.scratch[i * 4 + 2] = tmpl.rgb[i * 3 + 2];
+            self.scratch[i * 4 + 3] = if (tmpl.mask[i] != 0) 255 else 0;
+        }
+        var score: f64 = 0;
+        var x: i32 = 0;
+        var y: i32 = 0;
+        const rc = self.api.match(self.handle, self.scratch.ptr, @intCast(tmpl.width), @intCast(tmpl.height), x0, y0, rw, rh, &score, &x, &y);
+        if (rc != 0 or !std.math.isFinite(score) or score >= 1e299) return .{};
+        return .{ .score = score, .x = x, .y = y };
+    }
+};
+
+// ---- 测试 ----
+
+test "load 不存在的 dll 路径返回 DllNotFound" {
+    try std.testing.expectError(error.DllNotFound, load(std.testing.io, std.testing.allocator, "nope/no_such_fgo_shim.dll"));
+}
+
+test "opencv shim 匹配植入模板" {
+    if (!supported) return error.SkipZigTest;
+    const alloc = std.testing.allocator;
+    const api = load(std.testing.io, alloc, null) catch |err| {
+        if (err == error.DllNotFound) return error.SkipZigTest;
+        return err;
+    };
+    // 确定性底纹 120x100 + 贴入 24x18 图案于 (40,30)（构造方式与 vision 测试一致）
+    const hay_pix = try alloc.alloc(u8, 120 * 100 * 4);
+    defer alloc.free(hay_pix);
+    var y: u32 = 0;
+    while (y < 100) : (y += 1) {
+        var x: u32 = 0;
+        while (x < 120) : (x += 1) {
+            const i = (@as(usize, y) * 120 + x) * 4;
+            hay_pix[i] = @intCast((x * 37 + y * 91) % 251);
+            hay_pix[i + 1] = @intCast(x % 256);
+            hay_pix[i + 2] = @intCast(y % 256);
+            hay_pix[i + 3] = 255;
+        }
+    }
+    const tmpl_rgb = try alloc.alloc(u8, 24 * 18 * 3);
+    defer alloc.free(tmpl_rgb);
+    const tmpl_mask = try alloc.alloc(u8, 24 * 18);
+    defer alloc.free(tmpl_mask);
+    var py: u32 = 0;
+    while (py < 18) : (py += 1) {
+        var px: u32 = 0;
+        while (px < 24) : (px += 1) {
+            const r: u8 = @intCast(200 - px);
+            const g: u8 = @intCast(60 + py);
+            const b: u8 = @intCast((px * py) % 256);
+            const ti = (@as(usize, py) * 24 + px) * 3;
+            tmpl_rgb[ti] = r;
+            tmpl_rgb[ti + 1] = g;
+            tmpl_rgb[ti + 2] = b;
+            tmpl_mask[ti / 3] = 255;
+            const di = (@as(usize, 30 + py) * 120 + (40 + px)) * 4;
+            hay_pix[di] = r;
+            hay_pix[di + 1] = g;
+            hay_pix[di + 2] = b;
+            hay_pix[di + 3] = 255;
+        }
+    }
+    var tmpl = vision.Template{ .name = "test", .width = 24, .height = 18, .rgb = tmpl_rgb, .mask = tmpl_mask };
+    tmpl.sum_sq = vision.Template.computeSumSq(&tmpl);
+    var hay = vision.RgbaImage{ .width = 120, .height = 100, .pix = hay_pix };
+
+    var matcher = try Matcher.init(alloc, api, &hay, 1);
+    defer matcher.deinit();
+    const r = matcher.match(&tmpl, vision.default_rect);
+    try std.testing.expect(r.score < 0.01);
+    try std.testing.expectEqual(@as(i32, 40), r.x);
+    try std.testing.expectEqual(@as(i32, 30), r.y);
+    // 子区域搜索复用同一 matcher（scratch 复用路径）
+    const r2 = matcher.match(&tmpl, .{ .x = 30, .y = 20, .w = 60, .h = 50 });
+    try std.testing.expect(r2.score < 0.01);
+    try std.testing.expectEqual(@as(i32, 40), r2.x);
+    try std.testing.expectEqual(@as(i32, 30), r2.y);
+}

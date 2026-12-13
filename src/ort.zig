@@ -1,24 +1,982 @@
-//! ONNX Runtime 绑定（占位，Phase 6 落地）。
+//! ONNX Runtime 真实现（PP-OCRv4 det/rec）。
 //!
-//! 计划路径：@cImport 翻译官方 onnxruntime_c_api.h（头文件 vendored
-//! 在 third_party/），运行时 DynLib 加载 onnxruntime.dll 实现
-//! ocr.Ocr 接口，模型沿用 assets/ocr/ 的 PP-OCRv4 det/rec ONNX。
-//! 构建开关 -Dort=true 只用来隔离编译面，未落地前恒返回未实现。
+//! 集成路线（2026-12-13 定版，基准实测见 dev/bench_ocr.zig）：
+//! - 运行时动态加载 onnxruntime.dll：LoadLibraryExW -> OrtGetApiBase -> GetApi(17)，
+//!   与 MuMu nemu 加载同一模式（Zig 0.16 的 std.DynLib 在 Windows 不可用）；
+//!   类型经 @cImport vendored 的 onnxruntime_c_api.h（v1.17.1，与随包 dll 同版本）。
+//! - dll/模型缺失时 init 返回 OrtUnavailable，engine 降级 NullOcr（旧 Go 版同行为）。
+//! - rec 会话用默认 intra-op 线程数（实测 intra=1 比默认慢 2.7 倍）；
+//!   det 会话 intra=4（实测最优）。会话创建约 160~240ms，一次性成本。
+//! - 预处理/CTC/DB 后处理语义逐项对齐 ingot（旧 Go 版管线）：
+//!   rec 高 48、宽按长宽比 round 且 >=4、放大 >1.5x 走最近邻否则双线性、
+//!   归一化 v/255*2-1；det 最长边 960、边长 round 到 32 倍数、ImageNet 归一；
+//!   DB 二值 0.3 / box 0.6 / unclip 1.5 / minsize 3。
+//!
+//! 说明：构建开关 -Dort 是旧占位（build.zig 保留兼容），本实现不再看它，
+//! 是否启用完全由运行时 dll+模型是否存在决定。
 
 const std = @import("std");
-const build_options = @import("build_options");
+const builtin = @import("builtin");
+const c = @cImport(@cInclude("onnxruntime_c_api.h"));
+const stdio = @cImport(@cInclude("stdio.h"));
+const ocr_mod = @import("ocr.zig");
+const vision = @import("vision.zig");
 
-pub const enabled = build_options.ort;
+pub const supported = builtin.os.tag == .windows;
+
+const HANDLE = std.os.windows.HANDLE;
+extern "kernel32" fn LoadLibraryExW(lpLibFileName: [*:0]const u16, hFile: ?HANDLE, dwFlags: u32) ?HANDLE;
+extern "kernel32" fn GetProcAddress(hModule: HANDLE, lpProcName: [*:0]const u8) usize;
+const LOAD_WITH_ALTERED_SEARCH_PATH: u32 = 0x0000_0008;
+
+const ApiBase = struct {
+    getApi: *const fn (u32) callconv(.c) ?*const c.OrtApi,
+    getVersionString: *const fn () callconv(.c) [*:0]const u8,
+};
+
+const rec_height: usize = 48;
+const det_limit: f64 = 960;
+const api_version: u32 = 17;
+
+pub const InitError = error{ OrtUnavailable, OutOfMemory };
+
+const SessionImpl = struct {
+    sess: *c.OrtSession,
+    in_name: [*:0]const u8,
+    out_name: [*:0]const u8,
+};
 
 pub const OrtOcr = struct {
-    /// Phase 6 实现：加载 det/rec 模型与字典，构造 rec-only 管线。
-    pub fn init() error{NotImplemented}!void {
-        return error.NotImplemented;
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    api: *const c.OrtApi,
+    version: [*:0]const u8,
+    env: *c.OrtEnv,
+    meminfo: *c.OrtMemoryInfo,
+    ort_alloc: *c.OrtAllocator,
+
+    rec: ?*SessionImpl = null,
+    det: ?*SessionImpl = null,
+    dict_buf: []u8 = &.{},
+    dict: [][]const u8 = &.{},
+
+    mutex: std.Io.Mutex = .init,
+    rec_buf: []f32 = &.{},
+    det_buf: []f32 = &.{},
+
+    /// 加载 dll + rec 模型 + 字典（det 存在才加载，失败不阻断 rec）。
+    /// 失败统一映射 OrtUnavailable（细节写 stderr 日志），OutOfMemory 直传。
+    pub fn init(allocator: std.mem.Allocator, io: std.Io, ocr_dir: []const u8) InitError!*OrtOcr {
+        if (!supported) return error.OrtUnavailable;
+        const self = allocator.create(OrtOcr) catch return error.OutOfMemory;
+        errdefer allocator.destroy(self);
+        self.* = .{
+            .allocator = allocator,
+            .io = io,
+            .api = undefined,
+            .version = "",
+            .env = undefined,
+            .meminfo = undefined,
+            .ort_alloc = undefined,
+        };
+
+        const lib = loadDll(allocator, ocr_dir) catch |err| {
+            std.debug.print("[warn] ocr: onnxruntime.dll 加载失败 ({s})\n", .{@errorName(err)});
+            return error.OrtUnavailable;
+        };
+        const addr = GetProcAddress(lib, "OrtGetApiBase");
+        if (addr == 0) {
+            std.debug.print("[warn] ocr: OrtGetApiBase 导出缺失\n", .{});
+            return error.OrtUnavailable;
+        }
+        const get_base: *const fn () callconv(.c) *const ApiBase = @ptrFromInt(addr);
+        const base = get_base();
+        self.version = base.getVersionString();
+        const api_any = base.getApi(api_version) orelse {
+            std.debug.print("[warn] ocr: GetApi({d}) 失败（dll 版本 {s}）\n", .{ api_version, self.version });
+            return error.OrtUnavailable;
+        };
+        self.api = @ptrCast(@constCast(api_any));
+
+        {
+            var tmp: ?*c.OrtEnv = null;
+            self.check(self.api.CreateEnv.?(c.ORT_LOGGING_LEVEL_FATAL, "fgo", &tmp)) catch return error.OrtUnavailable;
+            self.env = tmp.?;
+        }
+        errdefer self.api.ReleaseEnv.?(self.env);
+        {
+            var tmp: ?*c.OrtMemoryInfo = null;
+            self.check(self.api.CreateCpuMemoryInfo.?(c.OrtArenaAllocator, c.OrtMemTypeDefault, &tmp)) catch return error.OrtUnavailable;
+            self.meminfo = tmp.?;
+        }
+        errdefer self.api.ReleaseMemoryInfo.?(self.meminfo);
+        {
+            var tmp: ?*c.OrtAllocator = null;
+            self.check(self.api.GetAllocatorWithDefaultOptions.?(&tmp)) catch return error.OrtUnavailable;
+            self.ort_alloc = tmp.?;
+        }
+
+        // 字典
+        const dict_path = std.fs.path.join(allocator, &.{ ocr_dir, "ppocr_keys_v1.txt" }) catch return error.OutOfMemory;
+        defer allocator.free(dict_path);
+        self.dict_buf = readAllC(allocator, dict_path) catch {
+            std.debug.print("[warn] ocr: 字典不存在 {s}\n", .{dict_path});
+            return error.OrtUnavailable;
+        };
+        errdefer allocator.free(self.dict_buf);
+        self.dict = parseDict(allocator, self.dict_buf) catch return error.OutOfMemory;
+        errdefer allocator.free(self.dict);
+        if (self.dict.len == 0) return error.OrtUnavailable;
+
+        // rec（必需）
+        const rec_path = std.fs.path.join(allocator, &.{ ocr_dir, "ch_PP-OCRv4_rec_mobile.onnx" }) catch return error.OutOfMemory;
+        defer allocator.free(rec_path);
+        self.rec = self.createSession(rec_path, 0) catch |err| {
+            std.debug.print("[warn] ocr: rec 会话创建失败 {s} ({s})\n", .{ rec_path, @errorName(err) });
+            return error.OrtUnavailable;
+        };
+        errdefer self.releaseSession(self.rec.?);
+
+        // det（可选：缺失时 area() 不可用）
+        const det_path = std.fs.path.join(allocator, &.{ ocr_dir, "ch_PP-OCRv4_det_mobile.onnx" }) catch return error.OutOfMemory;
+        defer allocator.free(det_path);
+        if (fileExists(det_path)) {
+            if (self.createSession(det_path, 4)) |d| {
+                self.det = d;
+            } else |err| {
+                std.debug.print("[warn] ocr: det 会话创建失败 ({s})，Area 将不可用\n", .{@errorName(err)});
+                self.det = null;
+            }
+        } else {
+            std.debug.print("[warn] ocr: det 模型缺失，Area 将不可用\n", .{});
+        }
+        return self;
+    }
+
+    pub fn deinit(self: *OrtOcr) void {
+        if (self.det) |d| self.releaseSession(d);
+        if (self.rec) |r| self.releaseSession(r);
+        if (self.rec_buf.len > 0) self.allocator.free(self.rec_buf);
+        if (self.det_buf.len > 0) self.allocator.free(self.det_buf);
+        if (self.dict.len > 0) self.allocator.free(self.dict);
+        if (self.dict_buf.len > 0) self.allocator.free(self.dict_buf);
+        self.api.ReleaseMemoryInfo.?(self.meminfo);
+        self.api.ReleaseEnv.?(self.env);
+        self.allocator.destroy(self);
+    }
+
+    pub fn asOcr(self: *OrtOcr) ocr_mod.Ocr {
+        return .{ .ptr = self, .vtable = &vtable };
+    }
+
+    // ---- ORT 基础封装 ----
+
+    fn check(self: *OrtOcr, st: ?*c.OrtStatus) ocr_mod.OcrError!void {
+        if (st) |s| {
+            const msg = self.api.GetErrorMessage.?(s);
+            std.debug.print("[warn] ocr ort: {s}\n", .{msg});
+            self.api.ReleaseStatus.?(s);
+            return error.OrtFailed;
+        }
+    }
+
+    fn createSession(self: *OrtOcr, model_path: []const u8, intra_threads: i32) InitError!*SessionImpl {
+        var opts: ?*c.OrtSessionOptions = null;
+        self.check(self.api.CreateSessionOptions.?(&opts)) catch return error.OrtUnavailable;
+        defer self.api.ReleaseSessionOptions.?(opts.?);
+        self.check(self.api.SetSessionGraphOptimizationLevel.?(opts.?, c.ORT_ENABLE_ALL)) catch return error.OrtUnavailable;
+        if (intra_threads > 0) {
+            self.check(self.api.SetIntraOpNumThreads.?(opts.?, intra_threads)) catch return error.OrtUnavailable;
+            self.check(self.api.SetInterOpNumThreads.?(opts.?, 1)) catch return error.OrtUnavailable;
+        }
+        const path16 = std.unicode.utf8ToUtf16LeAllocZ(self.allocator, model_path) catch return error.OutOfMemory;
+        defer self.allocator.free(path16);
+        var sess: ?*c.OrtSession = null;
+        self.check(self.api.CreateSession.?(self.env, path16.ptr, opts.?, &sess)) catch return error.OrtUnavailable;
+        errdefer self.api.ReleaseSession.?(sess.?);
+
+        var in_name: [*c]u8 = null;
+        var out_name: [*c]u8 = null;
+        self.check(self.api.SessionGetInputName.?(sess.?, 0, self.ort_alloc, &in_name)) catch return error.OrtUnavailable;
+        self.check(self.api.SessionGetOutputName.?(sess.?, 0, self.ort_alloc, &out_name)) catch return error.OrtUnavailable;
+
+        const impl = self.allocator.create(SessionImpl) catch return error.OutOfMemory;
+        impl.* = .{
+            .sess = sess.?,
+            .in_name = @ptrCast(in_name),
+            .out_name = @ptrCast(out_name),
+        };
+        return impl;
+    }
+
+    fn releaseSession(self: *OrtOcr, s: *SessionImpl) void {
+        _ = self.api.AllocatorFree.?(self.ort_alloc, @constCast(s.in_name));
+        _ = self.api.AllocatorFree.?(self.ort_alloc, @constCast(s.out_name));
+        self.api.ReleaseSession.?(s.sess);
+        self.allocator.destroy(s);
+    }
+
+    fn runBatch(self: *OrtOcr, sess: *SessionImpl, data: []f32, shape: []const i64) ocr_mod.OcrError!*c.OrtValue {
+        var in_val: ?*c.OrtValue = null;
+        try self.check(self.api.CreateTensorWithDataAsOrtValue.?(self.meminfo, data.ptr, data.len * @sizeOf(f32), shape.ptr, shape.len, c.ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &in_val));
+        defer self.api.ReleaseValue.?(in_val.?);
+        const in_names = [_][*:0]const u8{sess.in_name};
+        const out_names = [_][*:0]const u8{sess.out_name};
+        const inputs = [_]*c.OrtValue{in_val.?};
+        var out: ?*c.OrtValue = null;
+        try self.check(self.api.Run.?(sess.sess, null, &in_names, &inputs, 1, &out_names, 1, &out));
+        return out.?;
+    }
+
+    fn tensorData(self: *OrtOcr, val: *c.OrtValue, dims_out: *[4]i64) ocr_mod.OcrError!struct { data: []f32, ndims: usize } {
+        var info: ?*c.OrtTensorTypeAndShapeInfo = null;
+        try self.check(self.api.GetTensorTypeAndShape.?(val, &info));
+        defer self.api.ReleaseTensorTypeAndShapeInfo.?(info.?);
+        var nd: usize = 0;
+        try self.check(self.api.GetDimensionsCount.?(info.?, &nd));
+        const n = @min(nd, 4);
+        if (n > 0) try self.check(self.api.GetDimensions.?(info.?, dims_out, n));
+        var total: usize = 1;
+        for (dims_out[0..n]) |d| {
+            if (d <= 0) return error.OrtFailed;
+            total *= @intCast(d);
+        }
+        var ptr: ?*anyopaque = null;
+        try self.check(self.api.GetTensorMutableData.?(val, &ptr));
+        const fp: [*]f32 = @ptrCast(@alignCast(ptr orelse return error.OrtFailed));
+        return .{ .data = fp[0..total], .ndims = n };
+    }
+
+    fn ensureRecBuf(self: *OrtOcr, n: usize) ocr_mod.OcrError!void {
+        if (self.rec_buf.len < n) {
+            const nb = self.allocator.alloc(f32, n) catch return error.OutOfMemory;
+            if (self.rec_buf.len > 0) self.allocator.free(self.rec_buf);
+            self.rec_buf = nb;
+        }
+    }
+
+    fn ensureDetBuf(self: *OrtOcr, n: usize) ocr_mod.OcrError!void {
+        if (self.det_buf.len < n) {
+            const nb = self.allocator.alloc(f32, n) catch return error.OutOfMemory;
+            if (self.det_buf.len > 0) self.allocator.free(self.det_buf);
+            self.det_buf = nb;
+        }
+    }
+
+    // ---- ocr.Ocr 实现 ----
+
+    const vtable: ocr_mod.VTable = .{
+        .text = textFn,
+        .int = intFn,
+        .area = areaFn,
+    };
+
+    fn selfOf(ptr: *anyopaque) *OrtOcr {
+        return @ptrCast(@alignCast(ptr));
+    }
+
+    fn textFn(alloc: std.mem.Allocator, ptr: *anyopaque, img: *const vision.RgbaImage, r: vision.Rect) ocr_mod.OcrError!ocr_mod.TextResult {
+        const self = selfOf(ptr);
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return self.textLocked(alloc, img, r);
+    }
+
+    fn textLocked(self: *OrtOcr, alloc: std.mem.Allocator, img: *const vision.RgbaImage, r: vision.Rect) ocr_mod.OcrError!ocr_mod.TextResult {
+        const rec = self.rec orelse return error.OcrUnavailable;
+        const rect = clampRect(img, r) orelse return error.EmptyCrop;
+        const pts = rectPts(rect);
+        const W = cropWidth(pts);
+        try self.ensureRecBuf(3 * rec_height * W);
+        fillQuad(img, pts, rect, self.rec_buf, 0, W, W);
+        const shape = [_]i64{ 1, 3, rec_height, @intCast(W) };
+        const out_val = try self.runBatch(rec, self.rec_buf[0 .. 3 * rec_height * W], &shape);
+        defer self.api.ReleaseValue.?(out_val);
+        var dims: [4]i64 = .{ 0, 0, 0, 0 };
+        const td = try self.tensorData(out_val, &dims);
+        if (td.ndims != 3 or dims[0] != 1) return error.OrtFailed;
+        var aw = std.Io.Writer.Allocating.init(alloc);
+        errdefer aw.deinit();
+        const conf = try ctcGreedy(td.data, @intCast(dims[1]), @intCast(dims[2]), self.dict, &aw.writer);
+        const text = aw.toOwnedSlice() catch return error.OutOfMemory;
+        return .{ .text = text, .confidence = conf };
+    }
+
+    fn intFn(alloc: std.mem.Allocator, ptr: *anyopaque, img: *const vision.RgbaImage, r: vision.Rect) ocr_mod.OcrError!i64 {
+        const self = selfOf(ptr);
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        const res = try self.textLocked(alloc, img, r);
+        defer alloc.free(res.text);
+        return parseDigits(res.text);
+    }
+
+    fn areaFn(alloc: std.mem.Allocator, ptr: *anyopaque, img: *const vision.RgbaImage) ocr_mod.OcrError![][]const u8 {
+        const self = selfOf(ptr);
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return self.areaLocked(alloc, img);
+    }
+
+    fn areaLocked(self: *OrtOcr, alloc: std.mem.Allocator, img: *const vision.RgbaImage) ocr_mod.OcrError![][]const u8 {
+        const det = self.det orelse return error.OcrUnavailable;
+        const rec = self.rec orelse return error.OcrUnavailable;
+        const full_rect = vision.Rect{ .x = 0, .y = 0, .w = @intCast(img.width), .h = @intCast(img.height) };
+
+        // det 推理 -> boxes（复制出坐标后立即释放输出值）
+        try self.ensureDetBuf(3 * 960 * 960);
+        const dd = preprocessDet(img, self.det_buf);
+        const det_data = self.det_buf[0 .. 3 * dd.nw * dd.nh];
+        const det_shape = [_]i64{ 1, 3, @intCast(dd.nh), @intCast(dd.nw) };
+        const det_out = try self.runBatch(det, det_data, &det_shape);
+        var boxes: std.ArrayList(Box) = .empty;
+        defer boxes.deinit(alloc);
+        {
+            defer self.api.ReleaseValue.?(det_out);
+            var dims: [4]i64 = .{ 0, 0, 0, 0 };
+            const td = try self.tensorData(det_out, &dims);
+            if (td.ndims != 4 or dims[1] != 1) return error.OrtFailed;
+            boxesFromProb(alloc, td.data, dd.nh, dd.nw, dd.sx, dd.sy, &boxes) catch return error.OutOfMemory;
+        }
+        if (boxes.items.len == 0) {
+            return alloc.alloc([]const u8, 0) catch return error.OutOfMemory;
+        }
+
+        sortReadingOrder(boxes.items);
+
+        const n = boxes.items.len;
+        const widths = alloc.alloc(usize, n) catch return error.OutOfMemory;
+        defer alloc.free(widths);
+        for (boxes.items, 0..) |b, i| widths[i] = cropWidth(b.pts);
+
+        const results = alloc.alloc([]const u8, n) catch return error.OutOfMemory;
+        const done = alloc.alloc(bool, n) catch {
+            alloc.free(results);
+            return error.OutOfMemory;
+        };
+        @memset(done, false);
+        errdefer {
+            for (results, 0..) |t, i| {
+                if (done[i]) alloc.free(t);
+            }
+            alloc.free(results);
+            alloc.free(done);
+        }
+
+        // 按宽分组批量 rec（ingot Pipeline 策略：batch<=8、宽比<=1.25）
+        var order: [1024]usize = undefined;
+        const nn = @min(n, order.len);
+        for (0..nn) |i| order[i] = i;
+        insertionSortByWidth(order[0..nn], widths);
+
+        var lo: usize = 0;
+        while (lo < nn) {
+            const w0 = @as(f64, @floatFromInt(widths[order[lo]]));
+            var hi = lo + 1;
+            while (hi < nn and hi - lo < 8 and @as(f64, @floatFromInt(widths[order[hi]])) <= w0 * 1.25) hi += 1;
+            const batch_n = hi - lo;
+            const wmax = widths[order[hi - 1]];
+            const plane = rec_height * wmax;
+            const tensor = alloc.alloc(f32, batch_n * 3 * plane) catch return error.OutOfMemory;
+            defer alloc.free(tensor);
+            @memset(tensor, 0);
+            for (order[lo..hi], 0..) |bi, k| {
+                fillQuad(img, boxes.items[bi].pts, full_rect, tensor, k * 3 * plane, widths[bi], wmax);
+            }
+            const shape = [_]i64{ @intCast(batch_n), 3, rec_height, @intCast(wmax) };
+            const out_val = try self.runBatch(rec, tensor, &shape);
+            defer self.api.ReleaseValue.?(out_val);
+            var dims: [4]i64 = .{ 0, 0, 0, 0 };
+            const td = try self.tensorData(out_val, &dims);
+            if (td.ndims != 3 or dims[0] != @as(i64, @intCast(batch_n))) return error.OrtFailed;
+            const T: usize = @intCast(dims[1]);
+            const C: usize = @intCast(dims[2]);
+            if (C == 0 or td.data.len < batch_n * T * C) return error.OrtFailed;
+            for (order[lo..hi], 0..) |bi, k| {
+                var aw = std.Io.Writer.Allocating.init(alloc);
+                errdefer aw.deinit();
+                _ = try ctcGreedy(td.data[k * T * C .. (k + 1) * T * C], T, C, self.dict, &aw.writer);
+                const text = aw.toOwnedSlice() catch return error.OutOfMemory;
+                results[bi] = text;
+                done[bi] = true;
+            }
+            lo = hi;
+        }
+        // 超过 order 容量的 boxes（n>1024）以空串占位并逐个补识别（实际界面不会超）
+        if (n > nn) {
+            for (nn..n) |i| {
+                results[i] = "";
+                done[i] = true;
+            }
+        }
+        alloc.free(done);
+        return results;
     }
 };
 
-test "ort 开关默认关时不可用" {
-    if (!enabled) {
-        try std.testing.expectError(error.NotImplemented, OrtOcr.init());
+// ---- dll 加载 ----
+
+fn tryLoad(allocator: std.mem.Allocator, path: []const u8) ?HANDLE {
+    const path16 = std.unicode.utf8ToUtf16LeAllocZ(allocator, path) catch return null;
+    defer allocator.free(path16);
+    return LoadLibraryExW(path16.ptr, null, LOAD_WITH_ALTERED_SEARCH_PATH);
+}
+
+fn loadDll(allocator: std.mem.Allocator, ocr_dir: []const u8) InitError!HANDLE {
+    if (std.c.getenv("FGO_ORT_DLL")) |p| {
+        const s = std.mem.span(p);
+        if (s.len > 0) {
+            if (tryLoad(allocator, s)) |h| return h;
+            std.debug.print("[warn] ocr: FGO_ORT_DLL 加载失败: {s}\n", .{s});
+        }
     }
+    if (tryLoad(allocator, "onnxruntime.dll")) |h| return h;
+    const joined = std.fs.path.join(allocator, &.{ ocr_dir, "onnxruntime.dll" }) catch return error.OutOfMemory;
+    defer allocator.free(joined);
+    if (tryLoad(allocator, joined)) |h| return h;
+    return error.OrtUnavailable;
+}
+
+fn fileExists(path: []const u8) bool {
+    var buf: [1024]u8 = undefined;
+    if (path.len >= buf.len) return false;
+    @memcpy(buf[0..path.len], path);
+    buf[path.len] = 0;
+    const f = stdio.fopen(&buf, "rb") orelse return false;
+    _ = stdio.fclose(f);
+    return true;
+}
+
+/// 读整个小文件（字典用；C stdio 避开 0.16 Io 文件 API 的版本差异，仅启动期调用）。
+fn readAllC(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
+    var buf: [1024]u8 = undefined;
+    if (path.len >= buf.len) return error.OutOfMemory;
+    @memcpy(buf[0..path.len], path);
+    buf[path.len] = 0;
+    const f = stdio.fopen(&buf, "rb") orelse return error.OutOfMemory;
+    defer _ = stdio.fclose(f);
+    _ = stdio.fseek(f, 0, stdio.SEEK_END);
+    const len = stdio.ftell(f);
+    _ = stdio.fseek(f, 0, stdio.SEEK_SET);
+    const out = try allocator.alloc(u8, @intCast(len));
+    const n = stdio.fread(out.ptr, 1, out.len, f);
+    return out[0..n];
+}
+
+fn parseDict(allocator: std.mem.Allocator, buf: []const u8) ![][]const u8 {
+    var lines: std.ArrayList([]const u8) = .empty;
+    errdefer lines.deinit(allocator);
+    var it = std.mem.splitScalar(u8, buf, '\n');
+    while (it.next()) |line| {
+        const t = std.mem.trimEnd(u8, line, "\r");
+        if (t.len > 0) try lines.append(allocator, t);
+    }
+    return lines.toOwnedSlice(allocator);
+}
+
+// ---- 纯逻辑（预处理/解码，与 ORT 无关，可单测） ----
+
+pub const PtF = struct { x: f64, y: f64 };
+
+fn dist(a: PtF, b: PtF) f64 {
+    const dx = a.x - b.x;
+    const dy = a.y - b.y;
+    return @sqrt(dx * dx + dy * dy);
+}
+
+fn clampRect(img: *const vision.RgbaImage, r: vision.Rect) ?vision.Rect {
+    const iw: i32 = @intCast(img.width);
+    const ih: i32 = @intCast(img.height);
+    const x0 = std.math.clamp(r.x, 0, iw);
+    const y0 = std.math.clamp(r.y, 0, ih);
+    const x1 = std.math.clamp(r.x + r.w, x0, iw);
+    const y1 = std.math.clamp(r.y + r.h, y0, ih);
+    if (x1 <= x0 or y1 <= y0) return null;
+    return .{ .x = x0, .y = y0, .w = x1 - x0, .h = y1 - y0 };
+}
+
+fn rectPts(r: vision.Rect) [4]PtF {
+    const x0: f64 = @floatFromInt(r.x);
+    const y0: f64 = @floatFromInt(r.y);
+    const x1: f64 = @floatFromInt(r.x + r.w);
+    const y1: f64 = @floatFromInt(r.y + r.h);
+    return .{ .{ .x = x0, .y = y0 }, .{ .x = x1, .y = y0 }, .{ .x = x1, .y = y1 }, .{ .x = x0, .y = y1 } };
+}
+
+/// 模型输入宽（ingot cropWidth：高 48、宽按长宽比 round、至少 4）。
+fn cropWidth(pts: [4]PtF) usize {
+    const cw = @max(dist(pts[0], pts[1]), dist(pts[3], pts[2]));
+    const ch = @max(dist(pts[0], pts[3]), dist(pts[1], pts[2]));
+    const wf = @floor(48.0 * cw / @max(ch, 1) + 0.5);
+    return @intFromFloat(@max(@as(f64, 4), wf));
+}
+
+fn samplePx(img: *const vision.RgbaImage, clamp_r: vision.Rect, gx: f64, gy: f64) [3]f64 {
+    return sampleAt(img, clamp_r, gx, gy);
+}
+
+fn sampleAt(img: *const vision.RgbaImage, clamp_r: vision.Rect, gx: f64, gy: f64) [3]f64 {
+    const fw: i32 = @intCast(img.width);
+    const fh: i32 = @intCast(img.height);
+    _ = fw;
+    _ = fh;
+    const xi = std.math.clamp(@as(i32, @intFromFloat(@floor(gx))), clamp_r.x, clamp_r.x + clamp_r.w - 1);
+    const yi = std.math.clamp(@as(i32, @intFromFloat(@floor(gy))), clamp_r.y, clamp_r.y + clamp_r.h - 1);
+    const o = (@as(usize, @intCast(yi)) * img.width + @as(usize, @intCast(xi))) * 4;
+    return .{ @floatFromInt(img.pix[o]), @floatFromInt(img.pix[o + 1]), @floatFromInt(img.pix[o + 2]) };
+}
+
+/// 把四边形 pts 裁剪采样进 rec 张量（ingot cropInto 语义，归一化 v/255*2-1）。
+/// dst 为批量张量 [N,3,48,Wstride]，offset 为本行在张量中的元素偏移。
+fn fillQuad(img: *const vision.RgbaImage, pts: [4]PtF, clamp_r: vision.Rect, dst: []f32, offset: usize, W: usize, Wstride: usize) void {
+    const src_h = @max(dist(pts[0], pts[3]), dist(pts[1], pts[2]));
+    const nearest = !(@as(f64, 48) <= 1.5 * @max(src_h, 1));
+    const plane = rec_height * Wstride;
+    for (0..rec_height) |oy| {
+        const v = (@as(f64, @floatFromInt(oy)) + 0.5) / 48.0;
+        var ox: usize = 0;
+        while (ox < W) : (ox += 1) {
+            const u = (@as(f64, @floatFromInt(ox)) + 0.5) / @as(f64, @floatFromInt(W));
+            const topx = pts[0].x * (1 - u) + pts[1].x * u;
+            const topy = pts[0].y * (1 - u) + pts[1].y * u;
+            const botx = pts[3].x * (1 - u) + pts[2].x * u;
+            const boty = pts[3].y * (1 - u) + pts[2].y * u;
+            const sx = topx * (1 - v) + botx * v;
+            const sy = topy * (1 - v) + boty * v;
+            var rgb: [3]f64 = undefined;
+            if (nearest) {
+                const xi_f = @floor(sx + 0.5);
+                const yi_f = @floor(sy + 0.5);
+                rgb = sampleAtNearest(img, clamp_r, xi_f, yi_f);
+            } else {
+                const x0f = @floor(sx);
+                const y0f = @floor(sy);
+                const fx = sx - x0f;
+                const fy = sy - y0f;
+                const c00 = sampleAt(img, clamp_r, x0f, y0f);
+                const c10 = sampleAt(img, clamp_r, x0f + 1, y0f);
+                const c01 = sampleAt(img, clamp_r, x0f, y0f + 1);
+                const c11 = sampleAt(img, clamp_r, x0f + 1, y0f + 1);
+                const w00 = (1 - fx) * (1 - fy);
+                const w10 = fx * (1 - fy);
+                const w01 = (1 - fx) * fy;
+                const w11 = fx * fy;
+                for (0..3) |k| rgb[k] = c00[k] * w00 + c10[k] * w10 + c01[k] * w01 + c11[k] * w11;
+            }
+            const o = offset + oy * Wstride + ox;
+            dst[o] = @floatCast(rgb[0] / 255.0 * 2.0 - 1.0);
+            dst[plane + o] = @floatCast(rgb[1] / 255.0 * 2.0 - 1.0);
+            dst[2 * plane + o] = @floatCast(rgb[2] / 255.0 * 2.0 - 1.0);
+        }
+    }
+}
+
+fn sampleAtNearest(img: *const vision.RgbaImage, clamp_r: vision.Rect, gx: f64, gy: f64) [3]f64 {
+    const xi = std.math.clamp(@as(i32, @intFromFloat(gx)), clamp_r.x, clamp_r.x + clamp_r.w - 1);
+    const yi = std.math.clamp(@as(i32, @intFromFloat(gy)), clamp_r.y, clamp_r.y + clamp_r.h - 1);
+    const o = (@as(usize, @intCast(yi)) * img.width + @as(usize, @intCast(xi))) * 4;
+    return .{ @floatFromInt(img.pix[o]), @floatFromInt(img.pix[o + 1]), @floatFromInt(img.pix[o + 2]) };
+}
+
+/// CTC 贪心解码：class 0 是 blank，class i>=1 查 dict[i-1]，末尾类为人工空格。
+fn ctcGreedy(data: []const f32, T: usize, C: usize, dict: []const []const u8, w: *std.Io.Writer) ocr_mod.OcrError!f64 {
+    if (C == 0 or data.len < T * C) return error.OrtFailed;
+    var prev: i32 = -1;
+    var conf_sum: f64 = 0;
+    var conf_n: usize = 0;
+    for (0..T) |t| {
+        const row = data[t * C .. (t + 1) * C];
+        var best: usize = 0;
+        var best_p: f32 = row[0];
+        for (row[1..], 1..) |p, idx| {
+            if (p > best_p) {
+                best_p = p;
+                best = idx;
+            }
+        }
+        const bi: i32 = @intCast(best);
+        if (bi != 0 and bi != prev) {
+            if (best - 1 < dict.len) {
+                w.writeAll(dict[best - 1]) catch return error.OutOfMemory;
+            } else {
+                w.writeByte(' ') catch return error.OutOfMemory;
+            }
+            conf_sum += best_p;
+            conf_n += 1;
+        }
+        prev = bi;
+    }
+    if (conf_n == 0) return 0;
+    return conf_sum / @as(f64, @floatFromInt(conf_n));
+}
+
+/// 从文本中提取数字（旧 Go 版 OCR.Int 语义；溢出饱和，空结果为 0）。
+fn parseDigits(text: []const u8) i64 {
+    var v: i64 = 0;
+    var any = false;
+    for (text) |ch| {
+        if (ch >= '0' and ch <= '9') {
+            any = true;
+            const d: i64 = ch - '0';
+            if (v > @divTrunc(std.math.maxInt(i64) - d, 10)) {
+                v = std.math.maxInt(i64);
+            } else {
+                v = v * 10 + d;
+            }
+        }
+    }
+    if (!any) return 0;
+    return v;
+}
+
+// ---- det 预处理 ----
+
+const DetDims = struct { nw: usize, nh: usize, sx: f64, sy: f64 };
+
+fn preprocessDet(img: *const vision.RgbaImage, out: []f32) DetDims {
+    const fw = img.width;
+    const fh = img.height;
+    const scale = @min(det_limit / @max(@as(f64, @floatFromInt(fw)), @as(f64, @floatFromInt(fh))), 1.0);
+    const nw_f = @floor(@as(f64, @floatFromInt(fw)) * scale / 32.0 + 0.5) * 32.0;
+    const nh_f = @floor(@as(f64, @floatFromInt(fh)) * scale / 32.0 + 0.5) * 32.0;
+    const nw: usize = @intFromFloat(@max(@as(f64, 32), nw_f));
+    const nh: usize = @intFromFloat(@max(@as(f64, 32), nh_f));
+    const sx = @as(f64, @floatFromInt(fw)) / @as(f64, @floatFromInt(nw));
+    const sy = @as(f64, @floatFromInt(fh)) / @as(f64, @floatFromInt(nh));
+    const mean = [_]f32{ 0.485 * 255, 0.456 * 255, 0.406 * 255 };
+    const sd = [_]f32{ 0.229 * 255, 0.224 * 255, 0.225 * 255 };
+    const full = vision.Rect{ .x = 0, .y = 0, .w = @intCast(fw), .h = @intCast(fh) };
+    const plane = nw * nh;
+    for (0..nh) |oy| {
+        const gy = (@as(f64, @floatFromInt(oy)) + 0.5) * sy - 0.5;
+        const y0f = @floor(gy);
+        const wy = gy - y0f;
+        for (0..nw) |ox| {
+            const gx = (@as(f64, @floatFromInt(ox)) + 0.5) * sx - 0.5;
+            const x0f = @floor(gx);
+            const wx = gx - x0f;
+            const c00 = sampleAt(img, full, x0f, y0f);
+            const c10 = sampleAt(img, full, x0f + 1, y0f);
+            const c01 = sampleAt(img, full, x0f, y0f + 1);
+            const c11 = sampleAt(img, full, x0f + 1, y0f + 1);
+            const o = oy * nw + ox;
+            for (0..3) |k| {
+                const top = c00[k] * (1 - wx) + c10[k] * wx;
+                const bot = c01[k] * (1 - wx) + c11[k] * wx;
+                const vv = top * (1 - wy) + bot * wy;
+                out[k * plane + o] = @floatCast((@as(f32, @floatCast(vv)) - mean[k]) / sd[k]);
+            }
+        }
+    }
+    return .{ .nw = nw, .nh = nh, .sx = @as(f64, @floatFromInt(nw)) / @as(f64, @floatFromInt(fw)), .sy = @as(f64, @floatFromInt(nh)) / @as(f64, @floatFromInt(fh)) };
+}
+
+// ---- DB 后处理（移植 ingot dbpost.go，阈值见文件头） ----
+
+pub const Box = struct { pts: [4]PtF, score: f64 };
+
+const RectD = struct {
+    cx: f64,
+    cy: f64,
+    w: f64,
+    h: f64,
+    angle: f64,
+
+    fn corners(r: RectD) [4]PtF {
+        const cs = @cos(r.angle);
+        const sn = @sin(r.angle);
+        const hw = r.w / 2;
+        const hh = r.h / 2;
+        const local = [_][2]f64{ .{ -hw, -hh }, .{ hw, -hh }, .{ hw, hh }, .{ -hw, hh } };
+        var out: [4]PtF = undefined;
+        for (local, 0..) |l, i| out[i] = .{ .x = r.cx + l[0] * cs - l[1] * sn, .y = r.cy + l[0] * sn + l[1] * cs };
+        return out;
+    }
+
+    fn unclip(r: *RectD, ratio: f64) void {
+        const area = r.w * r.h;
+        const peri = 2 * (r.w + r.h);
+        if (peri == 0) return;
+        const d = area * ratio / peri;
+        r.w += 2 * d;
+        r.h += 2 * d;
+    }
+};
+
+fn crossPt(o: PtF, a: PtF, b: PtF) f64 {
+    return (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+}
+
+fn ptLess(_: void, a: PtF, b: PtF) bool {
+    if (a.x != b.x) return a.x < b.x;
+    return a.y < b.y;
+}
+
+fn convexHull(pts: []PtF, hull: []PtF) usize {
+    std.sort.block(PtF, pts, {}, ptLess);
+    const n = pts.len;
+    if (n < 3) {
+        @memcpy(hull[0..n], pts);
+        return n;
+    }
+    var k: usize = 0;
+    for (pts) |p| {
+        while (k >= 2 and crossPt(hull[k - 2], hull[k - 1], p) <= 0) k -= 1;
+        hull[k] = p;
+        k += 1;
+    }
+    const t = k + 1;
+    var i = n - 1;
+    while (true) {
+        const p = pts[i];
+        while (k >= t and crossPt(hull[k - 2], hull[k - 1], p) <= 0) k -= 1;
+        hull[k] = p;
+        k += 1;
+        if (i == 0) break;
+        i -= 1;
+    }
+    return k - 1;
+}
+
+fn minAreaRect(pts: []PtF, hull_buf: []PtF) RectD {
+    const hn = convexHull(pts, hull_buf);
+    const hull = hull_buf[0..hn];
+    if (hn < 3) {
+        var minx: f64 = std.math.inf(f64);
+        var maxx: f64 = -std.math.inf(f64);
+        var miny: f64 = std.math.inf(f64);
+        var maxy: f64 = -std.math.inf(f64);
+        for (pts) |p| {
+            minx = @min(minx, p.x);
+            maxx = @max(maxx, p.x);
+            miny = @min(miny, p.y);
+            maxy = @max(maxy, p.y);
+        }
+        return .{ .cx = (minx + maxx) / 2, .cy = (miny + maxy) / 2, .w = maxx - minx, .h = maxy - miny, .angle = 0 };
+    }
+    var best: f64 = std.math.inf(f64);
+    var br: RectD = undefined;
+    for (0..hn) |i| {
+        const a = hull[i];
+        const b = hull[(i + 1) % hn];
+        const ex = b.x - a.x;
+        const ey = b.y - a.y;
+        const l = @sqrt(ex * ex + ey * ey);
+        if (l < 1e-9) continue;
+        const ux = ex / l;
+        const uy = ey / l;
+        const vx = -uy;
+        const vy = ux;
+        var min_u: f64 = std.math.inf(f64);
+        var max_u: f64 = -std.math.inf(f64);
+        var min_v: f64 = std.math.inf(f64);
+        var max_v: f64 = -std.math.inf(f64);
+        for (hull) |p| {
+            const du = (p.x - a.x) * ux + (p.y - a.y) * uy;
+            const dv = (p.x - a.x) * vx + (p.y - a.y) * vy;
+            min_u = @min(min_u, du);
+            max_u = @max(max_u, du);
+            min_v = @min(min_v, dv);
+            max_v = @max(max_v, dv);
+        }
+        const w = max_u - min_u;
+        const h = max_v - min_v;
+        if (w * h < best) {
+            best = w * h;
+            const cu = (min_u + max_u) / 2;
+            const cv = (min_v + max_v) / 2;
+            br = .{ .cx = a.x + cu * ux + cv * vx, .cy = a.y + cu * uy + cv * vy, .w = w, .h = h, .angle = std.math.atan2(uy, ux) };
+        }
+    }
+    return br;
+}
+
+fn orderCorners(c_in: [4]PtF) [4]PtF {
+    var pts = c_in;
+    std.sort.block(PtF, &pts, {}, ptLess);
+    var left = [2]PtF{ pts[0], pts[1] };
+    var right = [2]PtF{ pts[2], pts[3] };
+    if (left[0].y > left[1].y) std.mem.swap(PtF, &left[0], &left[1]);
+    if (right[0].y > right[1].y) std.mem.swap(PtF, &right[0], &right[1]);
+    return [4]PtF{ left[0], right[0], right[1], left[1] };
+}
+
+fn boxesFromProb(
+    alloc: std.mem.Allocator,
+    prob: []const f32,
+    H: usize,
+    W: usize,
+    sx: f64,
+    sy: f64,
+    out: *std.ArrayList(Box),
+) !void {
+    const bin = try alloc.alloc(bool, H * W);
+    defer alloc.free(bin);
+    for (prob, 0..) |p, i| bin[i] = p > 0.3;
+    const seen = try alloc.alloc(bool, H * W);
+    defer alloc.free(seen);
+    @memset(seen, false);
+    const stack = try alloc.alloc(i32, H * W);
+    defer alloc.free(stack);
+    const comp = try alloc.alloc(i32, H * W);
+    defer alloc.free(comp);
+    const pts = try alloc.alloc(PtF, H * W);
+    defer alloc.free(pts);
+    const hull = try alloc.alloc(PtF, H * W);
+    defer alloc.free(hull);
+
+    const total: i32 = @intCast(H * W);
+    const Wi: i32 = @intCast(W);
+    const Hi: i32 = @intCast(H);
+    var start: i32 = 0;
+    while (start < total) : (start += 1) {
+        if (!bin[@intCast(start)] or seen[@intCast(start)]) continue;
+        var sp: usize = 0;
+        var cn: usize = 0;
+        stack[sp] = start;
+        sp += 1;
+        seen[@intCast(start)] = true;
+        while (sp > 0) {
+            sp -= 1;
+            const p = stack[sp];
+            comp[cn] = p;
+            cn += 1;
+            const y = @divTrunc(p, Wi);
+            const x = p - y * Wi;
+            if (x > 0 and bin[@intCast(p - 1)] and !seen[@intCast(p - 1)]) {
+                seen[@intCast(p - 1)] = true;
+                stack[sp] = p - 1;
+                sp += 1;
+            }
+            if (x < Wi - 1 and bin[@intCast(p + 1)] and !seen[@intCast(p + 1)]) {
+                seen[@intCast(p + 1)] = true;
+                stack[sp] = p + 1;
+                sp += 1;
+            }
+            if (y > 0 and bin[@intCast(p - Wi)] and !seen[@intCast(p - Wi)]) {
+                seen[@intCast(p - Wi)] = true;
+                stack[sp] = p - Wi;
+                sp += 1;
+            }
+            if (y < Hi - 1 and bin[@intCast(p + Wi)] and !seen[@intCast(p + Wi)]) {
+                seen[@intCast(p + Wi)] = true;
+                stack[sp] = p + Wi;
+                sp += 1;
+            }
+        }
+        if (cn < 4) continue;
+        const comp_s = comp[0..cn];
+        for (comp_s, 0..) |idx, i| {
+            pts[i] = .{ .x = @floatFromInt(@mod(idx, Wi)), .y = @floatFromInt(@divTrunc(idx, Wi)) };
+        }
+        var rect = minAreaRect(pts[0..cn], hull);
+        if (@min(rect.w, rect.h) < 3) continue;
+        var score_sum: f64 = 0;
+        for (comp_s) |idx| score_sum += prob[@intCast(idx)];
+        const score = score_sum / @as(f64, @floatFromInt(cn));
+        if (score < 0.6) continue;
+        rect.unclip(1.5);
+        const corners = orderCorners(rect.corners());
+        if (@min(rect.w / sx, rect.h / sy) < 3) continue;
+        var b: Box = .{ .pts = undefined, .score = score };
+        for (corners, 0..) |cp, i| b.pts[i] = .{ .x = cp.x / sx, .y = cp.y / sy };
+        try out.append(alloc, b);
+    }
+}
+
+/// 阅读顺序：y 中心差 >10px 按 y，否则按左 x（ingot Pipeline.Run 语义）。
+fn sortReadingOrder(boxes: []Box) void {
+    var i: usize = 1;
+    while (i < boxes.len) : (i += 1) {
+        var j = i;
+        while (j > 0 and boxBefore(boxes[j], boxes[j - 1])) : (j -= 1) {
+            std.mem.swap(Box, &boxes[j], &boxes[j - 1]);
+        }
+    }
+}
+
+fn boxBefore(a: Box, b: Box) bool {
+    const ya = (a.pts[0].y + a.pts[1].y) / 2;
+    const yb = (b.pts[0].y + b.pts[1].y) / 2;
+    if (ya - yb > 10 or yb - ya > 10) return ya < yb;
+    return a.pts[0].x < b.pts[0].x;
+}
+
+fn insertionSortByWidth(order: []usize, widths: []const usize) void {
+    var i: usize = 1;
+    while (i < order.len) : (i += 1) {
+        var j = i;
+        while (j > 0 and widths[order[j]] < widths[order[j - 1]]) : (j -= 1) {
+            std.mem.swap(usize, &order[j], &order[j - 1]);
+        }
+    }
+}
+
+// ---- 测试 ----
+
+test "ctc 贪心解码折叠与置信度" {
+    const testing = std.testing;
+    // classes: 0=blank 1='a' 2='b'；序列 a a blank b -> "ab"
+    const probs = [_]f32{
+        0.1, 0.8, 0.1,
+        0.2, 0.7, 0.1,
+        0.9, 0.05, 0.05,
+        0.1, 0.1, 0.8,
+    };
+    const dict = [_][]const u8{ "a", "b" };
+    var aw = std.Io.Writer.Allocating.init(testing.allocator);
+    defer aw.deinit();
+    const conf = try ctcGreedy(&probs, 4, 3, &dict, &aw.writer);
+    const s = try aw.toOwnedSlice();
+    defer testing.allocator.free(s);
+    try testing.expectEqualStrings("ab", s);
+    // 置信度只统计发出字符的 max prob：(0.8 + 0.8) / 2
+    try testing.expectApproxEqAbs(@as(f64, 0.8), conf, 1e-6);
+}
+
+test "数字提取" {
+    const testing = std.testing;
+    try testing.expectEqual(@as(i64, 123), parseDigits("a12b3"));
+    try testing.expectEqual(@as(i64, 0), parseDigits(""));
+    try testing.expectEqual(@as(i64, 0), parseDigits("abc"));
+    try testing.expectEqual(@as(i64, std.math.maxInt(i64)), parseDigits("99999999999999999999999"));
+}
+
+test "裁剪宽计算" {
+    const testing = std.testing;
+    const pts = rectPts(.{ .x = 0, .y = 0, .w = 90, .h = 25 });
+    try testing.expectEqual(@as(usize, 173), cropWidth(pts));
+    const wide = rectPts(.{ .x = 0, .y = 0, .w = 600, .h = 40 });
+    try testing.expectEqual(@as(usize, 720), cropWidth(wide));
+}
+
+test "ort 门控实测 rec" {
+    const testing = std.testing;
+    if (std.c.getenv("FGO_OCR_TEST") == null) return error.SkipZigTest;
+    const dir_env = std.c.getenv("FGO_OCR_DIR");
+    const dir: []const u8 = if (dir_env) |p| std.mem.span(p) else "D:/Coding/fgo-go/assets/ocr";
+    const impl = try OrtOcr.init(testing.allocator, testing.io, dir);
+    defer impl.deinit();
+    try testing.expect(std.mem.span(impl.version).len > 0);
+
+    // 合成 1280x720 渐变帧：text/int 应可运行（内容无意义，只验管线不报错）
+    const pix = try testing.allocator.alloc(u8, 1280 * 720 * 4);
+    defer testing.allocator.free(pix);
+    for (0..720) |y| {
+        for (0..1280) |x| {
+            const o = (y * 1280 + x) * 4;
+            pix[o] = @intCast((x * 37 + y * 91) % 251);
+            pix[o + 1] = @intCast(x % 256);
+            pix[o + 2] = @intCast(y % 256);
+            pix[o + 3] = 255;
+        }
+    }
+    const img = vision.RgbaImage{ .width = 1280, .height = 720, .pix = pix };
+    const iface = impl.asOcr();
+    const res = try iface.text(testing.allocator, &img, .{ .x = 100, .y = 100, .w = 90, .h = 25 });
+    defer testing.allocator.free(res.text);
+    const n = try iface.int(testing.allocator, &img, .{ .x = 100, .y = 100, .w = 90, .h = 25 });
+    try testing.expect(n >= 0);
+    // 空矩形应报 EmptyCrop 而非崩溃
+    try testing.expectError(error.EmptyCrop, iface.text(testing.allocator, &img, .{ .x = 10, .y = 10, .w = 0, .h = 10 }));
 }

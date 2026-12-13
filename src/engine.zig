@@ -13,6 +13,8 @@ const device_mumu = @import("device_mumu.zig");
 const jpeg_mod = @import("jpeg.zig");
 const templates_mod = @import("templates.zig");
 const tasks_mod = @import("core/tasks.zig");
+const ocr_mod = @import("ocr.zig");
+const ort_mod = @import("ort.zig");
 
 /// SSE 环形缓冲中的一条事件（data 由 engine 持有）。
 pub const StoredEvent = struct {
@@ -64,6 +66,10 @@ pub const Engine = struct {
 
     templates: templates_mod.TemplateStore,
 
+    /// OCR 实现：initOcr 成功后指向 OrtOcr，否则 ocr() 返回 ocr_null 降级门面。
+    ocr_null: ocr_mod.NullOcr = .{},
+    ocr_ort: ?*ort_mod.OrtOcr = null,
+
     pub fn init(allocator: std.mem.Allocator, io: std.Io, adb_path: []const u8, templates_dir: []const u8) Engine {
         return .{
             .allocator = allocator,
@@ -85,7 +91,28 @@ pub const Engine = struct {
         }
         self.events.deinit(self.allocator);
         self.templates.deinit();
+        if (self.ocr_ort) |o| o.deinit();
         self.* = undefined;
+    }
+
+    /// 初始化 OCR（main 启动时调用）：dll/模型缺失只打告警并降级 NullOcr，后端照常启动。
+    pub fn initOcr(self: *Engine, ocr_dir: []const u8) void {
+        const impl = ort_mod.OrtOcr.init(self.allocator, self.io, ocr_dir) catch |err| {
+            std.debug.print("[warn] OCR 未启用: {s}（任务走降级路径）\n", .{@errorName(err)});
+            self.publishLog("warn", "OCR 未启用（onnxruntime.dll 或模型缺失），任务将走降级路径");
+            return;
+        };
+        self.ocr_ort = impl;
+        var buf: [160]u8 = undefined;
+        const m = std.fmt.bufPrint(&buf, "OCR 已加载 (onnxruntime {s})", .{impl.version}) catch "OCR 已加载";
+        self.publishLog("info", m);
+        std.debug.print("[info] {s}\n", .{m});
+    }
+
+    /// 当前 OCR 接口（Phase 3 起任务层经 Context 使用；未启用时为 NullOcr）。
+    pub fn ocr(self: *Engine) ocr_mod.Ocr {
+        if (self.ocr_ort) |o| return o.asOcr();
+        return self.ocr_null.ocr();
     }
 
     pub fn snapshot(self: *Engine) api.Status {

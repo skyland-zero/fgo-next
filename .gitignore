@@ -2,3 +2,4 @@ zig-out/
 .zig-cache/
 dist/
 *.log
+third_party/opencv-shim/work/
