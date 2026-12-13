@@ -113,3 +113,17 @@ AGPL-3.0）`assets/resource/cn/image/`，已按旧工程先例登记：
 不复制二进制；打包阶段需按许可证要求一并分发。
 
 其余模板仍在旧工程 `../fgo-go/assets/templates`（FGO-py 派生，AGPL-3.0，旧工程已登记）。
+
+## 地图导航 / 结算模板（2026-12-13 追加）
+
+| 目录 | 文件 | 来源 | 许可证 / 说明 |
+|---|---|---|---|
+| `map/` | `entrance/*.png`（28）、`atlas/*.png`（22）、`0.png`/`1.png`/`2.png`/`3.png`/`5.png` | 旧 Go 工程 `../fgo-go/assets/templates/map/`（FGO-py 派生） | AGPL-3.0，旧工程已登记 |
+| `map/` | `chapter_entry.png`、`quest_node_mark.png`、`quest_node.png`、`quest_enter.png` | MuMu 国服实机截图裁剪 | 自采，无第三方来源 |
+| `main_story/` | `next.png`、`next_mask.png`（cn 版）、`next_cn.png`、`next_1280.png` | MaaFgo `assets/resource/{cn,base}/image/main_story/` | AGPL-3.0；`next_cn/next_1280` 为 mask 合并/缩放后的派生 |
+| `support/` | `npcflag.png`、`npc.png` | MaaFgo `assets/resource/base/image/support/助战编入确认.png` / `助战NPC.png` | AGPL-3.0；`npcflag` 另有一版从国服截图裁剪以匹配当前布局 |
+| `class/` | 48 个职阶模板（`0-0.png` 等） | 旧 Go 工程 `../fgo-go/assets/templates/class/`（FGO-py 派生） | AGPL-3.0；必须放主目录，因 `TemplateStore.names()` 不扫 fallback，否则从者身份识别失败导致技能/宝具全跳过 |
+| 根目录 | `listbar.png`、`dropitem.png` | 旧 Go 工程（`dropitem` 取自 `cn/` 区服覆盖） | AGPL-3.0 |
+| `settle/` | `result_title.png`、`tap_hint.png`、`loot_title.png`、`next_step.png`、`dialog_close.png`、`continue_title.png`、`continue_close.png` | MuMu 国服实机截图裁剪（战斗结果/牵绊/战利品/连续对话框） | 自采，无第三方来源 |
+
+> 直接拷贝的第三方资源仅用于本项目内部识别比对，来源与许可证如上；参考克隆保持只读。

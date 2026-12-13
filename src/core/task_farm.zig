@@ -76,6 +76,66 @@ pub const FarmOptions = struct {
     bond_fill_max_fills: i64 = 5,
 };
 
+fn tapTmpl(ctx: *context.Context, name: []const u8, roi: vision.Rect, threshold: f64) bool {
+    const hit = ctx.match(name, roi, threshold);
+    if (!hit.found) return false;
+    keys.tapCenter(ctx, .{ .x = hit.x, .y = hit.y, .w = 1, .h = 1 });
+    return true;
+}
+
+/// 是否处于胜利结算流程（模板识别，供主循环与导航共同判定）。
+pub fn isSettling(ctx: *const context.Context) bool {
+    const items = [_]struct { name: []const u8, roi: vision.Rect }{
+        .{ .name = "settle/result_title", .roi = .{ .x = 400, .y = 0, .w = 480, .h = 120 } },
+        .{ .name = "settle/tap_hint", .roi = .{ .x = 350, .y = 580, .w = 580, .h = 120 } },
+        .{ .name = "settle/loot_title", .roi = .{ .x = 0, .y = 20, .w = 900, .h = 100 } },
+        .{ .name = "settle/continue_title", .roi = .{ .x = 200, .y = 60, .w = 900, .h = 120 } },
+    };
+    for (items) |it| {
+        if (ctx.match(it.name, it.roi, 0.15).found) return true;
+    }
+    return false;
+}
+
+/// 胜利结算：模板识别逐屏推进（请点击游戏界面 → 战利品「下一步」→
+/// 详情弹窗「关闭」→ 连续出击对话框「关闭」），回到地图/主界面后交回主循环。
+/// 模板均从国服截图裁剪，来源见 PLAN.md；不写死裸坐标点击。
+pub fn settleBattle(ctx: *context.Context) void {
+    var ticks: usize = 0;
+    while (ticks < 80 and !ctx.isCancelled()) : (ticks += 1) {
+        _ = ctx.refresh() catch {
+            _ = ctx.sleepMs(400);
+            continue;
+        };
+
+        // 1) 战后「是否连续进行同一关卡？」→ 点左侧「关闭」回地图，不连续出击。
+        if (ctx.match("settle/continue_title", .{ .x = 0, .y = 0, .w = 1280, .h = 200 }, 0.15).found) {
+            if (tapTmpl(ctx, "settle/continue_close", .{ .x = 250, .y = 530, .w = 350, .h = 120 }, 0.15)) {
+                _ = ctx.sleepMs(1000);
+                continue;
+            }
+        }
+        // 2) 战利品详情弹窗 → 点弹窗「关闭」。
+        if (tapTmpl(ctx, "settle/dialog_close", .{ .x = 450, .y = 500, .w = 400, .h = 150 }, 0.15)) {
+            _ = ctx.sleepMs(700);
+            continue;
+        }
+        // 3) 「请点击游戏界面」→ 点提示中心推进。
+        if (tapTmpl(ctx, "settle/tap_hint", .{ .x = 350, .y = 580, .w = 580, .h = 120 }, 0.15)) {
+            _ = ctx.sleepMs(800);
+            continue;
+        }
+        // 4) 「获得的战利品」→ 点右下「下一步」。
+        if (ctx.match("settle/loot_title", .{ .x = 0, .y = 20, .w = 900, .h = 100 }, 0.15).found) {
+            if (tapTmpl(ctx, "settle/next_step", .{ .x = 950, .y = 580, .w = 300, .h = 120 }, 0.15)) {
+                _ = ctx.sleepMs(800);
+                continue;
+            }
+        }
+        _ = ctx.sleepMs(400);
+    }
+}
+
 /// 进度回调（引擎注入：写 stage/turn 并发布 status 事件）。
 pub const Progress = struct {
     ptr: *anyopaque,
@@ -259,6 +319,12 @@ pub fn run(ctx: *context.Context, opts_in: FarmOptions, progress: Progress) void
                 _ = ctx.sleepMs(300);
                 continue;
             }
+            // 任务从结算页恢复时先推进结算（模板识别，不盲点）。
+            if (isSettling(ctx)) {
+                ctx.log("info", "检测到胜利结算，推进中");
+                settleBattle(ctx);
+                continue;
+            }
             // 导航已把界面带到助战选择时直接接管（不再回主界面点开始任务）。
             // choosefriend 模板在章节地图会误命中，必须用右上角标题 OCR 二次确认。
             var at_support = false;
@@ -372,12 +438,8 @@ pub fn run(ctx: *context.Context, opts_in: FarmOptions, progress: Progress) void
         }
         if (result.won) {
             progress.set(progress.ptr, "结算中", result.turns);
-            // 结算推进：胜利画面已由 dropitem 模板确认，空格键推进 10 次（源语义）。
-            for (0..10) |_| {
-                if (ctx.isCancelled()) break;
-                keys.tapCenter(ctx, keys.attackRect());
-                _ = ctx.sleepMs(400);
-            }
+            ctx.log("info", "胜利，识别驱动推进结算");
+            settleBattle(ctx);
         } else {
             defeated += 1;
             ctx.log("warn", "本场败北，执行败北画面操作");

@@ -52,14 +52,18 @@ fn atSupport(ctx: *const context.Context) bool {
     return std.mem.indexOf(u8, text, "助战") != null;
 }
 
-/// 战斗结算的「请点击游戏界面」提示：OCR 检出后点提示区中心推进。
-fn tapResultPrompt(ctx: *context.Context) bool {
-    const text = ctx.ocrText(.{ .x = 350, .y = 590, .w = 600, .h = 115 }) catch return false;
-    defer ctx.deps.allocator.free(text);
-    if (std.mem.indexOf(u8, text, "点击游戏界面") == null and
-        std.mem.indexOf(u8, text, "点击画面") == null) return false;
-    keys.tapCenter(ctx, .{ .x = 540, .y = 615, .w = 200, .h = 60 });
-    return true;
+/// 胜利结算态（模板识别）：交回 farm 的 settleBattle 统一推进。
+fn atSettle(ctx: *const context.Context) bool {
+    const items = [_]struct { name: []const u8, roi: vision.Rect }{
+        .{ .name = "settle/result_title", .roi = .{ .x = 400, .y = 0, .w = 480, .h = 120 } },
+        .{ .name = "settle/tap_hint", .roi = .{ .x = 350, .y = 580, .w = 580, .h = 120 } },
+        .{ .name = "settle/loot_title", .roi = .{ .x = 0, .y = 20, .w = 900, .h = 100 } },
+        .{ .name = "settle/continue_title", .roi = .{ .x = 200, .y = 60, .w = 900, .h = 120 } },
+    };
+    for (items) |it| {
+        if (ctx.match(it.name, it.roi, 0.15).found) return true;
+    }
+    return false;
 }
 
 /// 从当前界面导航到助战选择；到达返回 true，超时/识别失败返回 false。
@@ -79,11 +83,10 @@ pub fn run(ctx: *context.Context) bool {
             continue;
         };
 
-        // 战斗结算：先点「请点击游戏界面」推进到奖励/地图
-        if (tapResultPrompt(ctx)) {
-            last_step = "result_prompt";
-            _ = ctx.sleepMs(1200);
-            continue;
+        // 胜利结算流程：交回 farm 的 settleBattle 统一推进（模板识别）
+        if (atSettle(ctx)) {
+            ctx.log("info", "处于胜利结算流程，交回 farm 推进");
+            return true;
         }
 
         // 已在战斗中，或战后「连续出击」对话框：交给 farm 处理
