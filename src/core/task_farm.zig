@@ -200,6 +200,33 @@ pub fn run(ctx: *context.Context, opts_in: FarmOptions, progress: Progress) void
                 _ = ctx.sleepMs(300);
                 continue;
             }
+            // 导航已把界面带到助战选择时直接接管（不再回主界面点开始任务）。
+            // choosefriend 模板在章节地图会误命中，必须用右上角标题 OCR 二次确认。
+            var at_support = false;
+            if (detect.isChooseFriend()) {
+                const title = ctx.ocrText(.{ .x = 950, .y = 0, .w = 330, .h = 100 }) catch "";
+                defer if (title.len > 0) ctx.deps.allocator.free(title);
+                at_support = std.mem.indexOf(u8, title, "助战") != null;
+            }
+            if (at_support) {
+                if (opts.times > 0 and battles_done >= opts.times) {
+                    ctx.log("info", "刷本完成（次数达成）");
+                    break :outer;
+                }
+                ctx.log("info", "已在助战选择，直接选助战");
+                if (!support_mod.choose(ctx, &detect, &support_cfg, opts.settle_ms)) break :outer;
+                if (!waitFormation(ctx, &detect, opts.settle_ms)) break :outer;
+                _ = refreshOrLog(ctx);
+                if (detect.find("battlebegin", vision.Rect{ .x = 1070, .y = 632, .w = 200, .h = 78 }, 0.05)) |p| {
+                    const n = vision.toNormalized(p.x, p.y);
+                    ctx.tap(n.x, n.y) catch {};
+                } else {
+                    keys.tapCenter(ctx, keys.attackRect());
+                }
+                _ = ctx.sleepMs(2000);
+                entered = true;
+                break;
+            }
             if (detect.isMainInterface()) {
                 if (opts.times > 0 and battles_done >= opts.times) {
                     ctx.log("info", "刷本完成（次数达成）");

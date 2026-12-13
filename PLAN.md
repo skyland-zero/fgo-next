@@ -316,6 +316,16 @@ data: {"kind":"frame","seq":77,"time":"…"}
   - 功能证据：实机跑通 `daily-fp`（进召唤→友情页→未见免费按钮→幂等跳过→回主界面）；`daily-permanent`（今日次数已用→幂等跳过）；`daily` 一键日常 3/3 步（login + daily-fp + daily-permanent）全部完成、无 error。OpenCV 分数仍满足阈值：`menu` 0.0034 命中、`summon/back` 主界面误匹配 0.077 拒绝、付费按钮对免费模板误匹配 0.15 拒绝。
   - 未做：`daily-battle`（选关导航 `navigate.zig` 仍是骨架；当前模板库只有 `summon/`，缺地图/章节/关卡模板，且涉及 AGPL 资源来源登记）；`daily-story` 有偿 1 石默认关闭、未实抽（仅确认门控）；`mail`/`lottery` 仍为骨架。
 
+- **2026-12-13 地图导航 + daily-battle 接线（MCP + MuMu，全程未跑单测）**：
+  - `src/core/navigate.zig`：从骨架改为识别驱动状态机（主界面 → KEYMAP 空格矩形进终端 → 章节条目 → 节点菱形 + 偏移 → 关卡面板「>>」→ 助战选择）；战斗/连续出击/结算态直通 farm；fail-closed 超时停机。
+  - `tables/places.tsv`：从旧 Go `places_gen.go` 转出 314 行（list/map/mictlan/ordael），为后续任意 quest 导航留数据地基（本轮未用到表内坐标）。
+  - 模板补充（AGPL 来源登记）：`map/entrance/*`、`map/atlas/*`、`map/*.png`、`listbar.png` 来自旧 Go 工程；`main_story/next*.png` 来自 MaaFgo cn 资源；`support/npcflag` / `npc` 来自 MaaFgo；`map/chapter_entry` / `quest_node_mark` / `quest_enter` / `support/npcflag` 从 MuMu 国服截图裁剪。提交需注明 MaaFgo AGPL-3.0 来源。
+  - `task_daily.zig`：显式 `steps` 覆盖清单 `enabled=false`，使 `daily-battle` 可单独跑；每场先导航再交 farm 打一场。
+  - `task_farm.zig`：新增「已到助战选择」分支（OCR 二次确认避免章节地图误判）；`support.zig` 助战旗标 ROI 放宽以匹配国服截图模板。
+  - `context/detect/mcp/opencv_shim`：生产识别全量走裁剪 OpenCV（上一轮）；本轮移除 detect 内所有纯 Zig 匹配调用，无回退。
+  - 验证证据：`daily` steps=battle 实机跑到助战选择 → 选助战 → 开战 → 连续 11+ 回合推进（整场 14 回合可打完）；战斗结果「连续出击」对话框被识别并交回 farm。
+  - 未做/待加固：结算后「战利品详情弹窗」会卡住（farm 结算推进点 attackRect 会误点战利品图标），下一轮改成 OCR/模板识别「关闭」+「下一步」；places 表的 atlas 相机导航尚未接入状态机。
+
 ## 5. 编译与资源纪律
 
 - 依赖预算：除 `third_party/` 的单头文件外零外部依赖；新增任何库先过

@@ -107,7 +107,7 @@ pub fn choose(ctx: *context.Context, detect: *detect_mod.Detect, cfg: *const Con
                     if (detect.findFriend(name)) |p| return tapHit(ctx, p);
                 }
             }
-            const flag_roi = vision.Rect{ .x = 1092, .y = 165, .w = 101, .h = 545 };
+            const flag_roi = vision.Rect{ .x = 1080, .y = 160, .w = 140, .h = 560 };
             if (detect.find("support/npcflag", flag_roi, 0.1)) |p| {
                 // 旗标在卡右侧，卡体中心向左偏移（偏移量随列表布局，取 MaaFgo 同款左移后点卡体中部）。
                 const n = vision.toNormalized(p.x - 520, p.y);

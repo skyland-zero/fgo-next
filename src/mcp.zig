@@ -412,10 +412,11 @@ const Server = struct {
                     }
                 }
                 if (names.items.len == 0) return self.missing(a, "names");
-                const img = ctx.refresh() catch return self.failEngine(a, "取帧失败");
+                _ = ctx.refresh() catch return self.failEngine(a, "取帧失败");
+                const m = ctx.ocv orelse return self.failEngine(a, "OpenCV shim 不可用");
                 for (names.items) |tname| {
                     const tmpl = self.eng.templates.load(tname) catch continue;
-                    const res = vision.matchTemplate(img, tmpl, roi);
+                    const res = m.match(tmpl, roi);
                     if (res.score <= threshold) {
                         var r: Obj = .empty;
                         try putString(&r, a, "name", tname);
@@ -439,8 +440,9 @@ const Server = struct {
             const interval: i64 = @max(getInt(args, "interval_ms", 300), 10);
             const start_ms = std.Io.Timestamp.now(self.io, .real).toMilliseconds();
             while (true) {
-                const img = ctx.refresh() catch return self.failEngine(a, "取帧失败");
-                const res = vision.matchTemplate(img, tmpl, roi);
+                _ = ctx.refresh() catch return self.failEngine(a, "取帧失败");
+                const m = ctx.ocv orelse return self.failEngine(a, "OpenCV shim 不可用");
+                const res = m.match(tmpl, roi);
                 if (res.score <= threshold or std.mem.eql(u8, name, "match")) {
                     var r: Obj = .empty;
                     try putString(&r, a, "name", tname);

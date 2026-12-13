@@ -17,6 +17,7 @@ const vision = @import("../vision.zig");
 const daily_mod = @import("daily.zig");
 const task_farm = @import("task_farm.zig");
 const task_login = @import("task_login.zig");
+const navigate = @import("navigate.zig");
 
 pub const task_ids = [_][]const u8{ "daily", "daily-fp", "daily-story", "daily-permanent", "fp", "talisman" };
 
@@ -459,12 +460,20 @@ fn noopProgress(_: *anyopaque, _: []const u8, _: i64) void {}
 
 fn runBattleStep(ctx: *context.Context, times: i64, max_turn: i64) bool {
     if (times <= 0) return true;
-    ctx.logf("warn", "日常战斗 {d} 次：选关导航尚未接线，按当前界面开始（不在关卡界面会停机）", .{times});
-    task_farm.run(ctx, .{
-        .times = times,
-        .max_turn = max_turn,
-        .strategy = "auto",
-    }, .{ .ptr = ctx, .set = noopProgress });
+    var i: i64 = 0;
+    while (i < times) : (i += 1) {
+        ctx.logf("info", "日常战斗 {d}/{d}：导航到关卡", .{ i + 1, times });
+        if (!navigate.run(ctx)) {
+            ctx.log("error", "选关导航失败，停止后续战斗（fail-closed）");
+            return false;
+        }
+        // 到达助战选择后交给 farm 打一场；farm 结束后回到结算/地图，下一轮重新导航。
+        task_farm.run(ctx, .{
+            .times = 1,
+            .max_turn = max_turn,
+            .strategy = "auto",
+        }, .{ .ptr = ctx, .set = noopProgress });
+    }
     return true;
 }
 
@@ -516,10 +525,12 @@ pub fn runDaily(ctx: *context.Context, opts: RunOptions) bool {
     var executed: usize = 0;
     var done: usize = 0;
     for (loaded.config.steps) |step| {
-        if (!step.enabled and !(std.mem.eql(u8, step.task, "daily-story") and opts.paid_story)) {
+        // 显式 steps 列表覆盖清单里的 enabled=false（便于单独验证默认关闭的步骤）。
+        const explicit = opts.steps.len > 0 and stepSelected(opts, step.task);
+        if (!stepSelected(opts, step.task)) continue;
+        if (!step.enabled and !explicit and !(std.mem.eql(u8, step.task, "daily-story") and opts.paid_story)) {
             continue;
         }
-        if (!stepSelected(opts, step.task)) continue;
         if (ctx.isCancelled()) break;
         executed += 1;
         ctx.logf("info", "日常步骤 {d}/{d}: {s}", .{ executed, loaded.config.steps.len, step.task });

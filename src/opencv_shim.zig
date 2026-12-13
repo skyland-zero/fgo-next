@@ -156,9 +156,35 @@ pub const Matcher = struct {
         self.scratch = self.allocator.alloc(u8, needed) catch return error.OutOfMemory;
     }
 
-    /// 与 vision.matchTemplate 同语义（SQDIFF_NORMED + mask）；OpenCV 内部
+    /// 单点分数：把搜索区收缩为模板大小的单窗口，直接取该位置分数。
+    /// 供需要结果矩阵的判定（连通域计数）使用；转换/调用失败返回最差分数。
+    pub fn scoreAt(self: *Matcher, tmpl: *const vision.Template, x: i32, y: i32) f64 {
+        if (tmpl.width == 0 or tmpl.height == 0) return 1.0;
+        const n: usize = @as(usize, tmpl.width) * tmpl.height;
+        if (tmpl.rgb.len < n * 3 or tmpl.mask.len < n) return 1.0;
+        self.fillScratch(tmpl, n);
+        var score: f64 = 0;
+        var ox: i32 = 0;
+        var oy: i32 = 0;
+        const rc = self.api.match(self.handle, self.scratch.ptr, @intCast(tmpl.width), @intCast(tmpl.height), x, y, @intCast(tmpl.width), @intCast(tmpl.height), &score, &ox, &oy);
+        if (rc != 0 or !std.math.isFinite(score)) return 1.0;
+        return score;
+    }
+
+    fn fillScratch(self: *Matcher, tmpl: *const vision.Template, n: usize) void {
+        self.ensureScratch(n * 4) catch return;
+        var i: usize = 0;
+        while (i < n) : (i += 1) {
+            self.scratch[i * 4] = tmpl.rgb[i * 3];
+            self.scratch[i * 4 + 1] = tmpl.rgb[i * 3 + 1];
+            self.scratch[i * 4 + 2] = tmpl.rgb[i * 3 + 2];
+            self.scratch[i * 4 + 3] = if (tmpl.mask[i] != 0) 255 else 0;
+        }
+    }
+
+    /// 与 OpenCV 同语义（SQDIFF_NORMED + mask）；OpenCV 内部
     /// 结果矩阵扫描已跳过 NaN/Inf（见 shim.cpp 注记）。转换/调用失败时
-    /// 返回最差分数（score=1.0），调用方据此回退或判未命中。
+    /// 返回最差分数（score=1.0），调用方据此判未命中。
     pub fn match(self: *Matcher, tmpl: *const vision.Template, region: vision.Rect) vision.MatchResult {
         if (tmpl.width == 0 or tmpl.height == 0) return .{};
         // 区域裁剪（与 vision.clampRegion 同语义，在全图坐标系内）

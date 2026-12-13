@@ -70,11 +70,13 @@ pub const Detect = struct {
         return self.ctx.frame();
     }
 
-    /// 命名模板在区域内的最佳分数（模板不可用记 +inf）。
+    /// 命名模板在区域内的最佳分数（模板不可用/无 shim 记 +inf，fail-closed）。
     fn score(self: *const Detect, img: *const vision.RgbaImage, name: []const u8, region: Rect) f64 {
+        _ = img;
         const store = self.ctx.deps.templates orelse return std.math.inf(f64);
         const tmpl = store.load(name) catch return std.math.inf(f64);
-        return vision.matchTemplate(img, tmpl, region).score;
+        const m = self.ctx.ocv orelse return std.math.inf(f64);
+        return m.match(tmpl, region).score;
     }
 
     /// 区域内多模板择优（FGO-py _select：argmin 且 < threshold 才算命中）。
@@ -103,11 +105,16 @@ pub const Detect = struct {
 
     /// 区域内定位命中中心点（全图坐标）。
     pub fn find(self: *const Detect, name: []const u8, region: Rect, threshold: f64) ?HitPoint {
-        const img = self.frame() orelse return null;
+        _ = self.frame() orelse return null;
         const store = self.ctx.deps.templates orelse return null;
         const tmpl = store.load(name) catch return null;
-        const c = vision.findCenter(img, tmpl, region, threshold) orelse return null;
-        return .{ .x = c.x, .y = c.y };
+        const m = self.ctx.ocv orelse return null;
+        const r = m.match(tmpl, region);
+        if (r.score >= threshold) return null;
+        return .{
+            .x = r.x + @as(i32, @intCast(tmpl.width / 2)),
+            .y = r.y + @as(i32, @intCast(tmpl.height / 2)),
+        };
     }
 
     /// 矩形平均亮度（仅 RGB 三通道均值，与源 numpy.mean(BGR) 同义；isTerminal/isHouguReady 用）。
@@ -193,10 +200,11 @@ pub const Detect = struct {
     }
     /// 当前队伍页签号（0 起；teamindex 模板左上角 x / 25）。
     pub fn getTeamIndex(self: *const Detect) ?i32 {
-        const img = self.frame() orelse return null;
+        _ = self.frame() orelse return null;
         const store = self.ctx.deps.templates orelse return null;
         const tmpl = store.load("teamindex") catch return null;
-        const r = vision.matchTemplate(img, tmpl, rr(452, 34, 828, 62));
+        const m = self.ctx.ocv orelse return null;
+        const r = m.match(tmpl, rr(452, 34, 828, 62));
         if (r.score >= 0.05) return null;
         return @divTrunc(r.x - 452, 25);
     }
@@ -292,6 +300,7 @@ pub const Detect = struct {
     pub fn getCardGroup(self: *const Detect) [5]u8 {
         var result = [_]u8{ 255, 255, 255, 255, 255 };
         const img = self.frame() orelse return result;
+        const m = self.ctx.ocv orelse return result;
         const alloc = self.ctx.deps.allocator;
         var universe = [_]bool{ true, true, true, true, true };
         var remaining: usize = 5;
@@ -311,7 +320,7 @@ pub const Detect = struct {
             var j: usize = 0;
             while (j < 5) : (j += 1) {
                 if (!universe[j]) continue;
-                const s = vision.matchTemplate(img, &tmpl, rr(106 + 257 * @as(i32, @intCast(j)), 440, 150 + 257 * @as(i32, @intCast(j)), 492)).score;
+                const s = m.match(&tmpl, rr(106 + 257 * @as(i32, @intCast(j)), 440, 150 + 257 * @as(i32, @intCast(j)), 492)).score;
                 if (s < 0.025) {
                     result[j] = group_idx;
                     universe[j] = false;
@@ -460,11 +469,12 @@ pub const Detect = struct {
             cache.* = self.classCache(if (scaled125) 1.25 else 0.75);
         }
         const list = cache.* orelse return null;
-        const img = self.frame() orelse return null;
+        _ = self.frame() orelse return null;
+        const m = self.ctx.ocv orelse return null;
         var best_idx: ?usize = null;
         var best: f64 = std.math.inf(f64);
         for (list, 0..) |ct, i| {
-            const s = vision.matchTemplate(img, &ct.tmpl, region).score;
+            const s = m.match(&ct.tmpl, region).score;
             if (s < best) {
                 best = s;
                 best_idx = i;
@@ -508,6 +518,8 @@ pub const Detect = struct {
 
     /// 充能图标计数（结果矩阵 <0.1 的连通域数，4-连通；源 _count 语义）。
     fn countComponents(self: *const Detect, img: *const vision.RgbaImage, tmpl: *const vision.Template, region: Rect) usize {
+        _ = img;
+        const m = self.ctx.ocv orelse return 0;
         const alloc = self.ctx.deps.allocator;
         if (tmpl.width == 0 or region.w < @as(i32, @intCast(tmpl.width)) or region.h < @as(i32, @intCast(tmpl.height))) return 0;
         const gw: usize = @intCast(region.w - @as(i32, @intCast(tmpl.width)) + 1);
@@ -518,7 +530,7 @@ pub const Detect = struct {
         while (gy < gh) : (gy += 1) {
             var gx: usize = 0;
             while (gx < gw) : (gx += 1) {
-                const s = vision.matchScoreAt(img, tmpl, region.x + @as(i32, @intCast(gx)), region.y + @as(i32, @intCast(gy)));
+                const s = m.scoreAt(tmpl, region.x + @as(i32, @intCast(gx)), region.y + @as(i32, @intCast(gy)));
                 grid[gy * gw + gx] = s < 0.1;
             }
         }
@@ -610,17 +622,11 @@ pub const Detect = struct {
     /// 供 Turn 的 group8 计算（源 getCardServant + id→槽位映射）。
     pub fn getCardServantSlot(self: *const Detect, hint: [3]i32) [5]u8 {
         var out = [_]u8{ 0, 0, 0, 0, 0 };
-        const img = self.frame() orelse return out;
-        const alloc = self.ctx.deps.allocator;
+        _ = self.frame() orelse return out;
         const store = self.ctx.deps.templates orelse return out;
-        var crop = vision.crop(alloc, img, rr(76, 431, 113, 498)) catch return out;
-        defer crop.deinit(alloc);
+        const m = self.ctx.ocv orelse return out;
         for (&out, 0..) |*slot, i| {
             const x = 76 + 257 * @as(i32, @intCast(i));
-            if (i > 0) {
-                crop.deinit(alloc);
-                crop = vision.crop(alloc, img, rr(x, 431, x + 108, 498)) catch return out;
-            }
             var best: f64 = std.math.inf(f64);
             var best_slot: u8 = 0;
             for (hint, 0..) |sid, s| {
@@ -628,7 +634,7 @@ pub const Detect = struct {
                 var name_buf: [48]u8 = undefined;
                 const name = std.fmt.bufPrint(&name_buf, "servant_face/f_{d}", .{sid}) catch continue;
                 const tmpl = store.load(name) catch continue;
-                const sc = vision.matchTemplate(&crop, tmpl, default_rect).score;
+                const sc = m.match(tmpl, rr(x, 431, x + 108, 498)).score;
                 if (sc < best) {
                     best = sc;
                     best_slot = @intCast(s);
@@ -648,11 +654,11 @@ pub const Detect = struct {
     /// 场上第 pos 位从者身份（职阶过滤候选后头像匹配 argmin；无候选记 0）。
     pub fn getFieldServantId(self: *Detect, pos: usize, rows: []const tables.ServantRow) i32 {
         const cls = self.getFieldServantClassRank(pos) orelse return 0;
-        const img = self.frame() orelse return 0;
-        const alloc = self.ctx.deps.allocator;
+        _ = self.frame() orelse return 0;
         const store = self.ctx.deps.templates orelse return 0;
-        var crop = vision.crop(alloc, img, rr(120 + 318 * @as(i32, @intCast(pos)), 421, 207 + 318 * @as(i32, @intCast(pos)), 490)) catch return 0;
-        defer crop.deinit(alloc);
+        const m = self.ctx.ocv orelse return 0;
+        const x = 120 + 318 * @as(i32, @intCast(pos));
+        const region = rr(x, 421, x + 87, 490);
         var cand_buf: [600]i32 = undefined;
         const n = tables.classServantIds(rows, cls, &cand_buf);
         var best_id: i32 = 0;
@@ -662,7 +668,7 @@ pub const Detect = struct {
             var name_buf: [64]u8 = undefined;
             const name = std.fmt.bufPrint(&name_buf, "servant_face/f_{d}", .{cand_buf[i]}) catch continue;
             const tmpl = store.load(name) catch continue;
-            const s = vision.matchTemplate(&crop, tmpl, default_rect).score;
+            const s = m.match(tmpl, region).score;
             if (s < best) {
                 best = s;
                 best_id = cand_buf[i];
