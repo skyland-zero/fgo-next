@@ -1,0 +1,925 @@
+//! 后端引擎：状态快照 + 设备连接（D1 ADB + D2 MuMu 高速通道）+ 预览帧缓存。
+//!
+//! /api/devices：MuMu 实例条目在前（mumu:<index>，高速通道）、ADB 设备在后；
+//! connect：空 serial 自动选优先级最高的可用设备（运行中 MuMu > 就绪 ADB），
+//! warmup 截图一帧定尺寸并编码 JPEG 缓存；GET /api/screenshot 在无任务运行时
+//! 现抓一帧刷新缓存后返回（保证预览实时，任务循环落地后改为发缓存帧）。
+
+const std = @import("std");
+const api = @import("api.zig");
+const device = @import("device.zig");
+const device_adb = @import("device_adb.zig");
+const device_mumu = @import("device_mumu.zig");
+const jpeg_mod = @import("jpeg.zig");
+const templates_mod = @import("templates.zig");
+const tasks_mod = @import("core/tasks.zig");
+
+/// SSE 环形缓冲中的一条事件（data 由 engine 持有）。
+pub const StoredEvent = struct {
+    id: u64,
+    event: []const u8,
+    data: []const u8,
+};
+
+/// eventAfter 的返回副本（data 归调用方按传入 allocator 释放）。
+pub const EventCopy = struct {
+    id: u64,
+    event: []const u8,
+    data: []const u8,
+};
+
+const max_events: usize = 512;
+
+pub const Engine = struct {
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    adb_path: []const u8 = "adb",
+    mutex: std.Io.Mutex = .init,
+    capture_mutex: std.Io.Mutex = .init,
+    connected: bool = false,
+    running: bool = false,
+    device_obj: ?device.Device = null,
+    adb_device: ?*device_adb.AdbDevice = null,
+    mumu_device: ?*device_mumu.MuMuDevice = null,
+    /// 已连接设备序列号（归 engine 持有，替换/断开时释放）。
+    device: []const u8 = "",
+    task_id: []const u8 = "",
+    task_name: []const u8 = "",
+    stage: []const u8 = "未连接",
+    turn: i64 = 0,
+    progress: []const u8 = "",
+    /// 最新一帧的序号，截图端点标注在 X-Frame-Seq 响应头。
+    frame_seq: u64 = 0,
+    latest_jpeg: []u8 = &.{},
+    jpeg_quality: i32 = 70,
+    last_error: []const u8 = "",
+
+    /// 任务线程（当前仅 preview）。
+    task_thread: ?std.Thread = null,
+    stop_requested: std.atomic.Value(bool) = .init(false),
+
+    /// SSE 事件环形缓冲（最近 512 条，data 为整行 JSON 负荷）。
+    events: std.ArrayList(StoredEvent) = .empty,
+    next_event_id: u64 = 1,
+
+    templates: templates_mod.TemplateStore,
+
+    pub fn init(allocator: std.mem.Allocator, io: std.Io, adb_path: []const u8, templates_dir: []const u8) Engine {
+        return .{
+            .allocator = allocator,
+            .io = io,
+            .adb_path = adb_path,
+            .templates = templates_mod.TemplateStore.init(allocator, io, templates_dir),
+        };
+    }
+
+    /// 释放引擎持有的设备与字符串（进程级单例可不调，测试须调）。
+    pub fn deinit(self: *Engine) void {
+        if (self.adb_device) |d| d.deinit();
+        if (self.mumu_device) |d| d.deinit();
+        if (self.device.len > 0) self.allocator.free(self.device);
+        if (self.latest_jpeg.len > 0) self.allocator.free(self.latest_jpeg);
+        if (self.last_error.len > 0) self.allocator.free(self.last_error);
+        for (self.events.items) |e| {
+            if (e.data.len > 0) self.allocator.free(e.data);
+        }
+        self.events.deinit(self.allocator);
+        self.templates.deinit();
+        self.* = undefined;
+    }
+
+    pub fn snapshot(self: *Engine) api.Status {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return .{
+            .connected = self.connected,
+            .device = self.device,
+            .task_id = self.task_id,
+            .task_name = self.task_name,
+            .stage = self.stage,
+            .turn = self.turn,
+            .progress = self.progress,
+        };
+    }
+
+    /// 生成 GET /api/status 的 JSON 响应体（调用方负责 free）。
+    pub fn statusJson(self: *Engine, alloc: std.mem.Allocator) ![]u8 {
+        var aw = std.Io.Writer.Allocating.init(alloc);
+        errdefer aw.deinit();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+
+        var buf: [32]u8 = undefined;
+        const now = formatRfc3339(&buf, epochSeconds(self));
+        const w = &aw.writer;
+        try w.writeAll("{\"connected\":");
+        try w.writeAll(if (self.connected) "true" else "false");
+        try w.writeAll(",\"device\":\"");
+        try api.writeJsonStringContent(w, self.device);
+        try w.writeAll("\",\"task_id\":\"");
+        try api.writeJsonStringContent(w, self.task_id);
+        try w.writeAll("\",\"task_name\":\"");
+        try api.writeJsonStringContent(w, self.task_name);
+        try w.writeAll("\",\"stage\":\"");
+        try api.writeJsonStringContent(w, self.stage);
+        try w.print("\",\"turn\":{d},\"progress\":\"", .{self.turn});
+        try api.writeJsonStringContent(w, self.progress);
+        try w.writeAll("\",\"updated_at\":\"");
+        try w.writeAll(now);
+        try w.writeAll("\"}");
+        return aw.toOwnedSlice();
+    }
+
+    /// SSE 首帧的 status 事件 data。
+    pub fn statusEventJson(self: *Engine, alloc: std.mem.Allocator) ![]u8 {
+        const inner = try self.statusJson(alloc);
+        defer alloc.free(inner);
+        var buf: [32]u8 = undefined;
+        const now = formatRfc3339(&buf, epochSeconds(self));
+        return std.fmt.allocPrint(alloc,
+            "{{\"kind\":\"status\",\"time\":\"{s}\",\"status\":{s}}}",
+            .{ now, inner });
+    }
+
+    fn setLastErrorOwned(self: *Engine, msg: []u8) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (self.last_error.len > 0) self.allocator.free(self.last_error);
+        self.last_error = msg;
+    }
+
+    fn setLastErrorCopy(self: *Engine, msg: []const u8) void {
+        const owned = self.allocator.dupe(u8, msg) catch return;
+        self.setLastErrorOwned(owned);
+    }
+
+    /// 最近一次引擎级错误信息副本（调用方 free；空表示无）。
+    pub fn lastErrorDup(self: *Engine, alloc: std.mem.Allocator) ![]u8 {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return alloc.dupe(u8, self.last_error);
+    }
+
+    // ------------------------------------------------------------ 事件枢纽
+
+    /// 须已持 mutex：追加一条事件（data 所有权转入），超限淘汰最旧。
+    fn appendEventLocked(self: *Engine, event: []const u8, data: []const u8) void {
+        const id = self.next_event_id;
+        self.next_event_id += 1;
+        self.events.append(self.allocator, .{ .id = id, .event = event, .data = data }) catch {
+            self.allocator.free(data);
+            return;
+        };
+        while (self.events.items.len > max_events) {
+            const old = self.events.orderedRemove(0);
+            self.allocator.free(old.data);
+        }
+    }
+
+    fn nowRfc(self: *Engine, buf: []u8) []const u8 {
+        return formatRfc3339(buf, epochSeconds(self));
+    }
+
+    pub fn publishLog(self: *Engine, level: []const u8, message: []const u8) void {
+        var aw = std.Io.Writer.Allocating.init(self.allocator);
+        errdefer aw.deinit();
+        const w = &aw.writer;
+        var tbuf: [32]u8 = undefined;
+        const now = self.nowRfc(&tbuf);
+        w.writeAll("{\"kind\":\"log\",\"time\":\"") catch return;
+        w.writeAll(now) catch return;
+        w.writeAll("\",\"level\":\"") catch return;
+        api.writeJsonStringContent(w, level) catch return;
+        w.writeAll("\",\"message\":\"") catch return;
+        api.writeJsonStringContent(w, message) catch return;
+        w.writeAll("\"}") catch return;
+        const data = aw.toOwnedSlice() catch return;
+
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        self.appendEventLocked("log", data);
+    }
+
+    pub fn publishFrame(self: *Engine, seq: u64) void {
+        var tbuf: [32]u8 = undefined;
+        const now = self.nowRfc(&tbuf);
+        const data = std.fmt.allocPrint(self.allocator, "{{\"kind\":\"frame\",\"time\":\"{s}\",\"seq\":{d}}}", .{ now, seq }) catch return;
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        self.appendEventLocked("frame", data);
+    }
+
+    pub fn publishStatus(self: *Engine) void {
+        const data = self.statusEventJson(self.allocator) catch return;
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        self.appendEventLocked("status", data);
+    }
+
+    /// 取 id 大于 cursor 的最早一条事件副本；无则 null。
+    pub fn eventAfter(self: *Engine, cursor: u64, alloc: std.mem.Allocator) !?EventCopy {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        for (self.events.items) |e| {
+            if (e.id > cursor) {
+                return .{ .id = e.id, .event = e.event, .data = try alloc.dupe(u8, e.data) };
+            }
+        }
+        return null;
+    }
+
+    pub fn lastEventId(self: *Engine) u64 {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return self.next_event_id - 1;
+    }
+
+    pub fn oldestEventId(self: *Engine) u64 {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (self.events.items.len == 0) return self.next_event_id;
+        return self.events.items[0].id;
+    }
+
+    /// POST /api/admin/reload：清空模板缓存并重数目录，返回文件数。
+    pub fn reloadTemplates(self: *Engine) !usize {
+        return self.templates.reload();
+    }
+
+    /// 把底层设备错误翻译成给用户看的原因（友好化 unauthorized/offline 等）。
+    fn translateFailure(self: *Engine, serial: []const u8, adb_dev: ?*device_adb.AdbDevice, mumu_dev: ?*device_mumu.MuMuDevice, call_err: device.CallError) ![]u8 {
+        if (!std.mem.startsWith(u8, serial, "mumu:")) {
+            if (device_adb.listDevices(self.allocator, self.io, self.adb_path)) |list| {
+                defer device_adb.freeRawDevices(self.allocator, list);
+                for (list) |d| {
+                    if (!std.mem.eql(u8, d.serial, serial)) continue;
+                    if (std.mem.eql(u8, d.state, "unauthorized")) {
+                        return std.fmt.allocPrint(self.allocator, "设备 {s} 未授权：请在手机上确认 USB 调试授权弹窗后重试", .{serial});
+                    }
+                    if (std.mem.eql(u8, d.state, "offline")) {
+                        return std.fmt.allocPrint(self.allocator, "设备 {s} 离线：请检查 USB/WiFi 连接后重试", .{serial});
+                    }
+                }
+            } else |_| {}
+        }
+        if (mumu_dev) |d| {
+            const le = d.lastErrorDup(self.allocator) catch return std.fmt.allocPrint(self.allocator, "设备 {s} 操作失败: {s}", .{ serial, @errorName(call_err) });
+            defer self.allocator.free(le);
+            if (le.len > 0) {
+                return std.fmt.allocPrint(self.allocator, "设备 {s} 操作失败: {s}", .{ serial, le });
+            }
+        }
+        if (adb_dev) |d| {
+            const le = d.lastErrorDup(self.allocator) catch return std.fmt.allocPrint(self.allocator, "设备 {s} 操作失败: {s}", .{ serial, @errorName(call_err) });
+            defer self.allocator.free(le);
+            if (le.len > 0) {
+                return std.fmt.allocPrint(self.allocator, "设备 {s} 操作失败: {s}", .{ serial, le });
+            }
+        }
+        return std.fmt.allocPrint(self.allocator, "设备 {s} 操作失败: {s}", .{ serial, @errorName(call_err) });
+    }
+
+    fn writeDeviceEntry(w: *std.Io.Writer, serial: []const u8, name: []const u8, state: []const u8, kind: []const u8, is_emu: bool, current: bool) !void {
+        try w.writeAll("{\"serial\":\"");
+        try api.writeJsonStringContent(w, serial);
+        if (name.len > 0) {
+            try w.writeAll("\",\"name\":\"");
+            try api.writeJsonStringContent(w, name);
+        }
+        if (state.len > 0) {
+            try w.writeAll("\",\"state\":\"");
+            try api.writeJsonStringContent(w, state);
+        }
+        try w.writeAll("\",\"kind\":\"");
+        try api.writeJsonStringContent(w, kind);
+        try w.writeAll("\",\"is_emulator\":");
+        try w.writeAll(if (is_emu) "true" else "false");
+        try w.print(",\"current\":{s}}}", .{if (current) "true" else "false"});
+    }
+
+    /// GET /api/devices：MuMu 实例条目在前（高速通道）、ADB 设备在后。
+    /// 任一路枚举失败时只要另一路有结果就正常返回（旧 Go 版 List 语义）。
+    /// MuMuManager 版本 < 6.3.2.0 的实例仍展示，但在 name 上标注高速通道不可用。
+    pub fn devicesJson(self: *Engine, alloc: std.mem.Allocator) ![]u8 {
+        var mumu_paths: ?device_mumu.Paths = null;
+        var mumu_insts: []device_mumu.Instance = &.{};
+        if (device_mumu.findMuMuPaths(self.allocator, self.io)) |maybe| {
+            if (maybe) |found| {
+                mumu_paths = found;
+                mumu_insts = device_mumu.listInstances(self.allocator, self.io, &mumu_paths.?) catch &.{};
+            }
+        } else |_| {}
+        defer {
+            if (mumu_insts.len > 0) device_mumu.freeInstances(self.allocator, mumu_insts);
+            if (mumu_paths) |*p| p.deinit(self.allocator);
+        }
+        const extras_ok: bool = if (mumu_paths) |*p| device_mumu.managerSupportsExtrasInput(self.allocator, self.io, p.manager_exe) else false;
+
+        var has_running_mumu = false;
+        for (mumu_insts) |inst| {
+            if (inst.running) {
+                has_running_mumu = true;
+                break;
+            }
+        }
+
+        var adb_list: []device_adb.RawDevice = &.{};
+        var adb_ok = false;
+        if (device_adb.listDevices(self.allocator, self.io, self.adb_path)) |list| {
+            adb_list = list;
+            adb_ok = true;
+        } else |err| {
+            if (!has_running_mumu) {
+                var buf: [96]u8 = undefined;
+                const msg = std.fmt.bufPrint(&buf, "adb devices 失败: {s}", .{@errorName(err)}) catch "adb devices 失败";
+                self.setLastErrorCopy(msg);
+                return err;
+            }
+        }
+        defer if (adb_ok) device_adb.freeRawDevices(self.allocator, adb_list);
+
+        var aw = std.Io.Writer.Allocating.init(alloc);
+        errdefer aw.deinit();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        const w = &aw.writer;
+        try w.writeAll("[");
+        var first = true;
+        for (mumu_insts) |inst| {
+            if (!inst.running) continue;
+            if (!first) try w.writeAll(",");
+            first = false;
+            var serial_buf: [32]u8 = undefined;
+            const serial_str = std.fmt.bufPrint(&serial_buf, "mumu:{d}", .{inst.index}) catch "mumu:?";
+            var name_buf: [256]u8 = undefined;
+            const base_name: []const u8 = if (inst.name.len > 0) inst.name else "MuMu 设备";
+            const suffix: []const u8 = if (extras_ok) "" else " ·高速通道不可用";
+            const nm = std.fmt.bufPrint(&name_buf, "{s} #{d}{s}", .{ base_name, inst.index, suffix }) catch base_name;
+            const current = self.device.len > 0 and std.mem.eql(u8, serial_str, self.device);
+            try writeDeviceEntry(w, serial_str, nm, "device", "mumu", true, current);
+        }
+        for (adb_list) |d| {
+            if (!first) try w.writeAll(",");
+            first = false;
+            const current = self.device.len > 0 and std.mem.eql(u8, d.serial, self.device);
+            try writeDeviceEntry(w, d.serial, "", d.state, "adb", device_adb.isEmulator(d.serial), current);
+        }
+        try w.writeAll("]\n");
+        return aw.toOwnedSlice();
+    }
+
+    /// POST /api/device/connect：空 serial 自动选第一个就绪设备；warmup 截图成功才算连上。
+    pub fn connect(self: *Engine, serial_req: []const u8) device.CallError!void {
+        {
+            self.mutex.lockUncancelable(self.io);
+            const is_running = self.running;
+            self.mutex.unlock(self.io);
+            if (is_running) {
+                self.setLastErrorCopy("已有任务在运行，先停任务再切换设备");
+                return error.DeviceUnavailable;
+            }
+        }
+
+        var serial: []u8 = undefined;
+        if (serial_req.len == 0) {
+            // 自动选：优先运行中的 MuMu 实例，其次第一个就绪 ADB 设备。
+            var picked_mumu: ?[]u8 = null;
+            if (device_mumu.findMuMuPaths(self.allocator, self.io)) |maybe| {
+                if (maybe) |found| {
+                    var paths = found;
+                    defer paths.deinit(self.allocator);
+                    if (device_mumu.listInstances(self.allocator, self.io, &paths)) |insts| {
+                        defer device_mumu.freeInstances(self.allocator, insts);
+                        for (insts) |inst| {
+                            if (inst.running) {
+                                picked_mumu = std.fmt.allocPrint(self.allocator, "mumu:{d}", .{inst.index}) catch null;
+                                break;
+                            }
+                        }
+                    } else |_| {}
+                }
+            } else |_| {}
+
+            if (picked_mumu) |pm| {
+                serial = pm;
+            } else {
+                const list = device_adb.listDevices(self.allocator, self.io, self.adb_path) catch |err| {
+                    var buf: [96]u8 = undefined;
+                    const msg = std.fmt.bufPrint(&buf, "adb devices 失败: {s}", .{@errorName(err)}) catch "adb devices 失败";
+                    self.setLastErrorCopy(msg);
+                    return err;
+                };
+                defer device_adb.freeRawDevices(self.allocator, list);
+                var picked: ?[]const u8 = null;
+                for (list) |d| {
+                    if (std.mem.eql(u8, d.state, "device")) {
+                        picked = d.serial;
+                        break;
+                    }
+                }
+                const p = picked orelse {
+                    self.setLastErrorCopy("没有可用设备（adb 为空且 MuMu 无运行实例，或设备未授权）");
+                    return error.DeviceUnavailable;
+                };
+                serial = self.allocator.dupe(u8, p) catch return error.OutOfMemory;
+            }
+        } else {
+            serial = self.allocator.dupe(u8, serial_req) catch return error.OutOfMemory;
+        }
+
+        var committed = false;
+        errdefer if (!committed) self.allocator.free(serial);
+
+        var adb_dev_opt: ?*device_adb.AdbDevice = null;
+        var mumu_dev_opt: ?*device_mumu.MuMuDevice = null;
+        var dev_obj: device.Device = undefined;
+        if (std.mem.startsWith(u8, serial, "mumu:")) {
+            const idx = device_mumu.parseInstanceSerial(serial) orelse {
+                self.setLastErrorCopy("MuMu 序列号无效（应为 mumu:<实例序号>）");
+                return error.DeviceUnavailable;
+            };
+            var paths = (device_mumu.findMuMuPaths(self.allocator, self.io) catch null) orelse {
+                self.setLastErrorCopy("未找到 MuMu 安装（可设置环境变量 FGO_MUMU_PATH 指向安装目录）");
+                return error.DeviceUnavailable;
+            };
+            defer paths.deinit(self.allocator);
+            if (!device_mumu.managerSupportsExtrasInput(self.allocator, self.io, paths.manager_exe)) {
+                self.setLastErrorCopy("MuMuManager 版本过低（高速通道需 >= 6.3.2.0），请改选 ADB 设备（127.0.0.1:<端口>）");
+                return error.DeviceUnavailable;
+            }
+            const mdev = device_mumu.MuMuDevice.init(self.allocator, self.io, &paths, idx) catch |err| {
+                var buf: [160]u8 = undefined;
+                if (std.fmt.bufPrint(&buf, "连接 MuMu 实例 {d} 失败: {s}", .{ idx, @errorName(err) })) |m| self.setLastErrorCopy(m) else |_| {}
+                return err;
+            };
+            mumu_dev_opt = mdev;
+            dev_obj = mdev.asDevice();
+        } else {
+            const adb_dev = device_adb.AdbDevice.init(self.allocator, self.io, self.adb_path, serial) catch return error.OutOfMemory;
+            adb_dev_opt = adb_dev;
+            dev_obj = adb_dev.asDevice();
+        }
+        errdefer if (!committed) {
+            if (adb_dev_opt) |d| d.deinit();
+            if (mumu_dev_opt) |d| d.deinit();
+        };
+
+        var img = dev_obj.screenshot(self.allocator) catch |err| {
+            if (self.translateFailure(serial, adb_dev_opt, mumu_dev_opt, err)) |msg| {
+                self.setLastErrorOwned(msg);
+            } else |_| {
+                var buf: [128]u8 = undefined;
+                if (std.fmt.bufPrint(&buf, "连接 {s} 失败: {s}", .{ serial, @errorName(err) })) |m| {
+                    self.setLastErrorCopy(m);
+                } else |_| {}
+            }
+            return err;
+        };
+        defer img.deinit(self.allocator);
+
+        const jpg = jpeg_mod.encodeJpeg(self.allocator, &img, self.jpeg_quality) catch |err| {
+            self.setLastErrorCopy("预览帧编码失败");
+            return err;
+        };
+
+        self.mutex.lockUncancelable(self.io);
+        const old_adb = self.adb_device;
+        const old_mumu = self.mumu_device;
+        const old_serial = self.device;
+        const old_jpeg = self.latest_jpeg;
+        self.adb_device = adb_dev_opt;
+        self.mumu_device = mumu_dev_opt;
+        self.device_obj = dev_obj;
+        self.device = serial;
+        self.latest_jpeg = jpg;
+        self.connected = true;
+        self.stage = "已连接";
+        self.frame_seq += 1;
+        committed = true;
+        self.mutex.unlock(self.io);
+
+        if (old_adb) |o| o.deinit();
+        if (old_mumu) |o| o.deinit();
+        if (old_serial.len > 0) self.allocator.free(old_serial);
+        if (old_jpeg.len > 0) self.allocator.free(old_jpeg);
+
+        std.debug.print("[info] 已连接设备 {s} ({d}x{d})\n", .{ serial, img.width, img.height });
+    }
+
+    // ------------------------------------------------------------ 任务循环
+
+    /// GET /api/tasks：注册表全量定义（core/tasks.zig）。
+    pub fn tasksJson(self: *Engine, alloc: std.mem.Allocator) ![]u8 {
+        _ = self; // 注册表为静态数据，无需实例状态
+        var aw = std.Io.Writer.Allocating.init(alloc);
+        errdefer aw.deinit();
+        try tasks_mod.writeAllJson(&aw.writer);
+        return aw.toOwnedSlice();
+    }
+
+    /// 启动任务（注册表分发；仅 preview 已接真循环，其余为骨架桩）。
+    /// 未连设备时先自动连接（同旧 Go 版 ensureConnected）。
+    pub fn startTask(self: *Engine, task_id: []const u8, interval_ms: i64) device.CallError!void {
+        const def = tasks_mod.find(task_id) orelse {
+            const msg = std.fmt.allocPrint(self.allocator, "未知任务: {s}", .{task_id}) catch {
+                self.setLastErrorCopy("未知任务");
+                return error.DeviceUnavailable;
+            };
+            self.setLastErrorOwned(msg);
+            return error.DeviceUnavailable;
+        };
+        {
+            self.mutex.lockUncancelable(self.io);
+            const is_running = self.running;
+            self.mutex.unlock(self.io);
+            if (is_running) {
+                self.setLastErrorCopy("已有任务在运行");
+                return error.DeviceUnavailable;
+            }
+        }
+        {
+            self.mutex.lockUncancelable(self.io);
+            const is_connected = self.connected;
+            self.mutex.unlock(self.io);
+            if (!is_connected) self.connect("") catch |err| return err;
+        }
+
+        self.mutex.lockUncancelable(self.io);
+        self.running = true;
+        self.task_id = def.def.id;
+        self.task_name = def.def.name;
+        self.stage = "启动中";
+        self.stop_requested.store(false, .release);
+        self.mutex.unlock(self.io);
+
+        self.publishStatus();
+        if (std.fmt.allocPrint(self.allocator, "开始任务 {s}", .{def.def.name})) |m| {
+            defer self.allocator.free(m);
+            self.publishLog("info", m);
+        } else |_| {}
+
+        const th = (if (std.mem.eql(u8, def.def.id, "preview"))
+            std.Thread.spawn(.{}, previewLoop, .{ self, interval_ms })
+        else
+            std.Thread.spawn(.{}, stubLoop, .{ self, def })) catch {
+            self.mutex.lockUncancelable(self.io);
+            self.running = false;
+            self.task_id = "";
+            self.task_name = "";
+            self.stage = "已停止";
+            self.mutex.unlock(self.io);
+            self.setLastErrorCopy("启动任务线程失败");
+            self.publishStatus();
+            return error.DeviceUnavailable;
+        };
+        self.mutex.lockUncancelable(self.io);
+        self.task_thread = th;
+        self.mutex.unlock(self.io);
+    }
+
+    /// 停止当前任务并等线程退出（无任务时无操作）。
+    pub fn stopTask(self: *Engine) void {
+        self.stop_requested.store(true, .release);
+        const th = blk: {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            break :blk self.task_thread;
+        };
+        if (th) |t| t.join();
+    }
+
+    /// preview 任务体：周期截图 → 编码 JPEG → 存缓存 → 发 frame 事件。
+    /// 行为对照旧 Go 版 previewTask（interval 默认 300ms、截图失败告警继续）。
+    /// 任务线程收尾（preview 与桩共用）：复位状态并发结束日志与状态事件。
+    fn finishTask(self: *Engine, name: []const u8) void {
+        self.mutex.lockUncancelable(self.io);
+        self.running = false;
+        self.task_id = "";
+        self.task_name = "";
+        self.stage = "已停止";
+        self.task_thread = null;
+        self.mutex.unlock(self.io);
+        if (std.fmt.allocPrint(self.allocator, "任务 {s} 结束", .{name})) |m| {
+            defer self.allocator.free(m);
+            self.publishLog("info", m);
+        } else |_| {}
+        self.publishStatus();
+    }
+
+    /// 骨架桩任务体：告警尚未实现后立即收尾（任务位已在注册表与 core 模块中定好）。
+    fn stubLoop(self: *Engine, def: *const tasks_mod.Def) void {
+        defer finishTask(self, def.def.name);
+        if (std.fmt.allocPrint(self.allocator, "任务 {s} 尚未实现（骨架占位，计划 {s}，见 docs/feature-matrix.md）", .{ def.def.name, def.phase })) |m| {
+            defer self.allocator.free(m);
+            self.publishLog("warn", m);
+        } else |_| {}
+    }
+
+    fn previewLoop(self: *Engine, interval_ms: i64) void {
+        defer finishTask(self, "实时预览");
+
+        const dev_obj: device.Device = blk: {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            break :blk self.device_obj.?;
+        };
+        const adb_dev: ?*device_adb.AdbDevice = blk: {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            break :blk self.adb_device;
+        };
+        const mumu_dev: ?*device_mumu.MuMuDevice = blk: {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            break :blk self.mumu_device;
+        };
+        const serial_copy: []const u8 = blk: {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            break :blk self.allocator.dupe(u8, self.device) catch "";
+        };
+        defer if (serial_copy.len > 0) self.allocator.free(serial_copy);
+
+        var last_err: []const u8 = "";
+        defer if (last_err.len > 0) self.allocator.free(last_err);
+
+        while (!self.stop_requested.load(.acquire)) {
+            var img = dev_obj.screenshot(self.allocator) catch |err| {
+                if (self.translateFailure(serial_copy, adb_dev, mumu_dev, err)) |msg| {
+                    if (!std.mem.eql(u8, msg, last_err)) {
+                        self.publishLog("warn", msg);
+                        if (last_err.len > 0) self.allocator.free(last_err);
+                        last_err = msg;
+                    } else {
+                        self.allocator.free(msg);
+                    }
+                } else |_| {}
+                self.io.sleep(std.Io.Duration.fromMilliseconds(interval_ms), .awake) catch break;
+                continue;
+            };
+            const jpg = jpeg_mod.encodeJpeg(self.allocator, &img, self.jpeg_quality) catch {
+                img.deinit(self.allocator);
+                self.publishLog("warn", "预览帧编码失败");
+                self.io.sleep(std.Io.Duration.fromMilliseconds(interval_ms), .awake) catch break;
+                continue;
+            };
+            img.deinit(self.allocator);
+
+            var seq: u64 = 0;
+            {
+                self.mutex.lockUncancelable(self.io);
+                if (self.latest_jpeg.len > 0) self.allocator.free(self.latest_jpeg);
+                self.latest_jpeg = jpg;
+                self.frame_seq += 1;
+                seq = self.frame_seq;
+                self.stage = "运行中";
+                self.mutex.unlock(self.io);
+            }
+            self.publishFrame(seq);
+            self.io.sleep(std.Io.Duration.fromMilliseconds(interval_ms), .awake) catch break;
+        }
+    }
+
+    /// GET /api/screenshot：无任务运行时现抓一帧刷新缓存并返回 JPEG 副本。
+    /// 返回值归调用方（用 engine.allocator 分配）；seq_out 为新帧序号。
+    pub fn captureFresh(self: *Engine, seq_out: *u64) device.CallError![]u8 {
+        self.capture_mutex.lockUncancelable(self.io);
+        defer self.capture_mutex.unlock(self.io);
+
+        // 任务运行中直接发缓存帧（与旧 Go 版 Screenshot 语义一致）。
+        {
+            self.mutex.lockUncancelable(self.io);
+            const cached: ?[]u8 = if (self.running and self.latest_jpeg.len > 0)
+                self.allocator.dupe(u8, self.latest_jpeg) catch null
+            else
+                null;
+            const seq0 = self.frame_seq;
+            self.mutex.unlock(self.io);
+            if (cached) |c| {
+                seq_out.* = seq0;
+                return c;
+            }
+        }
+
+        const dev_obj: ?device.Device = blk: {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            break :blk self.device_obj;
+        };
+        const adb_dev: ?*device_adb.AdbDevice = blk: {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            break :blk self.adb_device;
+        };
+        const mumu_dev: ?*device_mumu.MuMuDevice = blk: {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            break :blk self.mumu_device;
+        };
+        const dev = dev_obj orelse {
+            self.setLastErrorCopy("还没有截图（未连接设备）");
+            return error.DeviceUnavailable;
+        };
+
+        var img = dev.screenshot(self.allocator) catch |err| {
+            const serial_copy = blk: {
+                self.mutex.lockUncancelable(self.io);
+                defer self.mutex.unlock(self.io);
+                break :blk self.allocator.dupe(u8, self.device) catch "";
+            };
+            defer if (serial_copy.len > 0) self.allocator.free(serial_copy);
+            if (self.translateFailure(serial_copy, adb_dev, mumu_dev, err)) |msg| {
+                self.setLastErrorOwned(msg);
+            } else |_| {}
+            return err;
+        };
+        defer img.deinit(self.allocator);
+
+        const jpg = jpeg_mod.encodeJpeg(self.allocator, &img, self.jpeg_quality) catch |err| {
+            self.setLastErrorCopy("预览帧编码失败");
+            return err;
+        };
+
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (self.latest_jpeg.len > 0) self.allocator.free(self.latest_jpeg);
+        self.latest_jpeg = jpg;
+        self.frame_seq += 1;
+        seq_out.* = self.frame_seq;
+        return self.allocator.dupe(u8, jpg) catch return error.OutOfMemory;
+    }
+};
+
+/// 当前 Unix 秒（Io 时钟 .real）。
+pub fn epochSeconds(self: *Engine) i64 {
+    return std.Io.Timestamp.now(self.io, .real).toSeconds();
+}
+
+/// epoch 秒 -> RFC3339 UTC 字符串，写入 buf 后返回切片。
+/// 民用日期换算用 Howard Hinnant 的 civil_from_days 算法。
+pub fn formatRfc3339(buf: []u8, epoch_secs: i64) []const u8 {
+    const days = @divFloor(epoch_secs, 86400);
+    const tod = @rem(epoch_secs, 86400);
+    const hh: u64 = @intCast(@divFloor(tod, 3600));
+    const mm: u64 = @intCast(@divFloor(@rem(tod, 3600), 60));
+    const ss: u64 = @intCast(@rem(tod, 60));
+
+    const z = days + 719468;
+    const era = @divFloor(z, 146097);
+    const doe: u64 = @intCast(z - era * 146097);
+    const yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    const y = @as(i64, @intCast(yoe)) + era * 400;
+    const doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    const mp = (5 * doy + 2) / 153;
+    const m = if (mp < 10) mp + 3 else mp - 9;
+    const d = doy - @divTrunc(153 * mp + 2, 5) + 1;
+
+    const year = if (m <= 2) y + 1 else y;
+
+    const year_u: u64 = @intCast(@max(year, 0));
+    const out = std.fmt.bufPrint(buf, "{d:0>4}-{d:0>2}-{d:0>2}T{d:0>2}:{d:0>2}:{d:0>2}Z", .{
+        year_u, m, d, hh, mm, ss,
+    }) catch buf[0..0];
+    return out;
+}
+
+test "时间格式化" {
+    var buf: [32]u8 = undefined;
+    // 2026-07-15 00:00:00 UTC 的 epoch 秒，用生日当天做锚点防手滑。
+    try std.testing.expectEqualStrings("2026-07-15T08:00:00Z", formatRfc3339(&buf, 1784102400));
+    try std.testing.expectEqualStrings("1970-01-01T00:00:00Z", formatRfc3339(&buf, 0));
+}
+
+test "未连设备时 captureFresh 报 DeviceUnavailable 并留错误信息" {
+    const testing = std.testing;
+    var eng = Engine.init(testing.allocator, testing.io, "adb", "assets/templates");
+    defer eng.deinit();
+    var seq: u64 = 0;
+    try testing.expectError(error.DeviceUnavailable, eng.captureFresh(&seq));
+    const msg = try eng.lastErrorDup(testing.allocator);
+    defer testing.allocator.free(msg);
+    try testing.expect(std.mem.indexOf(u8, msg, "还没有截图") != null);
+}
+
+test "连不存在的序列号给出可读错误" {
+    const testing = std.testing;
+    var eng = Engine.init(testing.allocator, testing.io, "adb", "assets/templates");
+    defer eng.deinit();
+    // 该序列号不存在，连接必然失败（adb 缺失时亦然）；不强求具体错误码，只断言错误信息可读。
+    eng.connect("127.0.0.1:1") catch {};
+    try testing.expect(!eng.snapshot().connected);
+    const msg = try eng.lastErrorDup(testing.allocator);
+    defer testing.allocator.free(msg);
+    try testing.expect(msg.len > 0);
+}
+
+test "连不存在的 MuMu 实例给出可读错误" {
+    const testing = std.testing;
+    var eng = Engine.init(testing.allocator, testing.io, "adb", "assets/templates");
+    defer eng.deinit();
+    // 实例 9999 不存在（本机无 MuMu 时为未找到安装），必然失败但错误须可读。
+    eng.connect("mumu:9999") catch {};
+    try testing.expect(!eng.snapshot().connected);
+    const msg = try eng.lastErrorDup(testing.allocator);
+    defer testing.allocator.free(msg);
+    try testing.expect(std.mem.indexOf(u8, msg, "MuMu") != null);
+}
+
+test "MuMu 序列号格式错误被拒" {
+    const testing = std.testing;
+    var eng = Engine.init(testing.allocator, testing.io, "adb", "assets/templates");
+    defer eng.deinit();
+    eng.connect("mumu:abc") catch {};
+    try testing.expect(!eng.snapshot().connected);
+    const msg = try eng.lastErrorDup(testing.allocator);
+    defer testing.allocator.free(msg);
+    try testing.expect(std.mem.indexOf(u8, msg, "MuMu") != null);
+}
+
+test "事件枢纽序号递增与补发游标" {
+    const testing = std.testing;
+    var eng = Engine.init(testing.allocator, testing.io, "adb", "assets/templates");
+    defer eng.deinit();
+
+    eng.publishLog("info", "hello");
+    eng.publishFrame(42);
+    eng.publishStatus();
+
+    try testing.expectEqual(@as(u64, 3), eng.lastEventId());
+    try testing.expectEqual(@as(u64, 1), eng.oldestEventId());
+
+    const e1 = (try eng.eventAfter(0, testing.allocator)).?;
+    defer testing.allocator.free(e1.data);
+    try testing.expectEqual(@as(u64, 1), e1.id);
+    try testing.expectEqualStrings("log", e1.event);
+    try testing.expect(std.mem.indexOf(u8, e1.data, "hello") != null);
+
+    const e2 = (try eng.eventAfter(1, testing.allocator)).?;
+    defer testing.allocator.free(e2.data);
+    try testing.expectEqual(@as(u64, 2), e2.id);
+    try testing.expectEqualStrings("frame", e2.event);
+    try testing.expect(std.mem.indexOf(u8, e2.data, "\"seq\":42") != null);
+
+    try testing.expect((try eng.eventAfter(3, testing.allocator)) == null);
+}
+
+test "事件环形缓冲淘汰最旧（512 条上限）" {
+    const testing = std.testing;
+    var eng = Engine.init(testing.allocator, testing.io, "adb", "assets/templates");
+    defer eng.deinit();
+    for (0..520) |_| eng.publishLog("info", "x");
+    try testing.expectEqual(@as(u64, 520), eng.lastEventId());
+    try testing.expectEqual(@as(u64, 9), eng.oldestEventId());
+    const first = (try eng.eventAfter(0, testing.allocator)).?;
+    defer testing.allocator.free(first.data);
+    try testing.expectEqual(@as(u64, 9), first.id);
+}
+
+test "运行中 captureFresh 直接发缓存帧" {
+    const testing = std.testing;
+    var eng = Engine.init(testing.allocator, testing.io, "adb", "assets/templates");
+    defer eng.deinit();
+    eng.latest_jpeg = try testing.allocator.dupe(u8, "\xFF\xD8fakejpeg");
+    eng.frame_seq = 7;
+    eng.running = true;
+    var seq: u64 = 0;
+    const jpg = try eng.captureFresh(&seq);
+    defer testing.allocator.free(jpg);
+    try testing.expectEqual(@as(u64, 7), seq);
+    try testing.expectEqualStrings("\xFF\xD8fakejpeg", jpg);
+}
+
+test "未知任务与重复启动被拒" {
+    const testing = std.testing;
+    var eng = Engine.init(testing.allocator, testing.io, "adb", "assets/templates");
+    defer eng.deinit();
+
+    try testing.expectError(error.DeviceUnavailable, eng.startTask("nope", 300));
+    {
+        const msg = try eng.lastErrorDup(testing.allocator);
+        defer testing.allocator.free(msg);
+        try testing.expect(std.mem.indexOf(u8, msg, "未知任务") != null);
+    }
+
+    eng.running = true;
+    try testing.expectError(error.DeviceUnavailable, eng.startTask("preview", 300));
+    {
+        const msg = try eng.lastErrorDup(testing.allocator);
+        defer testing.allocator.free(msg);
+        try testing.expect(std.mem.indexOf(u8, msg, "已有任务在运行") != null);
+    }
+    eng.running = false;
+
+    eng.stopTask(); // 空闲停止应无操作不崩溃
+}
+
+test "tasksJson 含注册表条目" {
+    const testing = std.testing;
+    var eng = Engine.init(testing.allocator, testing.io, "adb", "assets/templates");
+    defer eng.deinit();
+    const s = try eng.tasksJson(testing.allocator);
+    defer testing.allocator.free(s);
+    try testing.expect(std.mem.indexOf(u8, s, "\"id\":\"preview\"") != null);
+    try testing.expect(std.mem.indexOf(u8, s, "\"id\":\"lottery\"") != null);
+    try testing.expect(std.mem.indexOf(u8, s, "\"id\":\"infinity-pool\"") != null);
+}

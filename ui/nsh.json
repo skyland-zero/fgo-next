@@ -1,0 +1,14 @@
+{
+  "name": "fgo-next",
+  "id": "local.fgo.next",
+  "version": "0.1.0",
+  "build": 1,
+  "capabilities": {
+    "network": {
+      "http": [
+        { "host": "127.0.0.1", "port": 60715 },
+        { "host": "127.0.0.1", "port": 60716 }
+      ]
+    }
+  }
+}

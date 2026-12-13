@@ -1,0 +1,346 @@
+//! HTTP 命令面。
+//!
+//! 已真实响应：version/status/devices/device-connect/screenshot/tasks(preview)/
+//! tasks/start·stop/admin-reload 与 SSE 事件枢纽订阅；其余任务随 Phase 3+ 接入。
+//! 每连接一个线程、处理完一个请求即关连接（keep_alive=false），
+//! SSE 是唯一长连接例外（走 respondStreaming）。
+
+const std = @import("std");
+const api = @import("api.zig");
+const engine_mod = @import("engine.zig");
+const sse = @import("sse.zig");
+
+pub const Config = struct {
+    engine: *engine_mod.Engine,
+    token: []const u8 = "",
+};
+
+pub const ConnectionContext = struct {
+    io: std.Io,
+    stream: std.Io.net.Stream,
+    cfg: Config,
+};
+
+const version_body =
+    "{\"impl\":\"zig\",\"protocol\":1,\"version\":\"0.1.0\"}\n";
+
+fn jsonResponse(req: *std.http.Server.Request, status: std.http.Status, body: []const u8) void {
+    const headers = [_]std.http.Header{
+        .{ .name = "content-type", .value = "application/json" },
+        .{ .name = "access-control-allow-origin", .value = "*" },
+        .{ .name = "access-control-allow-headers", .value = "X-Fgo-Token, Content-Type" },
+    };
+    req.respond(body, .{
+        .status = status,
+        .keep_alive = false,
+        .extra_headers = &headers,
+    }) catch {};
+}
+
+fn errorBody(alloc: std.mem.Allocator, msg: []const u8) []const u8 {
+    var aw = std.Io.Writer.Allocating.init(alloc);
+    errdefer aw.deinit();
+    const w = &aw.writer;
+    w.writeAll("{\"error\":\"") catch return "{\"error\":\"internal\"}\n";
+    api.writeJsonStringContent(w, msg) catch return "{\"error\":\"internal\"}\n";
+    w.writeAll("\"}\n") catch return "{\"error\":\"internal\"}\n";
+    return aw.toOwnedSlice() catch "{\"error\":\"internal\"}\n";
+}
+
+fn respondError(req: *std.http.Server.Request, alloc: std.mem.Allocator, status: std.http.Status, msg: []const u8) void {
+    const eb = errorBody(alloc, msg);
+    defer alloc.free(eb);
+    jsonResponse(req, status, eb);
+}
+
+fn binaryJpegResponse(req: *std.http.Server.Request, body: []const u8, seq_str: []const u8) void {
+    const headers = [_]std.http.Header{
+        .{ .name = "content-type", .value = "image/jpeg" },
+        .{ .name = "cache-control", .value = "no-store" },
+        .{ .name = "access-control-allow-origin", .value = "*" },
+        .{ .name = "x-frame-seq", .value = seq_str },
+    };
+    req.respond(body, .{
+        .status = .ok,
+        .keep_alive = false,
+        .extra_headers = &headers,
+    }) catch {};
+}
+
+/// 读请求体（readerExpectContinue 会作废 head 字符串，调用方须已用完 path）。
+fn readRequestBody(req: *std.http.Server.Request, alloc: std.mem.Allocator) ![]u8 {
+    var buf: [4096]u8 = undefined;
+    const r = try req.readerExpectContinue(&buf);
+    return r.allocRemaining(alloc, .unlimited) catch return error.OutOfMemory;
+}
+
+/// 从 JSON 请求体里取 serial 字段（手写解析：连接请求仅此一字段，空体/缺项回空串）。
+fn extractSerial(alloc: std.mem.Allocator, body: []const u8) ![]u8 {
+    return extractStringField(alloc, body, "serial");
+}
+
+/// 通用字符串字段提取（找首个 "field": "value"）；缺项回空串。返回值归调用方。
+fn extractStringField(alloc: std.mem.Allocator, body: []const u8, field: []const u8) ![]u8 {
+    var key_buf: [96]u8 = undefined;
+    const key = std.fmt.bufPrint(&key_buf, "\"{s}\"", .{field}) catch return alloc.dupe(u8, "");
+    const ki = std.mem.indexOf(u8, body, key) orelse return alloc.dupe(u8, "");
+    var i: usize = ki + key.len;
+    while (i < body.len and (body[i] == ' ' or body[i] == '\t' or body[i] == '\n' or body[i] == '\r')) i += 1;
+    if (i >= body.len or body[i] != ':') return alloc.dupe(u8, "");
+    i += 1;
+    while (i < body.len and (body[i] == ' ' or body[i] == '\t' or body[i] == '\n' or body[i] == '\r')) i += 1;
+    if (i >= body.len or body[i] != '"') return alloc.dupe(u8, "");
+    i += 1;
+
+    var aw = std.Io.Writer.Allocating.init(alloc);
+    errdefer aw.deinit();
+    const w = &aw.writer;
+    while (i < body.len) {
+        const ch = body[i];
+        i += 1;
+        if (ch == '"') break;
+        if (ch != '\\') {
+            try w.writeByte(ch);
+            continue;
+        }
+        if (i >= body.len) break;
+        const e = body[i];
+        i += 1;
+        switch (e) {
+            '"' => try w.writeByte('"'),
+            '\\' => try w.writeByte('\\'),
+            '/' => try w.writeByte('/'),
+            'b' => try w.writeByte(0x08),
+            'f' => try w.writeByte(0x0C),
+            'n' => try w.writeByte('\n'),
+            'r' => try w.writeByte('\r'),
+            't' => try w.writeByte('\t'),
+            'u' => {
+                if (i + 4 > body.len) break;
+                const cp = std.fmt.parseInt(u21, body[i..][0..4], 16) catch continue;
+                i += 4;
+                var enc: [4]u8 = undefined;
+                const n = std.unicode.utf8Encode(cp, &enc) catch continue;
+                try w.writeAll(enc[0..n]);
+            },
+            else => try w.writeByte(e),
+        }
+    }
+    return aw.toOwnedSlice();
+}
+
+fn tokenOk(req: *std.http.Server.Request, token: []const u8) bool {
+    if (token.len == 0) return true;
+    var it = req.iterateHeaders();
+    while (it.next()) |h| {
+        if (std.ascii.eqlIgnoreCase(h.name, "x-fgo-token")) {
+            return std.mem.eql(u8, h.value, token);
+        }
+    }
+    return false;
+}
+
+/// 每连接线程入口，处理完即关闭连接并释放上下文。
+pub fn handleConnection(ctx: *ConnectionContext) void {
+    const alloc = std.heap.page_allocator;
+    defer alloc.destroy(ctx);
+    defer ctx.stream.socket.close(ctx.io);
+
+    var read_buffer: [8192]u8 = undefined;
+    var write_buffer: [8192]u8 = undefined;
+    var reader = ctx.stream.reader(ctx.io, &read_buffer);
+    var writer = ctx.stream.writer(ctx.io, &write_buffer);
+    var server = std.http.Server.init(&reader.interface, &writer.interface);
+
+    var req = server.receiveHead() catch return;
+
+    const target = req.head.target;
+    const path_end = std.mem.indexOfScalar(u8, target, '?') orelse target.len;
+    const path = target[0..path_end];
+    const method = req.head.method;
+
+    if (method == .OPTIONS) {
+        jsonResponse(&req, .no_content, "");
+        return;
+    }
+
+    if (!tokenOk(&req, ctx.cfg.token)) {
+        jsonResponse(&req, .unauthorized, errorBody(alloc, "invalid token"));
+        return;
+    }
+
+    if (method == .GET and std.mem.eql(u8, path, api.version_route)) {
+        jsonResponse(&req, .ok, version_body);
+    } else if (method == .GET and std.mem.eql(u8, path, api.status_route)) {
+        const body = ctx.cfg.engine.statusJson(alloc) catch {
+            jsonResponse(&req, .internal_server_error, errorBody(alloc, "status unavailable"));
+            return;
+        };
+        defer alloc.free(body);
+        jsonResponse(&req, .ok, body);
+    } else if (method == .GET and std.mem.eql(u8, path, api.devices_route)) {
+        const body = ctx.cfg.engine.devicesJson(alloc) catch {
+            const msg = ctx.cfg.engine.lastErrorDup(alloc) catch alloc.dupe(u8, "adb devices 失败") catch {
+                jsonResponse(&req, .internal_server_error, errorBody(alloc, "adb devices 失败"));
+                return;
+            };
+            defer alloc.free(msg);
+            respondError(&req, alloc, .internal_server_error, msg);
+            return;
+        };
+        defer alloc.free(body);
+        jsonResponse(&req, .ok, body);
+    } else if (method == .GET and std.mem.eql(u8, path, api.tasks_route)) {
+        const body = ctx.cfg.engine.tasksJson(alloc) catch {
+            respondError(&req, alloc, .internal_server_error, "任务列表生成失败");
+            return;
+        };
+        defer alloc.free(body);
+        jsonResponse(&req, .ok, body);
+    } else if (method == .GET and std.mem.eql(u8, path, api.screenshot_route)) {
+        var seq: u64 = 0;
+        const jpg = ctx.cfg.engine.captureFresh(&seq) catch |err| {
+            const msg = ctx.cfg.engine.lastErrorDup(alloc) catch alloc.dupe(u8, "截图失败") catch {
+                respondError(&req, alloc, .internal_server_error, "截图失败");
+                return;
+            };
+            defer alloc.free(msg);
+            const st: std.http.Status = if (err == error.DeviceUnavailable) .not_found else .internal_server_error;
+            respondError(&req, alloc, st, msg);
+            return;
+        };
+        defer alloc.free(jpg);
+        var seq_buf: [24]u8 = undefined;
+        const seq_str = std.fmt.bufPrint(&seq_buf, "{d}", .{seq}) catch "0";
+        binaryJpegResponse(&req, jpg, seq_str);
+    } else if (method == .GET and std.mem.eql(u8, path, api.events_route)) {
+        var last_event_id: ?u64 = null;
+        var hit = req.iterateHeaders();
+        while (hit.next()) |h| {
+            if (std.ascii.eqlIgnoreCase(h.name, "last-event-id")) {
+                last_event_id = std.fmt.parseInt(u64, h.value, 10) catch null;
+            }
+        }
+        var sse_buffer: [4096]u8 = undefined;
+        const headers = [_]std.http.Header{
+            .{ .name = "content-type", .value = "text/event-stream" },
+            .{ .name = "cache-control", .value = "no-cache" },
+            .{ .name = "access-control-allow-origin", .value = "*" },
+        };
+        var body_writer = req.respondStreaming(&sse_buffer, .{
+            .respond_options = .{
+                .status = .ok,
+                .keep_alive = true,
+                .extra_headers = &headers,
+            },
+        }) catch return;
+        sse.handle(ctx.cfg.engine, &body_writer, last_event_id) catch {};
+    } else if (method == .POST and std.mem.eql(u8, path, api.task_stop_route)) {
+        ctx.cfg.engine.stopTask();
+        jsonResponse(&req, .ok, "{\"ok\":true}\n");
+    } else if (method == .POST and std.mem.eql(u8, path, api.reload_route)) {
+        const n = ctx.cfg.engine.reloadTemplates() catch {
+            respondError(&req, alloc, .internal_server_error, "模板重载失败");
+            return;
+        };
+        const resp = std.fmt.allocPrint(alloc, "{{\"ok\":true,\"templates\":true,\"count\":{d}}}\n", .{n}) catch {
+            jsonResponse(&req, .ok, "{\"ok\":true,\"templates\":true}\n");
+            return;
+        };
+        defer alloc.free(resp);
+        jsonResponse(&req, .ok, resp);
+    } else if (method == .POST and std.mem.eql(u8, path, api.connect_route)) {
+        const body = readRequestBody(&req, alloc) catch {
+            respondError(&req, alloc, .bad_request, "请求体读取失败");
+            return;
+        };
+        defer alloc.free(body);
+        const serial = extractSerial(alloc, body) catch {
+            respondError(&req, alloc, .internal_server_error, "内部错误");
+            return;
+        };
+        defer alloc.free(serial);
+        ctx.cfg.engine.connect(serial) catch {
+            const msg = ctx.cfg.engine.lastErrorDup(alloc) catch alloc.dupe(u8, "连接失败") catch {
+                respondError(&req, alloc, .internal_server_error, "连接失败");
+                return;
+            };
+            defer alloc.free(msg);
+            respondError(&req, alloc, .internal_server_error, msg);
+            return;
+        };
+        jsonResponse(&req, .ok, "{\"ok\":true}\n");
+    } else if (method == .POST and std.mem.eql(u8, path, api.task_start_route)) {
+        const body = readRequestBody(&req, alloc) catch {
+            respondError(&req, alloc, .bad_request, "请求体读取失败");
+            return;
+        };
+        defer alloc.free(body);
+        const task_id = extractStringField(alloc, body, "task_id") catch {
+            respondError(&req, alloc, .internal_server_error, "内部错误");
+            return;
+        };
+        defer alloc.free(task_id);
+        const interval_s = extractStringField(alloc, body, "interval") catch {
+            respondError(&req, alloc, .internal_server_error, "内部错误");
+            return;
+        };
+        defer alloc.free(interval_s);
+        var interval_ms: i64 = 300;
+        if (std.fmt.parseInt(i64, interval_s, 10)) |v| {
+            if (v > 0) interval_ms = std.math.clamp(v, 50, 5000);
+        } else |_| {}
+        ctx.cfg.engine.startTask(task_id, interval_ms) catch {
+            const msg = ctx.cfg.engine.lastErrorDup(alloc) catch alloc.dupe(u8, "启动任务失败") catch {
+                respondError(&req, alloc, .internal_server_error, "启动任务失败");
+                return;
+            };
+            defer alloc.free(msg);
+            respondError(&req, alloc, .internal_server_error, msg);
+            return;
+        };
+        jsonResponse(&req, .ok, "{\"ok\":true}\n");
+    } else if (std.mem.eql(u8, path, api.version_route) or
+        std.mem.eql(u8, path, api.status_route) or
+        std.mem.eql(u8, path, api.devices_route) or
+        std.mem.eql(u8, path, api.tasks_route) or
+        std.mem.eql(u8, path, api.screenshot_route) or
+        std.mem.eql(u8, path, api.events_route) or
+        std.mem.eql(u8, path, api.connect_route) or
+        std.mem.eql(u8, path, api.task_start_route) or
+        std.mem.eql(u8, path, api.task_stop_route) or
+        std.mem.eql(u8, path, api.reload_route))
+    {
+        jsonResponse(&req, .method_not_allowed, errorBody(alloc, "method not allowed"));
+    } else {
+        jsonResponse(&req, .not_found, errorBody(alloc, "not found"));
+    }
+}
+
+test "extractSerial 解析连接请求体" {
+    const testing = std.testing;
+    const cases = [_][2][]const u8{
+        .{ "{\"serial\":\"127.0.0.1:16384\"}", "127.0.0.1:16384" },
+        .{ "{\"serial\": \"\"}", "" },
+        .{ "{}", "" },
+        .{ "", "" },
+        .{ "{\"serial\":\"a\\\"b\"}", "a\"b" },
+        .{ "{\"serial\":\"1\\u003a2\"}", "1:2" },
+    };
+    for (cases) |c| {
+        const got = try extractSerial(testing.allocator, c[0]);
+        defer testing.allocator.free(got);
+        try testing.expectEqualStrings(c[1], got);
+    }
+}
+
+test "extractStringField 取嵌套 opts 字段" {
+    const testing = std.testing;
+    const body = "{\"task_id\":\"preview\",\"opts\":{\"interval\":\"150\"}}";
+    const tid = try extractStringField(testing.allocator, body, "task_id");
+    defer testing.allocator.free(tid);
+    try testing.expectEqualStrings("preview", tid);
+    const iv = try extractStringField(testing.allocator, body, "interval");
+    defer testing.allocator.free(iv);
+    try testing.expectEqualStrings("150", iv);
+}

@@ -1,0 +1,266 @@
+// HTTP 客户端：命令面 fetch + 事件面 SSE 流式订阅。
+//
+// 移植自旧 Go 工程 internal/api/httpclient.go 的 HTTPClient 与
+// cmd/fgo-ui/app.go 的事件循环，语义不变：
+//   - 命令走 fetch，错误体读 {"error": "..."}；
+//   - 事件走 SSE（GET /api/events），带 Last-Event-ID 断线补发；
+//   - 截图由调用方在收到 frame 事件后按序号拉取并节流（见 App，Phase 1 落地）。
+
+import type { DeviceInfo, FgoEvent, Status, TaskDef, VersionInfo } from "./types";
+
+export const DEFAULT_BASE_URL = "http://127.0.0.1:60715";
+export const DEV_BASE_URL = "http://127.0.0.1:60716";
+
+export interface SseMessage {
+  id: number;
+  event: string;
+  data: string;
+}
+
+async function getJson<T>(
+  baseUrl: string,
+  path: string,
+  token?: string,
+): Promise<T> {
+  const res = await fetch(baseUrl + path, {
+    headers: token ? { "X-Fgo-Token": token } : undefined,
+  });
+  if (!res.ok) {
+    let detail = res.statusText;
+    try {
+      const body = (await res.json()) as { error?: string };
+      if (body.error) detail = body.error;
+    } catch {
+      // 错误体不是 JSON 时保留状态文本。
+    }
+    throw new Error(`${res.status} ${path}: ${detail}`);
+  }
+  return (await res.json()) as T;
+}
+
+export function fetchVersion(
+  baseUrl: string = DEFAULT_BASE_URL,
+  token?: string,
+): Promise<VersionInfo> {
+  return getJson<VersionInfo>(baseUrl, "/api/version", token);
+}
+
+export function fetchStatus(
+  baseUrl: string = DEFAULT_BASE_URL,
+  token?: string,
+): Promise<Status> {
+  return getJson<Status>(baseUrl, "/api/status", token);
+}
+
+async function postJson<T>(
+  baseUrl: string,
+  path: string,
+  body: unknown,
+  token?: string,
+): Promise<T> {
+  const res = await fetch(baseUrl + path, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...(token ? { "X-Fgo-Token": token } : {}),
+    },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    let detail = res.statusText;
+    try {
+      const errBody = (await res.json()) as { error?: string };
+      if (errBody.error) detail = errBody.error;
+    } catch {
+      // 错误体不是 JSON 时保留状态文本。
+    }
+    throw new Error(`${res.status} ${path}: ${detail}`);
+  }
+  return (await res.json()) as T;
+}
+
+/** 设备列表（真机/模拟器 ADB 入口；MuMu 高速通道 D2 起合并在前）。 */
+export function fetchDevices(
+  baseUrl: string = DEFAULT_BASE_URL,
+  token?: string,
+): Promise<DeviceInfo[]> {
+  return getJson<DeviceInfo[]>(baseUrl, "/api/devices", token);
+}
+
+/** 任务定义列表（UI 动态表单数据源；骨架阶段多数为占位任务）。 */
+export function fetchTasks(
+  baseUrl: string = DEFAULT_BASE_URL,
+  token?: string,
+): Promise<TaskDef[]> {
+  return getJson<TaskDef[]>(baseUrl, "/api/tasks", token);
+}
+
+/** 连接设备：serial 为空时后端自动选第一个就绪设备。 */
+export function connectDevice(
+  serial: string,
+  baseUrl: string = DEFAULT_BASE_URL,
+  token?: string,
+): Promise<{ ok: boolean }> {
+  return postJson<{ ok: boolean }>(baseUrl, "/api/device/connect", { serial }, token);
+}
+
+/**
+ * 触发一次预览抓帧并取回帧序号：后端在无任务运行时现抓一帧刷新缓存，
+ * 本调用只读响应头 X-Frame-Seq（正文立即取消，不拉整图）。
+ * 拿到 seq 后把 screenshotUrl(seq) 交给 <Image src> 显示（query 仅作缓存键）。
+ */
+export async function fetchScreenshotInfo(
+  baseUrl: string = DEFAULT_BASE_URL,
+  token?: string,
+): Promise<{ seq: number }> {
+  const res = await fetch(`${baseUrl}/api/screenshot`, {
+    headers: token ? { "X-Fgo-Token": token } : undefined,
+  });
+  if (!res.ok) {
+    let detail = res.statusText;
+    try {
+      const errBody = (await res.json()) as { error?: string };
+      if (errBody.error) detail = errBody.error;
+    } catch {
+      // 错误体不是 JSON 时保留状态文本。
+    }
+    throw new Error(`${res.status} /api/screenshot: ${detail}`);
+  }
+  const seq = Number(res.headers.get("x-frame-seq") || 0);
+  try {
+    await res.body?.cancel();
+  } catch {
+    // 取消失败无碍（连接关闭即止）。
+  }
+  return { seq };
+}
+
+export function screenshotUrl(baseUrl: string, seq: number): string {
+  return `${baseUrl}/api/screenshot?seq=${seq}`;
+}
+
+/** 启动任务（当前仅 preview 实时预览；interval 为采样间隔毫秒）。 */
+export function startTask(
+  taskId: string,
+  opts: Record<string, string> = {},
+  baseUrl: string = DEFAULT_BASE_URL,
+  token?: string,
+): Promise<{ ok: boolean }> {
+  return postJson<{ ok: boolean }>(baseUrl, "/api/tasks/start", { task_id: taskId, opts }, token);
+}
+
+/** 停止当前任务（无任务时亦成功）。 */
+export function stopTask(
+  baseUrl: string = DEFAULT_BASE_URL,
+  token?: string,
+): Promise<{ ok: boolean }> {
+  return postJson<{ ok: boolean }>(baseUrl, "/api/tasks/stop", {}, token);
+}
+
+/** 模板热重载：清空缓存并重数目录，返回文件数。 */
+export function reloadTemplates(
+  baseUrl: string = DEFAULT_BASE_URL,
+  token?: string,
+): Promise<{ ok: boolean; templates: boolean; count: number }> {
+  return postJson<{ ok: boolean; templates: boolean; count: number }>(
+    baseUrl,
+    "/api/admin/reload",
+    { templates: true },
+    token,
+  );
+}
+
+/** 解析一个 SSE 事件块（以空行分隔的一组行）。 */
+export function parseSseBlock(block: string): SseMessage | null {
+  let id = 0;
+  let event = "message";
+  const dataLines: string[] = [];
+  for (const line of block.split("\n")) {
+    if (line.startsWith(":")) continue; // 心跳注释
+    const colon = line.indexOf(":");
+    const field = colon >= 0 ? line.slice(0, colon) : line;
+    const value = colon >= 0 ? line.slice(colon + 1).replace(/^ /, "") : "";
+    if (field === "id") id = Number(value) || 0;
+    else if (field === "event") event = value;
+    else if (field === "data") dataLines.push(value);
+  }
+  if (dataLines.length === 0) return null;
+  return { id, event, data: dataLines.join("\n") };
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export interface SubscribeOptions {
+  baseUrl?: string;
+  token?: string;
+  signal?: AbortSignal;
+}
+
+/**
+ * 订阅 SSE 事件流：内部重连退避并携带 Last-Event-ID 补发。
+ * onEvent 收到的是解析后的消息；data 的 JSON 解析由调用方做
+ * （frame 事件只需要 seq，log 事件只需要 message，分开处理）。
+ */
+export function subscribeEvents(
+  onEvent: (msg: SseMessage) => void,
+  options: SubscribeOptions = {},
+): AbortController {
+  const controller = new AbortController();
+  const signal = options.signal ?? controller.signal;
+  const baseUrl = options.baseUrl ?? DEFAULT_BASE_URL;
+
+  void (async () => {
+    let lastId = 0;
+    while (!signal.aborted) {
+      try {
+        const headers: Record<string, string> = {
+          Accept: "text/event-stream",
+        };
+        if (options.token) headers["X-Fgo-Token"] = options.token;
+        if (lastId > 0) headers["Last-Event-ID"] = String(lastId);
+
+        const res = await fetch(`${baseUrl}/api/events`, { headers, signal });
+        if (!res.ok || !res.body) {
+          throw new Error(`events: HTTP ${res.status}`);
+        }
+        const reader = res.body
+          .pipeThrough(new TextDecoderStream())
+          .getReader();
+        let buf = "";
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += value;
+          let idx = buf.indexOf("\n\n");
+          while (idx >= 0) {
+            const block = buf.slice(0, idx);
+            buf = buf.slice(idx + 2);
+            const msg = parseSseBlock(block);
+            if (msg) {
+              if (msg.id > lastId) lastId = msg.id;
+              onEvent(msg);
+            }
+            idx = buf.indexOf("\n\n");
+          }
+          if (signal.aborted) break;
+        }
+      } catch {
+        if (signal.aborted) break;
+        await sleep(1000);
+      }
+    }
+  })();
+
+  return controller;
+}
+
+/** 把 SSE 的 data 字符串解析为强类型事件，失败返回 null。 */
+export function parseEventData(data: string): FgoEvent | null {
+  try {
+    return JSON.parse(data) as FgoEvent;
+  } catch {
+    return null;
+  }
+}

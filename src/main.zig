@@ -1,0 +1,144 @@
+//! fgo-server 入口（骨架）：参数解析 + 监听 + 每连接一线程。
+//!
+//! 默认监听 127.0.0.1:60715。60715 落在 Windows 临时端口段内，
+//! 因此绑定被占时顺延尝试后续 9 个端口并在日志打出实际端口，
+//! spawn 模式下 UI 靠解析这行日志（或探针回退）对齐地址；
+//! 手动模式用 -addr 显式指定即可。
+
+const std = @import("std");
+const api = @import("api.zig");
+const engine_mod = @import("engine.zig");
+const http_server = @import("http_server.zig");
+
+const ListenAddr = struct { bytes: [4]u8, port: u16 };
+
+fn parseListenAddr(spec: []const u8) !ListenAddr {
+    const colon = std.mem.lastIndexOfScalar(u8, spec, ':') orelse return error.InvalidAddr;
+    const host = spec[0..colon];
+    const port = std.fmt.parseInt(u16, spec[colon + 1 ..], 10) catch return error.InvalidAddr;
+
+    var bytes: [4]u8 = .{ 127, 0, 0, 1 };
+    if (host.len == 0 or std.mem.eql(u8, host, "0.0.0.0")) {
+        bytes = .{ 0, 0, 0, 0 };
+    } else if (!std.mem.eql(u8, host, "127.0.0.1") and !std.mem.eql(u8, host, "localhost")) {
+        var it = std.mem.splitScalar(u8, host, '.');
+        var i: usize = 0;
+        while (it.next()) |part| : (i += 1) {
+            if (i >= 4) return error.InvalidAddr;
+            bytes[i] = std.fmt.parseInt(u8, part, 10) catch return error.InvalidAddr;
+        }
+        if (i != 4) return error.InvalidAddr;
+    }
+    return .{ .bytes = bytes, .port = port };
+}
+
+fn makeIpAddress(a: ListenAddr, port: u16) std.Io.net.IpAddress {
+    return .{ .ip4 = .{ .bytes = a.bytes, .port = port } };
+}
+
+const usage =
+    "fgo-server (skeleton)\n" ++
+    "  -addr <host:port>   listen address (default {s})\n" ++
+    "  -adb <path>         adb executable (default adb from PATH)\n" ++
+    "  -templates <dir>    template dir (default assets/templates)\n" ++
+    "  -ocr <dir>          OCR model dir (default assets/ocr)\n" ++
+    "  -token <token>      require X-Fgo-Token header (or env only via flag for now)\n" ++
+    "  -h, --help          show this help\n";
+
+pub fn main(init: std.process.Init) !void {
+    const arena = init.arena.allocator();
+    const io = init.io;
+    const args = try init.minimal.args.toSlice(arena);
+
+    var addr_spec: []const u8 = api.default_addr;
+    var adb_path: []const u8 = "adb";
+    var templates_dir: []const u8 = "assets/templates";
+    var ocr_dir: []const u8 = "assets/ocr";
+    var token: []const u8 = "";
+
+    var i: usize = 1;
+    while (i < args.len) : (i += 1) {
+        const arg = args[i];
+        if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
+            std.debug.print(usage, .{api.default_addr});
+            return;
+        } else if (std.mem.eql(u8, arg, "-addr") and i + 1 < args.len) {
+            i += 1;
+            addr_spec = args[i];
+        } else if (std.mem.eql(u8, arg, "-adb") and i + 1 < args.len) {
+            i += 1;
+            adb_path = args[i];
+        } else if (std.mem.eql(u8, arg, "-templates") and i + 1 < args.len) {
+            i += 1;
+            templates_dir = args[i];
+        } else if (std.mem.eql(u8, arg, "-ocr") and i + 1 < args.len) {
+            i += 1;
+            ocr_dir = args[i];
+        } else if (std.mem.eql(u8, arg, "-token") and i + 1 < args.len) {
+            i += 1;
+            token = args[i];
+        } else {
+            std.debug.print("unknown or incomplete argument: {s}\n{s}", .{ arg, usage });
+            return error.InvalidArgument;
+        }
+    }
+
+    const listen_addr = try parseListenAddr(addr_spec);
+
+    // 60715 在 Windows 临时端口段内：被占就顺延到下一个，日志写明实际端口。
+    var chosen_port = listen_addr.port;
+    var server = listen_block: {
+        var attempt: u32 = 0;
+        while (attempt < 10) : (attempt += 1) {
+            const p: u16 = @intCast(@as(u32, listen_addr.port) + attempt);
+            var addr = makeIpAddress(listen_addr, p);
+            if (addr.listen(io, .{ .reuse_address = true })) |srv| {
+                chosen_port = p;
+                break :listen_block srv;
+            } else |err| {
+                if (err != error.AddressInUse or attempt == 9) return err;
+                std.debug.print("[warn] port {d} in use, trying next\n", .{p});
+            }
+        }
+        unreachable;
+    };
+    defer server.deinit(io);
+
+    std.debug.print("[info] fgo-server listening {s}:{d} (templates={s} ocr={s})\n", .{
+        if (std.mem.eql(u8, addr_spec[0 .. std.mem.lastIndexOfScalar(u8, addr_spec, ':') orelse 0], "")) "0.0.0.0" else addr_spec[0 .. std.mem.lastIndexOfScalar(u8, addr_spec, ':') orelse 0],
+        chosen_port,
+        templates_dir,
+        ocr_dir,
+    });
+
+    const page = std.heap.page_allocator;
+    var eng = engine_mod.Engine.init(page, io, adb_path, templates_dir);
+    const cfg = http_server.Config{ .engine = &eng, .token = token };
+
+    while (true) {
+        const stream = server.accept(io) catch continue;
+        const ctx = page.create(http_server.ConnectionContext) catch {
+            stream.socket.close(io);
+            continue;
+        };
+        ctx.* = .{ .io = io, .stream = stream, .cfg = cfg };
+        const th = std.Thread.spawn(.{}, http_server.handleConnection, .{ctx}) catch {
+            page.destroy(ctx);
+            stream.socket.close(io);
+            continue;
+        };
+        th.detach();
+    }
+}
+
+test "解析监听地址" {
+    const a = try parseListenAddr("127.0.0.1:60715");
+    try std.testing.expectEqual(@as(u16, 60715), a.port);
+    try std.testing.expectEqualSlices(u8, &.{ 127, 0, 0, 1 }, &a.bytes);
+
+    const b = try parseListenAddr(":60716");
+    try std.testing.expectEqual(@as(u16, 60716), b.port);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 0 }, &b.bytes);
+
+    try std.testing.expectError(error.InvalidAddr, parseListenAddr("127.0.0.1"));
+}

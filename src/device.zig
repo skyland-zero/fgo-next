@@ -1,0 +1,68 @@
+//! 设备抽象接口（Zig 式接口：指针 + vtable）。
+//!
+//! 语义与旧 Go 版 internal/device.Device 一一对应：
+//! 坐标为归一化值 0..1，截图返回原始分辨率 RGBA。
+//! launch/stop 为可选能力（仅 ADB 实现，其余返回 NotImplemented），
+//! 与旧 Go 版的 AppDevice 可选接口语义一致。
+
+const std = @import("std");
+const vision = @import("vision.zig");
+
+pub const CallError = error{
+    NotImplemented,
+    DeviceUnavailable,
+    AdbFailed,
+    BadFrame,
+    Timeout,
+    JpegFailed,
+    OutOfMemory,
+};
+
+pub const VTable = struct {
+    screenshot: *const fn (*anyopaque, std.mem.Allocator) CallError!vision.RgbaImage,
+    tap: *const fn (*anyopaque, f64, f64) CallError!void,
+    swipe: *const fn (*anyopaque, f64, f64, f64, f64, i32) CallError!void,
+    key: *const fn (*anyopaque, i32) CallError!void,
+    text: *const fn (*anyopaque, []const u8) CallError!void,
+    launch_app: *const fn (*anyopaque, []const u8) CallError!void,
+    stop_app: *const fn (*anyopaque, []const u8) CallError!void,
+};
+
+pub const Device = struct {
+    ptr: *anyopaque,
+    vtable: *const VTable,
+
+    pub fn screenshot(self: Device, allocator: std.mem.Allocator) CallError!vision.RgbaImage {
+        return self.vtable.screenshot(self.ptr, allocator);
+    }
+
+    pub fn tap(self: Device, x: f64, y: f64) CallError!void {
+        return self.vtable.tap(self.ptr, x, y);
+    }
+
+    pub fn swipe(self: Device, x1: f64, y1: f64, x2: f64, y2: f64, ms: i32) CallError!void {
+        return self.vtable.swipe(self.ptr, x1, y1, x2, y2, ms);
+    }
+
+    pub fn key(self: Device, android_key: i32) CallError!void {
+        return self.vtable.key(self.ptr, android_key);
+    }
+
+    pub fn text(self: Device, s: []const u8) CallError!void {
+        return self.vtable.text(self.ptr, s);
+    }
+
+    pub fn launchApp(self: Device, pkg: []const u8) CallError!void {
+        return self.vtable.launch_app(self.ptr, pkg);
+    }
+
+    pub fn stopApp(self: Device, pkg: []const u8) CallError!void {
+        return self.vtable.stop_app(self.ptr, pkg);
+    }
+};
+
+/// Android 常用按键码（与旧版一致）。
+pub const key_back: i32 = 4;
+pub const key_home: i32 = 3;
+pub const key_enter: i32 = 66;
+pub const key_escape: i32 = 111;
