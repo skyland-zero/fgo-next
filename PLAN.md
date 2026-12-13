@@ -316,6 +316,52 @@ data: {"kind":"frame","seq":77,"time":"…"}
   - 功能证据：实机跑通 `daily-fp`（进召唤→友情页→未见免费按钮→幂等跳过→回主界面）；`daily-permanent`（今日次数已用→幂等跳过）；`daily` 一键日常 3/3 步（login + daily-fp + daily-permanent）全部完成、无 error。OpenCV 分数仍满足阈值：`menu` 0.0034 命中、`summon/back` 主界面误匹配 0.077 拒绝、付费按钮对免费模板误匹配 0.15 拒绝。
   - 未做：`daily-battle`（选关导航 `navigate.zig` 仍是骨架；当前模板库只有 `summon/`，缺地图/章节/关卡模板，且涉及 AGPL 资源来源登记）；`daily-story` 有偿 1 石默认关闭、未实抽（仅确认门控）；`mail`/`lottery` 仍为骨架。
 
+- **2026-12-13 自动幕间副本代码落地（worktree `dev`，按 `docs/interlude-plan.md` 定版方案）**：
+  - 模板：从 MaaFgo（AGPL-3.0）导入 `chaldea_gate/主界面页签-迦勒底之门`、`chaldea_gate/幕间物语`（已预裁 200×68）、`后退按钮`、`battle/是`、`free_quest/clear` 五张，并在 `assets/templates/README.md` 逐条登记来源/尺寸/阈值。
+  - 识别层 `src/core/detect_interlude.zig`：ROI/阈值逐字平移 MaaFgo pipeline；BGR→HSV 暖色行候选（亮卡定位 + 暗卡补漏 + 地图背景拒绝）、逐行 OCR 分类（stage/interlude/ap0/锁定/完成/accepted 判定式，字距拆分与国服文案兼容）、`same_list` 标题色带签名、界面判定（迦门页/总列表/专属地图/限制编队/跳过/确认/返回）、点击点由行矩形派生（x=row.x+326、y=row.y+74）、滑动端点由 ROI 派生；OCR 失败与不确定行一律 fail-closed。
+  - 状态机 `src/core/task_interlude.zig`：主循环含启动已选关接管、列表/地图扫描（bound 400/12 + 双帧稳定）、逐帧进本分派（战斗/地图/纯剧情）、限制编队自动处理、助战与开战核验、战斗复用 `task_farm.fightOnce`、战后 10 空格吞弹窗、剧情跳过 OCR+确认+4s 等待、结算回列表/有界重进防循环；纯剧情计次、进地图不计次、完成上限 `max_challenges`。
+  - `src/core/task_farm.zig`：`eatApple` 公有化、抽出 `fightOnce`/`readPlanFile`，`FarmOptions` 附加三字段（farm 自身行为不变）；`engine.zig` 增 `interludeLoop` 与选项持有、`http_server.zig` 解析三选项、`tasks.zig` 补 interlude 选项、`task_story.zig` 移除已实现的 interlude 桩。
+  - 验证证据：Zig 0.17.1 `zig build` 通过（fgo-server/fgo-mcp 双目标）。按单元测试纪律未跑 `zig build test`；按用户交代**未连接本机 MuMu**（另一 agent 正在使用），真机闭环（MCP 量迦门/幕间页签分数、start_task→events→stop_task、阈值/ROI 校准）留待设备可用后执行。
+  - 未做：真机验证与阈值校准；`support.zig` 的 `fallback_after_refresh`（刷新 N 次用首个可用助战）与 Chaldea 助战方案；奖励详情弹窗的专属模板（现用 OCR 证据 + 矩形中心兜底）；`free-quest`/`story-push`/`map-nav` 仍是骨架。
+
+- **2026-12-13 整理礼物盒代码落地（worktree `dev`，来源以 MaaFgo/FGO-py 为准）**：
+  - 模板：从 MaaFgo（AGPL-3.0）导入 `giftbox/` 下界面标志/全部领取可领与领完/满盒提示/领取确认/筛选决定/重置/星级未选中/勾选框/三星~五星狗粮图标，从 FGO-py（AGPL-3.0）导入 `mail/1..6` 与 `mail/unused/7..9`；`assets/templates/README.md` 逐条登记，并注明 MaaFgo CCOEFF 阈值需换算为本工程 SQDIFF 阈值。
+  - `src/core/task_mail.zig`：筛选链（礼物盒确认 → 筛选面板复核 → 回顶 → 重置 → 从者经验值 OCR 复核 → 星级模板/取色 → 决定）与两种领取模式（`stack`：MaaFgo `box_action._filter_get` 的左列狗粮图标定位 + 相对数字 ROI + 勾选框模板/颜色 + 每批 10 次下滑 + 领取选中；`all`：可领取模板 + 领取确认 + 已领完停机）；满盒/断网弹窗识别即停；`max_stack` 保持本项目「≤ 上限才领取」的已定版语义（不改 DTO）。
+  - 点击纪律：模板命中中心、已识别矩形中心、OCR 证据后的固定 UI 按钮中心；`findAllMatches` 递归切行 ±36px（旧 Go 同款、FGO-py 行距），翻页差异率 0.01 双帧稳定。
+  - `task_farm.FarmOptions` 附加 8 个 mail 字段，`engine.zig` 增 `mailLoop`，`http_server.zig`/`mcp.zig` 解析 `mode`/`max_stack`/`max_select`/`star3..5`/`scrolls_per_batch`/`max_batches`；`docs/mcp.md`、`docs/feature-matrix.md`、`AGENTS.md` 状态同步。
+  - 验证证据：Zig 0.17.1 `zig build` 通过（fgo-server/fgo-mcp 双目标），新文件 `zig fmt --check` 通过；按单元测试纪律未跑 `zig build test`，按用户交代未连 MuMu，真机校准（阈值/ROI/翻页落点）待设备空闲后经 MCP 完成。
+
+- **2026-12-13 搓丸子/无限池连抽代码落地（worktree `dev`，MaaFgo/FGO-py 为准）**：
+  - 模板：从 MaaFgo（AGPL-3.0）`base/image/无限池/` 导入 `lottery_details_cn`、`draw_one_cn`、`draw_ten_cn`、`draw100_ch`、`result_return_cn` 五张到 `assets/templates/lottery/`，登记来源与 SQDIFF 阈值换算。
+  - `src/core/task_lottery.zig`：奖池页双证据识别（抽奖详情模板/OCR + 剩余数量标签）、票数 OCR（ROI `(983,51,110,27)`）、抽取按钮（1/10/100 模板 + 亮字像素数门控）、结果页返回（模板 + 亮字）与满盒/券不足停机；连续 5 轮「点击后票数未变化/读数失败/无可点按钮」即停（FGO-py `lottery()` 语义）；`max_taps` 点击上限；不移植旧 Go 的写死键位。
+  - `FarmOptions` 附加 `lottery_max_taps`，`engine.zig` 增 `lotteryLoop`，`http_server.zig`/`mcp.zig` 解析 `max_taps`；`AGENTS.md`、`docs/feature-matrix.md`、`docs/mcp.md`、`src/core/README.md` 状态同步。
+  - 验证证据：Zig 0.17.1 `zig build` 通过（双目标），新文件 `zig fmt --check` 通过；按纪律未跑单测，按用户交代未连 MuMu，真机校准（模板阈值/亮字计数/结果返回等待）待设备空闲。
+
+- **2026-12-13 无限池完整版代码落地（worktree `dev`，MaaFgo 为准）**：
+  - `src/core/task_infinity_pool.zig`：自动从活动报酬（OCR + 前景亮字双证据）进入奖池；活动奖励选择弹窗用候选 OCR 或 `final_supply_banner` 模板定位；清「清单更新提示/百抽教学/断网/结果返回」四类弹窗后再操作。
+  - 连抽核心复用 `task_lottery.drawLoop`（公开为 `pub`，供 `lottery` 与 `infinity-pool` 共用）；抽空后仅当剩余数明确为 0 且有重置按钮/确认/完成提示证据才重置并进入下一箱，`max_rounds` 控制箱数（0=抽空为止）；满盒停机报告、交由 `mail` 整理。
+  - 模板：从 MaaFgo（AGPL-3.0）补导 `final_supply_banner(_top)`、`draw100_help_close_cn` 到 `assets/templates/lottery/` 并登记来源与阈值换算。
+  - `FarmOptions` 附加 `infinity_max_rounds`，`engine.zig` 增 `infinityPoolLoop`，`http_server.zig`/`mcp.zig` 解析 `max_rounds`；`tasks.zig` 描述去掉「骨架」，`AGENTS.md`/`feature-matrix.md`/`docs/mcp.md`/`src/core/README.md` 同步。
+  - 验证证据：Zig 0.17.1 `zig build` 通过（双目标），新文件 `zig fmt --check` 通过；按纪律未跑单测，按用户交代未连 MuMu，真机校准（进池 OCR/横幅阈值/重置确认落点）待设备空闲。
+
+- **2026-12-13 构建从者库（从者 + 礼装）代码落地（worktree `dev`，MaaFgo 为准）**：
+  - 数据：`dev/gen_servantlist.ps1` / `dev/gen_equiplist.ps1` 从 MaaFgo（AGPL-3.0）`servant_list.json` / `equip_list.json` 生成 `tables/servantlist.tsv`（476 行）与 `tables/equiplist.tsv`（1176 行）；`build.zig` 匿名导入 + `src/tables.zig` 解析。
+  - 模板：从 MaaFgo（AGPL-3.0）导入到 `assets/templates/inventory/`（菜单/编队/灵基一览入口/筛选/小图标按钮/星级锚点/`rarity4_0`/羁绊勾选项），逐条登记来源；2572 张 `servant_face` 与 1248 张 `EquipFaces/list` 头像通过 `-templates-fallback ../fgo-go/assets/templates` 复用，不复制二进制。
+  - `src/core/task_scan.zig`：MaaFgo 小图标 8 列 × 149px 行相位（星级锚 TM_CCORR_NORMED + 绿幕 mask）、从者头像 48×38×3 零均值特征矩阵、CCOEFF 0.50 + 次优差 0.06；礼装 64×18 粗筛 + 110×42 完整模板 CCOEFF ≥0.88 复核（阈值 0.85/margin 0.15）；两级粗筛降低全库匹配开销；滚动条 White-CCL 到底 + 内容静止各 3 轮（羁绊短列表走无滚动条静止 3 轮）；筛选重置链、稳定双帧、原子替换输出 JSON；`scope=servants|equips|both`、`equip_filter=all|bond`。
+  - 接线：`FarmOptions.inventory_{max_pages,scope,equip_filter}`、`engine.inventoryScanLoop`（`output`/范围字符串按引擎持有）、`http_server`/`mcp` 解析；文档同步。
+  - 验证证据：Zig 0.17.1 `zig build` 通过（双目标），新改文件 `zig fmt` 通过；按纪律未跑单测，按用户交代未连 MuMu，真机校准待设备空闲。
+- **2026-12-13 强化类三任务代码落地（worktree `dev`，MaaFgo 为准）**：
+  - 模板：从 MaaFgo（AGPL-3.0）`强化从者/`、`从者技能强化/` 及根目录导入 22 张到 `assets/templates/enhance/`（导航标志/自动填充/强化确认/完成/素材不足/界面识别/解放按钮），README 登记来源与 CCOEFF→SQDIFF 换算。
+  - `src/core/task_enhance.zig`：`enhance` 自动导航（MENU → 从者强化条）或接管当前已选从者，`servant_id` 非空时按头像模板在列表有界翻页定位；自动填充狗粮、突破、等级 OCR 达标停机。`skill-up`/`append-skill` 验证用户已在对应界面，3/5 技能按等级 OCR ROI 派生点击，追加技能含解放分支与硬币不足停机。MaaFgo 的硬编码 Click 不移植，改为模板命中中心/等级 ROI 派生点；全部分支有轮次上限与 fail-closed。
+  - 接线：`FarmOptions.enhance_{servant_id,target_level,max_rounds,unlock_skills}`、`engine.enhanceLoop` 三模式分发、`http_server`/`mcp` 解析 `servant_id`/`target_level`/`max_upgrades`/`unlock_skills`；`tasks.zig` 选项、`feature-matrix.md`、`docs/mcp.md`、`src/core/README.md`、`AGENTS.md` 同步。
+  - 验证证据：Zig 0.17.1 `zig build` 通过（双目标），`zig fmt` 通过；未跑单测、未连 MuMu，真机校准（技能 ROI 派生偏移/自动填充/素材停机）待设备空闲。
+
+- **2026-12-13 自动补齐礼装（bond-fill）代码落地（worktree `dev`，MaaFgo 为准）**：
+  - 模板：从 MaaFgo（AGPL-3.0）导入 `EquipFaces/list/` 1248 张（礼装扫描与补齐共用；补上此前仅靠 fallback 缺失的资源）与 `bond_fill/` 7 张（配置变更/编队决定/助战标记/卸下/礼装决定/满破/大图标按钮），README 登记来源。
+  - `src/core/task_bond_fill.zig`：以 MaaFgo「当前编队版」为界，要求用户已停在编队确认页；识别空从者/礼装槽（灰度 std/通道差）、COST OCR（`915,671,154,43` 的 `used/max`）、本地库存 JSON id 白名单（要求 `scan_complete=true`）；候选按「羁绊礼装优先 → 星级 → 图鉴号」排序（MaaFgo 联合束搜索的保守近似），从人/礼装分别用 `servant_face`/`EquipFaces/list` 模板有界翻页定位；逐步复核 COST，最终提交编队决定。`replace_existing` 仅允许卸下重配已有礼装，已有从者与助战永不替换；任一步无证据即放弃变更回确认页（fail-closed）。
+  - 接线：`FarmOptions.bond_fill_{replace_existing,max_fills}`、`engine.bondFillLoop`、`http_server`/`mcp` 解析 `replace_existing`/`max_fills`，`output` 复用为本地库存路径；`tasks.zig` 选项/描述、`feature-matrix.md`、`docs/mcp.md`、`src/core/README.md`、`AGENTS.md` 同步。
+  - 验证证据：Zig 0.17.1 `zig build` 通过（双目标），`zig fmt` 通过；未跑单测、未连 MuMu；真机校准（槽位空判定/COST OCR/头像与礼装阈值/提交落点）待设备空闲。
+
 ## 5. 编译与资源纪律
 
 - 依赖预算：除 `third_party/` 的单头文件外零外部依赖；新增任何库先过

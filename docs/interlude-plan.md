@@ -546,13 +546,13 @@ MaaFgo 模板文件已逐一确认存在并读取尺寸，可直接导入（**�
 
 ### 4.5 实施 checklist（worktree 内按顺序打勾）
 
-- [ ] 导入 4.1 的 5 个模板 + `assets/templates/README.md` 登记 AGPL 来源
-- [ ] `detect_interlude.zig`：ROI 常量、`hasText`、`rowCandidates`、`classify`、`signature/same`、界面判定 + 单测（如获准跑）
-- [ ] `task_farm.zig`：`eatApple` 公有化、抽 `fightOnce`、`FarmOptions` 加三字段，`zig build` 验证 farm 行为未变
-- [ ] `task_interlude.zig`：状态机全链路（含剧情计次、fail-closed、防重进）
-- [ ] `http_server.zig` + `engine.zig` + `tasks.zig`：选项与分发接线
-- [ ] `zig build`；`nsh check`（若 UI 未改可跳过）
-- [ ] MCP 真机闭环：`connect_device` → `screenshot(inline=true)` → `match` 迦门/幕间页签 → `start_task` → `events` → `stop_task`
+- [x] 导入 4.1 的 5 个模板 + `assets/templates/README.md` 登记 AGPL 来源（2026-12-13，worktree `dev`）
+- [x] `detect_interlude.zig`：ROI 常量、`hasText`、`rowCandidates`、`classify`、`signature/same`、界面判定 + 单测（单测已写，按纪律未运行）
+- [x] `task_farm.zig`：`eatApple` 公有化、抽 `fightOnce`/`readPlanFile`、`FarmOptions` 加三字段，`zig build` 验证 farm 行为未变
+- [x] `task_interlude.zig`：状态机全链路（含剧情计次、fail-closed、防重进）
+- [x] `http_server.zig` + `engine.zig` + `tasks.zig`（另含 `mcp.zig`/`docs/mcp.md`）：选项与分发接线
+- [x] `zig build` 通过（Zig 0.17.1，fgo-server/fgo-mcp 双目标）；UI 未改，`nsh check` 跳过
+- [ ] MCP 真机闭环：`connect_device` → `screenshot(inline=true)` → `match` 迦门/幕间页签 → `start_task` → `events` → `stop_task`（本机 MuMu 被另一 agent 占用，待设备空闲）
 - [ ] 按实机分数微调阈值/ROI，把校准结果回填本文档
 
 ### 4.6 风险补充

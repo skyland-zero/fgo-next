@@ -53,6 +53,8 @@ pub fn build(b: *std.Build) void {
     mod.addOptions("build_options", build_options);
     // 生成表 TSV（tables/ 在模块包外，经匿名导入内嵌，见 src/tables.zig）。
     mod.addAnonymousImport("servantdata_tsv", .{ .root_source_file = b.path("tables/servantdata.tsv") });
+    mod.addAnonymousImport("servantlist_tsv", .{ .root_source_file = b.path("tables/servantlist.tsv") });
+    mod.addAnonymousImport("equiplist_tsv", .{ .root_source_file = b.path("tables/equiplist.tsv") });
     mod.addAnonymousImport("builtin_presets", .{ .root_source_file = b.path("tables/presets.json") });
     mod.addAnonymousImport("builtin_daily", .{ .root_source_file = b.path("tables/daily.json") });
 

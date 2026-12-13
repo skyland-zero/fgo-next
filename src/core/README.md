@@ -16,12 +16,12 @@ Maa 系做的轻量版，仅引擎模块以其为对照，core 其余部分不�
 | turn.go / smartturn.go | turn.zig（✅ ClassicTurn+Turn+PlanTurn，2026-12-13；smart 融合在 Turn）/ smart_turn.zig（未单列） | 3 |
 | battle.go | battle.zig（✅ 单场状态环，2026-12-13） | 3 |
 | tasks.go（farm 部分） | task_farm.zig（✅ 骨架）+ plan.zig（✅ BBC 操作序列骨架） | 3 |
-| tasks_daily.go / mail.go | task_daily.zig（✅ 骨架）/ task_mail.zig（✅ 骨架） | 4 |
+| tasks_daily.go / mail.go | task_daily.zig（✅ 已实现）/ task_mail.zig（✅ 已实现；MaaFgo 筛选/领取 + FGO-py 逐行徽标） | 4 |
 | navigate.go | navigate.zig（✅ 骨架） | 4 |
 | support.go / support_select.go | support.zig（✅ 骨架） | 4 |
 | keys.go | keys.zig | 3 |
 | places_gen.go 等生成表 | `../../tables/*.tsv` + tables.zig 解析 | 3 |
-| MaaFgo 新增任务（强化/技能/幕间/free本/推主线等） | task_enhance.zig / task_story.zig / task_lottery.zig / task_scan.zig / task_login.zig / task_misc.zig（✅ 骨架） | 4 |
+| MaaFgo 新增任务（强化/技能/幕间/free本/推主线等） | task_lottery.zig（✅ 已实现；MaaFgo 无限池 + FGO-py 停机语义）/ task_scan.zig（✅ 已实现；从者 + 礼装 8 列小图标/特征矩阵）/ task_enhance.zig（✅ 已实现；强化三任务）/ task_bond_fill.zig（✅ 已实现；当前编队最小闭环）/ task_story.zig / task_misc.zig（✅ 骨架） | 4 |
 | 任务注册表（全部任务定义集中处） | tasks.zig（✅ 已接真，preview 已实现、其余桩） | 2-4 |
 
 功能对照全表（MaaFgo 35 任务 / BBChannel / 旧 Go 九任务 → 落点）见 `../../docs/feature-matrix.md`。

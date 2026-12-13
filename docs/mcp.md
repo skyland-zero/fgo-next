@@ -70,7 +70,7 @@ OpenCode（`opencode.json`）：
 | `connect_device` | `serial` | 连接设备 |
 | `status` | — | 引擎状态（设备/任务/阶段/回合） |
 | `list_tasks` | — | 任务注册表（id/名称/选项） |
-| `start_task` | `task_id`，可选 `interval_ms`/`times`/`quest`/`preset`/`steps`/`config`/`paid_story`/`battle_times`/`timeout_ms`/`output`/`pkg` | 启动任务，语义同 `POST /api/tasks/start` |
+| `start_task` | `task_id`，可选 `interval_ms`/`times`/`quest`/`preset`/`steps`/`config`/`paid_story`/`battle_times`/`timeout_ms`/`output`/`pkg`，幕间另可传 `max_challenges`/`skip_story`/`auto_handle_restrictions`，礼物盒另可传 `mode`/`max_stack`/`max_select`/`star3`/`star4`/`star5`/`scrolls_per_batch`/`max_batches`，搓丸子另可传 `max_taps`，无限池另可传 `max_rounds`，从者库另可传 `max_pages`/`scope`/`equip_filter`（`output` 指定输出 JSON），强化类另可传 `servant_id`/`target_level`/`max_upgrades`/`unlock_skills`，羁绊补齐另可传 `replace_existing`/`max_fills`（`output` 指定本地库存 JSON） | 启动任务，语义同 `POST /api/tasks/start` |
 | `stop_task` | — | 停止任务 |
 | `screenshot` | 可选 `filename`、`inline` | 抓帧存盘；`inline=true` 同时返回 base64 image 内容 |
 | `frame_info` | — | 当前帧尺寸（1280×720）与序号 |

@@ -18,6 +18,13 @@ const ort_mod = @import("ort.zig");
 const vision_mod = @import("vision.zig");
 const core_context = @import("core/context.zig");
 const task_farm = @import("core/task_farm.zig");
+const task_interlude = @import("core/task_interlude.zig");
+const task_mail = @import("core/task_mail.zig");
+const task_scan = @import("core/task_scan.zig");
+const task_enhance = @import("core/task_enhance.zig");
+const task_bond_fill = @import("core/task_bond_fill.zig");
+const task_lottery = @import("core/task_lottery.zig");
+const task_infinity_pool = @import("core/task_infinity_pool.zig");
 const task_misc = @import("core/task_misc.zig");
 const task_daily = @import("core/task_daily.zig");
 const task_login = @import("core/task_login.zig");
@@ -76,6 +83,9 @@ pub const Engine = struct {
     farm_plan: []u8 = &.{},
     farm_preset: []u8 = &.{},
     task_output: []u8 = &.{},
+    task_inventory_scope: []u8 = &.{},
+    task_inventory_equip_filter: []u8 = &.{},
+    task_enhance_servant: []u8 = &.{},
     task_pkg: []u8 = &.{},
     task_config: []u8 = &.{},
     task_steps: []u8 = &.{},
@@ -128,6 +138,9 @@ pub const Engine = struct {
         if (self.farm_plan.len > 0) self.allocator.free(self.farm_plan);
         if (self.farm_preset.len > 0) self.allocator.free(self.farm_preset);
         if (self.task_output.len > 0) self.allocator.free(self.task_output);
+        if (self.task_inventory_scope.len > 0) self.allocator.free(self.task_inventory_scope);
+        if (self.task_inventory_equip_filter.len > 0) self.allocator.free(self.task_inventory_equip_filter);
+        if (self.task_enhance_servant.len > 0) self.allocator.free(self.task_enhance_servant);
         if (self.task_pkg.len > 0) self.allocator.free(self.task_pkg);
         if (self.task_config.len > 0) self.allocator.free(self.task_config);
         if (self.task_steps.len > 0) self.allocator.free(self.task_steps);
@@ -679,9 +692,9 @@ pub const Engine = struct {
             self.publishLog("info", m);
         } else |_| {}
 
-        // farm 字符串选项转入引擎持有（任务线程异步，调用方缓冲不得悬垂）。
+        // farm/interlude 字符串选项转入引擎持有（任务线程异步，调用方缓冲不得悬垂）。
         var farm_opts = farm;
-        if (std.mem.eql(u8, def.def.id, "farm")) {
+        if (std.mem.eql(u8, def.def.id, "farm") or std.mem.eql(u8, def.def.id, "interlude")) {
             farm_opts.quest = self.replaceOwned(&self.farm_quest, farm.quest);
             farm_opts.skills_json = self.replaceOwned(&self.farm_skills, farm.skills_json);
             farm_opts.support_json = self.replaceOwned(&self.farm_support, farm.support_json);
@@ -690,8 +703,14 @@ pub const Engine = struct {
             farm_opts.preset = self.replaceOwned(&self.farm_preset, farm.preset);
         }
         // 通用小任务选项。
-        if (std.mem.eql(u8, def.def.id, "screenshot")) {
+        if (std.mem.eql(u8, def.def.id, "screenshot") or std.mem.eql(u8, def.def.id, "inventory-scan") or
+            std.mem.eql(u8, def.def.id, "bond-fill"))
+        {
             farm_opts.output = self.replaceOwned(&self.task_output, farm.output);
+            farm_opts.inventory_scope = self.replaceOwned(&self.task_inventory_scope, farm.inventory_scope);
+            farm_opts.inventory_equip_filter = self.replaceOwned(&self.task_inventory_equip_filter, farm.inventory_equip_filter);
+        } else if (std.mem.eql(u8, def.def.id, "enhance")) {
+            farm_opts.enhance_servant_id = self.replaceOwned(&self.task_enhance_servant, farm.enhance_servant_id);
         } else if (std.mem.eql(u8, def.def.id, "close-game")) {
             farm_opts.pkg = self.replaceOwned(&self.task_pkg, farm.pkg);
         } else if (std.mem.eql(u8, def.def.id, "daily")) {
@@ -711,6 +730,24 @@ pub const Engine = struct {
             std.Thread.spawn(.{}, previewLoop, .{ self, interval_ms })
         else if (std.mem.eql(u8, def.def.id, "farm"))
             std.Thread.spawn(.{}, farmLoop, .{ self, farm_opts })
+        else if (std.mem.eql(u8, def.def.id, "interlude"))
+            std.Thread.spawn(.{}, interludeLoop, .{ self, farm_opts })
+        else if (std.mem.eql(u8, def.def.id, "mail"))
+            std.Thread.spawn(.{}, mailLoop, .{ self, farm_opts })
+        else if (std.mem.eql(u8, def.def.id, "lottery"))
+            std.Thread.spawn(.{}, lotteryLoop, .{ self, farm_opts })
+        else if (std.mem.eql(u8, def.def.id, "infinity-pool"))
+            std.Thread.spawn(.{}, infinityPoolLoop, .{ self, farm_opts })
+        else if (std.mem.eql(u8, def.def.id, "inventory-scan"))
+            std.Thread.spawn(.{}, inventoryScanLoop, .{ self, farm_opts })
+        else if (std.mem.eql(u8, def.def.id, "enhance"))
+            std.Thread.spawn(.{}, enhanceLoop, .{ self, farm_opts, task_enhance.Mode.enhance })
+        else if (std.mem.eql(u8, def.def.id, "skill-up"))
+            std.Thread.spawn(.{}, enhanceLoop, .{ self, farm_opts, task_enhance.Mode.skill_up })
+        else if (std.mem.eql(u8, def.def.id, "append-skill"))
+            std.Thread.spawn(.{}, enhanceLoop, .{ self, farm_opts, task_enhance.Mode.append_skill })
+        else if (std.mem.eql(u8, def.def.id, "bond-fill"))
+            std.Thread.spawn(.{}, bondFillLoop, .{ self, farm_opts })
         else if (std.mem.eql(u8, def.def.id, "daily"))
             std.Thread.spawn(.{}, dailyLoop, .{ self, farm_opts })
         else if (std.mem.eql(u8, def.def.id, "login"))
@@ -779,6 +816,81 @@ pub const Engine = struct {
         var ctx = self.createContext();
         defer ctx.deinit();
         task_farm.run(&ctx, opts, .{ .ptr = self, .set = farmProgressSet });
+    }
+
+    /// 自动幕间副本任务体（Phase 4）：列表逐行识别 + 战斗复用 farm 单场环。
+    fn interludeLoop(self: *Engine, opts: task_farm.FarmOptions) void {
+        defer finishTask(self, "自动幕间副本");
+        var ctx = self.createContext();
+        defer ctx.deinit();
+        if (!task_interlude.run(&ctx, opts, .{ .ptr = self, .set = farmProgressSet })) {
+            self.publishLog("error", "自动幕间副本未完成（见上条日志，现场已保留）");
+        }
+    }
+
+    /// 整理礼物盒任务体（Phase 4）：筛选狗粮 → 按堆叠领取/一键领取。
+    fn mailLoop(self: *Engine, opts: task_farm.FarmOptions) void {
+        defer finishTask(self, "整理礼物盒(狗粮)");
+        var ctx = self.createContext();
+        defer ctx.deinit();
+        if (!task_mail.run(&ctx, opts, .{ .ptr = self, .set = farmProgressSet })) {
+            self.publishLog("error", "整理礼物盒未完成（见上条日志，现场已保留）");
+        }
+    }
+
+    /// 搓丸子任务体（Phase 4）：奖池页连抽至抽空/满盒/无变化。
+    fn lotteryLoop(self: *Engine, opts: task_farm.FarmOptions) void {
+        defer finishTask(self, "搓丸子");
+        var ctx = self.createContext();
+        defer ctx.deinit();
+        if (!task_lottery.run(&ctx, opts, .{ .ptr = self, .set = farmProgressSet })) {
+            self.publishLog("error", "搓丸子未完成（见上条日志，现场已保留）");
+        }
+    }
+
+    /// 无限池任务体（Phase 4）：自动进池 → 连抽 → 抽空重置 → 多箱循环。
+    fn infinityPoolLoop(self: *Engine, opts: task_farm.FarmOptions) void {
+        defer finishTask(self, "无限池");
+        var ctx = self.createContext();
+        defer ctx.deinit();
+        if (!task_infinity_pool.run(&ctx, opts, .{ .ptr = self, .set = farmProgressSet })) {
+            self.publishLog("error", "无限池未完成（见上条日志，现场已保留）");
+        }
+    }
+
+    /// 构建从者库任务体（Phase 4）：灵基一览逐页扫描，原子替换库存 JSON。
+    fn inventoryScanLoop(self: *Engine, opts: task_farm.FarmOptions) void {
+        defer finishTask(self, "构建从者库");
+        var ctx = self.createContext();
+        defer ctx.deinit();
+        if (!task_scan.run(&ctx, opts, .{ .ptr = self, .set = farmProgressSet })) {
+            self.publishLog("error", "从者库扫描未完成（已有库存文件保持不变）");
+        }
+    }
+
+    /// 强化类三任务体（Phase 4）：强化从者 / 技能升级 / 追加技能升级。
+    fn enhanceLoop(self: *Engine, opts: task_farm.FarmOptions, mode: task_enhance.Mode) void {
+        const name = switch (mode) {
+            .enhance => "强化从者",
+            .skill_up => "技能升级",
+            .append_skill => "被动升级",
+        };
+        defer finishTask(self, name);
+        var ctx = self.createContext();
+        defer ctx.deinit();
+        if (!task_enhance.run(&ctx, opts, .{ .ptr = self, .set = farmProgressSet }, mode)) {
+            self.publishLog("error", "强化任务未完成（见上条日志，现场已保留）");
+        }
+    }
+
+    /// 羁绊补齐任务体（Phase 4）：从编队确认页填空从者/礼装位，复核 COST 后提交。
+    fn bondFillLoop(self: *Engine, opts: task_farm.FarmOptions) void {
+        defer finishTask(self, "自动补齐礼装");
+        var ctx = self.createContext();
+        defer ctx.deinit();
+        if (!task_bond_fill.run(&ctx, opts, .{ .ptr = self, .set = farmProgressSet })) {
+            self.publishLog("error", "羁绊补齐未完成（未提交编队变更，现场已放弃）");
+        }
     }
 
     /// 一键日常任务体（Phase 4）：读取 daily.json，按清单执行登录/召唤/日常战斗。
