@@ -1,0 +1,118 @@
+# fgo-mcp：给自动化任务调试用的 MCP 工具面
+
+**开发调试一律走 MCP**（`AGENTS.md` 调试纪律）：加/调自动化任务时，不要再手敲
+`adb exec-out screencap` 肉眼比对，也不要为量分数临时写探针脚本。
+
+`fgo-mcp` 是一个 **stdio MCP 服务器**（JSON-RPC 2.0，每行一条消息），把 `fgo-next`
+的设备、模板匹配、OCR 和任务控制能力直接暴露给 AI 助手。可以让它自己抓图、量模板
+分数、点一下验证落点、看任务日志，而不用手写 HTTP + 截图文件。
+
+零外部依赖：直接复用 `fgo_next` 模块的 `Engine`，与 `fgo-server` 共用同一套设备通道、
+模板商店、OCR 与任务注册表；不链接 MaaFramework。工具面与坐标约定参考
+[MaaMCP](https://github.com/MaaXYZ/MaaMCP)（AGPL-3.0）的思路，只借鉴，不拷代码。
+
+## 构建与运行
+
+```powershell
+zig build                       # 同时产出 zig-out/bin/fgo-mcp.exe 与 fgo-server.exe
+zig-out\bin\fgo-mcp.exe `
+  -templates assets/templates `
+  -templates-fallback ../fgo-go/assets/templates `
+  -ocr ../fgo-go/assets/ocr `
+  -device 127.0.0.1:16384       # 可选：启动即连接设备
+```
+
+参数：
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `-adb <path>` | `adb` | adb 可执行文件 |
+| `-templates <dir>` | `assets/templates` | 模板主目录 |
+| `-templates-fallback <dir>` | 空 | 模板回退目录（旧 Go 模板） |
+| `-ocr <dir>` | `assets/ocr` | OCR 模型目录 |
+| `-screenshot-dir <dir>` | `debug/mcp` | 截图落盘目录 |
+| `-device <serial>` | 空 | 启动后自动连接（也可后续调 `connect_device`） |
+
+**stdout 只输出协议帧**；所有诊断/日志走 stderr，不会污染 MCP 通道。
+
+> 注意：`fgo-mcp` 自带一个 `Engine`，与正在运行的 `fgo-server` 会争抢同一设备截图。
+> 调试时二选一：要么只开 `fgo-mcp`，要么不连设备、只用 `status`/`events` 读状态。
+
+## 客户端配置示例
+
+OpenCode（`opencode.json`）：
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "fgo": {
+      "type": "local",
+      "command": ["D:\\Coding\\fgo-next\\zig-out\\bin\\fgo-mcp.exe",
+                  "-templates", "assets/templates",
+                  "-templates-fallback", "../fgo-go/assets/templates",
+                  "-ocr", "../fgo-go/assets/ocr"],
+      "enabled": true
+    }
+  }
+}
+```
+
+其它 MCP 客户端（Cursor / Claude Desktop 等）格式相同：command 指向 `fgo-mcp.exe`，
+参数按上面传；工作目录设为仓库根，`assets/templates` 等相对路径才有效。仓库内也放了
+一份可直接复制的 `dev/mcp-config.json`。
+
+## 工具清单
+
+| 工具 | 参数 | 作用 |
+|---|---|---|
+| `list_devices` | — | 列出 ADB 设备（与 `/api/devices` 同源） |
+| `connect_device` | `serial` | 连接设备 |
+| `status` | — | 引擎状态（设备/任务/阶段/回合） |
+| `list_tasks` | — | 任务注册表（id/名称/选项） |
+| `start_task` | `task_id`，可选 `interval_ms`/`times`/`quest`/`preset`/`steps`/`config`/`paid_story`/`battle_times`/`timeout_ms`/`output`/`pkg` | 启动任务，语义同 `POST /api/tasks/start` |
+| `stop_task` | — | 停止任务 |
+| `screenshot` | 可选 `filename`、`inline` | 抓帧存盘；`inline=true` 同时返回 base64 image 内容 |
+| `frame_info` | — | 当前帧尺寸（1280×720）与序号 |
+| `template_names` | 可选 `prefix` | 列模板名，`prefix=summon` 筛子目录 |
+| `match` | `name`，可选 `x/y/w/h`、`threshold` | 单模板匹配，返回 **分数 + 命中中心** |
+| `match_any` | `names[]`，可选 ROI/`threshold` | 多模板按序匹配，返回首个命中（任务分支同款） |
+| `ocr` | 可选 `x/y/w/h` | ROI 内文字识别 |
+| `tap` | `x,y` | 点击（1280×720 基准） |
+| `swipe` | `x1,y1,x2,y2`，可选 `duration_ms` | 滑动 |
+| `key` | 可选 `key`（默认 4=返回） | Android 按键 |
+| `input_text` | `text` | 输入文本 |
+| `wait_template` | `name`，可选 ROI/`threshold`/`timeout_ms`/`interval_ms` | 轮询等模板出现，超时返回 `isError` |
+| `events` | 可选 `after_id`/`limit` | 读事件环（log/status/frame），看任务日志 |
+| `reload_templates` | — | 热重载模板，返回数量 |
+| `publish_log` | `message`，可选 `level` | 向事件环打一条标记日志 |
+
+### 分数语义（调阈值必读）
+
+`match`/`match_any` 用的是 SQDIFF_NORMED：**分数越低越像**，`score <= threshold` 才算命中。
+实机精确命中约 `0.003~0.01`；近似误匹配可达 `0.08~0.10`。例如「免费召唤10次」模板
+对付费「召唤×10次」按钮是 `0.103`，所以召唤按钮阈值收紧到 `0.05`。
+
+可以直接用 `match` 量这个问题：
+
+```json
+{"name":"summon/free_fp10","x":200,"y":460,"w":1080,"h":260,"threshold":0.05}
+```
+
+返回里 `found` 看是否达阈值、`score` 看实际相似度、`center_x/center_y` 是可直接给 `tap`
+的识别驱动落点。
+
+## 典型调试流程
+
+1. `connect_device` → `screenshot`（`inline=true` 直接看图）。
+2. 用 `match` 量当前界面上目标模板的分数，定阈值。
+3. 用 `match_any` 复现任务的分支判定（如 `summon/back` vs `fpsummon`）。
+4. `start_task` → `events`（带 `after_id`）看任务日志 → `stop_task`。
+5. 幂等验证：在已抽过免费友情的状态下调 `match("summon/free_fp10", threshold=0.05)`，
+   应 `found=false`；绝不因为高分数去点付费按钮。
+
+## 纪律
+
+- 点击仍需识别驱动：`tap` 只是调试验证工具，任务代码里禁止写死坐标。
+- 有偿石（每日 1 石）只能显式传 `paid_story: true`，默认关闭。
+- 模板来源/许可证见 `assets/templates/README.md`；参考项目只读。

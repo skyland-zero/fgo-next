@@ -101,7 +101,8 @@ pub const defs: []const Def = &.{
                 .{ .key = "strategy", .label = "回合策略", .type = "select", .default = "auto", .choices = &.{ "auto", "smart", "classic", "cards" } },
                 .{ .key = "support", .label = "助战筛选配置JSON(空=模板方式)", .type = "text", .default = "" },
                 .{ .key = "skills", .label = "技能/宝具配置JSON(classic用，含换人服)", .type = "textarea", .default = "" },
-                .{ .key = "plan", .label = "操作序列plan文件(BBC式，骨架)", .type = "text", .default = "" },
+                .{ .key = "plan", .label = "操作序列plan文件(JSON；空=自动)", .type = "text", .default = "" },
+                .{ .key = "preset", .label = "打法预设", .type = "select", .default = "", .choices = &.{ "", "safe", "burst", "np-loop", "charge" } },
                 .{ .key = "apples", .label = "苹果数量", .type = "number", .default = "0" },
                 .{ .key = "apple_kind", .label = "苹果种类(0金 1银 2铜 3蓝 4彩)", .type = "number", .default = "0" },
                 .{ .key = "auto_formation", .label = "自动编队(0否 1是)", .type = "number", .default = "0" },
@@ -204,6 +205,24 @@ pub const defs: []const Def = &.{
     },
     .{
         .def = .{
+            .id = "daily",
+            .name = "一键日常",
+            .description = "读取内置/自定义日常清单并依次执行：登录、每日免费友情 10 连、每日免费 1 抽（默认不消耗有偿石；每日 1 石需显式开启）。日常任务需 3 次关卡，选关导航接线前默认关闭。",
+            .options = &.{
+                .{ .key = "config", .label = "日常清单JSON(空=内置)", .type = "text", .default = "" },
+                .{ .key = "steps", .label = "只执行步骤(逗号分隔，空=全部)", .type = "text", .default = "login,daily-fp,daily-permanent" },
+                .{ .key = "paid", .label = "每日1石(消耗有偿石)", .type = "select", .default = "false", .choices = &.{ "false", "true" } },
+                .{ .key = "battle_times", .label = "日常战斗次数(0=不刷)", .type = "number", .default = "0" },
+                .{ .key = "max_turn", .label = "单场最大回合", .type = "number", .default = "40" },
+                .{ .key = "pkg", .label = "游戏包名", .type = "text", .default = "com.bilibili.fatego" },
+                .{ .key = "timeout_ms", .label = "登录超时(ms)", .type = "number", .default = "90000" },
+            },
+            .group = "日常行为",
+        },
+        .phase = "Phase 4",
+    },
+    .{
+        .def = .{
             .id = "daily-fp",
             .name = "每日免费友情",
             .description = "从主界面进入召唤，等到友情池界面后抽每日免费 10 连（无免费次数时幂等跳过由游戏界面决定）。",
@@ -216,7 +235,7 @@ pub const defs: []const Def = &.{
         .def = .{
             .id = "daily-story",
             .name = "每日1石",
-            .description = "进入剧情召唤池完成每日免费剧情单抽；没有该入口时直接返回。",
+            .description = "进入每日 1 石卡池完成有偿石单抽（消耗 1 个有偿圣晶石；默认不在「一键日常」里执行）。",
             .options = &.{},
             .group = "日常行为",
         },
@@ -226,7 +245,7 @@ pub const defs: []const Def = &.{
         .def = .{
             .id = "daily-permanent",
             .name = "常驻每日1抽",
-            .description = "自动抽常驻卡池每日免费 1 抽（骨架，对应 MaaFgo 常驻每日1抽）。",
+            .description = "自动抽剧情/常驻池每日免费 1 抽（对应 MaaFgo 常驻每日1抽）。",
             .options = &.{},
             .group = "日常行为",
         },

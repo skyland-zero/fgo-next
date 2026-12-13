@@ -17,8 +17,8 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
-const c = @cImport(@cInclude("onnxruntime_c_api.h"));
-const stdio = @cImport(@cInclude("stdio.h"));
+const c = @import("ort_c_api.zig");
+const env = @import("env.zig");
 const ocr_mod = @import("ocr.zig");
 const vision = @import("vision.zig");
 
@@ -119,7 +119,7 @@ pub const OrtOcr = struct {
         // 字典
         const dict_path = std.fs.path.join(allocator, &.{ ocr_dir, "ppocr_keys_v1.txt" }) catch return error.OutOfMemory;
         defer allocator.free(dict_path);
-        self.dict_buf = readAllC(allocator, dict_path) catch {
+        self.dict_buf = std.Io.Dir.cwd().readFileAlloc(io, dict_path, allocator, .limited(16 << 20)) catch {
             std.debug.print("[warn] ocr: 字典不存在 {s}\n", .{dict_path});
             return error.OrtUnavailable;
         };
@@ -140,7 +140,7 @@ pub const OrtOcr = struct {
         // det（可选：缺失时 area() 不可用）
         const det_path = std.fs.path.join(allocator, &.{ ocr_dir, "ch_PP-OCRv4_det_mobile.onnx" }) catch return error.OutOfMemory;
         defer allocator.free(det_path);
-        if (fileExists(det_path)) {
+        if (fileExists(io, det_path)) {
             if (self.createSession(det_path, 4)) |d| {
                 self.det = d;
             } else |err| {
@@ -423,12 +423,10 @@ fn tryLoad(allocator: std.mem.Allocator, path: []const u8) ?HANDLE {
 }
 
 fn loadDll(allocator: std.mem.Allocator, ocr_dir: []const u8) InitError!HANDLE {
-    if (std.c.getenv("FGO_ORT_DLL")) |p| {
-        const s = std.mem.span(p);
-        if (s.len > 0) {
-            if (tryLoad(allocator, s)) |h| return h;
-            std.debug.print("[warn] ocr: FGO_ORT_DLL 加载失败: {s}\n", .{s});
-        }
+    if (env.getAlloc(allocator, "FGO_ORT_DLL")) |s| {
+        defer allocator.free(s);
+        if (tryLoad(allocator, s)) |h| return h;
+        std.debug.print("[warn] ocr: FGO_ORT_DLL 加载失败: {s}\n", .{s});
     }
     if (tryLoad(allocator, "onnxruntime.dll")) |h| return h;
     const joined = std.fs.path.join(allocator, &.{ ocr_dir, "onnxruntime.dll" }) catch return error.OutOfMemory;
@@ -437,30 +435,9 @@ fn loadDll(allocator: std.mem.Allocator, ocr_dir: []const u8) InitError!HANDLE {
     return error.OrtUnavailable;
 }
 
-fn fileExists(path: []const u8) bool {
-    var buf: [1024]u8 = undefined;
-    if (path.len >= buf.len) return false;
-    @memcpy(buf[0..path.len], path);
-    buf[path.len] = 0;
-    const f = stdio.fopen(&buf, "rb") orelse return false;
-    _ = stdio.fclose(f);
+fn fileExists(io: std.Io, path: []const u8) bool {
+    std.Io.Dir.cwd().access(io, path, .{}) catch return false;
     return true;
-}
-
-/// 读整个小文件（字典用；C stdio 避开 0.16 Io 文件 API 的版本差异，仅启动期调用）。
-fn readAllC(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
-    var buf: [1024]u8 = undefined;
-    if (path.len >= buf.len) return error.OutOfMemory;
-    @memcpy(buf[0..path.len], path);
-    buf[path.len] = 0;
-    const f = stdio.fopen(&buf, "rb") orelse return error.OutOfMemory;
-    defer _ = stdio.fclose(f);
-    _ = stdio.fseek(f, 0, stdio.SEEK_END);
-    const len = stdio.ftell(f);
-    _ = stdio.fseek(f, 0, stdio.SEEK_SET);
-    const out = try allocator.alloc(u8, @intCast(len));
-    const n = stdio.fread(out.ptr, 1, out.len, f);
-    return out[0..n];
 }
 
 fn parseDict(allocator: std.mem.Allocator, buf: []const u8) ![][]const u8 {
@@ -952,9 +929,10 @@ test "裁剪宽计算" {
 
 test "ort 门控实测 rec" {
     const testing = std.testing;
-    if (std.c.getenv("FGO_OCR_TEST") == null) return error.SkipZigTest;
-    const dir_env = std.c.getenv("FGO_OCR_DIR");
-    const dir: []const u8 = if (dir_env) |p| std.mem.span(p) else "D:/Coding/fgo-go/assets/ocr";
+    if (!env.isSet(testing.allocator, "FGO_OCR_TEST")) return error.SkipZigTest;
+    const dir_env = env.getAlloc(testing.allocator, "FGO_OCR_DIR");
+    defer if (dir_env) |d| testing.allocator.free(d);
+    const dir: []const u8 = dir_env orelse "D:/Coding/fgo-go/assets/ocr";
     const impl = try OrtOcr.init(testing.allocator, testing.io, dir);
     defer impl.deinit();
     try testing.expect(std.mem.span(impl.version).len > 0);

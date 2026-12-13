@@ -1,35 +1,317 @@
-//! 自动刷本（骨架占位，Phase 3）。
+//! 自动刷本（Phase 3 切片 4）：主循环移植 FGO-py `Main` 的编排骨架，
+//! 战斗环在 battle.zig。策略映射：auto/smart → Turn 状态感知打法（全自动最优）；
+//! classic → ClassicTurn 固定序列（skills JSON 配置）；cards → Classic 空配置（只打牌+宝具）。
 //!
-//! 对照：旧 Go 版 internal/core/tasks.go farmTask + battle.go/turn.go/smartturn.go；
-//! MaaFgo「日常战斗/直接战斗/大活动/小活动/冠位戴冠战/迦勒底之门/挑战强化本」等战斗入口
-//! （本项目统一收敛为 farm 的 quest/entry 选项，见 docs/feature-matrix.md）；
-//! BBChannel 操作序列与高级参数（plan.zig）、吃苹果续刷、满羁绊/掉落计数停。
-//! 另含 MaaFgo「自动补齐从者礼装（羁绊最大化）」的 bond-fill 子流程（编队确认页补礼装）。
-//!
-//! 移植落点：Context 循环（Refresh→Detect→Support→Turn→Battle→Settle），
-//! 依赖 detect.zig / turn.zig / smart_turn.zig / battle.zig / support.zig / plan.zig。
+//! 点击纪律：内容型选择（助战条目、编队开始）一律模板识别定位后点命中中心，
+//! 不写死坐标；固定 UI 按钮（技能/卡牌/攻击/开始任务键）只在屏幕已被模板
+//! 确认后走 keys.KEYMAP（与 FGO-py/MaaFgo 的确定性按钮面同义）。
+//! 未实现项（关卡导航 quest、plan 文件执行、高级助战筛选、自动编队）只告警一次后
+//! 按当前界面路径继续/停机，分别归 Phase 4 与 plan 数据层扩展。
 
 const std = @import("std");
 const context = @import("context.zig");
+const detect_mod = @import("detect.zig");
+const turn = @import("turn.zig");
+const battle_mod = @import("battle.zig");
+const keys = @import("keys.zig");
+const vision = @import("../vision.zig");
+const plan_mod = @import("plan.zig");
+const presets_mod = @import("presets.zig");
+const support_mod = @import("support.zig");
 
-pub const task_id = "farm";
-pub const bond_fill_id = "bond-fill";
+pub const FarmOptions = struct {
+    times: i64 = 1, // 0=无限（直到取消/AP 空无苹果）
+    max_turn: i64 = 40,
+    settle_ms: i64 = 60000,
+    quest: []const u8 = "",
+    team: i64 = 0,
+    strategy: []const u8 = "auto",
+    support_json: []const u8 = "",
+    /// 助战定向模板名（空=通用旗标定位首行；高级筛选 Phase 4）。
+    support_template: []const u8 = "",
+    skills_json: []const u8 = "",
+    plan_file: []const u8 = "",
+    /// 内置打法预设 id（burst/np-loop/charge/safe 等；与 plan_file 二选一，plan_file 优先）。
+    preset: []const u8 = "",
+    apples: i64 = 0,
+    apple_kind: i64 = 0,
+    auto_formation: bool = false,
+    // 通用任务选项（截图任务输出目录 / 关闭游戏包名 / 一键日常）。
+    output: []const u8 = "",
+    pkg: []const u8 = "",
+    config: []const u8 = "",
+    steps: []const u8 = "",
+    paid_story: bool = false,
+    battle_times: i64 = 0,
+    timeout_ms: i64 = 90_000,
+};
 
-/// 骨架桩：接线验证用，Phase 3 替换为真实战斗循环。
-pub fn run(cancel: *const context.CancelToken) error{NotImplemented}!void {
-    _ = cancel;
-    return error.NotImplemented;
+/// 进度回调（引擎注入：写 stage/turn 并发布 status 事件）。
+pub const Progress = struct {
+    ptr: *anyopaque,
+    set: *const fn (*anyopaque, []const u8, i64) void,
+};
+
+/// 读取 plan 文件文本（绝对/相对路径均可；失败告警返回 null）。
+fn readPlanFile(ctx: *const context.Context, path: []const u8) ?[]u8 {
+    const io = ctx.deps.io;
+    const alloc = ctx.deps.allocator;
+    const text = blk: {
+        if (std.Io.Dir.path.isAbsolute(path)) {
+            var dir = std.Io.Dir.openDirAbsolute(io, std.Io.Dir.path.dirname(path) orelse "/", .{}) catch {
+                ctx.logf("warn", "plan 文件目录不可访问: {s}", .{path});
+                return null;
+            };
+            defer dir.close(io);
+            const base = std.Io.Dir.path.basename(path);
+            break :blk dir.readFileAlloc(io, base, alloc, .limited(1 << 20)) catch {
+                ctx.logf("warn", "plan 文件读取失败: {s}", .{path});
+                return null;
+            };
+        }
+        break :blk std.Io.Dir.cwd().readFileAlloc(io, path, alloc, .limited(1 << 20)) catch {
+            ctx.logf("warn", "plan 文件读取失败: {s}", .{path});
+            return null;
+        };
+    };
+    return text;
 }
 
-/// bond-fill 子流程桩（从编队确认页按羁绊最大化补齐礼装）。
-pub fn runBondFill(cancel: *const context.CancelToken) error{NotImplemented}!void {
-    _ = cancel;
-    return error.NotImplemented;
+fn nowMs(ctx: *const context.Context) i64 {
+    const t = std.Io.Timestamp.now(ctx.deps.io, .awake).toNanoseconds();
+    return @intCast(@divTrunc(t, 1_000_000));
 }
 
-test "task_farm 骨架" {
-    const testing = std.testing;
-    var token: context.CancelToken = .{};
-    try testing.expectError(error.NotImplemented, run(&token));
-    try testing.expectError(error.NotImplemented, runBondFill(&token));
+fn refreshOrLog(ctx: *context.Context) bool {
+    _ = ctx.refresh() catch |err| {
+        ctx.logf("warn", "截图失败: {s}", .{@errorName(err)});
+        return false;
+    };
+    return true;
+}
+
+fn eatApple(ctx: *context.Context, left: *i64, kind: i64) bool {
+    if (left.* == 0) {
+        // 源语义：无苹果额度时点确认钮（弹 AP 恢复窗）后由调用方停机。
+        keys.tapCenter(ctx, keys.appleNoneRect());
+        return false;
+    }
+    const kind_clamped: usize = @intCast(std.math.clamp(kind, 0, 4));
+    if (kind_clamped == 3) {
+        keys.tapCenter(ctx, keys.appleBlueRect());
+        _ = ctx.sleepMs(600);
+    }
+    keys.tapCenter(ctx, keys.appleRect(kind_clamped));
+    _ = ctx.sleepMs(600);
+    keys.tapCenter(ctx, keys.appleConfirmRect());
+    _ = ctx.sleepMs(1200);
+    left.* -= 1;
+    ctx.log("warn", "已吃苹果");
+    return true;
+}
+
+fn waitFormation(ctx: *context.Context, detect: *detect_mod.Detect, settle_ms: i64) bool {
+    const start = nowMs(ctx);
+    while (!ctx.isCancelled()) {
+        if (refreshOrLog(ctx) and detect.isBattleFormation()) return true;
+        _ = ctx.sleepMs(250);
+        if (settle_ms > 0 and nowMs(ctx) - start > settle_ms) {
+            ctx.log("error", "等待编队界面超时，停机");
+            return false;
+        }
+    }
+    return false;
+}
+
+pub fn run(ctx: *context.Context, opts_in: FarmOptions, progress: Progress) void {
+    const opts = opts_in;
+    const alloc = ctx.deps.allocator;
+    var detect = detect_mod.Detect.init(ctx);
+    defer detect.deinit();
+
+    var mode: battle_mod.Strategy = if (std.mem.eql(u8, opts.strategy, "classic") or std.mem.eql(u8, opts.strategy, "cards"))
+        .classic
+    else
+        .smart;
+    // plan 文件：读盘解析，加载成功即切 plan 策略（手动技能/宝具/选卡序列）。
+    var plan: plan_mod.Plan = .{};
+    var plan_owned = false;
+    defer if (plan_owned) plan.deinit(alloc);
+    if (opts.plan_file.len > 0) {
+        if (readPlanFile(ctx, opts.plan_file)) |t| {
+            defer alloc.free(t);
+            plan = plan_mod.parsePlanJson(alloc, t) catch |err| blk: {
+                ctx.logf("error", "plan 文件解析失败（{s}）: {s}", .{ @errorName(err), opts.plan_file });
+                break :blk plan_mod.Plan{};
+            };
+            if (plan.turns.len > 0) {
+                plan_owned = true;
+                mode = .plan;
+                ctx.logf("info", "已加载 plan（{d} 回合）: {s}", .{ plan.turns.len, opts.plan_file });
+            }
+        }
+    }
+    // 内置预设：plan_file 未用时按 id 取机制模板（预设列表须存活至整轮结束）。
+    var presets: presets_mod.PresetList = .{};
+    var presets_loaded = false;
+    defer if (presets_loaded) presets.deinit(alloc);
+    if (!plan_owned and opts.preset.len > 0) {
+        presets = presets_mod.loadBuiltin(alloc) catch presets_mod.PresetList{};
+        if (presets.items.len > 0) {
+            presets_loaded = true;
+            if (presets.find(opts.preset)) |p| {
+                if (p.plan.turns.len > 0) {
+                    plan = p.plan;
+                    mode = .plan;
+                } else {
+                    mode = .smart;
+                }
+                ctx.logf("info", "已启用打法预设 {s}（{s}）", .{ p.id, p.name });
+            } else {
+                ctx.logf("warn", "未找到打法预设 {s}，回落全自动评分", .{opts.preset});
+            }
+        }
+    }
+    var cfg = turn.ClassicConfig{};
+    if (std.mem.eql(u8, opts.strategy, "classic") and opts.skills_json.len > 0) {
+        cfg = turn.parseClassicConfig(alloc, opts.skills_json);
+    }
+    if (opts.quest.len > 0) ctx.log("warn", "关卡导航(quest)未接线，按当前界面路径进本（导航见 Phase 4）");
+    if (opts.auto_formation) ctx.log("warn", "自动编队未接线，跳过（见 Phase 4）");
+    // 助战筛选配置：servant_id/template（礼装与技能等级筛选待模板资产齐备后扩展）。
+    var support_cfg = support_mod.parseConfig(alloc, opts.support_json) catch support_mod.Config{};
+    defer support_cfg.deinit(alloc);
+    if (opts.support_template.len > 0) {
+        if (support_cfg.template.len > 0) alloc.free(support_cfg.template);
+        support_cfg.template = alloc.dupe(u8, opts.support_template) catch &.{};
+    }
+    if (support_cfg.servant_id > 0) ctx.logf("info", "助战定向从者 {d}", .{support_cfg.servant_id});
+    if (support_cfg.template.len > 0) ctx.logf("info", "助战定向模板 {s}", .{support_cfg.template});
+
+    var battles_done: i64 = 0;
+    var defeated: i64 = 0;
+    var apples_left: i64 = opts.apples;
+
+    outer: while (!ctx.isCancelled()) {
+        // ---- 进本阶段：走到「可开战」为止 ----
+        var entered = false;
+        while (!ctx.isCancelled()) {
+            if (!refreshOrLog(ctx)) {
+                _ = ctx.sleepMs(300);
+                continue;
+            }
+            if (detect.isMainInterface()) {
+                if (opts.times > 0 and battles_done >= opts.times) {
+                    ctx.log("info", "刷本完成（次数达成）");
+                    break :outer;
+                }
+                keys.tapCenter(ctx, keys.mainStartRect());
+                _ = ctx.sleepMs(1200);
+                _ = refreshOrLog(ctx);
+                if (detect.isBattleContinue()) {
+                    keys.tapCenter(ctx, keys.continueRect());
+                    _ = ctx.sleepMs(500);
+                } else if (detect.isSkillCastFailed()) {
+                    keys.tapCenter(ctx, keys.cancelRect());
+                    ctx.log("warn", "体力罐不足，停止刷本");
+                    break :outer;
+                }
+                if (detect.isApEmpty() and !eatApple(ctx, &apples_left, opts.apple_kind)) {
+                    ctx.log("info", "AP 不足且无苹果，停止刷本");
+                    break :outer;
+                }
+                if (!support_mod.choose(ctx, &detect, &support_cfg, opts.settle_ms)) break :outer;
+                if (!waitFormation(ctx, &detect, opts.settle_ms)) break :outer;
+                if (opts.team > 0) {
+                    const cur = detect.getTeamIndex() orelse -1;
+                    if (cur + 1 != opts.team) {
+                        keys.tapCenter(ctx, keys.teamTabRect(@intCast(@max(0, @min(14, opts.team - 1)))));
+                        _ = ctx.sleepMs(1000);
+                    }
+                }
+                // 编队开始：模板命中中心点击（battlebegin 即开始战斗按钮），无命中回落空格键位。
+                _ = refreshOrLog(ctx);
+                if (detect.find("battlebegin", vision.Rect{ .x = 1070, .y = 632, .w = 200, .h = 78 }, 0.05)) |p| {
+                    const n = vision.toNormalized(p.x, p.y);
+                    ctx.tap(n.x, n.y) catch {};
+                } else {
+                    keys.tapCenter(ctx, keys.attackRect());
+                }
+                _ = ctx.sleepMs(2000);
+                entered = true;
+                break;
+            } else if (detect.isBattleContinue()) {
+                if (opts.times > 0 and battles_done >= opts.times) {
+                    keys.tapCenter(ctx, keys.quitContinueRect());
+                    ctx.log("info", "刷本完成（次数达成，退出连续战斗）");
+                    break :outer;
+                }
+                keys.tapCenter(ctx, keys.continueRect());
+                _ = ctx.sleepMs(500);
+                _ = refreshOrLog(ctx);
+                if (detect.isApEmpty() and !eatApple(ctx, &apples_left, opts.apple_kind)) {
+                    ctx.log("info", "AP 不足且无苹果，停止刷本");
+                    break :outer;
+                }
+                if (!support_mod.choose(ctx, &detect, &support_cfg, opts.settle_ms)) break :outer;
+                _ = ctx.sleepMs(6000);
+                entered = true;
+                break;
+            } else if (detect.isSkillCastFailed()) {
+                keys.tapCenter(ctx, keys.cancelRect());
+                ctx.log("warn", "体力罐不足，停止刷本");
+                break :outer;
+            } else if (detect.isTurnBegin()) {
+                entered = true;
+                break;
+            } else if (detect.isAddFriend()) {
+                keys.tapCenter(ctx, keys.addFriendRect());
+                _ = ctx.sleepMs(300);
+            } else if (detect.isSpecialDropSuspended()) {
+                keys.tapCenter(ctx, keys.escRect());
+                _ = ctx.sleepMs(300);
+            } else {
+                _ = ctx.sleepMs(300);
+            }
+        }
+        if (!entered) break;
+
+        // ---- 单场战斗 ----
+        battles_done += 1;
+        progress.set(progress.ptr, "战斗中", 0);
+        ctx.logf("info", "第 {d} 场战斗", .{battles_done});
+        var battle = battle_mod.Battle.init(ctx, mode, cfg, .{ .max_turns = opts.max_turn });
+        if (mode == .plan) battle.setPlan(&plan);
+        const result = battle.run();
+        battle.deinit();
+        if (result.exceeded) {
+            progress.set(progress.ptr, "已停止", result.turns);
+            ctx.log("error", "单场回合数超限，停止刷本");
+            break;
+        }
+        if (result.won) {
+            progress.set(progress.ptr, "结算中", result.turns);
+            // 结算推进：胜利画面已由 dropitem 模板确认，空格键推进 10 次（源语义）。
+            for (0..10) |_| {
+                if (ctx.isCancelled()) break;
+                keys.tapCenter(ctx, keys.attackRect());
+                _ = ctx.sleepMs(400);
+            }
+        } else {
+            defeated += 1;
+            ctx.log("warn", "本场败北，执行败北画面操作");
+            keys.tapCenter(ctx, keys.defeatedRects()[0]);
+            _ = ctx.sleepMs(500);
+            keys.tapCenter(ctx, keys.defeatedRects()[1]);
+            _ = ctx.sleepMs(500);
+            keys.tapCenter(ctx, keys.continueRect());
+            _ = ctx.sleepMs(500);
+        }
+        if (opts.times > 0 and battles_done >= opts.times) {
+            ctx.log("info", "刷本完成（次数达成）");
+            break;
+        }
+    }
+    progress.set(progress.ptr, "已停止", 0);
+    ctx.logf("info", "刷本结束（完成 {d} 场，败北 {d} 场）", .{ battles_done, defeated });
 }

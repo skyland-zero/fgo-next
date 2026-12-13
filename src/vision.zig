@@ -187,6 +187,19 @@ pub fn matchTemplateBruteForce(hay: *const RgbaImage, tmpl: *const Template, reg
     return search(hay, tmpl, region, false);
 }
 
+/// 单点分数（全算）：供需要结果矩阵的判定（连通域计数等）逐点取值。
+pub fn matchScoreAt(hay: *const RgbaImage, tmpl: *const Template, ox: i32, oy: i32) f64 {
+    if (tmpl.width == 0 or tmpl.height == 0) return std.math.inf(f64);
+    const sum_sq_t: f64 = if (tmpl.sum_sq != 0) tmpl.sum_sq else Template.computeSumSq(tmpl);
+    if (sum_sq_t == 0) return std.math.inf(f64);
+    var masked_total: u64 = 0;
+    for (tmpl.mask) |m| {
+        if (m != 0) masked_total += 1;
+    }
+    if (masked_total == 0) return std.math.inf(f64);
+    return scoreAt(hay, tmpl, ox, oy, sum_sq_t, masked_total, std.math.inf(f64), false);
+}
+
 /// 命中时返回命中中心点（全图坐标），score >= threshold 时返回 null。
 /// 与旧 Go 版 Find 对应。
 pub fn findCenter(hay: *const RgbaImage, tmpl: *const Template, region: Rect, threshold: f64) ?struct { x: i32, y: i32 } {
@@ -195,6 +208,139 @@ pub fn findCenter(hay: *const RgbaImage, tmpl: *const Template, region: Rect, th
     return .{
         .x = r.x + @as(i32, @intCast(tmpl.width / 2)),
         .y = r.y + @as(i32, @intCast(tmpl.height / 2)),
+    };
+}
+
+/// 按矩形裁剪（越界收敛；空区域返回 0x0 图）。
+/// 结果归调用方（deinit 释放）。与 FGO-py `_crop` 的 (x1,y1,x2,y2) 截取同义。
+pub fn crop(allocator: std.mem.Allocator, src: *const RgbaImage, region: Rect) !RgbaImage {
+    const reg = clampRegion(@intCast(src.width), @intCast(src.height), region) orelse
+        return .{ .width = 0, .height = 0, .pix = try allocator.alloc(u8, 0) };
+    const w: usize = @intCast(reg.w);
+    const h: usize = @intCast(reg.h);
+    const out = try allocator.alloc(u8, w * h * 4);
+    var y: usize = 0;
+    while (y < h) : (y += 1) {
+        const si = (@as(usize, @intCast(reg.y + @as(i32, @intCast(y)))) * src.width + @as(usize, @intCast(reg.x))) * 4;
+        @memcpy(out[y * w * 4 .. (y + 1) * w * 4], src.pix[si .. si + w * 4]);
+    }
+    return .{ .width = @intCast(w), .height = @intCast(h), .pix = out };
+}
+
+/// 由任意 RGBA 图构造模板（RGB 三通道 + alpha>127 掩膜 + 预计算 sum_sq）；
+/// 掩膜全空返回 error.EmptyMask。rgb/mask 所有权归调用方（按字段逐个 free）。
+pub fn makeTemplate(allocator: std.mem.Allocator, img: *const RgbaImage, name: []const u8) !Template {
+    if (img.width == 0 or img.height == 0) return error.EmptyMask;
+    const n: usize = @as(usize, img.width) * img.height;
+    const rgb = try allocator.alloc(u8, n * 3);
+    errdefer allocator.free(rgb);
+    const mask = try allocator.alloc(u8, n);
+    errdefer allocator.free(mask);
+    var mask_n: usize = 0;
+    var i: usize = 0;
+    while (i < n) : (i += 1) {
+        rgb[i * 3] = img.pix[i * 4];
+        rgb[i * 3 + 1] = img.pix[i * 4 + 1];
+        rgb[i * 3 + 2] = img.pix[i * 4 + 2];
+        if (img.pix[i * 4 + 3] > 127) {
+            mask[i] = 255;
+            mask_n += 1;
+        }
+    }
+    if (mask_n == 0) return error.EmptyMask;
+    var t = Template{ .name = name, .width = img.width, .height = img.height, .rgb = rgb, .mask = mask };
+    t.sum_sq = Template.computeSumSq(&t);
+    return t;
+}
+
+/// 归一化画面尺寸（1280x720，与 FGO-py/MaaFgo 模板坐标系一致）。
+pub const standard_width: u32 = 1280;
+pub const standard_height: u32 = 720;
+
+/// Catmull-Rom 双三次核（Keys a=-0.5，与 OpenCV INTER_CUBIC 同族）。
+fn catmullRomWeight(t: f64) f64 {
+    const x = @abs(t);
+    if (x < 1.0) return 1.5 * x * x * x - 2.5 * x * x + 1.0;
+    if (x < 2.0) return -0.5 * x * x * x + 2.5 * x * x - 4.0 * x + 2.0;
+    return 0;
+}
+
+/// 把图像缩放到 w×h（四通道同核处理；帧为不透明图，无预乘差异问题）。
+/// 结果归调用方（deinit 释放）。尺寸已合时返回独立副本；w/h 为 0 时返回空图。
+pub fn resize(allocator: std.mem.Allocator, src: *const RgbaImage, w: u32, h: u32) !RgbaImage {
+    if (w == 0 or h == 0 or src.width == 0 or src.height == 0) {
+        return .{ .width = 0, .height = 0, .pix = try allocator.alloc(u8, 0) };
+    }
+    if (src.width == w and src.height == h) {
+        return .{ .width = w, .height = h, .pix = try allocator.dupe(u8, src.pix) };
+    }
+    const sw: usize = src.width;
+    const sh: usize = src.height;
+    const dw: usize = w;
+    const dh: usize = h;
+    // 水平趟：f32 中间缓冲（不钳制，避免两次取整叠加误差）。
+    const tmp = try allocator.alloc(f32, dw * sh * 4);
+    defer allocator.free(tmp);
+    const scale_x: f64 = @as(f64, @floatFromInt(sw)) / @as(f64, @floatFromInt(dw));
+    const scale_y: f64 = @as(f64, @floatFromInt(sh)) / @as(f64, @floatFromInt(dh));
+    var y: usize = 0;
+    while (y < sh) : (y += 1) {
+        var x: usize = 0;
+        while (x < dw) : (x += 1) {
+            const center = (@as(f64, @floatFromInt(x)) + 0.5) * scale_x - 0.5;
+            const base: i64 = @intFromFloat(@floor(center));
+            var acc = [_]f64{ 0, 0, 0, 0 };
+            var k: i64 = -1;
+            while (k <= 2) : (k += 1) {
+                const sxf: f64 = @floatFromInt(base + k);
+                const weight = catmullRomWeight(center - sxf);
+                const sx: usize = @intCast(std.math.clamp(base + k, 0, @as(i64, @intCast(sw - 1))));
+                const si = (y * sw + sx) * 4;
+                for (0..4) |c| acc[c] += weight * @as(f64, @floatFromInt(src.pix[si + c]));
+            }
+            const ti = (y * dw + x) * 4;
+            for (0..4) |c| tmp[ti + c] = @floatCast(acc[c]);
+        }
+    }
+    // 垂直趟：取整钳制输出。
+    const out = try allocator.alloc(u8, dw * dh * 4);
+    errdefer allocator.free(out);
+    var oy: usize = 0;
+    while (oy < dh) : (oy += 1) {
+        const center = (@as(f64, @floatFromInt(oy)) + 0.5) * scale_y - 0.5;
+        const base: i64 = @intFromFloat(@floor(center));
+        var x: usize = 0;
+        while (x < dw) : (x += 1) {
+            var acc = [_]f64{ 0, 0, 0, 0 };
+            var k: i64 = -1;
+            while (k <= 2) : (k += 1) {
+                const syf: f64 = @floatFromInt(base + k);
+                const weight = catmullRomWeight(center - syf);
+                const sy: usize = @intCast(std.math.clamp(base + k, 0, @as(i64, @intCast(sh - 1))));
+                const si = (sy * dw + x) * 4;
+                for (0..4) |c| acc[c] += weight * @as(f64, tmp[si + c]);
+            }
+            const di = (oy * dw + x) * 4;
+            for (0..4) |c| {
+                const v = std.math.clamp(acc[c], 0, 255);
+                out[di + c] = @intFromFloat(@round(v));
+            }
+        }
+    }
+    return .{ .width = w, .height = h, .pix = out };
+}
+
+/// 把截图归一化到 1280x720（模板坐标只在此坐标系里定义，见 FGO-py screenshot）。
+/// 已合尺寸时返回独立副本（所有权统一：调用方一律 deinit）。
+pub fn fit(allocator: std.mem.Allocator, src: *const RgbaImage) !RgbaImage {
+    return resize(allocator, src, standard_width, standard_height);
+}
+
+/// 像素坐标（1280x720 空间）换算为 0..1 归一化坐标（点击用）。
+pub fn toNormalized(x: i32, y: i32) struct { x: f64, y: f64 } {
+    return .{
+        .x = @as(f64, @floatFromInt(x)) / @as(f64, @floatFromInt(standard_width)),
+        .y = @as(f64, @floatFromInt(y)) / @as(f64, @floatFromInt(standard_height)),
     };
 }
 
@@ -381,4 +527,55 @@ test "matchTemplate 剪枝与全算结果一致" {
     try std.testing.expectEqual(b.x, a.x);
     try std.testing.expectEqual(b.y, a.y);
     try std.testing.expectApproxEqAbs(b.score, a.score, 1e-12);
+}
+
+test "fit 同尺寸返回独立副本" {
+    const alloc = std.testing.allocator;
+    const pix = try alloc.alloc(u8, 1280 * 720 * 4);
+    for (pix, 0..) |*v, idx| v.* = @intCast((idx % 251) + @as(usize, if ((idx % 4) == 3) 4 else 0));
+    var src = RgbaImage{ .width = 1280, .height = 720, .pix = pix };
+    defer src.deinit(alloc);
+    var out = try fit(alloc, &src);
+    defer out.deinit(alloc);
+    try std.testing.expectEqual(@as(u32, 1280), out.width);
+    try std.testing.expectEqual(@as(u32, 720), out.height);
+    try std.testing.expectEqualSlices(u8, src.pix, out.pix);
+    out.pix[0] = 7;
+    try std.testing.expect(src.pix[0] != 7); // 副本独立，不别名源图
+}
+
+test "resize 纯色缩小保持纯色" {
+    const alloc = std.testing.allocator;
+    const pix = try alloc.alloc(u8, 64 * 64 * 4);
+    defer alloc.free(pix);
+    for (0..pix.len) |i| pix[i] = if ((i % 4) == 3) 255 else @intCast(40 + (i % 4) * 60);
+    const src = RgbaImage{ .width = 64, .height = 64, .pix = pix };
+    var out = try resize(alloc, &src, 32, 32);
+    defer out.deinit(alloc);
+    try std.testing.expectEqual(@as(u32, 32), out.width);
+    try std.testing.expectEqual(@as(u32, 32), out.height);
+    for (out.pix, 0..) |v, i| {
+        const want: u8 = if ((i % 4) == 3) 255 else @intCast(40 + (i % 4) * 60);
+        try std.testing.expectEqual(want, v);
+    }
+}
+
+test "resize 放大尺寸正确且中心色近似" {
+    const alloc = std.testing.allocator;
+    var src = try solidPatch(alloc, 4, 4);
+    defer src.deinit(alloc);
+    var out = try resize(alloc, &src, 10, 7);
+    defer out.deinit(alloc);
+    try std.testing.expectEqual(@as(u32, 10), out.width);
+    try std.testing.expectEqual(@as(u32, 7), out.height);
+    try std.testing.expectEqual(@as(usize, 10 * 7 * 4), out.pix.len);
+}
+
+test "toNormalized 换算" {
+    const n = toNormalized(640, 360);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.5), n.x, 1e-12);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.5), n.y, 1e-12);
+    const o = toNormalized(0, 0);
+    try std.testing.expectApproxEqAbs(@as(f64, 0), o.x, 1e-12);
+    try std.testing.expectApproxEqAbs(@as(f64, 0), o.y, 1e-12);
 }

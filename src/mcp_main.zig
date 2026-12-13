@@ -1,0 +1,75 @@
+//! fgo-mcp 入口：stdio MCP 服务器，供 AI 助手调试自动化任务。
+//!
+//! 与 fgo-server 共用 fgo_next 模块（同一套设备通道/模板/OCR/任务），但只走
+//! stdio JSON-RPC，不占 HTTP 端口。诊断信息走 stderr，stdout 只出协议帧。
+
+const std = @import("std");
+const fgo = @import("fgo_next");
+const mcp = @import("mcp.zig");
+
+const usage =
+    "fgo-mcp - MCP (stdio) tools for fgo-next\n" ++
+    "  -adb <path>                 adb executable (default adb from PATH)\n" ++
+    "  -templates <dir>            template dir (default assets/templates)\n" ++
+    "  -templates-fallback <dir>   fallback template dir (optional)\n" ++
+    "  -ocr <dir>                  OCR model dir (default assets/ocr)\n" ++
+    "  -screenshot-dir <dir>       screenshot output dir (default debug/mcp)\n" ++
+    "  -device <serial>            auto-connect on startup (optional)\n" ++
+    "  -h, --help                  show this help\n";
+
+pub fn main(init: std.process.Init) !void {
+    const arena = init.arena.allocator();
+    const io = init.io;
+    const args = try init.minimal.args.toSlice(arena);
+
+    var adb_path: []const u8 = "adb";
+    var templates_dir: []const u8 = "assets/templates";
+    var templates_fallback: []const u8 = "";
+    var ocr_dir: []const u8 = "assets/ocr";
+    var screenshot_dir: []const u8 = "debug/mcp";
+    var auto_connect: []const u8 = "";
+
+    var i: usize = 1;
+    while (i < args.len) : (i += 1) {
+        const arg = args[i];
+        if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
+            std.debug.print(usage, .{});
+            return;
+        } else if (std.mem.eql(u8, arg, "-adb") and i + 1 < args.len) {
+            i += 1;
+            adb_path = args[i];
+        } else if (std.mem.eql(u8, arg, "-templates") and i + 1 < args.len) {
+            i += 1;
+            templates_dir = args[i];
+        } else if (std.mem.eql(u8, arg, "-templates-fallback") and i + 1 < args.len) {
+            i += 1;
+            templates_fallback = args[i];
+        } else if (std.mem.eql(u8, arg, "-ocr") and i + 1 < args.len) {
+            i += 1;
+            ocr_dir = args[i];
+        } else if (std.mem.eql(u8, arg, "-screenshot-dir") and i + 1 < args.len) {
+            i += 1;
+            screenshot_dir = args[i];
+        } else if (std.mem.eql(u8, arg, "-device") and i + 1 < args.len) {
+            i += 1;
+            auto_connect = args[i];
+        } else {
+            std.debug.print("unknown or incomplete argument: {s}\n{s}", .{ arg, usage });
+            return error.InvalidArgument;
+        }
+    }
+
+    const alloc = std.heap.page_allocator;
+    var eng = fgo.engine.Engine.init(alloc, io, adb_path, templates_dir);
+    defer eng.deinit();
+    eng.setTemplatesFallback(templates_fallback);
+    eng.initOcr(ocr_dir);
+
+    if (auto_connect.len > 0) {
+        eng.connect(auto_connect) catch {
+            std.debug.print("[warn] auto-connect {s} failed: {s}\n", .{ auto_connect, eng.lastErrorDup(alloc) catch "unknown" });
+        };
+    }
+
+    try mcp.run(&eng, io, alloc, screenshot_dir);
+}

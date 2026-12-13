@@ -15,6 +15,12 @@ const templates_mod = @import("templates.zig");
 const tasks_mod = @import("core/tasks.zig");
 const ocr_mod = @import("ocr.zig");
 const ort_mod = @import("ort.zig");
+const vision_mod = @import("vision.zig");
+const core_context = @import("core/context.zig");
+const task_farm = @import("core/task_farm.zig");
+const task_misc = @import("core/task_misc.zig");
+const task_daily = @import("core/task_daily.zig");
+const task_login = @import("core/task_login.zig");
 
 /// SSE 环形缓冲中的一条事件（data 由 engine 持有）。
 pub const StoredEvent = struct {
@@ -59,6 +65,24 @@ pub const Engine = struct {
     /// 任务线程（当前仅 preview）。
     task_thread: ?std.Thread = null,
     stop_requested: std.atomic.Value(bool) = .init(false),
+    /// 当前任务的取消令牌（startTask 复位、stopTask 置位；任务 Context 共享此令牌）。
+    task_token: core_context.CancelToken = .{},
+
+    /// farm 字符串选项（引擎持有：startTaskOpts 时复制替换，任务运行期稳定，deinit 释放）。
+    farm_quest: []u8 = &.{},
+    farm_skills: []u8 = &.{},
+    farm_support: []u8 = &.{},
+    farm_support_template: []u8 = &.{},
+    farm_plan: []u8 = &.{},
+    farm_preset: []u8 = &.{},
+    task_output: []u8 = &.{},
+    task_pkg: []u8 = &.{},
+    task_config: []u8 = &.{},
+    task_steps: []u8 = &.{},
+    task_paid: bool = false,
+    task_battle_times: i64 = 0,
+    task_max_turn: i64 = 40,
+    task_timeout_ms: i64 = 90_000,
 
     /// SSE 事件环形缓冲（最近 512 条，data 为整行 JSON 负荷）。
     events: std.ArrayList(StoredEvent) = .empty,
@@ -79,6 +103,11 @@ pub const Engine = struct {
         };
     }
 
+    /// 设置模板回退目录（开发期旧工程模板；空串=清除）。
+    pub fn setTemplatesFallback(self: *Engine, dir: []const u8) void {
+        self.templates.setFallback(dir);
+    }
+
     /// 释放引擎持有的设备与字符串（进程级单例可不调，测试须调）。
     pub fn deinit(self: *Engine) void {
         if (self.adb_device) |d| d.deinit();
@@ -92,6 +121,16 @@ pub const Engine = struct {
         self.events.deinit(self.allocator);
         self.templates.deinit();
         if (self.ocr_ort) |o| o.deinit();
+        if (self.farm_quest.len > 0) self.allocator.free(self.farm_quest);
+        if (self.farm_skills.len > 0) self.allocator.free(self.farm_skills);
+        if (self.farm_support.len > 0) self.allocator.free(self.farm_support);
+        if (self.farm_support_template.len > 0) self.allocator.free(self.farm_support_template);
+        if (self.farm_plan.len > 0) self.allocator.free(self.farm_plan);
+        if (self.farm_preset.len > 0) self.allocator.free(self.farm_preset);
+        if (self.task_output.len > 0) self.allocator.free(self.task_output);
+        if (self.task_pkg.len > 0) self.allocator.free(self.task_pkg);
+        if (self.task_config.len > 0) self.allocator.free(self.task_config);
+        if (self.task_steps.len > 0) self.allocator.free(self.task_steps);
         self.* = undefined;
     }
 
@@ -113,6 +152,57 @@ pub const Engine = struct {
     pub fn ocr(self: *Engine) ocr_mod.Ocr {
         if (self.ocr_ort) |o| return o.asOcr();
         return self.ocr_null.ocr();
+    }
+
+    /// 为一次任务执行构造 Context（设备/模板/OCR/日志/帧回调/取消令牌全注入）。
+    /// 调用方（任务线程）负责 deinit；未连设备时 device 为 null（动作返回 DeviceUnavailable）。
+    pub fn createContext(self: *Engine) core_context.Context {
+        const dev: ?device.Device = blk: {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            break :blk self.device_obj;
+        };
+        return core_context.Context.init(.{
+            .allocator = self.allocator,
+            .io = self.io,
+            .device = dev,
+            .templates = &self.templates,
+            .ocr = self.ocr(),
+            .token = &self.task_token,
+            .log_fn = logAdapter,
+            .log_ptr = self,
+            .on_frame_fn = frameAdapter,
+            .on_frame_ptr = self,
+        });
+    }
+
+    fn logAdapter(ptr: *anyopaque, level: []const u8, message: []const u8) void {
+        const eng: *Engine = @ptrCast(@alignCast(ptr));
+        eng.publishLog(level, message);
+    }
+
+    fn frameAdapter(ptr: *anyopaque, img: *const vision_mod.RgbaImage) void {
+        const eng: *Engine = @ptrCast(@alignCast(ptr));
+        eng.storeTaskFrame(img);
+    }
+
+    /// 任务帧回写：编码 JPEG → 刷帧缓存 → 发 frame 事件（Context 帧回调与 preview 共用）。
+    fn storeTaskFrame(self: *Engine, img: *const vision_mod.RgbaImage) void {
+        const jpg = jpeg_mod.encodeJpeg(self.allocator, img, self.jpeg_quality) catch {
+            self.publishLog("warn", "预览帧编码失败");
+            return;
+        };
+        var seq: u64 = 0;
+        {
+            self.mutex.lockUncancelable(self.io);
+            if (self.latest_jpeg.len > 0) self.allocator.free(self.latest_jpeg);
+            self.latest_jpeg = jpg;
+            self.frame_seq += 1;
+            seq = self.frame_seq;
+            self.stage = "运行中";
+            self.mutex.unlock(self.io);
+        }
+        self.publishFrame(seq);
     }
 
     pub fn snapshot(self: *Engine) api.Status {
@@ -163,9 +253,7 @@ pub const Engine = struct {
         defer alloc.free(inner);
         var buf: [32]u8 = undefined;
         const now = formatRfc3339(&buf, epochSeconds(self));
-        return std.fmt.allocPrint(alloc,
-            "{{\"kind\":\"status\",\"time\":\"{s}\",\"status\":{s}}}",
-            .{ now, inner });
+        return std.fmt.allocPrint(alloc, "{{\"kind\":\"status\",\"time\":\"{s}\",\"status\":{s}}}", .{ now, inner });
     }
 
     fn setLastErrorOwned(self: *Engine, msg: []u8) void {
@@ -544,9 +632,14 @@ pub const Engine = struct {
         return aw.toOwnedSlice();
     }
 
-    /// 启动任务（注册表分发；仅 preview 已接真循环，其余为骨架桩）。
-    /// 未连设备时先自动连接（同旧 Go 版 ensureConnected）。
+    /// 启动任务（兼容入口：无 farm 选项）。
     pub fn startTask(self: *Engine, task_id: []const u8, interval_ms: i64) device.CallError!void {
+        try self.startTaskOpts(task_id, interval_ms, .{});
+    }
+
+    /// 启动任务（注册表分发；preview 与 farm（Phase 3）已接真循环，其余为骨架桩）。
+    /// 未连设备时先自动连接（同旧 Go 版 ensureConnected）。
+    pub fn startTaskOpts(self: *Engine, task_id: []const u8, interval_ms: i64, farm: task_farm.FarmOptions) device.CallError!void {
         const def = tasks_mod.find(task_id) orelse {
             const msg = std.fmt.allocPrint(self.allocator, "未知任务: {s}", .{task_id}) catch {
                 self.setLastErrorCopy("未知任务");
@@ -577,6 +670,7 @@ pub const Engine = struct {
         self.task_name = def.def.name;
         self.stage = "启动中";
         self.stop_requested.store(false, .release);
+        self.task_token.cancelled.store(false, .monotonic);
         self.mutex.unlock(self.io);
 
         self.publishStatus();
@@ -585,8 +679,52 @@ pub const Engine = struct {
             self.publishLog("info", m);
         } else |_| {}
 
+        // farm 字符串选项转入引擎持有（任务线程异步，调用方缓冲不得悬垂）。
+        var farm_opts = farm;
+        if (std.mem.eql(u8, def.def.id, "farm")) {
+            farm_opts.quest = self.replaceOwned(&self.farm_quest, farm.quest);
+            farm_opts.skills_json = self.replaceOwned(&self.farm_skills, farm.skills_json);
+            farm_opts.support_json = self.replaceOwned(&self.farm_support, farm.support_json);
+            farm_opts.support_template = self.replaceOwned(&self.farm_support_template, farm.support_template);
+            farm_opts.plan_file = self.replaceOwned(&self.farm_plan, farm.plan_file);
+            farm_opts.preset = self.replaceOwned(&self.farm_preset, farm.preset);
+        }
+        // 通用小任务选项。
+        if (std.mem.eql(u8, def.def.id, "screenshot")) {
+            farm_opts.output = self.replaceOwned(&self.task_output, farm.output);
+        } else if (std.mem.eql(u8, def.def.id, "close-game")) {
+            farm_opts.pkg = self.replaceOwned(&self.task_pkg, farm.pkg);
+        } else if (std.mem.eql(u8, def.def.id, "daily")) {
+            farm_opts.config = self.replaceOwned(&self.task_config, farm.config);
+            farm_opts.steps = self.replaceOwned(&self.task_steps, farm.steps);
+            farm_opts.paid_story = farm.paid_story;
+            farm_opts.battle_times = farm.battle_times;
+            farm_opts.max_turn = farm.max_turn;
+            farm_opts.timeout_ms = farm.timeout_ms;
+            farm_opts.pkg = self.replaceOwned(&self.task_pkg, farm.pkg);
+        } else if (std.mem.eql(u8, def.def.id, "login")) {
+            farm_opts.pkg = self.replaceOwned(&self.task_pkg, farm.pkg);
+            farm_opts.timeout_ms = farm.timeout_ms;
+        }
+
         const th = (if (std.mem.eql(u8, def.def.id, "preview"))
             std.Thread.spawn(.{}, previewLoop, .{ self, interval_ms })
+        else if (std.mem.eql(u8, def.def.id, "farm"))
+            std.Thread.spawn(.{}, farmLoop, .{ self, farm_opts })
+        else if (std.mem.eql(u8, def.def.id, "daily"))
+            std.Thread.spawn(.{}, dailyLoop, .{ self, farm_opts })
+        else if (std.mem.eql(u8, def.def.id, "login"))
+            std.Thread.spawn(.{}, loginLoop, .{ self, farm_opts.pkg, farm_opts.timeout_ms })
+        else if (std.mem.eql(u8, def.def.id, "daily-fp") or
+            std.mem.eql(u8, def.def.id, "daily-story") or
+            std.mem.eql(u8, def.def.id, "daily-permanent") or
+            std.mem.eql(u8, def.def.id, "fp") or
+            std.mem.eql(u8, def.def.id, "talisman"))
+            std.Thread.spawn(.{}, dailyTaskLoop, .{ self, def.def.id })
+        else if (std.mem.eql(u8, def.def.id, "screenshot"))
+            std.Thread.spawn(.{}, screenshotLoop, .{ self, farm_opts.output })
+        else if (std.mem.eql(u8, def.def.id, "close-game"))
+            std.Thread.spawn(.{}, closeGameLoop, .{ self, farm_opts.pkg })
         else
             std.Thread.spawn(.{}, stubLoop, .{ self, def })) catch {
             self.mutex.lockUncancelable(self.io);
@@ -607,12 +745,117 @@ pub const Engine = struct {
     /// 停止当前任务并等线程退出（无任务时无操作）。
     pub fn stopTask(self: *Engine) void {
         self.stop_requested.store(true, .release);
+        self.task_token.cancel();
         const th = blk: {
             self.mutex.lockUncancelable(self.io);
             defer self.mutex.unlock(self.io);
             break :blk self.task_thread;
         };
         if (th) |t| t.join();
+    }
+
+    fn replaceOwned(self: *Engine, slot: *[]u8, src: []const u8) []const u8 {
+        if (slot.*.len > 0) self.allocator.free(slot.*);
+        const dup = self.allocator.dupe(u8, src) catch {
+            slot.* = &.{};
+            return "";
+        };
+        slot.* = dup;
+        return dup;
+    }
+
+    fn farmProgressSet(ptr: *anyopaque, stage: []const u8, turn_count: i64) void {
+        const eng: *Engine = @ptrCast(@alignCast(ptr));
+        eng.mutex.lockUncancelable(eng.io);
+        eng.stage = stage;
+        eng.turn = turn_count;
+        eng.mutex.unlock(eng.io);
+        eng.publishStatus();
+    }
+
+    /// farm 任务体：构造 Context 后进 task_farm 主循环（Phase 3 切片 4）。
+    fn farmLoop(self: *Engine, opts: task_farm.FarmOptions) void {
+        defer finishTask(self, "自动刷本");
+        var ctx = self.createContext();
+        defer ctx.deinit();
+        task_farm.run(&ctx, opts, .{ .ptr = self, .set = farmProgressSet });
+    }
+
+    /// 一键日常任务体（Phase 4）：读取 daily.json，按清单执行登录/召唤/日常战斗。
+    fn dailyLoop(self: *Engine, opts: task_farm.FarmOptions) void {
+        defer finishTask(self, "一键日常");
+        var ctx = self.createContext();
+        defer ctx.deinit();
+        const ok = task_daily.runDaily(&ctx, .{
+            .config_path = opts.config,
+            .steps = opts.steps,
+            .paid_story = opts.paid_story,
+            .battle_times = opts.battle_times,
+            .max_turn = opts.max_turn,
+            .pkg = opts.pkg,
+            .timeout_ms = opts.timeout_ms,
+        });
+        if (!ok) self.publishLog("error", "一键日常失败（见上条日志）");
+    }
+
+    /// 单个日常步骤任务体（daily-fp / daily-story / daily-permanent / fp / talisman）。
+    fn dailyTaskLoop(self: *Engine, task_id: []const u8) void {
+        defer finishTask(self, "日常");
+        var ctx = self.createContext();
+        defer ctx.deinit();
+        const ok = if (std.mem.eql(u8, task_id, "daily-fp"))
+            task_daily.runDailyFp(&ctx)
+        else if (std.mem.eql(u8, task_id, "daily-story"))
+            task_daily.runDailyStory(&ctx)
+        else if (std.mem.eql(u8, task_id, "daily-permanent"))
+            task_daily.runDailyPermanent(&ctx)
+        else if (std.mem.eql(u8, task_id, "fp"))
+            task_daily.runFp(&ctx)
+        else
+            task_daily.runTalisman(&ctx);
+        if (!ok) self.publishLog("error", "日常步骤未完成（见上条日志）");
+    }
+
+    /// 登录任务体（Phase 4）：启动游戏并处理公告/开始/更新到主界面。
+    fn loginLoop(self: *Engine, pkg: []const u8, timeout_ms: i64) void {
+        defer finishTask(self, "登录");
+        var ctx = self.createContext();
+        defer ctx.deinit();
+        if (!task_login.run(&ctx, .{ .pkg = pkg, .timeout_ms = timeout_ms })) {
+            self.publishLog("error", "登录未完成（见上条日志）");
+        }
+    }
+
+    /// 截图任务体（Phase 4）：抓一帧编码 PNG 落盘。
+    fn screenshotLoop(self: *Engine, output_dir: []const u8) void {
+        defer finishTask(self, "截图");
+        var ctx = self.createContext();
+        defer ctx.deinit();
+        const path = task_misc.run(&ctx, output_dir) catch |err| {
+            var buf: [96]u8 = undefined;
+            const m = std.fmt.bufPrint(&buf, "截图任务失败: {s}", .{@errorName(err)}) catch "截图任务失败";
+            self.publishLog("error", m);
+            return;
+        };
+        defer self.allocator.free(path);
+    }
+
+    /// 关闭游戏任务体（Phase 4）：强停游戏进程（仅 ADB 设备支持）。
+    fn closeGameLoop(self: *Engine, pkg: []const u8) void {
+        defer finishTask(self, "关闭游戏");
+        var ctx = self.createContext();
+        defer ctx.deinit();
+        const package = if (pkg.len > 0) pkg else "com.bilibili.fatego";
+        ctx.stopApp(package) catch |err| {
+            var buf: [96]u8 = undefined;
+            const m = std.fmt.bufPrint(&buf, "关闭游戏失败: {s}", .{@errorName(err)}) catch "关闭游戏失败";
+            self.publishLog("error", m);
+            return;
+        };
+        if (std.fmt.allocPrint(self.allocator, "已请求关闭游戏 {s}", .{package})) |m| {
+            defer self.allocator.free(m);
+            self.publishLog("info", m);
+        } else |_| {}
     }
 
     /// preview 任务体：周期截图 → 编码 JPEG → 存缓存 → 发 frame 事件。
@@ -684,25 +927,8 @@ pub const Engine = struct {
                 self.io.sleep(std.Io.Duration.fromMilliseconds(interval_ms), .awake) catch break;
                 continue;
             };
-            const jpg = jpeg_mod.encodeJpeg(self.allocator, &img, self.jpeg_quality) catch {
-                img.deinit(self.allocator);
-                self.publishLog("warn", "预览帧编码失败");
-                self.io.sleep(std.Io.Duration.fromMilliseconds(interval_ms), .awake) catch break;
-                continue;
-            };
+            self.storeTaskFrame(&img);
             img.deinit(self.allocator);
-
-            var seq: u64 = 0;
-            {
-                self.mutex.lockUncancelable(self.io);
-                if (self.latest_jpeg.len > 0) self.allocator.free(self.latest_jpeg);
-                self.latest_jpeg = jpg;
-                self.frame_seq += 1;
-                seq = self.frame_seq;
-                self.stage = "运行中";
-                self.mutex.unlock(self.io);
-            }
-            self.publishFrame(seq);
             self.io.sleep(std.Io.Duration.fromMilliseconds(interval_ms), .awake) catch break;
         }
     }
@@ -949,4 +1175,28 @@ test "tasksJson 含注册表条目" {
     try testing.expect(std.mem.indexOf(u8, s, "\"id\":\"preview\"") != null);
     try testing.expect(std.mem.indexOf(u8, s, "\"id\":\"lottery\"") != null);
     try testing.expect(std.mem.indexOf(u8, s, "\"id\":\"infinity-pool\"") != null);
+}
+
+test "createContext 接线取消令牌与日志适配" {
+    const testing = std.testing;
+    var eng = Engine.init(testing.allocator, testing.io, "adb", "assets/templates");
+    defer eng.deinit();
+
+    var ctx = eng.createContext();
+    defer ctx.deinit();
+
+    try testing.expect(!ctx.isCancelled());
+    // 未连设备：refresh 报 DeviceUnavailable（不崩、不虚构帧）。
+    try testing.expectError(error.DeviceUnavailable, ctx.refresh());
+    // Context 取消与引擎令牌共享同一位。
+    ctx.cancel();
+    try testing.expect(eng.task_token.isCancelled());
+    // 日志适配器把消息写进事件枢纽。
+    ctx.log("info", "hello-context");
+    const ev = (try eng.eventAfter(0, testing.allocator)).?;
+    defer testing.allocator.free(ev.data);
+    try testing.expect(std.mem.indexOf(u8, ev.data, "hello-context") != null);
+    // 空闲 stopTask 只置位不崩溃（且令牌已置位）。
+    eng.stopTask();
+    try testing.expect(eng.task_token.isCancelled());
 }

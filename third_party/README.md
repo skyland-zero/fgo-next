@@ -5,9 +5,9 @@
 
 | 库 | 用途 | 状态 |
 |---|---|---|
-| `stb_image.h` | PNG/JPEG 解码（模板图、截图帧） | 待放入（Phase 0 探针） |
+| `stb_image.h` | PNG/JPEG 解码（模板图） | ✅ 已放入 v2.34（2026-12-13，自 github.com/nothings/stb master）；实现 TU 为 `stb_image_impl.c`，声明经 `@cImport` 于 `src/templates.zig`（模板加载懒解密） |
 | `stb_image_write.h` | 预览帧 JPEG 编码 | ✅ 已放入 v1.19（D1，2026-12-13，自 github.com/nothings/stb master）；实现 TU 为 `stb_image_write_impl.c`，声明经 `@cImport` 引用。注意该库无 jpg_to_mem，须用 `stbi_write_jpg_to_func` 回调收集 |
-| `stb_image_resize2.h` | 画面 Fit 到 1280x720 的缩放 | 待放入（Phase 2，需与旧版双线性行为对拍） |
+| `stb_image_resize2.h` | 画面 Fit 到 1280x720 的缩放 | 不需要：Fit 用自写 Catmull-Rom 双三次（`src/vision.zig` 的 `fit/resize`，与 FGO-py INTER_CUBIC 同族），2026-12-13 定版 |
 | `miniz.c` | gzip inflate（ADB screencap 协议） | 不需要：Zig 标准库 `std.compress.flate`（gzip 容器）已实测可用，D1 起直接用标准库 |
 | `onnxruntime_c_api.h` | ONNX Runtime C API 头文件（`@cImport` 只取类型，运行时经 `OrtGetApiBase` 取函数表），与随包分发的 `onnxruntime.dll` 同版本 | ✅ 已放入 v1.17.1（2026-12-13，自 microsoft/onnxruntime tag v1.17.1 `include/onnxruntime/core/session/`）；`src/ort.zig` 动态加载，dll 缺失降级 NullOcr。基准见 `dev/bench_ocr.zig` |
 | `opencv-shim/prebuilt/fgo_opencv_shim.dll` | 裁剪 OpenCV 5.1.0（仅 core+imgproc 静态链接）的模板匹配加速 shim | ✅ 已放入（5.42 MB，2026-12-13 裁剪构建，见 `opencv-shim/README.md`；重建脚本 `opencv-shim/build_opencv_shim.ps1`） |

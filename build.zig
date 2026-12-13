@@ -18,38 +18,78 @@ pub fn build(b: *std.Build) void {
     // 运行时动态加载、缺失时自动回退纯 Zig 实现，故链接期不需要它；
     // 该开关只决定是否把 DLL 装进安装目录（见 src/opencv_shim.zig）。
     const enable_opencv = b.option(bool, "opencv", "Install trimmed OpenCV shim DLL next to fgo-server") orelse false;
+    // -Dstrip：剥离调试符号（默认 false；Debug 模式保留错误信息与栈回溯）。
+    const strip = b.option(bool, "strip", "Strip debug symbols") orelse false;
+    // -Dno-llvm：Debug 模式改用 Zig 自研后端（~1.2s 极速编，但 Windows COFF 暂不生成 PDB 行号）。
+    const no_llvm = b.option(bool, "no-llvm", "Use Zig self-hosted backend in Debug (~1.2s, no PDB line info)") orelse false;
     const build_options = b.addOptions();
     build_options.addOption(bool, "ort", enable_ort);
     build_options.addOption(bool, "opencv", enable_opencv);
+
+    // 把 stb_image / stb_image_write 编成独立缓存 DLL（fgo_stb.dll），主程序无需
+    // 链接 libc 或编译 C 源码，供 Debug 需要时开启 -Dno-llvm=true 极速编译，也免去 translate-c。
+    const stb_mod = b.createModule(.{
+        .target = target,
+        .optimize = .fast,
+        .strip = true,
+        .link_libc = true,
+    });
+    stb_mod.addIncludePath(b.path("third_party"));
+    stb_mod.addCSourceFile(.{ .file = b.path("third_party/fgo_stb.c"), .flags = &.{} });
+    const stb_dll = b.addLibrary(.{
+        .name = "fgo_stb",
+        .linkage = .dynamic,
+        .root_module = stb_mod,
+    });
+    const install_stb = b.addInstallArtifact(stb_dll, .{});
+    b.getInstallStep().dependOn(&install_stb.step);
 
     const mod = b.addModule("fgo_next", .{
         .root_source_file = b.path("src/root.zig"),
         .target = target,
         .optimize = optimize,
+        .strip = strip,
     });
     mod.addOptions("build_options", build_options);
-    // vendored stb_image_write（预览帧 JPEG 编码，见 third_party/README.md）
-    mod.addIncludePath(b.path("third_party"));
-    mod.addCSourceFile(.{ .file = b.path("third_party/stb_image_write_impl.c"), .flags = &.{} });
-    mod.link_libc = true;
+    // 生成表 TSV（tables/ 在模块包外，经匿名导入内嵌，见 src/tables.zig）。
+    mod.addAnonymousImport("servantdata_tsv", .{ .root_source_file = b.path("tables/servantdata.tsv") });
+    mod.addAnonymousImport("builtin_presets", .{ .root_source_file = b.path("tables/presets.json") });
+    mod.addAnonymousImport("builtin_daily", .{ .root_source_file = b.path("tables/daily.json") });
 
+    const use_self_hosted = (optimize == .debug and no_llvm);
     const exe = b.addExecutable(.{
         .name = "fgo-server",
+        .use_llvm = if (use_self_hosted) false else null,
+        .use_lld = if (use_self_hosted) false else null,
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/main.zig"),
             .target = target,
             .optimize = optimize,
+            .strip = strip,
             .imports = &.{
                 .{ .name = "fgo_next", .module = mod },
             },
         }),
     });
-    exe.root_module.addOptions("build_options", build_options);
-    exe.root_module.addIncludePath(b.path("third_party"));
-    exe.root_module.addCSourceFile(.{ .file = b.path("third_party/stb_image_write_impl.c"), .flags = &.{} });
-    exe.root_module.link_libc = true;
 
     b.installArtifact(exe);
+
+    // fgo-mcp：stdio MCP 服务器（调试用工具面），复用 fgo_next 模块。
+    const mcp_exe = b.addExecutable(.{
+        .name = "fgo-mcp",
+        .use_llvm = if (use_self_hosted) false else null,
+        .use_lld = if (use_self_hosted) false else null,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/mcp_main.zig"),
+            .target = target,
+            .optimize = optimize,
+            .strip = strip,
+            .imports = &.{
+                .{ .name = "fgo_next", .module = mod },
+            },
+        }),
+    });
+    b.installArtifact(mcp_exe);
 
     if (enable_opencv) {
         const install_shim = b.addInstallFile(
@@ -63,14 +103,22 @@ pub fn build(b: *std.Build) void {
     const run_cmd = b.addRunArtifact(exe);
     run_step.dependOn(&run_cmd.step);
     run_cmd.step.dependOn(b.getInstallStep());
-    if (b.args) |args| {
-        run_cmd.addArgs(args);
-    }
+    run_cmd.addPassthruArgs();
 
-    const mod_tests = b.addTest(.{ .root_module = mod });
+    const mod_tests = b.addTest(.{
+        .root_module = mod,
+        .use_llvm = if (use_self_hosted) false else null,
+        .use_lld = if (use_self_hosted) false else null,
+    });
     const run_mod_tests = b.addRunArtifact(mod_tests);
-    const exe_tests = b.addTest(.{ .root_module = exe.root_module });
+    run_mod_tests.step.dependOn(&install_stb.step);
+    const exe_tests = b.addTest(.{
+        .root_module = exe.root_module,
+        .use_llvm = if (use_self_hosted) false else null,
+        .use_lld = if (use_self_hosted) false else null,
+    });
     const run_exe_tests = b.addRunArtifact(exe_tests);
+    run_exe_tests.step.dependOn(&install_stb.step);
 
     const test_step = b.step("test", "Run tests");
     test_step.dependOn(&run_mod_tests.step);

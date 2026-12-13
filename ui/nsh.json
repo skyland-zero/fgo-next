@@ -3,12 +3,84 @@
   "id": "local.fgo.next",
   "version": "0.1.0",
   "build": 1,
+  "appearance": "light",
+  "theme": {
+    "cssVars": {
+      "theme": {
+        "radius": "6px"
+      },
+      "light": {
+        "background": "#F4F6F9",
+        "foreground": "#1F2328",
+        "card": "#FFFFFF",
+        "card-foreground": "#1F2328",
+        "popover": "#FFFFFF",
+        "popover-foreground": "#1F2328",
+        "primary": "#0067C0",
+        "primary-foreground": "#FFFFFF",
+        "secondary": "#F1F4F8",
+        "secondary-foreground": "#1F2328",
+        "muted": "#F4F6F9",
+        "muted-foreground": "#57606A",
+        "accent": "#EBF3FC",
+        "accent-foreground": "#005A9E",
+        "destructive": "#C42B1C",
+        "border": "#E5E8EE",
+        "input": "#DCE1E8",
+        "ring": "#0067C0",
+        "sidebar": "#F4F6F9",
+        "sidebar-foreground": "#1F2328",
+        "sidebar-primary": "#0067C0",
+        "sidebar-primary-foreground": "#FFFFFF",
+        "sidebar-accent": "#FFFFFF",
+        "sidebar-accent-foreground": "#1F2328",
+        "sidebar-border": "#E5E8EE",
+        "sidebar-ring": "#0067C0",
+        "chart-1": "#0067C0",
+        "chart-2": "#15803D",
+        "chart-3": "#B45309",
+        "chart-4": "#6D28D9",
+        "chart-5": "#C42B1C"
+      },
+      "dark": {
+        "background": "#181B20",
+        "foreground": "#ECEFF4",
+        "card": "#20242B",
+        "card-foreground": "#ECEFF4",
+        "popover": "#20242B",
+        "popover-foreground": "#ECEFF4",
+        "primary": "#3B82F6",
+        "primary-foreground": "#FFFFFF",
+        "secondary": "#2A2F38",
+        "secondary-foreground": "#E5E7EB",
+        "muted": "#262B33",
+        "muted-foreground": "#B4BCC8",
+        "accent": "#1E3A5F",
+        "accent-foreground": "#DBEAFE",
+        "destructive": "#EF4444",
+        "border": "#323844",
+        "input": "#3E4654",
+        "ring": "#60A5FA",
+        "sidebar": "#14171C",
+        "sidebar-foreground": "#ECEFF4",
+        "sidebar-primary": "#3B82F6",
+        "sidebar-primary-foreground": "#FFFFFF",
+        "sidebar-accent": "#233044",
+        "sidebar-accent-foreground": "#DBEAFE",
+        "sidebar-border": "#2C323D",
+        "sidebar-ring": "#60A5FA"
+      }
+    }
+  },
   "capabilities": {
     "network": {
       "http": [
         { "host": "127.0.0.1", "port": 60715 },
         { "host": "127.0.0.1", "port": 60716 }
       ]
-    }
+    },
+    "clipboard": true,
+    "picker": true,
+    "windows": true
   }
 }

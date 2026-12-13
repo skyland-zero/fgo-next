@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "note": "FGO 国服每日日常清单（2026-12-13 定版）。来源：Mooncell 御主任务/日常（通关1/2/3次关卡，奖励自动领取）+ FGO-py dailyFpSummon/dailyStorySummon + MaaFgo 免费友情10连/常驻每日1抽/每日1石。步骤按顺序执行；enabled=false 的步骤默认跳过。",
+  "steps": [
+    {
+      "task": "login",
+      "enabled": true,
+      "note": "启动游戏并处理公告/开始/更新，到主界面。"
+    },
+    {
+      "task": "daily-fp",
+      "enabled": true,
+      "note": "友情池每日免费 10 连（每天首次）。"
+    },
+    {
+      "task": "daily-permanent",
+      "enabled": true,
+      "note": "剧情/常驻池每日免费 1 抽（免费召唤1次）。"
+    },
+    {
+      "task": "daily-story",
+      "enabled": false,
+      "note": "每日1石（消耗 1 个有偿圣晶石）；需显式开启。"
+    },
+    {
+      "task": "daily-battle",
+      "enabled": false,
+      "times": 3,
+      "note": "日常任务需要通关 3 次关卡（各 10 魔力棱镜）。选关导航尚未接线：开启前请先手动停在目标关卡/编队界面。"
+    }
+  ]
+}

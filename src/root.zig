@@ -15,18 +15,28 @@ pub const device_mumu = @import("device_mumu.zig");
 pub const device_mumu_win = @import("device_mumu_win.zig");
 pub const device_replay = @import("device_replay.zig");
 pub const jpeg = @import("jpeg.zig");
+pub const png = @import("png.zig");
+pub const stb = @import("stb.zig");
+pub const env = @import("env.zig");
 pub const ocr = @import("ocr.zig");
 pub const ort = @import("ort.zig");
 pub const opencv_shim = @import("opencv_shim.zig");
+pub const tables = @import("tables.zig");
 
 pub const core_context = @import("core/context.zig");
+pub const core_keys = @import("core/keys.zig");
 pub const core_card = @import("core/card.zig");
+pub const core_turn = @import("core/turn.zig");
+pub const core_battle = @import("core/battle.zig");
+pub const core_presets = @import("core/presets.zig");
+pub const core_plan = @import("core/plan.zig");
+pub const core_task_farm = @import("core/task_farm.zig");
 pub const core_detect = @import("core/detect.zig");
 pub const core_tasks = @import("core/tasks.zig");
-pub const core_task_farm = @import("core/task_farm.zig");
 pub const core_task_mail = @import("core/task_mail.zig");
 pub const core_task_login = @import("core/task_login.zig");
 pub const core_task_daily = @import("core/task_daily.zig");
+pub const core_daily = @import("core/daily.zig");
 pub const core_task_lottery = @import("core/task_lottery.zig");
 pub const core_task_scan = @import("core/task_scan.zig");
 pub const core_task_enhance = @import("core/task_enhance.zig");
@@ -34,7 +44,6 @@ pub const core_task_story = @import("core/task_story.zig");
 pub const core_task_misc = @import("core/task_misc.zig");
 pub const core_navigate = @import("core/navigate.zig");
 pub const core_support = @import("core/support.zig");
-pub const core_plan = @import("core/plan.zig");
 
 test {
     _ = api;
@@ -44,14 +53,23 @@ test {
     _ = ocr;
     _ = ort;
     _ = opencv_shim;
+    _ = png;
+    _ = tables;
     _ = core_context;
+    _ = core_keys;
     _ = core_card;
+    _ = core_turn;
+    _ = core_battle;
+    _ = core_presets;
+    _ = core_plan;
+    _ = core_task_farm;
     _ = core_detect;
     _ = core_tasks;
     _ = core_task_farm;
     _ = core_task_mail;
     _ = core_task_login;
     _ = core_task_daily;
+    _ = core_daily;
     _ = core_task_lottery;
     _ = core_task_scan;
     _ = core_task_enhance;
@@ -59,5 +77,4 @@ test {
     _ = core_task_misc;
     _ = core_navigate;
     _ = core_support;
-    _ = core_plan;
 }

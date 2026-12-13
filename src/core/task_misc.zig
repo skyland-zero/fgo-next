@@ -1,22 +1,59 @@
-//! 工具类任务（骨架占位，Phase 4）。
-//!
-//! screenshot：立即截取当前界面保存 PNG（文件名带时间戳），对照 MaaFgo「截图」；
-//! close-game 已归 task_login.zig，此处只放截图。截图任务实现时直接复用设备 screenshot
-//! + PNG 编码（stb_image_write 的 png_to_mem），是第一个可完全落地的小任务。
+//! 工具类任务（Phase 4 起，2026-12-13）：
+//! screenshot：截取当前界面保存 PNG（debug/screencap/ 下，文件名带时间戳），
+//! 对照 MaaFgo「截图」任务；close-game 归 task_login.zig（引擎分发）。
 
 const std = @import("std");
 const context = @import("context.zig");
+const jpeg_mod = @import("../jpeg.zig");
+const png_mod = @import("../png.zig");
+const vision = @import("../vision.zig");
 
 pub const task_id = "screenshot";
 
-/// 骨架桩：Phase 4 实现（存当前帧 PNG 到 debug/screencap/）。
-pub fn run(cancel: *const context.CancelToken) error{NotImplemented}!void {
-    _ = cancel;
-    return error.NotImplemented;
+/// 目录（相对 cwd）；不存在时创建。
+const default_dir = "debug/screencap";
+
+/// 执行截图并落盘；返回值是保存的完整路径（调用方 free）。
+pub fn run(ctx: *context.Context, dir: []const u8) ![]u8 {
+    const alloc = ctx.deps.allocator;
+    const io = ctx.deps.io;
+    const img = try ctx.refresh();
+    const png = png_mod.encodePng(alloc, img) catch |err| {
+        ctx.logf("error", "PNG 编码失败: {s}", .{@errorName(err)});
+        return err;
+    };
+    defer alloc.free(png);
+
+    const target_dir = if (dir.len > 0) dir else default_dir;
+    std.Io.Dir.cwd().createDirPath(io, target_dir) catch |err| {
+        ctx.logf("error", "截图目录创建失败 {s}: {s}", .{ target_dir, @errorName(err) });
+        return err;
+    };
+    var name_buf: [96]u8 = undefined;
+    const secs = std.Io.Timestamp.now(io, .real).toSeconds();
+    const name = std.fmt.bufPrint(&name_buf, "screenshot-{d}.png", .{secs}) catch "screenshot.png";
+    const path = try std.fmt.allocPrint(alloc, "{s}/{s}", .{ target_dir, name });
+    errdefer alloc.free(path);
+    var f = try std.Io.Dir.cwd().createFile(io, path, .{});
+    defer f.close(io);
+    try f.writeStreamingAll(io, png);
+    ctx.logf("info", "截图已保存: {s}（{d}x{d}）", .{ path, img.width, img.height });
+    return path;
 }
 
-test "task_misc 骨架" {
-    const testing = std.testing;
-    var token: context.CancelToken = .{};
-    try testing.expectError(error.NotImplemented, run(&token));
+// 保留 jpeg 引用避免未使用（截图后续可切换格式）。
+comptime {
+    _ = jpeg_mod;
+    _ = vision;
+}
+
+test "task_misc 截图依赖 PNG 编码器可用" {
+    const alloc = std.testing.allocator;
+    const pix = try alloc.alloc(u8, 4 * 4 * 4);
+    defer alloc.free(pix);
+    @memset(pix, 200);
+    const img = vision.RgbaImage{ .width = 4, .height = 4, .pix = pix };
+    const png = try png_mod.encodePng(alloc, &img);
+    defer alloc.free(png);
+    try std.testing.expect(png.len > 8);
 }

@@ -1,0 +1,605 @@
+//! fgo-mcp：把 fgo-next 的识别/设备/任务能力暴露为 MCP tools（stdio JSON-RPC 2.0）。
+//!
+//! 用途：加自动化任务时用 AI 助手直接看图、量模板分数、OCR、点一下验证判定，
+//! 比手写 HTTP + 截图文件方便。零外部依赖：直接复用 fgo_next.Engine，不链接
+//! MaaFramework。工具面与坐标约定参考 MaaMCP（AGPL-3.0）的思路，不拷代码。
+//!
+//! 传输：MCP stdio，每行一条 JSON-RPC 消息；所有诊断走 stderr，stdout 只出协议。
+
+const std = @import("std");
+const fgo = @import("fgo_next");
+
+const Engine = fgo.engine.Engine;
+const vision = fgo.vision;
+const task_farm = fgo.core_task_farm;
+
+const protocol_version = "2024-11-05";
+const server_name = "fgo-next";
+const server_version = "0.1.0";
+
+const Obj = std.json.ObjectMap;
+const Arr = std.json.Array;
+const Value = std.json.Value;
+
+const ToolDef = struct {
+    name: []const u8,
+    description: []const u8,
+    schema: []const u8,
+};
+
+/// 工具清单（MCP tools/list 返回）。schema 为 JSON 文本，每人一条独立解析。
+const tool_defs = [_]ToolDef{
+    .{ .name = "list_devices", .description = "列出可用 ADB 设备/模拟器（含在线状态），取自 /api/devices 同一数据源", .schema = "{\"type\":\"object\",\"properties\":{}}" },
+    .{ .name = "connect_device", .description = "连接 ADB 设备；serial 来自 list_devices", .schema = "{\"type\":\"object\",\"properties\":{\"serial\":{\"type\":\"string\",\"description\":\"设备序列号，如 127.0.0.1:16384\"}},\"required\":[\"serial\"]}" },
+    .{ .name = "status", .description = "当前引擎状态：连接设备、任务 id、阶段、回合、时间戳", .schema = "{\"type\":\"object\",\"properties\":{}}" },
+    .{ .name = "list_tasks", .description = "列出全部已注册任务 id 与选项说明", .schema = "{\"type\":\"object\",\"properties\":{}}" },
+    .{
+        .name = "start_task",
+        .description = "启动任务（与 POST /api/tasks/start 等价，支持 farm/daily/login 选项）",
+        .schema = "{\"type\":\"object\",\"properties\":{\"task_id\":{\"type\":\"string\",\"description\":\"任务 id，见 list_tasks\"},\"interval_ms\":{\"type\":\"integer\",\"default\":800},\"times\":{\"type\":\"integer\"},\"quest\":{\"type\":\"string\"},\"preset\":{\"type\":\"string\"},\"steps\":{\"type\":\"string\"},\"config\":{\"type\":\"string\"},\"paid_story\":{\"type\":\"boolean\",\"description\":\"每日 1 石（有偿），默认 false\"},\"battle_times\":{\"type\":\"integer\"},\"timeout_ms\":{\"type\":\"integer\"},\"output\":{\"type\":\"string\"},\"pkg\":{\"type\":\"string\"}},\"required\":[\"task_id\"]}",
+    },
+    .{ .name = "stop_task", .description = "停止当前任务", .schema = "{\"type\":\"object\",\"properties\":{}}" },
+    .{
+        .name = "screenshot",
+        .description = "抓一帧存到截图目录，返回路径与帧序号；inline=true 时同时返回 image 内容供直接看图",
+        .schema = "{\"type\":\"object\",\"properties\":{\"filename\":{\"type\":\"string\"},\"inline\":{\"type\":\"boolean\",\"default\":false}}}",
+    },
+    .{ .name = "frame_info", .description = "当前帧尺寸与帧序号（会现抓一帧）", .schema = "{\"type\":\"object\",\"properties\":{}}" },
+    .{ .name = "template_names", .description = "列出模板名；prefix 可筛子目录（如 summon）", .schema = "{\"type\":\"object\",\"properties\":{\"prefix\":{\"type\":\"string\"}}}" },
+    .{
+        .name = "match",
+        .description = "在 ROI 内匹配单个模板，返回 SQDIFF 分数与命中中心；调阈值/矩形时直接用它量实机分数",
+        .schema = "{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"x\":{\"type\":\"integer\",\"default\":0},\"y\":{\"type\":\"integer\",\"default\":0},\"w\":{\"type\":\"integer\",\"default\":1280},\"h\":{\"type\":\"integer\",\"default\":720},\"threshold\":{\"type\":\"number\",\"default\":0.05}},\"required\":[\"name\"]}",
+    },
+    .{
+        .name = "match_any",
+        .description = "按优先级在 ROI 内匹配多个模板，返回首个命中者（任务分支判定同款）",
+        .schema = "{\"type\":\"object\",\"properties\":{\"names\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"x\":{\"type\":\"integer\",\"default\":0},\"y\":{\"type\":\"integer\",\"default\":0},\"w\":{\"type\":\"integer\",\"default\":1280},\"h\":{\"type\":\"integer\",\"default\":720},\"threshold\":{\"type\":\"number\",\"default\":0.05}},\"required\":[\"names\"]}",
+    },
+    .{ .name = "ocr", .description = "识别 ROI 内文字（PP-OCRv4，未加载时报错）", .schema = "{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"integer\",\"default\":0},\"y\":{\"type\":\"integer\",\"default\":0},\"w\":{\"type\":\"integer\",\"default\":1280},\"h\":{\"type\":\"integer\",\"default\":720}}}" },
+    .{ .name = "tap", .description = "点击屏幕坐标（1280x720 基准），用于验证识别出的落点", .schema = "{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"number\"},\"y\":{\"type\":\"number\"}},\"required\":[\"x\",\"y\"]}" },
+    .{ .name = "swipe", .description = "滑动手势（1280x720 基准）", .schema = "{\"type\":\"object\",\"properties\":{\"x1\":{\"type\":\"number\"},\"y1\":{\"type\":\"number\"},\"x2\":{\"type\":\"number\"},\"y2\":{\"type\":\"number\"},\"duration_ms\":{\"type\":\"integer\",\"default\":300}},\"required\":[\"x1\",\"y1\",\"x2\",\"y2\"]}" },
+    .{ .name = "key", .description = "Android 按键（默认 4=返回；3=Home，66=Enter，111=ESC）", .schema = "{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"integer\",\"default\":4}}}" },
+    .{ .name = "input_text", .description = "输入文本", .schema = "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"]}" },
+    .{
+        .name = "wait_template",
+        .description = "轮询等待模板出现（识别驱动），返回命中分数与中心；超时返回 isError",
+        .schema = "{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"x\":{\"type\":\"integer\",\"default\":0},\"y\":{\"type\":\"integer\",\"default\":0},\"w\":{\"type\":\"integer\",\"default\":1280},\"h\":{\"type\":\"integer\",\"default\":720},\"threshold\":{\"type\":\"number\",\"default\":0.05},\"timeout_ms\":{\"type\":\"integer\",\"default\":10000},\"interval_ms\":{\"type\":\"integer\",\"default\":300}},\"required\":[\"name\"]}",
+    },
+    .{ .name = "events", .description = "读取引擎事件环（log/status/frame），用于观察任务日志", .schema = "{\"type\":\"object\",\"properties\":{\"after_id\":{\"type\":\"integer\",\"default\":0},\"limit\":{\"type\":\"integer\",\"default\":50}}}" },
+    .{ .name = "reload_templates", .description = "热重载模板目录，返回加载数量", .schema = "{\"type\":\"object\",\"properties\":{}}" },
+    .{ .name = "publish_log", .description = "向事件环写一条日志，用于给调试会话打标记", .schema = "{\"type\":\"object\",\"properties\":{\"level\":{\"type\":\"string\",\"default\":\"info\"},\"message\":{\"type\":\"string\"}},\"required\":[\"message\"]}" },
+};
+
+// ---------------- 参数小工具 ----------------
+
+fn getStr(args: Value, key: []const u8) ?[]const u8 {
+    if (args != .object) return null;
+    const v = args.object.get(key) orelse return null;
+    return switch (v) {
+        .string => |s| s,
+        else => null,
+    };
+}
+
+fn getInt(args: Value, key: []const u8, default: i64) i64 {
+    if (args != .object) return default;
+    const v = args.object.get(key) orelse return default;
+    return switch (v) {
+        .integer => |i| i,
+        .float => |f| @intFromFloat(f),
+        .string => |s| std.fmt.parseInt(i64, s, 10) catch default,
+        else => default,
+    };
+}
+
+fn getFloat(args: Value, key: []const u8, default: f64) f64 {
+    if (args != .object) return default;
+    const v = args.object.get(key) orelse return default;
+    return switch (v) {
+        .float => |f| f,
+        .integer => |i| @floatFromInt(i),
+        .string => |s| std.fmt.parseFloat(f64, s) catch default,
+        else => default,
+    };
+}
+
+fn getBool(args: Value, key: []const u8, default: bool) bool {
+    if (args != .object) return default;
+    const v = args.object.get(key) orelse return default;
+    return switch (v) {
+        .bool => |b| b,
+        .integer => |i| i != 0,
+        .string => |s| std.mem.eql(u8, s, "true") or std.mem.eql(u8, s, "1"),
+        else => default,
+    };
+}
+
+fn getRect(args: Value) vision.Rect {
+    return .{
+        .x = @intCast(getInt(args, "x", 0)),
+        .y = @intCast(getInt(args, "y", 0)),
+        .w = @intCast(getInt(args, "w", 1280)),
+        .h = @intCast(getInt(args, "h", 720)),
+    };
+}
+
+fn putString(obj: *Obj, a: std.mem.Allocator, key: []const u8, value: []const u8) !void {
+    try obj.put(a, key, .{ .string = value });
+}
+
+fn putInt(obj: *Obj, a: std.mem.Allocator, key: []const u8, value: i64) !void {
+    try obj.put(a, key, .{ .integer = value });
+}
+
+fn numberValue(comptime T: type, x: T) Value {
+    return switch (@typeInfo(T)) {
+        .int => .{ .float = @floatFromInt(x) },
+        .float => .{ .float = @floatCast(x) },
+        else => @compileError("numberValue: expected numeric type"),
+    };
+}
+
+// ---------------- MCP 服务端 ----------------
+
+const Server = struct {
+    eng: *Engine,
+    alloc: std.mem.Allocator,
+    io: std.Io,
+    screenshot_dir: []const u8,
+
+    fn textResult(self: *Server, a: std.mem.Allocator, text: []const u8, is_error: bool) !Value {
+        var content: Arr = .init(a);
+        var item: Obj = .empty;
+        try putString(&item, a, "type", "text");
+        try putString(&item, a, "text", try a.dupe(u8, text));
+        try content.append(.{ .object = item });
+        var root: Obj = .empty;
+        try root.put(a, "content", .{ .array = content });
+        if (is_error) try root.put(a, "isError", .{ .bool = true });
+        _ = self;
+        return .{ .object = root };
+    }
+
+    fn ok(self: *Server, a: std.mem.Allocator, text: []const u8) !Value {
+        return self.textResult(a, text, false);
+    }
+
+    fn failText(self: *Server, a: std.mem.Allocator, text: []const u8) !Value {
+        return self.textResult(a, text, true);
+    }
+
+    /// 设备类错误优先带引擎最近错误（含 unauthorized/offline 提示）。
+    fn failEngine(self: *Server, a: std.mem.Allocator, fallback: []const u8) !Value {
+        if (self.eng.lastErrorDup(self.alloc)) |msg| {
+            defer self.alloc.free(msg);
+            return self.failText(a, msg);
+        } else |_| {}
+        return self.failText(a, fallback);
+    }
+
+    fn okValue(self: *Server, a: std.mem.Allocator, value: Value) !Value {
+        const text = try std.json.Stringify.valueAlloc(a, value, .{});
+        return self.ok(a, text);
+    }
+
+    fn missing(self: *Server, a: std.mem.Allocator, field: []const u8) !Value {
+        const msg = try std.fmt.allocPrint(a, "缺少必填参数: {s}", .{field});
+        return self.failText(a, msg);
+    }
+
+    fn callTool(self: *Server, a: std.mem.Allocator, name: []const u8, args: Value) !Value {
+        if (std.mem.eql(u8, name, "list_devices")) {
+            const data = try self.eng.devicesJson(self.alloc);
+            defer self.alloc.free(data);
+            return self.ok(a, data);
+        }
+        if (std.mem.eql(u8, name, "connect_device")) {
+            const serial = getStr(args, "serial") orelse return self.missing(a, "serial");
+            self.eng.connect(serial) catch return self.failEngine(a, "连接设备失败");
+            const snap = self.eng.snapshot();
+            var r: Obj = .empty;
+            try putString(&r, a, "device", snap.device);
+            try r.put(a, "connected", .{ .bool = snap.connected });
+            return self.okValue(a, .{ .object = r });
+        }
+        if (std.mem.eql(u8, name, "status")) {
+            const data = try self.eng.statusJson(self.alloc);
+            defer self.alloc.free(data);
+            return self.ok(a, data);
+        }
+        if (std.mem.eql(u8, name, "list_tasks")) {
+            const data = try self.eng.tasksJson(self.alloc);
+            defer self.alloc.free(data);
+            return self.ok(a, data);
+        }
+        if (std.mem.eql(u8, name, "start_task")) {
+            const task_id = getStr(args, "task_id") orelse return self.missing(a, "task_id");
+            var opts = task_farm.FarmOptions{};
+            opts.times = getInt(args, "times", 1);
+            opts.max_turn = getInt(args, "max_turn", 40);
+            opts.settle_ms = getInt(args, "settle_ms", 60000);
+            opts.quest = getStr(args, "quest") orelse "";
+            opts.team = getInt(args, "team", 0);
+            opts.strategy = getStr(args, "strategy") orelse "auto";
+            opts.support_json = getStr(args, "support") orelse "";
+            opts.support_template = getStr(args, "support_template") orelse "";
+            opts.skills_json = getStr(args, "skills") orelse "";
+            opts.plan_file = getStr(args, "plan") orelse "";
+            opts.preset = getStr(args, "preset") orelse "";
+            opts.apples = getInt(args, "apples", 0);
+            opts.apple_kind = getInt(args, "apple_kind", 0);
+            opts.auto_formation = getBool(args, "auto_formation", false);
+            opts.output = getStr(args, "output") orelse "";
+            opts.pkg = getStr(args, "pkg") orelse "";
+            opts.config = getStr(args, "config") orelse "";
+            opts.steps = getStr(args, "steps") orelse "";
+            opts.paid_story = getBool(args, "paid_story", false);
+            opts.battle_times = getInt(args, "battle_times", 0);
+            opts.timeout_ms = getInt(args, "timeout_ms", 90000);
+            const interval = getInt(args, "interval_ms", 800);
+            self.eng.startTaskOpts(task_id, interval, opts) catch return self.failEngine(a, "启动任务失败");
+            const snap = self.eng.snapshot();
+            var r: Obj = .empty;
+            try putString(&r, a, "task_id", snap.task_id);
+            try r.put(a, "started", .{ .bool = true });
+            return self.okValue(a, .{ .object = r });
+        }
+        if (std.mem.eql(u8, name, "stop_task")) {
+            self.eng.stopTask();
+            return self.ok(a, "{\"stopped\":true}");
+        }
+        if (std.mem.eql(u8, name, "reload_templates")) {
+            const n = self.eng.reloadTemplates() catch return self.failText(a, "模板重载失败");
+            var r: Obj = .empty;
+            try putInt(&r, a, "count", @intCast(n));
+            return self.okValue(a, .{ .object = r });
+        }
+        if (std.mem.eql(u8, name, "publish_log")) {
+            const message = getStr(args, "message") orelse return self.missing(a, "message");
+            const level = getStr(args, "level") orelse "info";
+            self.eng.publishLog(level, message);
+            return self.ok(a, "{\"published\":true}");
+        }
+        if (std.mem.eql(u8, name, "events")) {
+            var cursor = getInt(args, "after_id", 0);
+            const limit = @min(getInt(args, "limit", 50), @as(i64, 256));
+            var arr: Arr = .init(a);
+            var n: i64 = 0;
+            while (n < limit) : (n += 1) {
+                const ev = self.eng.eventAfter(@intCast(cursor), self.alloc) catch break;
+                const copy = ev orelse break;
+                defer self.alloc.free(copy.data);
+                const copy_json = try a.dupe(u8, copy.data);
+                var item: Obj = .empty;
+                try putInt(&item, a, "id", @intCast(copy.id));
+                try putString(&item, a, "event", try a.dupe(u8, copy.event));
+                var data_val = std.json.parseFromSliceLeaky(Value, a, copy_json, .{}) catch blk: {
+                    break :blk Value{ .string = copy_json };
+                };
+                try item.put(a, "data", data_val);
+                try arr.append(.{ .object = item });
+                cursor = @intCast(copy.id);
+                _ = &data_val;
+            }
+            var r: Obj = .empty;
+            try r.put(a, "events", .{ .array = arr });
+            return self.okValue(a, .{ .object = r });
+        }
+        if (std.mem.eql(u8, name, "template_names")) {
+            const prefix = getStr(args, "prefix") orelse "";
+            const names = self.eng.templates.names(prefix) catch return self.failText(a, "模板目录读取失败");
+            defer {
+                for (names) |s| self.alloc.free(s);
+                self.alloc.free(names);
+            }
+            var arr: Arr = .init(a);
+            for (names) |s| try arr.append(.{ .string = try a.dupe(u8, s) });
+            var r: Obj = .empty;
+            try r.put(a, "names", .{ .array = arr });
+            return self.okValue(a, .{ .object = r });
+        }
+
+        // 以下工具需要设备帧：统一构造一个 Context（复用引擎的设备/模板/OCR）。
+        var ctx = self.eng.createContext();
+        defer ctx.deinit();
+
+        if (std.mem.eql(u8, name, "tap")) {
+            const x = getFloat(args, "x", std.math.nan(f64));
+            const y = getFloat(args, "y", std.math.nan(f64));
+            if (std.math.isNan(x) or std.math.isNan(y)) return self.missing(a, "x/y");
+            ctx.tap(x, y) catch return self.failEngine(a, "点击失败");
+            var r: Obj = .empty;
+            try r.put(a, "tapped", .{ .bool = true });
+            try r.put(a, "x", numberValue(f64, x));
+            try r.put(a, "y", numberValue(f64, y));
+            return self.okValue(a, .{ .object = r });
+        }
+        if (std.mem.eql(u8, name, "swipe")) {
+            const x1 = getFloat(args, "x1", std.math.nan(f64));
+            const y1 = getFloat(args, "y1", std.math.nan(f64));
+            const x2 = getFloat(args, "x2", std.math.nan(f64));
+            const y2 = getFloat(args, "y2", std.math.nan(f64));
+            if (std.math.isNan(x1) or std.math.isNan(y1) or std.math.isNan(x2) or std.math.isNan(y2)) return self.missing(a, "x1/y1/x2/y2");
+            const duration: i32 = @intCast(getInt(args, "duration_ms", 300));
+            ctx.swipe(x1, y1, x2, y2, duration) catch return self.failEngine(a, "滑动失败");
+            return self.ok(a, "{\"swiped\":true}");
+        }
+        if (std.mem.eql(u8, name, "key")) {
+            const key: i32 = @intCast(getInt(args, "key", 4));
+            ctx.key(key) catch return self.failEngine(a, "按键失败");
+            var r: Obj = .empty;
+            try putInt(&r, a, "key", key);
+            return self.okValue(a, .{ .object = r });
+        }
+        if (std.mem.eql(u8, name, "input_text")) {
+            const text = getStr(args, "text") orelse return self.missing(a, "text");
+            ctx.text(text) catch return self.failEngine(a, "输入文本失败");
+            return self.ok(a, "{\"input\":true}");
+        }
+        if (std.mem.eql(u8, name, "screenshot")) {
+            var seq: u64 = 0;
+            const jpg = self.eng.captureFresh(&seq) catch return self.failEngine(a, "截图失败");
+            defer self.alloc.free(jpg);
+            std.Io.Dir.cwd().createDirPath(self.io, self.screenshot_dir) catch return self.failText(a, "截图目录创建失败");
+            var name_buf: [96]u8 = undefined;
+            const stamp = std.Io.Timestamp.now(self.io, .real).toMilliseconds();
+            const file_name = if (getStr(args, "filename")) |f|
+                std.fmt.bufPrint(&name_buf, "{s}", .{f}) catch "shot.jpg"
+            else
+                std.fmt.bufPrint(&name_buf, "mcp-{d}.jpg", .{stamp}) catch "shot.jpg";
+            const path = std.fmt.allocPrint(a, "{s}/{s}", .{ self.screenshot_dir, file_name }) catch return self.failText(a, "路径分配失败");
+            var file = std.Io.Dir.cwd().createFile(self.io, path, .{}) catch return self.failText(a, "截图写盘失败");
+            defer file.close(self.io);
+            file.writeStreamingAll(self.io, jpg) catch return self.failText(a, "截图写盘失败");
+            var r: Obj = .empty;
+            try putString(&r, a, "path", path);
+            try putInt(&r, a, "bytes", @intCast(jpg.len));
+            try putInt(&r, a, "seq", @intCast(seq));
+            if (getBool(args, "inline", false)) {
+                const enc = std.base64.standard.Encoder;
+                const buf = try a.alloc(u8, enc.calcSize(jpg.len));
+                const b64 = enc.encode(buf, jpg);
+                var img_item: Obj = .empty;
+                try putString(&img_item, a, "type", "image");
+                try putString(&img_item, a, "data", b64);
+                try putString(&img_item, a, "mimeType", "image/jpeg");
+                var content: Arr = .init(a);
+                try content.append(.{ .object = img_item });
+                var root: Obj = .empty;
+                try root.put(a, "content", .{ .array = content });
+                return .{ .object = root };
+            }
+            return self.okValue(a, .{ .object = r });
+        }
+        if (std.mem.eql(u8, name, "frame_info")) {
+            const img = ctx.refresh() catch return self.failEngine(a, "取帧失败");
+            var r: Obj = .empty;
+            try putInt(&r, a, "width", @intCast(img.width));
+            try putInt(&r, a, "height", @intCast(img.height));
+            try putInt(&r, a, "seq", @intCast(self.eng.frame_seq));
+            return self.okValue(a, .{ .object = r });
+        }
+        if (std.mem.eql(u8, name, "ocr")) {
+            const roi = getRect(args);
+            _ = ctx.refresh() catch return self.failEngine(a, "取帧失败");
+            const text = ctx.ocrText(roi) catch |err| {
+                const msg = try std.fmt.allocPrint(a, "OCR 失败: {s}", .{@errorName(err)});
+                return self.failText(a, msg);
+            };
+            defer ctx.deps.allocator.free(text);
+            var r: Obj = .empty;
+            try putString(&r, a, "text", text);
+            return self.okValue(a, .{ .object = r });
+        }
+        if (std.mem.eql(u8, name, "match") or std.mem.eql(u8, name, "match_any") or std.mem.eql(u8, name, "wait_template")) {
+            const roi = getRect(args);
+            const threshold = getFloat(args, "threshold", 0.05);
+            if (std.mem.eql(u8, name, "match_any")) {
+                var names: std.ArrayList([]const u8) = .empty;
+                defer names.deinit(self.alloc);
+                if (args == .object) {
+                    if (args.object.get("names")) |v| {
+                        if (v == .array) {
+                            for (v.array.items) |item| {
+                                if (item == .string) try names.append(self.alloc, item.string);
+                            }
+                        }
+                    }
+                }
+                if (names.items.len == 0) return self.missing(a, "names");
+                const img = ctx.refresh() catch return self.failEngine(a, "取帧失败");
+                for (names.items) |tname| {
+                    const tmpl = self.eng.templates.load(tname) catch continue;
+                    const res = vision.matchTemplate(img, tmpl, roi);
+                    if (res.score <= threshold) {
+                        var r: Obj = .empty;
+                        try putString(&r, a, "name", tname);
+                        try r.put(a, "score", numberValue(f64, res.score));
+                        try putInt(&r, a, "x", res.x);
+                        try putInt(&r, a, "y", res.y);
+                        try putInt(&r, a, "center_x", res.x + @divTrunc(@as(i32, @intCast(tmpl.width)), 2));
+                        try putInt(&r, a, "center_y", res.y + @divTrunc(@as(i32, @intCast(tmpl.height)), 2));
+                        return self.okValue(a, .{ .object = r });
+                    }
+                }
+                return self.ok(a, "{\"hit\":null}");
+            }
+
+            const tname = getStr(args, "name") orelse return self.missing(a, "name");
+            const tmpl = self.eng.templates.load(tname) catch |err| {
+                const msg = try std.fmt.allocPrint(a, "模板加载失败 {s}: {s}", .{ tname, @errorName(err) });
+                return self.failText(a, msg);
+            };
+            const timeout = getInt(args, "timeout_ms", 10000);
+            const interval: i64 = @max(getInt(args, "interval_ms", 300), 10);
+            const start_ms = std.Io.Timestamp.now(self.io, .real).toMilliseconds();
+            while (true) {
+                const img = ctx.refresh() catch return self.failEngine(a, "取帧失败");
+                const res = vision.matchTemplate(img, tmpl, roi);
+                if (res.score <= threshold or std.mem.eql(u8, name, "match")) {
+                    var r: Obj = .empty;
+                    try putString(&r, a, "name", tname);
+                    try r.put(a, "score", numberValue(f64, res.score));
+                    try r.put(a, "found", .{ .bool = res.score <= threshold });
+                    try putInt(&r, a, "x", res.x);
+                    try putInt(&r, a, "y", res.y);
+                    try putInt(&r, a, "center_x", res.x + @divTrunc(@as(i32, @intCast(tmpl.width)), 2));
+                    try putInt(&r, a, "center_y", res.y + @divTrunc(@as(i32, @intCast(tmpl.height)), 2));
+                    try r.put(a, "threshold", numberValue(f64, threshold));
+                    return self.okValue(a, .{ .object = r });
+                }
+                if (std.Io.Timestamp.now(self.io, .real).toMilliseconds() - start_ms >= timeout) {
+                    const msg = try std.fmt.allocPrint(a, "等待 {s} 超时（{d}ms）", .{ tname, timeout });
+                    return self.failText(a, msg);
+                }
+                self.io.sleep(std.Io.Duration.fromMilliseconds(interval), .awake) catch {};
+            }
+        }
+        return self.failText(a, "未知工具");
+    }
+
+    fn toolsList(self: *Server, a: std.mem.Allocator) !Value {
+        _ = self;
+        var arr: Arr = .init(a);
+        for (tool_defs) |def| {
+            var t: Obj = .empty;
+            try putString(&t, a, "name", def.name);
+            try putString(&t, a, "description", def.description);
+            const schema = try std.json.parseFromSliceLeaky(Value, a, def.schema, .{});
+            try t.put(a, "inputSchema", schema);
+            try arr.append(.{ .object = t });
+        }
+        var r: Obj = .empty;
+        try r.put(a, "tools", .{ .array = arr });
+        return .{ .object = r };
+    }
+
+    fn initialize(self: *Server, a: std.mem.Allocator) !Value {
+        _ = self;
+        var tools_cap: Obj = .empty;
+        try tools_cap.put(a, "listChanged", .{ .bool = false });
+        var caps: Obj = .empty;
+        try caps.put(a, "tools", .{ .object = tools_cap });
+        var info: Obj = .empty;
+        try putString(&info, a, "name", server_name);
+        try putString(&info, a, "version", server_version);
+        var r: Obj = .empty;
+        try putString(&r, a, "protocolVersion", protocol_version);
+        try r.put(a, "capabilities", .{ .object = caps });
+        try r.put(a, "serverInfo", .{ .object = info });
+        return .{ .object = r };
+    }
+
+    fn send(writer: *std.Io.Writer, a: std.mem.Allocator, value: Value) !void {
+        const text = try std.json.Stringify.valueAlloc(a, value, .{});
+        try writer.writeAll(text);
+        try writer.writeAll("\n");
+    }
+
+    fn rpcError(a: std.mem.Allocator, id: Value, code: i64, message: []const u8) !Value {
+        var err_obj: Obj = .empty;
+        try putInt(&err_obj, a, "code", code);
+        try putString(&err_obj, a, "message", message);
+        var r: Obj = .empty;
+        try putString(&r, a, "jsonrpc", "2.0");
+        try r.put(a, "id", id);
+        try r.put(a, "error", .{ .object = err_obj });
+        return .{ .object = r };
+    }
+
+    /// 处理一行请求；返回 false 表示 stdin 结束。
+    fn handleLine(self: *Server, line: []const u8, writer: *std.Io.Writer) !bool {
+        var arena = std.heap.ArenaAllocator.init(self.alloc);
+        defer arena.deinit();
+        const a = arena.allocator();
+
+        const parsed = std.json.parseFromSlice(Value, a, line, .{}) catch {
+            try send(writer, a, try rpcError(a, .null, -32700, "Parse error"));
+            return true;
+        };
+        const root = parsed.value;
+        if (root != .object) {
+            try send(writer, a, try rpcError(a, .null, -32600, "Invalid Request"));
+            return true;
+        }
+        const id_value = root.object.get("id") orelse .null;
+        const is_notification = root.object.get("id") == null;
+        const method_value = root.object.get("method") orelse {
+            if (!is_notification) try send(writer, a, try rpcError(a, id_value, -32600, "Missing method"));
+            return true;
+        };
+        if (method_value != .string) {
+            if (!is_notification) try send(writer, a, try rpcError(a, id_value, -32600, "Invalid method"));
+            return true;
+        }
+        const method = method_value.string;
+        const params = root.object.get("params") orelse Value{ .object = .empty };
+
+        if (std.mem.eql(u8, method, "notifications/initialized") or std.mem.eql(u8, method, "notifications/cancelled")) {
+            return true;
+        }
+
+        var result: Value = undefined;
+        if (std.mem.eql(u8, method, "initialize")) {
+            result = try self.initialize(a);
+        } else if (std.mem.eql(u8, method, "ping")) {
+            result = .{ .object = .empty };
+        } else if (std.mem.eql(u8, method, "tools/list")) {
+            result = try self.toolsList(a);
+        } else if (std.mem.eql(u8, method, "tools/call")) {
+            const name = getStr(params, "name") orelse {
+                if (!is_notification) try send(writer, a, try rpcError(a, id_value, -32602, "Missing tool name"));
+                return true;
+            };
+            const args = if (params == .object) params.object.get("arguments") orelse Value{ .object = .empty } else Value{ .object = .empty };
+            result = self.callTool(a, name, args) catch |err| blk: {
+                const msg = try std.fmt.allocPrint(a, "工具 {s} 执行失败: {s}", .{ name, @errorName(err) });
+                break :blk try self.failText(a, msg);
+            };
+        } else {
+            if (!is_notification) try send(writer, a, try rpcError(a, id_value, -32601, "Method not found"));
+            return true;
+        }
+
+        if (!is_notification) {
+            var r: Obj = .empty;
+            try putString(&r, a, "jsonrpc", "2.0");
+            try r.put(a, "id", id_value);
+            try r.put(a, "result", result);
+            try send(writer, a, .{ .object = r });
+        }
+        return true;
+    }
+
+    fn run(self: *Server) !void {
+        var in_buf: [128 * 1024]u8 = undefined;
+        var out_buf: [128 * 1024]u8 = undefined;
+        var reader = std.Io.File.stdin().reader(self.io, &in_buf);
+        var file_writer = std.Io.File.stdout().writer(self.io, &out_buf);
+        const writer = &file_writer.interface;
+
+        while (true) {
+            const raw_line = (try reader.interface.takeDelimiter('\n')) orelse break;
+            const line = std.mem.trimEnd(u8, raw_line, "\r");
+            if (line.len == 0) continue;
+            if (line.len > in_buf.len / 2) {
+                try send(writer, self.alloc, try rpcError(self.alloc, .null, -32600, "Request too large"));
+                continue;
+            }
+            _ = try self.handleLine(line, writer);
+            try writer.flush();
+            try file_writer.flush();
+        }
+    }
+};
+
+pub fn run(eng: *Engine, io: std.Io, alloc: std.mem.Allocator, screenshot_dir: []const u8) !void {
+    var server = Server{
+        .eng = eng,
+        .alloc = alloc,
+        .io = io,
+        .screenshot_dir = screenshot_dir,
+    };
+    try server.run();
+}

@@ -6,28 +6,13 @@
 
 const std = @import("std");
 const vision = @import("vision.zig");
-
-const c = @cImport(@cInclude("stb_image_write.h"));
+const stb = @import("stb.zig");
 
 pub const JpegError = error{ OutOfMemory, JpegFailed };
 
-const JpgSink = struct {
-    allocator: std.mem.Allocator,
-    buf: std.ArrayList(u8) = .empty,
-    failed: bool = false,
-};
-
-fn jpgWriteCallback(ctx: ?*anyopaque, data: ?*anyopaque, size: c_int) callconv(.c) void {
-    const sink: *JpgSink = @ptrCast(@alignCast(ctx orelse return));
-    if (size <= 0) return;
-    const bytes: [*]const u8 = @ptrCast(data orelse return);
-    sink.buf.appendSlice(sink.allocator, bytes[0..@intCast(size)]) catch {
-        sink.failed = true;
-    };
-}
-
 /// 把 RGBA 图编码为 JPEG 字节（质量 1..100），调用方负责 free。
 pub fn encodeJpeg(allocator: std.mem.Allocator, img: *const vision.RgbaImage, quality: i32) JpegError![]u8 {
+    const api = stb.get(allocator) orelse return error.JpegFailed;
     const npix: usize = @intCast(@as(u64, img.width) * img.height);
     if (img.pix.len < npix * 4) return error.JpegFailed;
 
@@ -39,10 +24,10 @@ pub fn encodeJpeg(allocator: std.mem.Allocator, img: *const vision.RgbaImage, qu
         rgb[i * 3 + 2] = img.pix[i * 4 + 2];
     }
 
-    var sink = JpgSink{ .allocator = allocator };
-    defer sink.buf.deinit(allocator);
-    const ok = c.stbi_write_jpg_to_func(
-        &jpgWriteCallback,
+    var sink = stb.WriteSink{ .allocator = allocator };
+    defer sink.deinit();
+    const ok = api.write_jpg_to_func(
+        &stb.writeCallback,
         @ptrCast(&sink),
         @intCast(img.width),
         @intCast(img.height),

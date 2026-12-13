@@ -15,6 +15,7 @@ const device = @import("device.zig");
 const device_adb = @import("device_adb.zig");
 const vision = @import("vision.zig");
 const mumu_win = @import("device_mumu_win.zig");
+const env = @import("env.zig");
 
 pub const supported = builtin.os.tag == .windows;
 
@@ -196,9 +197,8 @@ pub fn findMuMuPaths(allocator: std.mem.Allocator, io: std.Io) !?Paths {
         roots.deinit(allocator);
     }
 
-    if (std.c.getenv("FGO_MUMU_PATH")) |v| {
-        const s = std.mem.span(v);
-        if (s.len > 0) try roots.append(allocator, try allocator.dupe(u8, s));
+    if (env.getAlloc(allocator, "FGO_MUMU_PATH")) |s| {
+        try roots.append(allocator, s);
     }
     if (mumu_win.rootFromProcess(allocator) catch null) |p| {
         try roots.append(allocator, p);
@@ -788,7 +788,7 @@ pub const MuMuDevice = struct {
         self.mu.lockUncancelable(self.io);
         defer self.mu.unlock(self.io);
 
-        const z = self.allocator.dupeZ(u8, s) catch return error.OutOfMemory;
+        const z = self.allocator.dupeSentinel(u8, s, 0) catch return error.OutOfMemory;
         defer self.allocator.free(z);
         if (api.input_text(self.handle, @intCast(s.len), z.ptr) != 0) {
             self.setLastErrorCopy("nemu input_text 失败");
@@ -878,7 +878,8 @@ test "帧行翻转" {
 // 会对设备点一次屏幕中央并敲 BACK。
 test "MuMu 真机冒烟（FGO_MUMU_TEST 门控）" {
     const testing = std.testing;
-    const gate = std.c.getenv("FGO_MUMU_TEST") orelse return;
+    const gate_s = env.getAlloc(testing.allocator, "FGO_MUMU_TEST") orelse return;
+    defer testing.allocator.free(gate_s);
     if (!supported) return error.SkipZigTest;
 
     var paths = (try findMuMuPaths(testing.allocator, testing.io)) orelse return error.SkipZigTest;
@@ -888,7 +889,6 @@ test "MuMu 真机冒烟（FGO_MUMU_TEST 门控）" {
     const insts = try listInstances(testing.allocator, testing.io, &paths);
     defer freeInstances(testing.allocator, insts);
 
-    const gate_s = std.mem.span(gate);
     var index: i32 = std.fmt.parseInt(i32, gate_s, 10) catch -1;
     if (index < 0) {
         var found: ?i32 = null;

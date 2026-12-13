@@ -1,0 +1,45 @@
+[
+  {
+    "id": "safe",
+    "name": "保守评分（不主动宝具）",
+    "description": "机制模板：不主动放宝具，只用选卡评分出牌。适合不确定敌方机制、先求稳的场合。",
+    "quest_tag": "",
+    "turns": []
+  },
+  {
+    "id": "burst",
+    "name": "单体爆发（攒牌后宝具）",
+    "description": "机制模板：首回合攒牌不打技能，次回合起前排全技能加宝具收割，随后每回合尝试宝具。需按从者与 Boss 微调。",
+    "quest_tag": "",
+    "turns": [
+      { "cards": "" },
+      { "servant_skills": "all", "noble_phantasm": 1, "cards": "" },
+      { "noble_phantasm": 1 }
+    ]
+  },
+  {
+    "id": "np-loop",
+    "name": "宝具循环",
+    "description": "机制模板：每回合在宝具就绪时释放（未就绪自动跳过），普通卡走评分。适合光炮清场型队伍。",
+    "quest_tag": "",
+    "turns": [
+      { "noble_phantasm": 1 },
+      { "noble_phantasm": 1 },
+      { "noble_phantasm": 1 },
+      { "noble_phantasm": 1 },
+      { "noble_phantasm": 1 }
+    ]
+  },
+  {
+    "id": "charge",
+    "name": "充能压制（先攒后放）",
+    "description": "机制模板：前两回合前排全技能攒 NP，第三回合起释放宝具。适合需要卡敌方充能节奏的场合。",
+    "quest_tag": "",
+    "turns": [
+      { "servant_skills": "all" },
+      { "servant_skills": "all" },
+      { "noble_phantasm": 1 },
+      { "noble_phantasm": 1 }
+    ]
+  }
+]

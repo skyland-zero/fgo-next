@@ -10,6 +10,7 @@
 const std = @import("std");
 const device = @import("device.zig");
 const vision = @import("vision.zig");
+const env = @import("env.zig");
 
 const flate = std.compress.flate;
 
@@ -495,8 +496,8 @@ test "screencap 坏数据被拒" {
 // 注意：auto/指定序列号都会对设备点一次屏幕中央。
 test "ADB 真机冒烟（FGO_ADB_TEST 门控）" {
     const testing = std.testing;
-    const pick_c = std.c.getenv("FGO_ADB_TEST") orelse return;
-    const pick = std.mem.span(pick_c);
+    const pick = env.getAlloc(testing.allocator, "FGO_ADB_TEST") orelse return;
+    defer testing.allocator.free(pick);
 
     var serial_buf: []const u8 = pick;
     var owned_serial: ?[]u8 = null;

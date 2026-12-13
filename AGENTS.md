@@ -32,6 +32,8 @@
 
 ```
 src/main.zig          入口：参数解析、顺延监听（60715→60724）、每连接一线程
+src/mcp.zig           stdio MCP 服务端（20 个调试工具：识别/OCR/截图/点击/任务启停）
+src/mcp_main.zig      fgo-mcp 入口（复用 Engine，不占 HTTP 端口；见 docs/mcp.md）
 src/api.zig           DTO + 路由常量（与 ui/src/types.ts 镜像，改一处改两处）
 src/http_server.zig   命令面路由（version/status/devices/tasks 已通，其余 501）
 src/sse.zig           事件面（骨架：首帧 status + 5s 心跳；Phase 1 做环形缓冲+补发）
@@ -47,11 +49,26 @@ ui/                   NSH 应用：App.tsx + src/api.ts（fetch + SSE 订阅）+
 dev/smoke.ps1         一条龙冒烟
 ```
 
+## 开发调试：优先用 MCP
+
+> **调试纪律（2026-12-13 用户定版）**：加/调自动化任务时，开发调试一律走 `fgo-mcp`，
+> 不要手敲 `adb exec-out screencap` 再肉眼比对，也不要为看分数临时写探针脚本。
+> 工具清单、参数与客户端配置见 `docs/mcp.md`，OpenCode 示例见 `dev/mcp-config.json`。
+
+- 调试时不要让 `fgo-mcp` 与 `fgo-server` 同时连同一台设备（两边各持一个 Engine，会争抢截图）。
+- 先 `connect_device` → `screenshot(inline=true)` 看图，再 `match` 量分数/看 `center_x/y`，
+  用 `match_any` 复现任务分支，最后 `start_task` → `events` 看日志 → `stop_task`。
+- 阈值语义：SQDIFF_NORMED **分数越低越像**，`score <= threshold` 才命中；
+  召唤按钮用 0.05（付费按钮对免费模板的误匹配约 0.10，必须拒绝）。
+- 有偿石只能显式 `paid_story: true`；幂等场景先确认免费按钮确实不存在再跳过。
+
 ## 构建与验证
 
+> **单元测试纪律（2026-12-13 用户定版）**：除非用户明确指定要跑单元测试，否则不要主动运行单元测试（`zig build test`）；日常验证只做 `zig build` 编译即可。
+
 ```powershell
-zig build                                   # 构建 zig-out/bin/fgo-server.exe
-zig build test                              # 单测
+zig build                                   # 构建 fgo-server.exe 与 fgo-mcp.exe（工具链 zig 0.17.1）
+zig build test -Doptimize=ReleaseFast       # 单测（仅在用户明确指定时运行）
 zig build run -- -addr 127.0.0.1:60715 -templates ../fgo-go/assets/templates -ocr ../fgo-go/assets/ocr
 pwsh -File dev/smoke.ps1                    # 开发实例(60716)冒烟：version/status/tasks/SSE
 ```
@@ -109,7 +126,15 @@ nsh run .                                   # 开发运行（热更新）
 
 ## 编码与移植纪律
 
-- 移植期阈值/矩形常量**逐字平移**，禁止顺手"优化"；每移植一个文件跑对应旧测试译本。
+- **单元测试纪律（2026-12-13 用户定版）**：除非用户明确指定要跑单元测试，否则不要跑单元测试（不主动执行 `zig build test`）。
+- 移植期阈值/矩形常量**逐字平移**，禁止顺手"优化"；每移植一个文件跑对应测试译本（按上述单元测试纪律，仅在用户指定跑单测时执行）。
+  **来源纠正（2026-12-13）**：常量与语义以 FGO-py（detect 判定/选卡/策略/键位/阈值）、
+  MaaFgo（助战筛选/任务矩阵）、MaaFramework（识别与控制器接口形状）为准；
+  旧 Go 工程本身是照 Maa 系做的轻量版，**仅引擎模块**（帧缓存/事件束）以其为对照，
+  core 其余部分不要再照搬 Go（其个别实现选择不是权威）。
+- **点击纪律（2026-12-13 用户定版）**：全项目禁止写死坐标点击；所有点击必须识别驱动
+  （模板命中中心 / 已识别矩形中心 / OCR 列与区域中心），且点击前须有识别证据
+  （预设失败回退、fail-closed）。FGO-py KEYMAP 点位仅作矩形来源，见 `docs/best-practices.md` 第 3 节。
 - 不引入全量 OpenCV / YOLO / MaaFramework 运行时（决策见 `PLAN.md` 第 1 节）；
   例外是裁剪 OpenCV shim（`third_party/opencv-shim/`，core+imgproc 静态单 DLL、动态加载可选）。
 - 帧缓冲复用不逐帧分配；模板懒加载；mask 目标格式为 bitset；ORT 会话限线程数。
@@ -125,5 +150,10 @@ nsh run .                                   # 开发运行（热更新）
 - ✅ 模板匹配基线（2026-12-13）：纯 Zig SQDIFF_NORMED/mask 已落地并移植 Go 单测（剪枝已改严格下界）；
   可选裁剪 OpenCV shim 已集成（`-Dopencv=true`，见 `third_party/opencv-shim/README.md`）。SIMD 优化版待基准后择机并入 → Phase 3 核心移植。
 - ✅ OCR 集成（2026-12-13，Phase 6 提前）：`src/ort.zig` 动态加载 onnxruntime.dll 1.17.x + PP-OCRv4 fp32 det/rec 全管线（rec 默认线程/det 4 线程，基准见 `dev/bench_ocr.zig`）；engine `initOcr` 接线 `-ocr`，缺失降级 NullOcr。Context 的 OCRInt/OCRText 随 Phase 3 core 移植接入。
+- ✅ Phase 3 切片 1 地基（2026-12-13）：`TemplateStore.load/loadImage/names`（stb_image 解码、alpha mask、区服覆盖、稳定指针缓存）+ `vision.fit/resize`（1280×720 Catmull-Rom）+ 完整 `core.Context`（Refresh/Match/MatchAny/OCR/WaitUntil 等，语义按 FGO-py Detect 与 MaaContext 能力面）+ engine `createContext` 接线（共享取消令牌、日志与帧回调）。单测 81/82。
+- ✅ Phase 3 切片 2 card（2026-12-13）：`core/card.zig` 移植 FGO-py `ClassicTurn.selectCard` 无宝具打分（60 排列全枚举、卡色/相性/暴击/封印/同组连锁/首卡加成逐字对拍），`Turn.evaluate` 带状态评分与 MaaFgo 补牌分层留 turn 切片。单测 87/88。
+- ✅ Phase 3 切片 3+4 核心链路（2026-12-13）：`core/detect.zig` 全量感知（FGO-py 判定/卡牌/敌方/身份/死亡监视+识别驱动点击矩形）、`core/turn.zig`（ClassicTurn+Turn 状态分派与评分）、`core/battle.zig` 单场状态环、`core/task_farm.zig` 刷本主循环并接真 `startTaskOpts`（HTTP farm 选项解析）；`tables/servantdata.tsv` 生成与内嵌解析。单测全绿、ReleaseFast+smoke 通过。
+- ✅ plan 执行 + 打法预设库（2026-12-13）：`core/plan.zig` 解析、`turn.PlanTurn` 执行、battle `.plan` 策略、farm 文件/预设接线；`tables/presets.json` 内置四类机制模板（safe/burst/np-loop/charge）。
+- ✅ Phase 4 起手（2026-12-13）：截图任务（PNG 落盘）与关闭游戏接真；`core/support.zig` 助战筛选第一版（定向从者/模板定位/旗标兜底，farm 已接入）。
+- ⏭ 下一步：Phase 4 余项（navigate 地图导航、mail 礼物盒、daily 友情/每日一石、lottery）；生成表 places 等随导航切片补；礼装/技能等级助战筛选与具体 Boss 预设按证据补入。其余 Phase 0 探针（NSH 截图 Blob 刷新与 spawn 路径授权）待打包阶段处理。
 - ⏳ D3 真机加固：连接指南已入 README；unauthorized/offline 实机验证需真手机配合（当前仅 MuMu 在连）。
-- ⏭ 下一步：Phase 3 核心移植（card→detect→turn/smart/battle→farm，Context 接入 engine.ocr()）；其余 Phase 0 探针（NSH 截图 Blob 刷新与 spawn 路径授权）待打包阶段处理。

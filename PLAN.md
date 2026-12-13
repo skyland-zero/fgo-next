@@ -8,7 +8,7 @@
 | 前端 | NSH TSX（`ui/`，nsh CLI 0.9.0） | 原生渲染，TSX 热更新零编译；不用 Electron |
 | 通信 | HTTP 命令面 + SSE 事件面 + HTTP 截图拉取 | 契约复用旧工程已验证的 DTO/路由；SSE 补发语义与长轮询游标一致但连接更干净 |
 | 默认端口 | 60715（开发 60716） | 含生日 0715。60715 在 Windows 临时端口段内，启动做 60715→60724 顺延兜底 |
-| 识别路线 | 纯 Zig 模板匹配为基线（`src/vision.zig` SQDIFF_NORMED+mask，与 Go 金样对拍）；可选裁剪 OpenCV shim 加速（`-Dopencv=true`，静态单 DLL 5.4 MB，动态加载、缺失自动回退）；不用 YOLO 与全量 OpenCV | 2026-12-13 基准：纯标量慢 1.5–240 倍，SIMD+积分图+多线程可追平 ROI 但全屏大模板仍差 FFT 约 6.7 倍；裁剪 shim 与官方全量同性能、体积 −93%（完整记录见 `docs/opencv-trim-integration.md`，操作手册见 `third_party/opencv-shim/README.md`） |
+| 识别路线 | 纯 Zig 模板匹配为基线（`src/vision.zig` SQDIFF_NORMED+mask，与 Go 金样对拍）；可选裁剪 OpenCV shim 加速（`-Dopencv=true`，静态单 DLL 5.4 MB，动态加载、缺失自动回退）；不用 YOLO 与全量 OpenCV | 2026-12-13 基准：纯标量慢 1.5–240 倍，SIMD+积分图+多线程可追平 ROI 但全屏大模板仍差 FFT 约 6.7 倍；裁剪 shim 与官方全量同性能、体积 −93%（完整记录见 `docs/opencv-trim-integration.md`，操作手册见 `third_party/opencv-shim/README.md`）；自动化最佳实践归纳见 `docs/best-practices.md` |
 | OCR | PP-OCRv4 经 ORT 的 C API（`@cImport` + 动态加载 dll），模型沿用 `assets/ocr/` | 与 Rust 方案用同一份 ORT dll，推理性能同级；det 后处理自写，rec-only 先行 |
 | 设备通道 | ADB（screencap\|gzip + input）与 MuMu（nemu DLL FFI）双通道 | 协议与旧版完全一致，移植可对拍 |
 | 生成表 | TSV 数据文件 + `@embedFile`，启动解析 | 避开几千行常量数组的编译开销 |
@@ -201,6 +201,112 @@ data: {"kind":"frame","seq":77,"time":"…"}
   ReleaseFast 构建、服务器实启日志「OCR 已加载 (onnxruntime 1.17.1)」、`dev/smoke.ps1` 全绿。
   未做：minimal-build dll 与 int8 模型未实测（本机 Python 不可用、无现成量化模型），
   分发体积有硬限制时再以同一基准复测后引入；官方 1.17.2 dll 大小/速度打包时复核。
+- **2026-12-13 Phase 3 切片 1 地基落地（来源纠正随行）**：
+  - **来源纠正（用户定版）**：旧 Go 本身是照 Maa 系做的轻量版，core 语义与常量改以
+    FGO-py（Detect：IMREAD_UNCHANGED+alpha mask、默认阈值 0.05、截图 INTER_CUBIC 归一化
+    1280×720、IMG_CN 区服覆盖）、MaaFgo（自定义识别的模板匹配形状）、MaaFramework
+    （TaskerContext 能力面）为准，**仅引擎模块**（帧缓存回写预览等）对照旧 Go 引擎束。
+    AGENTS.md 纪律节已同步修订。
+  - `src/templates.zig` 补齐按名懒加载：vendored `stb_image.h` v2.34 解码（实现 TU
+    `stb_image_impl.c`），区服子目录优先回退基底，alpha>127 为 mask 并预计算 sum_sq；
+    缓存改堆分配稳定指针（reload 后失效，运行中禁 reload）；新增 `loadImage`、`names`。
+  - `src/vision.zig` 新增 `fit/resize/toNormalized`：Catmull-Rom 双三次（与 FGO-py
+    INTER_CUBIC 同族）缩放/归一化到 1280×720，取代不引入 stb_image_resize2 的决定。
+  - `src/core/context.zig` 由令牌骨架扩为完整 Context：Refresh（截图→Fit→帧回调）、
+    Tap/Swipe/Key/Text/LaunchApp/StopApp、Match/MatchAny（默认阈值 0.05）、
+    OCRInt/OCRText、TemplateNames/TemplateImage、Sleep/WaitUntil、Logf。
+  - `src/engine.zig` 接线：`createContext()` 注入设备/模板/OCR/日志/帧回调与共享
+    `task_token`（start 复位、stop 置位）；preview 循环与 Context 帧回调共用
+    `storeTaskFrame` 回写预览缓存并发 frame 事件。
+  - 验证证据：`zig build test` 81/82 全绿（1 跳过为门控项；新增模板加载/区服回退、
+    Fit、Context 命中点击/未命中/WaitUntil/OCR 错误语义、engine 接线用例，均以真实
+    模板目录对拍）；ReleaseFast 构建通过；`dev/smoke.ps1` 全绿。
+  - 未做：非 16:9 真机帧的黑边裁剪（FGO-py 按渲染区裁边，本机 MuMu 1280×720 不需要，
+    归 D3 真机加固）；OpenCV shim 快路径尚未接入 `Context.Match`（detect 切片再接，
+    保持纯 Zig 对拍语义）；生成表 TSV 待 detect_map/navigate 前生成。
+- **2026-12-13 自动化最佳实践方案归纳**（`docs/best-practices.md`）：结合 MaaFgo 官方文档
+  （原生战斗结算/识别耗时优化/高级策略/羁绊满停等实录）、MaaFramework Pipeline 协议文档与
+  FGO-py 源码，整理五层分工、识别纪律（ROI 优先、计分族不混阈值、OCR 按需单槽读、
+  计划状态免读）、战斗纪律（计划优先于补位、分层选卡、fail-closed 状态机、开战核验冻结）、
+  结算链显式分支（单次 ESC + 复核、禁盲点兜底）、验证方式（离线回放优先、实机清单化），
+  并给出与本项目各切片的来源映射（第 9 节）与反模式清单（第 10 节）。
+  关键修正：MaaFgo 有原生自动战斗（`agent/battle/` 约 1.15 万行，pipeline 默认路径），
+  turn/battle 切片以此为主参考，BBC 仅保留边角引用、不作执行核心。
+- **2026-12-13 用户目标定版**：默认形态为「全自动最优打法」——不管什么队伍，选全自动即由
+  decider 自感知（编队身份/宝具充能与颜色/卡面归属）后按最优策略执行，不要求用户逐从者
+  配置；手动编队、自定义技能序列（plan）为后续扩展覆盖层，永远不作为全自动的前置条件。
+  card/detect/turn 切片均按此口径验收（无方案、无逐从者配置时仍能打出合理最优解），
+  详见 `docs/best-practices.md` 第 5.1 节。另内置常见 Boss 打法预设库（单体爆发/充能压制/
+  长战循环/特殊机制四类，命中条件由感知确证、未命中回落全自动，预设为随包 JSON 数据、
+  用户可覆盖，见最佳实践第 5.6 节），随 turn/battle 引擎落地后逐条补入并附验证证据。
+- **2026-12-13 Phase 3 切片 2 card 落地**：`src/core/card.zig` 由占位替换为正式打分：
+  逐字平移 FGO-py `ClassicTurn.selectCard` 无宝具公式（卡色权重 [.8,1.,1.1] 按
+  Arts/Quick/Buster 序、相性 [1,1.7,.6]、位置权重 [1,1.2,1.4]、暴击率 星数/10、
+  首卡红卡 +0.3、同色链 4.8、同组连锁 (firstBonus+1)*3/1.8*resist[首卡]、封印整段加成归零），
+  60 排列全枚举取最大（平局字典序首个）。已知源内差异原样保留并注明：Classic 分支卡色权重
+  序与同文件 `Turn.evaluate` 的 [1,.8,1.1] 不同，turn 切片引入带状态评分时再收敛。
+  验证：`zig build test` 87/88 全绿（新增手算数值对拍、同色链/连携加成、红卡置首、
+  避封印、暴击弱点加权、200 组确定性伪随机合法性）。未做：宝具就绪的 NP 填位排序、
+  `Turn.evaluate`（敌方血量/充能/NP 就绪状态量）、MaaFgo decider 补牌分层，均归 turn 切片。
+- **2026-12-13 Phase 3 切片 3+4 核心链路落地（detect/turn/battle/farm 到结束）**：
+  - **点击纪律定版（用户纠正）**：全项目禁止写死坐标点击，一律识别驱动
+    （命中中心/识别矩形中心/目标列中心），FGO-py 的 KEYMAP 固定点仅作矩形来源
+    （`src/core/keys.zig` 重写为识别矩形表）；助战条目按旗标模板行锚点定位、
+    编队开始按钮按 battlebegin 命中中心点击，定位不到即停机。
+  - `src/core/detect.zig` 全量感知：FGO-py Recognizer 矩形/阈值逐字平移
+    （isTurnBegin/isBattleFinished 等 20+ 判定）、卡色/相性/暴击/封印感知、
+    卡面分组聚类（原算法）、技能就绪/选人列中心、宝具就绪（充能条亮度三通道均值，
+    已修正含 alpha 的口径差）、敌方 HP/充能计数（连通域）、职阶与从者身份识别、
+    死亡监视（头像指纹 + 助战标记基线）。
+  - `src/core/turn.zig`：ClassicTurn 全移植（技能表门控分派、选人/换人、NP 优先选卡
+    与评分选卡、skills JSON 配置解析）与 Turn 状态感知分派（技能类型码 1–9 状态门控、
+    evaluate 评分含组切换/NP 未满/三色码加成），servant 数据经 `dev/gen_servantdata.ps1`
+    从 FGO-py 元数据生成 `tables/servantdata.tsv`（465 行）并内嵌解析（`src/tables.zig`）。
+  - `src/core/battle.zig` 单场状态环（回合→挂起 ESC→彩箱→胜/败，max_turns fail-closed；
+    未知界面只等待不盲点，收敛源实现的每轮 back 盲点）与 `src/core/task_farm.zig`
+    刷本主循环（进本编排、识别驱动助战、结算推进、吃苹果策略、次数收口），
+    engine `startTaskOpts` 真分发 farm（HTTP 解析 times/max_turn/settle_ms/strategy/
+    skills/plan/apples 等选项并复制持有），farm 进度实时写 stage/turn。
+  - 验证证据：`zig build test` 全绿（detect 合成帧判定/卡色/分组/技能就绪/宝具就绪、
+    keys 矩形中心、Classic 宝具分支点击序列、skills 解析、排列枚举、servantdata 解析）；
+    ReleaseFast 构建通过；`dev/smoke.ps1` 全绿。
+  - 未做（Phase 4/后续）：关卡导航 quest、高级助战筛选、自动编队。
+- **2026-12-13 plan 执行与打法预设库落地**：
+  - `src/core/plan.zig`：操作序列 JSON 解析（`turns[]`，字段 servant_skills/master_skills/
+    swap_skill/noble_phantasm/target/cards，越界值显式拒绝，Plan 持有字符串并有 deinit）；
+    `src/core/turn.zig` PlanTurn 执行器（显式技能对/`all` 通配、御主技能、换人序列、
+    宝具就绪门控、显式卡下标；未给字段回落评分），battle 新增 `.plan` 策略。
+  - farm 接线：`plan` 文件读盘解析成功即切 plan 策略；失败告警并回落自动。
+  - `src/core/presets.zig` + `tables/presets.json`：内置四类机制模板
+    （safe/burst/np-loop/charge），`preset` 选项按 id 启用；用户 plan 文件优先于预设；
+    预设条目为机制模板，具体 Boss 条目按 `docs/best-practices.md` §5.6 纪律
+    （回放/实机证据）后逐个补入。
+  - 验证证据：`zig build test` 全绿（plan 解析/越界拒绝/空 turns、PlanTurn 显式出牌
+    点击序列、预设库解析与查找）；ReleaseFast 构建与 smoke 复跑通过。
+- **2026-12-13 Phase 4 起手（小任务 + 助战筛选）**：
+  - `src/png.zig`（stb png_to_func 编码）与 `core/task_misc.zig` 截图任务真实现
+    （抓帧→PNG→`debug/screencap/screenshot-<ts>.png`，默认目录可经 `output` 覆盖）；
+  - `close-game` 接真（经 Context.stopApp，ADB 通道支持；失败可读告警）；
+  - `core/support.zig` 助战筛选第一版：`support` 选项 JSON（servant_id/template/max_refresh），
+    定向从者头像模板或指定模板在列表内匹配后点命中中心；旗标行锚点兜底；
+    刷新有上限、定位不到即停机（识别驱动纪律）；farm 的助战选择改为调用它。
+  - 验证：`zig build test` 全绿（PNG 签名/尺寸、助战配置解析、合成界面定向头像命中并
+    点中心）；未做：礼装/技能等级/宝具等级筛选（待模板资产齐备）、导航与日常任务。
+- **2026-12-13 UI 设计方案定版**（`docs/ui-design.md`）：明确 Web / Windows 桌面 / Android
+  三端共用策略——以 NSH 原生 `shadcn/ui` Token 与 `nsh/base` 无头组件为统一内核，外框按端自适应
+  （Windows 采用 Win11 浅色 Mica + `TitleBar` + `Tray` + 三栏 `ResizablePanelGroup` 工作台；
+  Android 借 `TabBar`/`NavStack`/`Sheet`/`ripple` 原生壳层）；按用户散光需求定为**亮色优先**
+  （`appearance: "light"`、柔纸底 `#F5F6F8`/卡片白 + 高对比深炭字 `#181A1F`、禁止淡灰小字与亮底浅色日志字）。
+- **2026-12-13 Windows 桌面工作台 Mock UI 落地**（不接真实后端）：
+  - `ui/nsh.json`：配置 `"appearance": "light"`、散光友好亮色 `cssVars` 主题及 `clipboard`/`picker`/`windows` 权限；
+  - `ui/src/mockData.ts` + `ui/src/store.ts`：逐字镜像 `src/core/tasks.zig` 全量 23 项任务（标明 11 项已接真 / 12 项 Phase 4 骨架）、4 个模拟设备（含 `mumu:0` 高速与 `unauthorized`/`offline` 异常态）、Mock 运行推进器、300 行日志环、`Storage` 参数与布局缓存；
+  - `ui/src/components/{ui,TitleBarBar,TaskSidebar,HomeOverview,TaskWorkbench,MonitorPane,SettingsDialog}.tsx` + `ui/App.tsx`：采用 **「1+1」结构 + 亮色标准 Mica**（默认居中紧凑窗口 `740×615`，左栏 `154px` 首位为「首页」且默认进入，其余仅默认展开「常用」、其余分组默认折叠并加粗一级/缩进二级区分层级）——`backdrop="window"`（标准 Mica + `bg-[#F4F6F9]/55` 雾白基底，修正 Mica Alt 浅色偏灰问题）承托透明顶栏与左栏（纯白圆角 + 左侧短蓝竖条选中态）；右侧主画布按页面自适应：**首页 `HomeOverview` 独占全画布且不挂右侧预览与日志**，采用 `CHALDEA PORTAL` 冰蓝渐层 Hero 名片 + `Canvas` AP 环形仪表/矢量星环与 Bento 数据矩阵 + 3 张快捷启动卡（支持 `CenteredDialog` 编辑单账号资料）；切至 `实时预览` 或任意任务则拆出 `TaskWorkbench` + `176px` `MonitorPane`（中栏微雾底 `bg-[#F6F8FB]/75` 承托单列紧凑纯白设置卡片 `~38–40px` 与去粗体轻排版；右栏为 `bg-[#EEF1F5]` 16:9 浅灰占位背景框与弱对比度「时间 `10px #949CA6` + 正文 `10.5px #6E7781`」双行日志流，全站隐藏滚动条，窄窗 `< 660` 收起左栏、`< 580` 任务页切双页 `Tabs`），并全量补齐 Argus 风格原生微动效。
+  - 验证证据：`nsh check`、`nsh test`（5/5）、`nsh test --target windows`（5/5 真实 Windows 宿主运行，含 `CenteredDialog` 居中与遮罩关闭校验及实拍展开/折叠/浮层截图复核）与 `nsh build App.tsx` 均通过；未做：接入真实 `api.ts` HTTP/SSE 与 `Tray` 系统托盘。
+
+- **2026-12-13 fgo-mcp 调试工具面落地**：
+  - `src/mcp.zig` + `src/mcp_main.zig`：stdio MCP 服务器（JSON-RPC 2.0/每行一帧），复用 `fgo_next.Engine`，暴露 20 个工具：`list_devices`/`connect_device`/`status`/`list_tasks`/`start_task`/`stop_task`、`screenshot`（`inline=true` 返回 base64 image）/`frame_info`、`template_names`/`match`/`match_any`/`ocr`、`tap`/`swipe`/`key`/`input_text`/`wait_template`、`events`/`reload_templates`/`publish_log`。参考 MaaMCP 工具面与坐标约定（AGPL，仅借鉴思路），零新依赖、不链接 MaaFramework。
+  - `build.zig` 增加 `fgo-mcp` 可执行文件目标；`docs/mcp.md` + `dev/mcp-config.json` 记录工具语义、SQDIFF 分数方向（越低越像）与客户端配置。
+  - 验证证据：zig 0.17.1 `zig build` 通过；stdio 握手/`tools/list`/`status` 正常；MuMu 16384 实机量到 `menu` 0.003 命中、`summon/back` 对主界面「通知」误匹配 0.077（印证召唤阈值 0.05 的必要性）；`ocr`/`wait_template`/`screenshot`（含内联图片）/`start_task`+`status`+`stop_task` 端到端通过。
 
 ## 5. 编译与资源纪律
 

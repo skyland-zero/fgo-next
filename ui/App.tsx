@@ -1,210 +1,191 @@
-import { Image, mount, signal, Text, View } from "nsh";
+import { createMotion, Easing, effect, mount, Text, View, windowSize } from "nsh";
+import { ResizablePanel, ResizablePanelGroup, Tab, Tabs } from "nsh/base";
+import { isAvailable as desktopAvailable, Window } from "nsh/desktop";
+import { HomeOverview } from "./src/components/HomeOverview";
+import { MonitorPane } from "./src/components/MonitorPane";
+import { SettingsDialog } from "./src/components/SettingsDialog";
+import { TaskSidebar } from "./src/components/TaskSidebar";
+import { TaskWorkbench } from "./src/components/TaskWorkbench";
+import { TitleBarBar } from "./src/components/TitleBarBar";
 import {
-  connectDevice,
-  DEFAULT_BASE_URL,
-  fetchDevices,
-  fetchScreenshotInfo,
-  fetchStatus,
-  fetchTasks,
-  fetchVersion,
-  reloadTemplates,
-  screenshotUrl,
-  startTask,
-  stopTask,
-} from "./src/api";
-import type { DeviceInfo } from "./src/types";
+  activePage,
+  compactTab,
+  hydratePersistedState,
+  isRunning,
+  monitorWidth,
+  sidebarCollapsed,
+  sidebarWidth,
+  taskProgressRatio,
+  updatePanelSizes,
+} from "./src/store";
 
-// D1 界面：后端状态 + 设备列表（点选连接）+ 预览截图。
-// 业务界面（任务表单/日志）按 PLAN.md Phase 1+ 在此基础上长出来。
+function WorkbenchShell() {
+  const width = () => windowSize().width || 740;
+  const compactSidebar = () => width() < 660;
+  const stackedMode = () => width() < 580;
+  const showSidebar = () => !compactSidebar() && !sidebarCollapsed();
 
-function App() {
-  const backend = signal("未连接后端 · 127.0.0.1:60715");
-  const detail = signal("点「刷新状态」或等待自动连接");
-  const devices = signal<DeviceInfo[]>([]);
-  const taskInfo = signal("");
-  const shotSeq = signal(0);
-
-  async function refresh() {
-    try {
-      const v = await fetchVersion();
-      const s = await fetchStatus();
-      backend.set(`已连接后端 · ${v.impl} p${v.protocol} v${v.version}`);
-      detail.set(
-        s.connected
-          ? `已连接设备 ${s.device} · ${s.stage}`
-          : `未连接设备 · ${s.stage}`,
-      );
-      try {
-        const tasks = await fetchTasks();
-        taskInfo.set(`任务清单 ${tasks.length} 个（preview 已接，其余骨架占位）`);
-      } catch {
-        taskInfo.set("任务清单获取失败");
-      }
-    } catch (e) {
-      backend.set("连不上后端 · 127.0.0.1:60715");
-      detail.set(String(e));
+  const tabMotion = createMotion();
+  let prevTab = compactTab();
+  effect(() => {
+    const cur = compactTab();
+    if (cur !== prevTab) {
+      const toRight = cur === "monitor";
+      prevTab = cur;
+      void tabMotion.play({
+        keyframes: { opacity: [0.4, 1], translateX: [toRight ? 10 : -10, 0] },
+        duration: 160,
+        easing: Easing.out(Easing.cubic),
+      });
     }
-  }
-
-  async function refreshDevices() {
-    try {
-      const list = await fetchDevices();
-      devices.set(list);
-      detail.set(list.length > 0 ? `发现 ${list.length} 个设备，点选连接` : "没有发现设备（adb devices 为空或未授权）");
-    } catch (e) {
-      detail.set(`枚举设备失败: ${String(e)}`);
-    }
-  }
-
-  async function refreshScreenshot() {
-    try {
-      const info = await fetchScreenshotInfo();
-      shotSeq.set(info.seq);
-      detail.set(`预览帧 seq=${info.seq}`);
-    } catch (e) {
-      detail.set(`抓取截图失败: ${String(e)}`);
-    }
-  }
-
-  async function runPreview() {
-    try {
-      detail.set("启动实时预览（未连接时后端会自动选设备）…");
-      await startTask("preview", { interval: "300" });
-      await refresh();
-      await refreshScreenshot();
-    } catch (e) {
-      detail.set(`启动预览失败: ${String(e)}`);
-    }
-  }
-
-  async function haltTask() {
-    try {
-      await stopTask();
-      detail.set("任务已停止");
-      await refresh();
-    } catch (e) {
-      detail.set(`停止失败: ${String(e)}`);
-    }
-  }
-
-  async function doReload() {
-    try {
-      const r = await reloadTemplates();
-      detail.set(`模板已重载（${r.count} 个文件）`);
-    } catch (e) {
-      detail.set(`模板重载失败: ${String(e)}`);
-    }
-  }
-
-  async function connect(serial: string) {
-    try {
-      detail.set(serial ? `连接 ${serial}…` : "自动选择设备连接…");
-      await connectDevice(serial);
-      await refresh();
-      await refreshDevices();
-      await refreshScreenshot();
-    } catch (e) {
-      detail.set(`连接失败: ${String(e)}`);
-    }
-  }
-
-  function deviceLine(d: DeviceInfo): string {
-    const tags: string[] = [];
-    if (d.state) tags.push(d.state);
-    if (d.kind) tags.push(d.kind);
-    if (d.is_emulator) tags.push("模拟器");
-    if (d.current) tags.push("当前");
-    const head = d.name ? `${d.name} · ` : "";
-    return tags.length > 0 ? `${head}${d.serial} · ${tags.join(" · ")}` : `${head}${d.serial}`;
-  }
-
-  void refresh();
-  void refreshDevices();
-
-  const buttonClass =
-    "rounded-(--radius) bg-primary px-5 py-3 active:bg-primary/90";
-  const buttonTextClass = "text-lg text-primary-foreground";
+  });
 
   return (
-    <View class="flex-1 pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] p-6 gap-4 bg-background items-start justify-center">
-      <Text class="text-2xl font-semibold text-foreground">
-        FGO 自动化 · fgo-next
-      </Text>
-      <Text class="text-base text-foreground">{backend()}</Text>
-      <Text class="text-base text-foreground">{detail()}</Text>
-      <Text class="text-base text-foreground">{taskInfo()}</Text>
-      {devices().map((d) => (
-        <View
-          role="button"
-          class="rounded-(--radius) bg-secondary px-5 py-3 active:bg-secondary/80"
-          onPress={() => {
-            void connect(d.serial);
-          }}
-        >
-          <Text class="text-base text-secondary-foreground">{deviceLine(d)}</Text>
+    <View
+      class={`flex-1 flex-col ${desktopAvailable ? "bg-[#F4F6F9]/55 dark:bg-background/85" : "bg-background"}`}
+    >
+      <TitleBarBar compactSidebar={compactSidebar} narrowBar={stackedMode} />
+
+      <If when={stackedMode()}>
+        <View class="flex-1 px-1.5 pb-1.5 flex-col">
+          <View class="flex-1 bg-card/88 dark:bg-card rounded-[10px] border border-border overflow-hidden flex-col">
+            <If
+              when={activePage() === "home"}
+              else={
+                <View class="flex-1 flex-col">
+                  {/* 窄窗任务页：单张纯白画布内 Tab 切换任务配置与实时监控 */}
+                  <View class="px-4 pt-2.5">
+                    <Tabs
+                      orientation="horizontal"
+                      class="flex-row gap-5"
+                      indicatorClass="bottom-0 h-[2px] bg-primary rounded-full"
+                      accessibilityLabel="工作区视图切换"
+                    >
+                      <Tab
+                        selected={compactTab() === "config"}
+                        onPress={() => compactTab.set("config")}
+                        class="pb-2 px-0.5 transition-opacity duration-150"
+                      >
+                        <Text
+                          class={`text-[13px] transition-colors duration-150 ${
+                            compactTab() === "config"
+                              ? "font-semibold text-foreground"
+                              : "font-medium text-muted-foreground"
+                          }`}
+                        >
+                          任务配置
+                        </Text>
+                      </Tab>
+                      <Tab
+                        selected={compactTab() === "monitor"}
+                        onPress={() => compactTab.set("monitor")}
+                        class="pb-2 px-0.5 transition-opacity duration-150"
+                      >
+                        <Text
+                          class={`text-[13px] transition-colors duration-150 ${
+                            compactTab() === "monitor"
+                              ? "font-semibold text-foreground"
+                              : "font-medium text-muted-foreground"
+                          }`}
+                        >
+                          画面与日志
+                        </Text>
+                      </Tab>
+                    </Tabs>
+                  </View>
+
+                  <View style={tabMotion.style} class="flex-1">
+                    <If when={compactTab() === "config"} else={<MonitorPane />}>
+                      <TaskWorkbench />
+                    </If>
+                  </View>
+                </View>
+              }
+            >
+              <HomeOverview />
+            </If>
+          </View>
         </View>
-      ))}
-      {shotSeq() > 0 ? (
-        <Image
-          src={screenshotUrl(DEFAULT_BASE_URL, shotSeq())}
-          style={{ width: 360, height: 203 }}
-        />
-      ) : null}
-      <View
-        onPress={() => {
-          void refresh();
-          void refreshDevices();
-        }}
-        role="button"
-        class={buttonClass}
+      </If>
+
+      <If when={!stackedMode()}>
+        {/* 1+1 结构：左栏直落浅亮 Mica 基底，右侧为唯一微透纯白圆角工作画布；首页独占全画布，任务页拆分配置与监控 */}
+        <View class="flex-1 px-1.5 pb-1.5 flex-row gap-1">
+          <If when={showSidebar()}>
+            <View style={{ width: sidebarWidth() }} class="h-full">
+              <TaskSidebar />
+            </View>
+          </If>
+
+          <View class="flex-1 h-full bg-card/88 dark:bg-card rounded-[10px] border border-border overflow-hidden">
+            <If
+              when={activePage() === "home"}
+              else={
+                <ResizablePanelGroup
+                  axis="horizontal"
+                  handleClass="w-[4px] bg-transparent group-hover:bg-primary/25 transition-colors"
+                  onResize={(e) => {
+                    if (e.sizes.length >= 2) {
+                      updatePanelSizes(undefined, e.sizes[1], undefined);
+                    }
+                  }}
+                >
+                  <ResizablePanel minSize={270}>
+                    <TaskWorkbench />
+                  </ResizablePanel>
+
+                  <ResizablePanel
+                    size={monitorWidth()}
+                    minSize={164}
+                    maxSize={340}
+                  >
+                    <MonitorPane />
+                  </ResizablePanel>
+                </ResizablePanelGroup>
+              }
+            >
+              <HomeOverview />
+            </If>
+          </View>
+        </View>
+      </If>
+
+      <SettingsDialog />
+    </View>
+  );
+}
+
+function App() {
+  void hydratePersistedState();
+
+  const windowProgress = () => {
+    const r = taskProgressRatio();
+    if (!isRunning()) return null;
+    if (r === null) return { state: "indeterminate" as const };
+    return { value: r, state: "normal" as const };
+  };
+
+  if (desktopAvailable) {
+    return (
+      <Window
+        id="fgo-workbench-v5"
+        title="fgo-next"
+        titleBar={{ style: "hidden", height: 36 }}
+        backdrop="window"
+        defaultSize={{ width: 740, height: 615 }}
+        defaultPosition="center"
+        minSize={{ width: 520, height: 460 }}
+        restoreBounds={true}
+        progress={windowProgress()}
       >
-        <Text class={buttonTextClass}>刷新状态与设备</Text>
-      </View>
-      <View
-        onPress={() => {
-          void connect("");
-        }}
-        role="button"
-        class={buttonClass}
-      >
-        <Text class={buttonTextClass}>自动连接首选设备</Text>
-      </View>
-      <View
-        onPress={() => {
-          void refreshScreenshot();
-        }}
-        role="button"
-        class={buttonClass}
-      >
-        <Text class={buttonTextClass}>抓取预览截图</Text>
-      </View>
-      <View
-        onPress={() => {
-          void runPreview();
-        }}
-        role="button"
-        class={buttonClass}
-      >
-        <Text class={buttonTextClass}>开始实时预览</Text>
-      </View>
-      <View
-        onPress={() => {
-          void haltTask();
-        }}
-        role="button"
-        class={buttonClass}
-      >
-        <Text class={buttonTextClass}>停止任务</Text>
-      </View>
-      <View
-        onPress={() => {
-          void doReload();
-        }}
-        role="button"
-        class={buttonClass}
-      >
-        <Text class={buttonTextClass}>重载模板缓存</Text>
-      </View>
+        <WorkbenchShell />
+      </Window>
+    );
+  }
+
+  return (
+    <View class="flex-1 pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] bg-background">
+      <WorkbenchShell />
     </View>
   );
 }

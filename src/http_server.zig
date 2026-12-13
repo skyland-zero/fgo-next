@@ -9,6 +9,7 @@ const std = @import("std");
 const api = @import("api.zig");
 const engine_mod = @import("engine.zig");
 const sse = @import("sse.zig");
+const task_farm = @import("core/task_farm.zig");
 
 pub const Config = struct {
     engine: *engine_mod.Engine,
@@ -80,6 +81,13 @@ fn extractSerial(alloc: std.mem.Allocator, body: []const u8) ![]u8 {
 }
 
 /// 通用字符串字段提取（找首个 "field": "value"）；缺项回空串。返回值归调用方。
+/// 从请求体取整数字段（缺失/解析失败回落默认值）。
+fn optInt(alloc: std.mem.Allocator, body: []const u8, field: []const u8, fallback: i64) i64 {
+    const s = extractStringField(alloc, body, field) catch return fallback;
+    defer alloc.free(s);
+    return std.fmt.parseInt(i64, s, 10) catch fallback;
+}
+
 fn extractStringField(alloc: std.mem.Allocator, body: []const u8, field: []const u8) ![]u8 {
     var key_buf: [96]u8 = undefined;
     const key = std.fmt.bufPrint(&key_buf, "\"{s}\"", .{field}) catch return alloc.dupe(u8, "");
@@ -290,7 +298,56 @@ pub fn handleConnection(ctx: *ConnectionContext) void {
         if (std.fmt.parseInt(i64, interval_s, 10)) |v| {
             if (v > 0) interval_ms = std.math.clamp(v, 50, 5000);
         } else |_| {}
-        ctx.cfg.engine.startTask(task_id, interval_ms) catch {
+        // farm 选项（字符串字段先取出，startTaskOpts 内复制入引擎持有）。
+        const quest = extractStringField(alloc, body, "quest") catch "";
+        defer if (quest.len > 0) alloc.free(quest);
+        const strategy = extractStringField(alloc, body, "strategy") catch "";
+        defer if (strategy.len > 0) alloc.free(strategy);
+        const support = extractStringField(alloc, body, "support") catch "";
+        defer if (support.len > 0) alloc.free(support);
+        const support_template = extractStringField(alloc, body, "support_template") catch "";
+        defer if (support_template.len > 0) alloc.free(support_template);
+        const skills = extractStringField(alloc, body, "skills") catch "";
+        defer if (skills.len > 0) alloc.free(skills);
+        const plan = extractStringField(alloc, body, "plan") catch "";
+        defer if (plan.len > 0) alloc.free(plan);
+        const preset = extractStringField(alloc, body, "preset") catch "";
+        defer if (preset.len > 0) alloc.free(preset);
+        const output = extractStringField(alloc, body, "output") catch "";
+        defer if (output.len > 0) alloc.free(output);
+        const pkg = extractStringField(alloc, body, "pkg") catch "";
+        defer if (pkg.len > 0) alloc.free(pkg);
+        const config = extractStringField(alloc, body, "config") catch "";
+        defer if (config.len > 0) alloc.free(config);
+        const steps = extractStringField(alloc, body, "steps") catch "";
+        defer if (steps.len > 0) alloc.free(steps);
+        const paid = extractStringField(alloc, body, "paid") catch "";
+        defer if (paid.len > 0) alloc.free(paid);
+        const paid_story = std.mem.eql(u8, paid, "true") or std.mem.eql(u8, paid, "1");
+        const farm_opts = task_farm.FarmOptions{
+            .times = optInt(alloc, body, "times", 1),
+            .max_turn = optInt(alloc, body, "max_turn", 40),
+            .settle_ms = optInt(alloc, body, "settle_ms", 60000),
+            .quest = if (quest.len > 0) quest else "",
+            .team = optInt(alloc, body, "team", 0),
+            .strategy = if (strategy.len > 0) strategy else "auto",
+            .support_json = support,
+            .support_template = support_template,
+            .skills_json = skills,
+            .plan_file = plan,
+            .preset = preset,
+            .output = output,
+            .pkg = pkg,
+            .config = config,
+            .steps = steps,
+            .paid_story = paid_story,
+            .battle_times = optInt(alloc, body, "battle_times", 0),
+            .timeout_ms = optInt(alloc, body, "timeout_ms", 90000),
+            .apples = optInt(alloc, body, "apples", 0),
+            .apple_kind = optInt(alloc, body, "apple_kind", 0),
+            .auto_formation = optInt(alloc, body, "auto_formation", 0) != 0,
+        };
+        ctx.cfg.engine.startTaskOpts(task_id, interval_ms, farm_opts) catch {
             const msg = ctx.cfg.engine.lastErrorDup(alloc) catch alloc.dupe(u8, "启动任务失败") catch {
                 respondError(&req, alloc, .internal_server_error, "启动任务失败");
                 return;

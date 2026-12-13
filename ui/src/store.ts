@@ -1,0 +1,692 @@
+import { Clipboard, computed, setColorScheme, signal, Storage } from "nsh";
+import { AlertDialog } from "nsh/base";
+import { DEFAULT_BASE_URL } from "./api";
+import {
+  buildMockScene,
+  DEFAULT_ACCOUNT_PROFILE,
+  GROUP_ORDER,
+  MOCK_DEVICES,
+  MOCK_TASKS,
+  type AccountProfile,
+  type MockScene,
+  type MockTaskMeta,
+} from "./mockData";
+import type { DeviceInfo, Status } from "./types";
+
+export interface LogEntry {
+  id: number;
+  time: string;
+  level: "info" | "warn" | "error";
+  message: string;
+}
+
+export type NavPage = "home" | "task";
+export type ColorSchemePref = "light" | "dark" | "system";
+export type TaskFilterMode = "all" | "ready";
+export type GroupFilterMode = "all" | "战斗相关" | "日常行为" | "基础流程" | "其他";
+
+const LOG_LIMIT = 300;
+const STORAGE_OPTS_KEY = "fgo_next_mock_task_opts_v1";
+const STORAGE_PREFS_KEY = "fgo_next_ui_prefs_v8";
+const STORAGE_PROFILE_KEY = "fgo_next_account_profile_v1";
+
+function nowTimeStr(): string {
+  const d = new Date();
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+function buildDefaultCollapsedGroups(): Record<string, boolean> {
+  const out: Record<string, boolean> = {};
+  for (const g of GROUP_ORDER) {
+    out[g] = true;
+  }
+  return out;
+}
+
+function buildDefaultOptsMap(): Record<string, Record<string, string>> {
+  const map: Record<string, Record<string, string>> = {};
+  for (const t of MOCK_TASKS) {
+    const opts: Record<string, string> = {};
+    for (const o of t.options ?? []) {
+      opts[o.key] = o.default ?? "";
+    }
+    map[t.id] = opts;
+  }
+  return map;
+}
+
+async function safeStorageGet(key: string): Promise<string | null> {
+  try {
+    return await Storage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+async function safeStorageSet(key: string, value: string): Promise<void> {
+  try {
+    await Storage.setItem(key, value);
+  } catch {
+    // 无持久化能力或测试环境静默忽略。
+  }
+}
+
+export interface PersistedPrefs {
+  baseUrl: string;
+  token: string;
+  colorScheme: ColorSchemePref;
+  selectedTaskId: string;
+  sidebarWidth: number;
+  monitorWidth: number;
+  previewHeight: number;
+}
+
+const DEFAULT_PREFS: PersistedPrefs = {
+  baseUrl: DEFAULT_BASE_URL,
+  token: "",
+  colorScheme: "light",
+  selectedTaskId: "farm",
+  sidebarWidth: 154,
+  monitorWidth: 176,
+  previewHeight: 134,
+};
+
+// ---------------------------------------------------------------------------
+// 全局响应式状态（Mock 驱动，不连真实后端）
+// ---------------------------------------------------------------------------
+
+export const backendBaseUrl = signal<string>(DEFAULT_PREFS.baseUrl);
+export const backendToken = signal<string>(DEFAULT_PREFS.token);
+export const colorSchemePref = signal<ColorSchemePref>(DEFAULT_PREFS.colorScheme);
+
+export const devices = signal<DeviceInfo[]>(MOCK_DEVICES.map((d) => ({ ...d })));
+export const tasks = signal<MockTaskMeta[]>(MOCK_TASKS);
+export const activePage = signal<NavPage>("home");
+export const selectedTaskId = signal<string>(DEFAULT_PREFS.selectedTaskId);
+export const accountProfile = signal<AccountProfile>({
+  ...DEFAULT_ACCOUNT_PROFILE,
+});
+export const profileDialogOpen = signal<boolean>(false);
+export const uidMasked = signal<boolean>(true);
+export const todayRuns = signal<number>(12);
+export const lastTaskSummary = signal<string>("上次：自动刷本 · 已完成");
+export const taskFilter = signal<TaskFilterMode>("all");
+export const groupFilter = signal<GroupFilterMode>("all");
+export const searchQuery = signal<string>("");
+export const collapsedGroups = signal<Record<string, boolean>>(
+  buildDefaultCollapsedGroups(),
+);
+export const sidebarCollapsed = signal<boolean>(false);
+
+export const sidebarWidth = signal<number>(DEFAULT_PREFS.sidebarWidth);
+export const monitorWidth = signal<number>(DEFAULT_PREFS.monitorWidth);
+export const previewHeight = signal<number>(DEFAULT_PREFS.previewHeight);
+
+export const taskOptsMap = signal<Record<string, Record<string, string>>>(
+  buildDefaultOptsMap(),
+);
+
+export const status = signal<Status>({
+  connected: true,
+  device: "mumu:0",
+  task_id: "",
+  task_name: "",
+  stage: "待命",
+  turn: 0,
+  progress: "",
+  updated_at: nowTimeStr(),
+});
+
+export const shotSeq = signal<number>(1);
+export const mockScene = signal<MockScene>(
+  buildMockScene("idle", "已连接 MuMu 高速通道", 0, 1),
+);
+
+let nextLogId = 4;
+export const logs = signal<LogEntry[]>([
+  {
+    id: 1,
+    time: nowTimeStr(),
+    level: "info",
+    message: "UI 已进入 Mock 演示模式（未连接真实 fgo-server）",
+  },
+  {
+    id: 2,
+    time: nowTimeStr(),
+    level: "info",
+    message: "已发现 4 个模拟设备，默认选定高速通道 mumu:0",
+  },
+  {
+    id: 3,
+    time: nowTimeStr(),
+    level: "info",
+    message: "已载入 23 项任务定义（11 项已接真 / 12 项 Phase 4 骨架）",
+  },
+]);
+
+export const logAutoScroll = signal<boolean>(true);
+export const settingsOpen = signal<boolean>(false);
+export const devicePopoverOpen = signal<boolean>(false);
+export const compactTab = signal<"config" | "monitor">("config");
+export const taskProgressRatio = signal<number | null>(null);
+
+export const currentTask = computed<MockTaskMeta>(
+  () => tasks().find((t) => t.id === selectedTaskId()) ?? tasks()[0],
+);
+
+export const currentDevice = computed<DeviceInfo | null>(
+  () => devices().find((d) => d.current) ?? null,
+);
+
+export const isRunning = computed<boolean>(() => status().task_id !== "");
+
+export const isPreviewRunning = computed<boolean>(
+  () => status().task_id === "preview",
+);
+
+export const currentTaskOpts = computed<Record<string, string>>(
+  () => taskOptsMap()[selectedTaskId()] ?? {},
+);
+
+// ---------------------------------------------------------------------------
+// 内部定时器与持久化
+// ---------------------------------------------------------------------------
+
+let runnerTimer: ReturnType<typeof setInterval> | undefined;
+let prefsHydrated = false;
+
+function savePrefsNow(): void {
+  if (!prefsHydrated) return;
+  const payload: PersistedPrefs = {
+    baseUrl: backendBaseUrl(),
+    token: backendToken(),
+    colorScheme: colorSchemePref(),
+    selectedTaskId: selectedTaskId(),
+    sidebarWidth: sidebarWidth(),
+    monitorWidth: monitorWidth(),
+    previewHeight: previewHeight(),
+  };
+  void safeStorageSet(STORAGE_PREFS_KEY, JSON.stringify(payload));
+}
+
+function saveOptsNow(): void {
+  if (!prefsHydrated) return;
+  void safeStorageSet(STORAGE_OPTS_KEY, JSON.stringify(taskOptsMap()));
+}
+
+function saveProfileNow(): void {
+  if (!prefsHydrated) return;
+  void safeStorageSet(STORAGE_PROFILE_KEY, JSON.stringify(accountProfile()));
+}
+
+export async function hydratePersistedState(): Promise<void> {
+  const [rawPrefs, rawOpts, rawProfile] = await Promise.all([
+    safeStorageGet(STORAGE_PREFS_KEY),
+    safeStorageGet(STORAGE_OPTS_KEY),
+    safeStorageGet(STORAGE_PROFILE_KEY),
+  ]);
+  if (rawPrefs) {
+    try {
+      const p = JSON.parse(rawPrefs) as Partial<PersistedPrefs>;
+      if (p.baseUrl) backendBaseUrl.set(p.baseUrl);
+      if (typeof p.token === "string") backendToken.set(p.token);
+      if (p.colorScheme === "light" || p.colorScheme === "dark" || p.colorScheme === "system") {
+        applyColorScheme(p.colorScheme, false);
+      }
+      if (p.selectedTaskId && tasks().some((t) => t.id === p.selectedTaskId)) {
+        selectedTaskId.set(p.selectedTaskId);
+      }
+      if (typeof p.sidebarWidth === "number" && p.sidebarWidth >= 132 && p.sidebarWidth <= 260) {
+        sidebarWidth.set(p.sidebarWidth);
+      }
+      if (typeof p.monitorWidth === "number" && p.monitorWidth >= 160 && p.monitorWidth <= 420) {
+        monitorWidth.set(p.monitorWidth);
+      }
+      if (typeof p.previewHeight === "number" && p.previewHeight >= 116 && p.previewHeight <= 320) {
+        previewHeight.set(p.previewHeight);
+      }
+    } catch {
+      // 忽略损坏的持久化项。
+    }
+  }
+  if (rawOpts) {
+    try {
+      const saved = JSON.parse(rawOpts) as Record<string, Record<string, string>>;
+      const merged = buildDefaultOptsMap();
+      for (const tid of Object.keys(merged)) {
+        if (saved[tid] && typeof saved[tid] === "object") {
+          merged[tid] = { ...merged[tid], ...saved[tid] };
+        }
+      }
+      taskOptsMap.set(merged);
+    } catch {
+      // 忽略损坏的选项缓存。
+    }
+  }
+  if (rawProfile) {
+    try {
+      const savedProfile = JSON.parse(rawProfile) as Partial<AccountProfile>;
+      if (savedProfile && typeof savedProfile === "object") {
+        accountProfile.set({ ...DEFAULT_ACCOUNT_PROFILE, ...savedProfile });
+      }
+    } catch {
+      // 忽略损坏的账号资料缓存。
+    }
+  }
+  prefsHydrated = true;
+}
+
+export function appendLog(level: LogEntry["level"], message: string): void {
+  const entry: LogEntry = {
+    id: nextLogId++,
+    time: nowTimeStr(),
+    level,
+    message,
+  };
+  logs.update((prev) => {
+    const next = [...prev, entry];
+    return next.length > LOG_LIMIT ? next.slice(next.length - LOG_LIMIT) : next;
+  });
+}
+
+export function clearLogs(): void {
+  logs.set([]);
+  appendLog("info", "日志已清空");
+}
+
+export async function copyLogsToClipboard(): Promise<void> {
+  const list = logs();
+  const text = list.map((l) => `${l.time} ${l.message}`).join("\n");
+  try {
+    await Clipboard.write({ text: text || "(空)" });
+    appendLog("info", `已复制 ${list.length} 条日志到剪贴板`);
+  } catch (e) {
+    appendLog("warn", `剪贴板不可用（Mock 环境）: ${String(e)}`);
+  }
+}
+
+export function applyColorScheme(pref: ColorSchemePref, persist = true): void {
+  colorSchemePref.set(pref);
+  try {
+    setColorScheme(pref);
+  } catch {
+    // 忽略不支持环境的设置异常。
+  }
+  if (persist) savePrefsNow();
+}
+
+export function updatePanelSizes(
+  nextSidebar?: number,
+  nextMonitor?: number,
+  nextPreview?: number,
+): void {
+  if (typeof nextSidebar === "number") sidebarWidth.set(Math.round(nextSidebar));
+  if (typeof nextMonitor === "number") monitorWidth.set(Math.round(nextMonitor));
+  if (typeof nextPreview === "number") previewHeight.set(Math.round(nextPreview));
+  savePrefsNow();
+}
+
+export function selectHome(): void {
+  activePage.set("home");
+}
+
+export function selectTask(id: string): void {
+  selectedTaskId.set(id);
+  activePage.set("task");
+  savePrefsNow();
+}
+
+export function updateAccountProfile(next: Partial<AccountProfile>): void {
+  accountProfile.update((prev) => ({
+    ...prev,
+    ...next,
+  }));
+  saveProfileNow();
+  const cur = accountProfile();
+  appendLog("info", `已更新御主资料：${cur.masterName} (Lv.${cur.level})`);
+}
+
+export async function copyUidToClipboard(): Promise<void> {
+  const uid = accountProfile().uid.trim();
+  if (!uid) {
+    appendLog("warn", "当前未填写 UID");
+    return;
+  }
+  try {
+    await Clipboard.write({ text: uid });
+    appendLog("info", `已复制 UID：${uid}`);
+  } catch (e) {
+    appendLog("warn", `剪贴板不可用（Mock 环境）: ${String(e)}`);
+  }
+}
+
+export function toggleGroupCollapsed(group: string): void {
+  collapsedGroups.update((prev) => ({
+    ...prev,
+    [group]: !prev[group],
+  }));
+}
+
+export function setTaskOption(taskId: string, key: string, value: string): void {
+  taskOptsMap.update((prev) => ({
+    ...prev,
+    [taskId]: {
+      ...(prev[taskId] ?? {}),
+      [key]: value,
+    },
+  }));
+  saveOptsNow();
+}
+
+export function resetTaskOptions(taskId: string): void {
+  const def = tasks().find((t) => t.id === taskId);
+  if (!def) return;
+  const defaults: Record<string, string> = {};
+  for (const o of def.options ?? []) {
+    defaults[o.key] = o.default ?? "";
+  }
+  taskOptsMap.update((prev) => ({
+    ...prev,
+    [taskId]: defaults,
+  }));
+  saveOptsNow();
+  appendLog("info", `已恢复「${def.name}」默认参数`);
+}
+
+export function resetAllCache(): void {
+  taskOptsMap.set(buildDefaultOptsMap());
+  collapsedGroups.set(buildDefaultCollapsedGroups());
+  accountProfile.set({ ...DEFAULT_ACCOUNT_PROFILE });
+  activePage.set("home");
+  sidebarWidth.set(DEFAULT_PREFS.sidebarWidth);
+  monitorWidth.set(DEFAULT_PREFS.monitorWidth);
+  previewHeight.set(DEFAULT_PREFS.previewHeight);
+  backendBaseUrl.set(DEFAULT_PREFS.baseUrl);
+  backendToken.set("");
+  applyColorScheme("light");
+  void safeStorageSet(STORAGE_OPTS_KEY, JSON.stringify(taskOptsMap()));
+  saveProfileNow();
+  savePrefsNow();
+  appendLog("info", "已重置所有本地缓存与窗口布局比例");
+}
+
+export function refreshDevices(): void {
+  appendLog("info", "Mock 枚举设备完成：mumu:0 (就绪), 127.0.0.1:7555 (就绪), 2 台异常");
+}
+
+export function connectDevice(serial: string): void {
+  const list = devices();
+  const target =
+    serial === ""
+      ? list.find((d) => d.state === "device")
+      : list.find((d) => d.serial === serial);
+
+  if (!target) {
+    appendLog("error", `连接失败：未找到设备 ${serial || "(自动选择)"}`);
+    return;
+  }
+  if (target.state === "unauthorized") {
+    appendLog(
+      "error",
+      `设备 ${target.serial} 未授权 (unauthorized)，请在手机屏幕点「允许 USB 调试」后重试`,
+    );
+    return;
+  }
+  if (target.state === "offline") {
+    appendLog("error", `设备 ${target.serial} 离线 (offline)，请检查数据线或无线调试`);
+    return;
+  }
+
+  devices.set(list.map((d) => ({ ...d, current: d.serial === target.serial })));
+  status.update((s) => ({
+    ...s,
+    connected: true,
+    device: target.serial,
+    updated_at: nowTimeStr(),
+  }));
+  devicePopoverOpen.set(false);
+  captureFrame(false);
+  appendLog(
+    "info",
+    `已连接设备 ${target.serial}（${target.kind === "mumu" ? "MuMu 高速通道" : "ADB 通道"}）`,
+  );
+}
+
+export function captureFrame(withLog = true): void {
+  const nextSeq = shotSeq() + 1;
+  shotSeq.set(nextSeq);
+  const st = status();
+  mockScene.set(
+    buildMockScene(st.task_id || "idle", st.stage, st.turn, nextSeq),
+  );
+  if (withLog) {
+    appendLog("info", `已抓帧刷新预览（seq=${nextSeq}）`);
+  }
+}
+
+export function reloadTemplates(): void {
+  appendLog("info", "模板热重载完成：清空缓存并重数 3813 个模板文件（Mock）");
+}
+
+function clearRunnerTimer(): void {
+  if (runnerTimer !== undefined) {
+    clearInterval(runnerTimer);
+    runnerTimer = undefined;
+  }
+}
+
+export function stopTask(reason = "已请求停止任务"): void {
+  if (!isRunning() && runnerTimer === undefined) return;
+  clearRunnerTimer();
+  const prevName = status().task_name || "任务";
+  status.update((s) => ({
+    ...s,
+    task_id: "",
+    task_name: "",
+    stage: "已停止",
+    turn: 0,
+    progress: "",
+    updated_at: nowTimeStr(),
+  }));
+  taskProgressRatio.set(null);
+  mockScene.set(buildMockScene("idle", "已停止", 0, shotSeq()));
+  lastTaskSummary.set(`上次：${prevName} · 已停止`);
+  appendLog("info", `${reason}：${prevName} 结束`);
+}
+
+function finishTaskClean(taskName: string, detail: string): void {
+  clearRunnerTimer();
+  status.update((s) => ({
+    ...s,
+    task_id: "",
+    task_name: "",
+    stage: "已停止",
+    turn: 0,
+    progress: "",
+    updated_at: nowTimeStr(),
+  }));
+  taskProgressRatio.set(null);
+  mockScene.set(buildMockScene("idle", "待命", 0, shotSeq()));
+  if (taskName === "自动刷本") {
+    todayRuns.update((n) => n + 1);
+  }
+  lastTaskSummary.set(`上次：${taskName} · 已完成`);
+  appendLog("info", detail);
+  appendLog("info", `任务 ${taskName} 结束`);
+}
+
+export async function startTask(taskIdOverride?: string): Promise<void> {
+  const tid = taskIdOverride ?? selectedTaskId();
+  const def = tasks().find((t) => t.id === tid);
+  if (!def) return;
+
+  if (isRunning()) {
+    appendLog("warn", `当前正在执行「${status().task_name}」，请先停止后再启动新任务`);
+    return;
+  }
+
+  const dev = currentDevice();
+  if (!dev) {
+    connectDevice("");
+  }
+
+  const opts = taskOptsMap()[tid] ?? {};
+  // 对高影响 / 消耗有偿资源任务弹原生 AlertDialog 确认。
+  let confirmMsg = def.confirmText;
+  if (tid === "daily" && opts.paid === "true") {
+    confirmMsg = "「一键日常」已开启「每日1石」，将会消耗 1 个有偿圣晶石，确认执行？";
+  }
+  if (confirmMsg) {
+    try {
+      const res = await AlertDialog.show({
+        title: `确认执行「${def.name}」`,
+        description: confirmMsg,
+        actions: [
+          { id: "cancel", label: "取消", role: "cancel" },
+          { id: "ok", label: "确认执行", role: "destructive" },
+        ],
+      });
+      if (res.action !== "ok") {
+        appendLog("info", `已取消启动「${def.name}」`);
+        return;
+      }
+    } catch {
+      // 无弹窗环境放行或取消。
+    }
+  }
+
+  if (tid === "close-game" && currentDevice()?.kind === "mumu") {
+    appendLog("warn", "当前使用 MuMu 高速通道，close-game 仅支持 ADB 设备（Mock 跳过强停）");
+  }
+
+  status.update((s) => ({
+    ...s,
+    task_id: def.id,
+    task_name: def.name,
+    stage: "启动中",
+    turn: 0,
+    progress: "",
+    updated_at: nowTimeStr(),
+  }));
+  appendLog("info", `开始任务 ${def.name}`);
+
+  // 骨架占位任务：对齐 engine.zig stubLoop 行为，告警后收尾。
+  if (!def.implemented) {
+    taskProgressRatio.set(null);
+    appendLog("warn", `「${def.name}」尚未实现（骨架占位，计划 ${def.phase}）`);
+    runnerTimer = setTimeout(() => {
+      finishTaskClean(def.name, `骨架任务 ${def.id} 占位流程收尾`);
+    }, 350) as unknown as ReturnType<typeof setInterval>;
+    return;
+  }
+
+  // 实时预览任务：持续刷新 Mock seq。
+  if (tid === "preview") {
+    const rawInterval = Number(opts.interval || "300");
+    const interval = Number.isFinite(rawInterval)
+      ? Math.min(2000, Math.max(200, rawInterval))
+      : 300;
+    status.update((s) => ({ ...s, stage: `实时采样 (${interval}ms)` }));
+    appendLog("info", `preview 已启动（采样间隔 ${interval}ms，按 seq 去重预览）`);
+    runnerTimer = setInterval(() => {
+      captureFrame(false);
+      status.update((s) => ({ ...s, updated_at: nowTimeStr() }));
+    }, interval);
+    return;
+  }
+
+  // 单次截图任务。
+  if (tid === "screenshot") {
+    captureFrame(false);
+    runnerTimer = setTimeout(() => {
+      finishTaskClean(
+        def.name,
+        `Mock PNG 已生成：debug/screencap/screenshot-${Date.now()}.png`,
+      );
+    }, 280) as unknown as ReturnType<typeof setInterval>;
+    return;
+  }
+
+  // 自动刷本：模拟 1..N 场 × 3 回合的真实战斗阶段推进。
+  if (tid === "farm") {
+    const totalTimes = Math.max(1, Number(opts.times || "1") || 1);
+    const strat = opts.strategy || "auto";
+    const preset = opts.preset ? ` · 预设 ${opts.preset}` : "";
+    let step = 0;
+    const totalSteps = totalTimes * 4;
+    appendLog(
+      "info",
+      `farm 启动：计划 ${totalTimes} 场，策略 ${strat}${preset}，关卡 ${opts.quest || "手动当前关"}`,
+    );
+
+    runnerTimer = setInterval(() => {
+      step += 1;
+      const battleIdx = Math.min(totalTimes, Math.floor((step - 1) / 4) + 1);
+      const phaseIdx = (step - 1) % 4;
+      const turnNum = phaseIdx === 0 ? 0 : phaseIdx;
+      const stageMap = [
+        `第 ${battleIdx}/${totalTimes} 场 · 助战筛选`,
+        `第 ${battleIdx}/${totalTimes} 场 · Wave 1/3 选卡`,
+        `第 ${battleIdx}/${totalTimes} 场 · Wave 2/3 宝具链`,
+        `第 ${battleIdx}/${totalTimes} 场 · Wave 3/3 结算`,
+      ];
+      const nextStage = stageMap[phaseIdx];
+      const nextSeq = shotSeq() + 1;
+      shotSeq.set(nextSeq);
+      taskProgressRatio.set(Math.min(1, step / totalSteps));
+      status.update((s) => ({
+        ...s,
+        stage: nextStage,
+        turn: turnNum,
+        progress: `${battleIdx}/${totalTimes}`,
+        updated_at: nowTimeStr(),
+      }));
+      mockScene.set(buildMockScene("farm", nextStage, turnNum, nextSeq));
+
+      if (phaseIdx === 0) {
+        appendLog("info", `[场次 ${battleIdx}/${totalTimes}] 识别助战列表，旗标锚点命中并进入关卡`);
+      } else if (phaseIdx === 1) {
+        appendLog("info", `Turn 1：检测技能就绪，执行 ${strat} 选卡评分（60 排列最优）`);
+      } else if (phaseIdx === 2) {
+        appendLog("info", `Turn 2：NP 充能达标，释放宝具 + 同色红链`);
+      } else {
+        appendLog("info", `Turn 3：战斗胜利，推进结算界面（第 ${battleIdx}/${totalTimes} 场完成）`);
+      }
+
+      if (step >= totalSteps) {
+        finishTaskClean(def.name, `farm 完成全部 ${totalTimes} 场模拟战斗`);
+      }
+    }, 850);
+    return;
+  }
+
+  // 一键日常 / 登录 / 单项召唤 / 强停等已接真任务通用推进模拟。
+  const steps =
+    tid === "daily"
+      ? ["登录与公告处理", "每日免费友情 10 连", "常驻每日 1 抽", "日常汇总完成"]
+      : tid === "login"
+        ? ["拉起游戏包名", "跳过公告弹窗", "确认进入迦勒底主界面"]
+        : ["检测目标界面模板", "执行自动点击确认", "等待界面恢复稳定"];
+
+  let idx = 0;
+  runnerTimer = setInterval(() => {
+    const stText = steps[idx];
+    const nextSeq = shotSeq() + 1;
+    shotSeq.set(nextSeq);
+    taskProgressRatio.set((idx + 1) / steps.length);
+    status.update((s) => ({
+      ...s,
+      stage: stText,
+      turn: idx + 1,
+      progress: `${idx + 1}/${steps.length}`,
+      updated_at: nowTimeStr(),
+    }));
+    mockScene.set(buildMockScene(tid, stText, idx + 1, nextSeq));
+    appendLog("info", `[${def.name}] ${stText}`);
+    idx += 1;
+    if (idx >= steps.length) {
+      finishTaskClean(def.name, `「${def.name}」模拟流程全部完成`);
+    }
+  }, 750);
+}

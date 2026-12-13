@@ -69,7 +69,7 @@ MaaFgo 按用途分四组：基础流程 / 战斗相关 / 日常行为 / 其他�
 | id | 本项目 | 状态 |
 |---|---|---|
 | preview | `preview` | ✅ 已实现（Phase 2） |
-| farm | `farm` | 骨架（Phase 3） |
+| farm | `farm` | ✅ 主链路（Phase 3：detect/turn/battle/farm + plan/预设/助战筛选） |
 | mail | `mail` | 骨架（Phase 4） |
 | login | `login` | 骨架（Phase 4） |
 | daily-fp / daily-story / fp | 同 id | 骨架（Phase 4） |

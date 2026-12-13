@@ -6,9 +6,10 @@
 //! 手动模式用 -addr 显式指定即可。
 
 const std = @import("std");
-const api = @import("api.zig");
-const engine_mod = @import("engine.zig");
-const http_server = @import("http_server.zig");
+const fgo = @import("fgo_next");
+const api = fgo.api;
+const engine_mod = fgo.engine;
+const http_server = fgo.http_server;
 
 const ListenAddr = struct { bytes: [4]u8, port: u16 };
 
@@ -41,6 +42,7 @@ const usage =
     "  -addr <host:port>   listen address (default {s})\n" ++
     "  -adb <path>         adb executable (default adb from PATH)\n" ++
     "  -templates <dir>    template dir (default assets/templates)\n" ++
+    "  -templates-fallback <dir>  fallback template dir (optional)\n" ++
     "  -ocr <dir>          OCR model dir (default assets/ocr)\n" ++
     "  -token <token>      require X-Fgo-Token header (or env only via flag for now)\n" ++
     "  -h, --help          show this help\n";
@@ -53,6 +55,7 @@ pub fn main(init: std.process.Init) !void {
     var addr_spec: []const u8 = api.default_addr;
     var adb_path: []const u8 = "adb";
     var templates_dir: []const u8 = "assets/templates";
+    var templates_fallback: []const u8 = "";
     var ocr_dir: []const u8 = "assets/ocr";
     var token: []const u8 = "";
 
@@ -71,6 +74,9 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, arg, "-templates") and i + 1 < args.len) {
             i += 1;
             templates_dir = args[i];
+        } else if (std.mem.eql(u8, arg, "-templates-fallback") and i + 1 < args.len) {
+            i += 1;
+            templates_fallback = args[i];
         } else if (std.mem.eql(u8, arg, "-ocr") and i + 1 < args.len) {
             i += 1;
             ocr_dir = args[i];
@@ -113,6 +119,7 @@ pub fn main(init: std.process.Init) !void {
 
     const page = std.heap.page_allocator;
     var eng = engine_mod.Engine.init(page, io, adb_path, templates_dir);
+    eng.setTemplatesFallback(templates_fallback);
     eng.initOcr(ocr_dir);
     const cfg = http_server.Config{ .engine = &eng, .token = token };
 
