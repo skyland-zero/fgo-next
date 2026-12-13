@@ -13,6 +13,9 @@
 
 const std = @import("std");
 
+/// 战斗节奏与风控开关：fast=极限省时(3T/速刷默认)；safe=稳健高难(防翻车)。
+pub const BattleProfile = enum { fast, safe };
+
 /// 卡色（枚举序与 FGO-py getCardColor 的 select 下标一致：ARTS, QUICK, BUSTER）。
 pub const CardColor = enum(u8) { arts = 0, quick = 1, buster = 2 };
 

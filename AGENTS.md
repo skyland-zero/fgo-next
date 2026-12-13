@@ -18,6 +18,7 @@
 | `../fgo-refs/MaaFgo` | github.com/xlxyvergil/MaaFgo | AGPL-3.0 | 助战筛选 `SupportAction` 的条件与执行顺序、`agent/custom/servant_list.json`、36 项任务功能矩阵；其仓库内的 BBChannel 战斗核心（`bbcdll/`）可看集成方式 |
 | `../fgo-refs/MaaFramework` | github.com/MaaXYZ/MaaFramework | LGPL-3.0 | Pipeline 低代码协议与识别接口设计参考。本项目**不链接、不依赖**它，Zig 自实现，仅借鉴协议思想 |
 | `../fgo-refs/BBChannel` | github.com/xiaoruanmm/FGOautomation-BBchannel- | 闭源，仅 README | 功能行为参考（操作序列 JSON、多页面、高级选卡条件、搓丸子/友情池/无限池/邮箱整理）。细节见旧工程 `../fgo-go/BBChannel功能调查.md` |
+| `../fgo-refs/fgo-davinci-workshop` | github.com/leonzhou19940810/fgo-davinci-workshop | MIT（继承上游 Mash 的 MIT） | 国服增强工作流参考：`cn_chapter_clear`（0 AP 14 章 178 关首通连清、已清章节跳过、首通台账）、`cn_nav` 立体地图切层寻路、羁绊/种火/日常/活动 `cn_*` 状态机；Rust 编排 + Python CV 识别的分层方式。只参考流程，不引入 Tauri/Python 运行时 |
 
 纪律：
 
@@ -27,6 +28,8 @@
    但直接拷贝其代码或资源文件（尤其 MaaFgo 的图像模板资源包）进入 `assets/` 前，
    必须先确认来源并在提交说明里写明——旧工程已按此先例使用过 MaaFgo 模板。
 4. BBChannel 为闭源分发软件：只参考公开的功能说明与流程，不做逆向分发包之外的事。
+5. 达芬奇工房（fgo-davinci-workshop）为 MIT（继承上游 Mash），拷贝其代码仍须保留原版权声明；
+   只参考国服工作流逻辑，不引入 Tauri/Python CV 运行时。
 
 ## 目录地图
 
@@ -162,5 +165,6 @@ nsh run .                                   # 开发运行（热更新）
 - ✅ 构建从者库（2026-12-13）：`core/task_scan.zig` 完整落地从者 + 礼装（MaaFgo 8 列小图标/星级锚行相位/头像特征矩阵/礼装完整模板 CCOEFF 复核/滚动条到底判定），图鉴表 `tables/servantlist.tsv`、`tables/equiplist.tsv` 由 `dev/gen_*.ps1` 生成；礼装可选全部四五星或仅羁绊，真机校准待 MuMu 空闲。
 - ✅ 强化类三任务（2026-12-13）：`core/task_enhance.zig` 落地 `enhance`（导航 + 头像定位 + 自动填充狗粮/突破循环）、`skill-up`（3 技能）、`append-skill`（5 追加技能 + 解放分支）；MaaFgo 硬编码点击改为模板命中中心/等级 ROI 派生点，素材不足/满级/全部完成停机；真机校准待 MuMu 空闲。
 - ✅ 自动补齐礼装（2026-12-13）：`core/task_bond_fill.zig` 落地当前编队版最小闭环（编队确认页起步、只填空位、`replace_existing` 时卸下重配礼装、本地库存白名单 + 羁绊礼装优先、COST 复核后提交；不做 NarrowFigures 全量识别与联合束搜索）；礼装模板 `EquipFaces/list` 已入库，真机校准待 MuMu 空闲。
-- ⏭ 下一步：Phase 4 余项（navigate 地图导航由另一 agent 进行；每日任务由另一 agent 进行；story-push/free-quest 等仍为骨架）；礼装/技能等级助战筛选与具体 Boss 预设按证据补入。其余 Phase 0 探针（NSH 截图 Blob 刷新与 spawn 路径授权）待打包阶段处理。
+- ✅ 地图导航数据驱动（2026-12-13）：`places.zig`（内嵌 places.tsv）+ `nav_route.zig`（有界滚动/平移预算/停驻重试）+ `nav_atlas.zig`（atlas 反查相机）+ `navigate.zig`（entrance 模板逐级下钻 → 地图地点 → 关卡行 → 助战）；空目标保留旧 `quest_node_mark` 路径；Mictlan/Ordael 按 FGO-py 固定点序列接入（用户决定固定点可用）。真机阈值待校准。
+- ⏭ 下一步：Phase 4 余项（每日任务由另一 agent 进行；story-push/free-quest 等仍为骨架）；礼装/技能等级助战筛选与具体 Boss 预设按证据补入。其余 Phase 0 探针（NSH 截图 Blob 刷新与 spawn 路径授权）待打包阶段处理。
 - ⏳ D3 真机加固：连接指南已入 README；unauthorized/offline 实机验证需真手机配合（当前仅 MuMu 在连）。

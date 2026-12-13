@@ -38,6 +38,11 @@ export const STRATEGY_LABELS: Record<string, string> = {
   cards: "cards · 仅智能选卡",
 };
 
+export const BATTLE_PROFILE_LABELS: Record<string, string> = {
+  fast: "fast · 极限省时 (3T/速刷默认)",
+  safe: "safe · 稳健高难 (防翻车)",
+};
+
 export interface AccountProfile {
   masterName: string;
   level: string;
@@ -154,13 +159,13 @@ export const MOCK_TASKS: MockTaskMeta[] = [
     id: "map-nav",
     name: "地图导航",
     description:
-      "从主界面出发定位选定的主线地图或常驻副本列表，抵达后结束（骨架，对应 MaaFgo 地图导航）。",
+      "从主界面按 chapter/quest 数据驱动定位章节、地图地点与关卡行，抵达助战后交给 farm（FGO-py 选关表 + atlas 相机；空目标保留当前地图可见节点旧路径）。",
     group: "基础流程",
-    implemented: false,
+    implemented: true,
     phase: "Phase 4",
     options: [
-      { key: "chapter", label: "章节", type: "text", default: "" },
-      { key: "quest", label: "关卡编号", type: "text", default: "" },
+      { key: "chapter", label: "章节/篇章路径(如 1-0)", type: "text", default: "" },
+      { key: "quest", label: "关卡路径(如 1-0-0-0)", type: "text", default: "" },
     ],
   },
   {
@@ -229,6 +234,13 @@ export const MOCK_TASKS: MockTaskMeta[] = [
         choices: ["auto", "smart", "classic", "cards"],
       },
       {
+        key: "battle_profile",
+        label: "战斗风格",
+        type: "select",
+        default: "fast",
+        choices: ["fast", "safe"],
+      },
+      {
         key: "support",
         label: "助战筛选配置JSON(空=模板方式)",
         type: "text",
@@ -272,7 +284,7 @@ export const MOCK_TASKS: MockTaskMeta[] = [
     id: "story-push",
     name: "自动推主线",
     description:
-      "从主线地图自动寻找 NEXT 并推进主线（骨架，对应 MaaFgo 自动推主线/自动主线物语）。",
+      "从当前 0 AP 剧情列表逐关推进，战后核对进度（第一步接真，需手动停在列表页起步；对应 MaaFgo 自动推主线/自动主线物语）。",
     group: "战斗相关",
     implemented: false,
     phase: "Phase 4",
@@ -295,13 +307,20 @@ export const MOCK_TASKS: MockTaskMeta[] = [
         type: "number",
         default: "10",
       },
+      {
+        key: "battle_profile",
+        label: "战斗风格",
+        type: "select",
+        default: "fast",
+        choices: ["fast", "safe"],
+      },
     ],
   },
   {
     id: "free-quest",
     name: "自动清free本",
     description:
-      "寻找数字地图点并反复完成未 CLEAR 的 Free Quest（骨架，对应 MaaFgo 自动清free本）。",
+      "反复完成未 CLEAR 的 Free Quest（第一步接真，与 story-push 共用骨架，按 CLEAR 标记过滤；对应 MaaFgo 自动清free本）。",
     group: "战斗相关",
     implemented: false,
     phase: "Phase 4",

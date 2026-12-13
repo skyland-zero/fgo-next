@@ -10,8 +10,110 @@ const std = @import("std");
 
 // 经 build.zig 的匿名导入引入（tables/ 在 src/ 包外）。
 const servantdata_tsv = @embedFile("servantdata_tsv");
+const skillmeta_tsv = @embedFile("skillmeta_tsv");
 const servantlist_tsv = @embedFile("servantlist_tsv");
 const equiplist_tsv = @embedFile("equiplist_tsv");
+
+pub const SkillTag = struct {
+    pub const atk_up: u32 = 1 << 0;
+    pub const card_up: u32 = 1 << 1;
+    pub const np_dmg: u32 = 1 << 2;
+    pub const crit_up: u32 = 1 << 3;
+    pub const np_charge: u32 = 1 << 4;
+    pub const np_gain: u32 = 1 << 5;
+    pub const star: u32 = 1 << 6;
+    pub const survive: u32 = 1 << 7;
+    pub const heal: u32 = 1 << 8;
+    pub const control: u32 = 1 << 9;
+    pub const team_ally: u32 = 1 << 10;
+    pub const short_1t: u32 = 1 << 11;
+
+    pub const offense: u32 = atk_up | card_up | np_dmg | crit_up;
+};
+
+pub const SkillSlotMeta = struct {
+    cd: i32 = 6,
+    /// 0=none, 1=ally, 2=enemy, 3=option
+    target_kind: u8 = 0,
+    tags: u32 = 0,
+    charge_np: i32 = 0,
+
+    pub fn has(self: SkillSlotMeta, mask: u32) bool {
+        return (self.tags & mask) != 0;
+    }
+
+    pub fn isPureDefensiveOrHeal(self: SkillSlotMeta) bool {
+        const has_def_or_heal = self.has(SkillTag.survive | SkillTag.heal);
+        const has_off_or_charge = self.has(SkillTag.offense | SkillTag.np_charge | SkillTag.np_gain | SkillTag.star);
+        return has_def_or_heal and !has_off_or_charge;
+    }
+};
+
+pub const ServantMetaRow = struct {
+    id: i32,
+    atk: i32,
+    /// 0=single(ST), 1=aoe(Area), 2=support
+    np_type: u8,
+    /// 0=arts, 1=quick, 2=buster
+    np_color: u8,
+    np_score: i32,
+    skills: [3]SkillSlotMeta,
+};
+
+pub fn loadServantMeta(allocator: std.mem.Allocator) ![]ServantMetaRow {
+    var rows: std.ArrayList(ServantMetaRow) = .empty;
+    errdefer rows.deinit(allocator);
+    var lines = std.mem.splitScalar(u8, skillmeta_tsv, '\n');
+    _ = lines.next();
+    while (lines.next()) |line| {
+        const trimmed = std.mem.trim(u8, line, "\r");
+        if (trimmed.len == 0) continue;
+        var cols: [17]i32 = undefined;
+        var col_count: usize = 0;
+        var fields = std.mem.splitScalar(u8, trimmed, '\t');
+        while (fields.next()) |f| {
+            if (col_count >= cols.len) break;
+            cols[col_count] = std.fmt.parseInt(i32, f, 10) catch return error.InvalidData;
+            col_count += 1;
+        }
+        if (col_count != 17) return error.InvalidData;
+        try rows.append(allocator, .{
+            .id = cols[0],
+            .atk = cols[1],
+            .np_type = @intCast(std.math.clamp(cols[2], 0, 2)),
+            .np_color = @intCast(std.math.clamp(cols[3], 0, 2)),
+            .np_score = cols[4],
+            .skills = .{
+                .{
+                    .cd = cols[5],
+                    .target_kind = @intCast(std.math.clamp(cols[6], 0, 3)),
+                    .tags = @bitCast(cols[7]),
+                    .charge_np = cols[8],
+                },
+                .{
+                    .cd = cols[9],
+                    .target_kind = @intCast(std.math.clamp(cols[10], 0, 3)),
+                    .tags = @bitCast(cols[11]),
+                    .charge_np = cols[12],
+                },
+                .{
+                    .cd = cols[13],
+                    .target_kind = @intCast(std.math.clamp(cols[14], 0, 3)),
+                    .tags = @bitCast(cols[15]),
+                    .charge_np = cols[16],
+                },
+            },
+        });
+    }
+    return rows.toOwnedSlice(allocator);
+}
+
+pub fn findServantMeta(rows: []const ServantMetaRow, id: i32) ?*const ServantMetaRow {
+    for (rows) |*r| {
+        if (r.id == id) return r;
+    }
+    return null;
+}
 
 pub const ServantRow = struct {
     id: i32,

@@ -102,18 +102,9 @@ fn anyHit(ctx: *context.Context, names: []const []const u8) bool {
 const Point = struct { x: i32, y: i32 };
 
 fn matchResized(ctx: *context.Context, name: []const u8, w: u32, h: u32, roi: Rect, threshold: f64) ?Point {
-    const alloc = ctx.deps.allocator;
-    var img = ctx.templateImage(name) catch return null;
-    defer img.deinit(alloc);
-    var small = vision.resize(alloc, &img, w, h) catch return null;
-    defer small.deinit(alloc);
-    var t = vision.makeTemplate(alloc, &small, name) catch return null;
-    defer {
-        alloc.free(t.rgb);
-        alloc.free(t.mask);
-    }
-    const c = vision.findCenter(ctx.frame() orelse return null, &t, roi, threshold) orelse return null;
-    return .{ .x = c.x, .y = c.y };
+    const matched = ctx.matchResized(name, w, h, roi, threshold);
+    if (!matched.found) return null;
+    return .{ .x = matched.x, .y = matched.y };
 }
 
 fn onEnhancePage(ctx: *context.Context) bool {

@@ -89,7 +89,7 @@ MuMuManager 版本需 ≥ 6.3.2.0 才支持高速通道的输入，不足时条�
 
 ## 参考项目
 
-本项目主要参考以下四个项目（只读参考，不进入构建、不要改动）：
+本项目主要参考以下五个项目（只读参考，不进入构建、不要改动）：
 
 | 项目 | 本地参考克隆 | 许可证 | 主要参考内容 |
 |---|---|---|---|
@@ -97,6 +97,7 @@ MuMuManager 版本需 ≥ 6.3.2.0 才支持高速通道的输入，不足时条�
 | MaaFgo | `..\fgo-refs\MaaFgo` | AGPL-3.0 | 助战筛选（`SupportAction` 条件与执行顺序）、`servant_list.json`、头像/礼装模板资源来源、36 项任务功能矩阵对照 |
 | MaaFramework | `..\fgo-refs\MaaFramework` | LGPL-3.0 | 图像识别自动化的 Pipeline 低代码协议、TemplateMatch/OCR 接口设计参考（**本项目不依赖其运行时**，Zig 自实现，仅借鉴协议思想） |
 | BBChannel | `..\fgo-refs\BBChannel` | 闭源（仓库仅 README） | 功能行为参考：操作序列 JSON、多页面、条件选卡、搓丸子/抽友情池/无限池/邮箱整理等功能与流程；详细调查见旧工程 `..\fgo-go\BBChannel功能调查.md` |
+| 达芬奇工房（DaVinci） | `..\fgo-refs\fgo-davinci-workshop` | MIT（继承上游 Mash） | 国服增强工作流：`cn_chapter_clear`（0 AP 14 章 178 关首通连清 + 已清跳过 + 首通台账）、`cn_nav` 立体地图切层寻路、羁绊/种火/日常/活动 `cn_*` 状态机；对照 `free-quest`/`story-push`/`navigate` 等待办 |
 
 参考克隆位于仓库外的临时目录 `D:\Coding\fgo-refs\`，可随时删除后用浅克隆重建：
 
@@ -105,12 +106,15 @@ git clone --depth 1 https://github.com/xlxyvergil/MaaFgo.git D:\Coding\fgo-refs\
 git clone --depth 1 https://github.com/hgjazhgj/FGO-py.git D:\Coding\fgo-refs\FGO-py
 git clone --depth 1 https://github.com/MaaXYZ/MaaFramework.git D:\Coding\fgo-refs\MaaFramework
 git clone --depth 1 https://github.com/xiaoruanmm/FGOautomation-BBchannel-.git D:\Coding\fgo-refs\BBChannel
+git clone --depth 1 https://github.com/leonzhou19940810/fgo-davinci-workshop.git D:\Coding\fgo-refs\fgo-davinci-workshop
 ```
 
 许可证注意：FGO-py 与 MaaFgo 为 AGPL-3.0——参考其逻辑、常量与数据表时须留意开源义务，
 旧工程中源自 MaaFgo 资源包的模板（头像/礼装/宝具）已在旧工程内使用，
 再往 `assets/` 拷贝新资源前先确认来源与授权意图。BBChannel 为闭源软件，
 只参考功能与流程，不获取其分发包做逆向之外的其他用途。
+达芬奇工房为 MIT（继承上游 Mash 的 MIT），拷贝其代码仍须保留原版权声明；
+只参考国服工作流逻辑，不引入 Tauri/Python CV 运行时。
 
 ## 资产（assets）
 

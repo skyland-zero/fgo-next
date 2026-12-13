@@ -81,6 +81,53 @@ pub fn teamTabRect(index: usize) Rect {
 pub fn mainStartRect() Rect {
     return around(845, 203, 90, 60);
 }
+/// 主界面抽屉里的「剧情/终端」按钮（源 'S' 键 (163,573)）。
+/// 仅在 `menu` 模板确认主界面、且 `isTerminal()` 为假时使用（FGO-py goto 同序）。
+pub fn storyDrawerRect() Rect {
+    return around(163, 573, 60, 44);
+}
+/// 章节地图的「地图」开关（源 VK_OEM_2 (1048,652)；FGO-py Map.__call__）。
+/// 仅在本轮已点击章节入口、且 `menu` 模板确认章节地图在场时使用；
+/// 不用于未知界面盲点。
+pub fn mapModeRect() Rect {
+    return around(1048, 652, 60, 50);
+}
+/// 米克特兰（LB7 竖井）电梯：FGO-py `Mictlan.elevator` =
+/// (1215, 560-54*i)，i=0 为第一层、i=8 为第九层。固定点（用户 2026-12-13 明确放开）。
+pub fn elevatorRect(index: usize) Rect {
+    const i: i32 = @intCast(@min(8, index));
+    return around(1215, 560 - 54 * i, 26, 26);
+}
+/// 奥尔加玛丽（Ordeal Call）地标：FGO-py `OrdaelCall.landmark`
+/// = (1142,230)/(1142,175)/(1142,120)。固定点（用户 2026-12-13 明确放开）。
+pub fn ordaelLandmarkRect(index: usize) Rect {
+    const pts = [_][2]i32{ .{ 1142, 230 }, .{ 1142, 175 }, .{ 1142, 120 } };
+    const p = pts[@min(2, index)];
+    return around(p[0], p[1], 30, 30);
+}
+/// 小地图开关：FGO-py KEYMAP '\x67' = (142,40)。固定点。
+pub fn mapOverlayRect() Rect {
+    return around(142, 40, 30, 30);
+}
+/// 小地图方向键：FGO-py KEYMAP '\x25'/'\x26'/'\x27'/'\x28'
+/// = 左/上/右/下：(1145,509)/(1185,471)/(1224,509)/(1185,545)。固定点。
+pub fn mapArrowRect(index: usize) Rect {
+    const pts = [_][2]i32{ .{ 1145, 509 }, .{ 1185, 471 }, .{ 1224, 509 }, .{ 1185, 545 } };
+    const p = pts[@min(3, index)];
+    return around(p[0], p[1], 20, 20);
+}
+/// 地点关卡列表的三行快捷点击矩形（源 '8'/'4'/'L' 键：
+/// (845,203)/(875,440)/(891,573)）。点击前必须由 `map/<chapter>` 图标
+/// 确认目标行已滚到列表首项（FGO-py goto 同序）。
+pub fn questRowRect(index: usize) Rect {
+    const pts = [_][2]i32{
+        .{ 845, 203 }, // '8'
+        .{ 875, 440 }, // '4'
+        .{ 891, 573 }, // 'L'
+    };
+    const p = pts[@min(2, index)];
+    return around(p[0], p[1], 90, 60);
+}
 /// 继续战斗按钮矩形（源 'K' 键 (801,573)；battlecontinue 模板确认后点击）。
 pub fn continueRect() Rect {
     return around(801, 573, 80, 50);

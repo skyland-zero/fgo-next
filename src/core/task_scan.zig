@@ -111,10 +111,11 @@ fn hasAnyText(ctx: *context.Context, r: Rect, needles: []const []const u8) bool 
 
 // ---------------------------------------------------------------- 特征向量
 /// MaaFgo `_normalized_vector`：resize 到 size 后按 3 通道展开，减均值、L2 归一。
-fn normalizedVector(alloc: std.mem.Allocator, img: *const vision.RgbaImage, w: u32, h: u32, gray: bool) ![]f32 {
+fn normalizedVector(ctx: *context.Context, img: *const vision.RgbaImage, w: u32, h: u32, gray: bool) ![]f32 {
+    const alloc = ctx.deps.allocator;
     const channels: usize = if (gray) 1 else 3;
     const n: usize = @as(usize, w) * h * channels;
-    var scaled = try vision.resize(alloc, img, w, h);
+    var scaled = try ctx.resizeImage(img, w, h);
     defer scaled.deinit(alloc);
     const v = try alloc.alloc(f32, n);
     errdefer alloc.free(v);
@@ -198,18 +199,18 @@ fn initDb(ctx: *context.Context, catalog: []const tables.ServantListRow) !Db {
             var face = ctx.templateImage(name) catch continue;
             defer face.deinit(alloc);
             // 模板统一到 118x118（MaaFgo SERVANT_FACE_SIZE）。
-            var square = try vision.resize(alloc, &face, 118, 118);
+            var square = try ctx.resizeImage(&face, 118, 118);
             defer square.deinit(alloc);
             for (feature_regions, 0..) |reg, ri| {
-                var crop = try vision.crop(alloc, &square, .{
+                var crop = try ctx.cropImage(&square, .{
                     .x = reg.x1,
                     .y = reg.y1,
                     .w = reg.x2 - reg.x1,
                     .h = reg.y2 - reg.y1,
                 });
                 defer crop.deinit(alloc);
-                const fine = normalizedVector(alloc, &crop, feature_w, feature_h, false) catch continue;
-                const coarse = normalizedVector(alloc, &crop, coarse_w, coarse_h, true) catch {
+                const fine = normalizedVector(ctx, &crop, feature_w, feature_h, false) catch continue;
+                const coarse = normalizedVector(ctx, &crop, coarse_w, coarse_h, true) catch {
                     alloc.free(fine);
                     continue;
                 };
@@ -330,17 +331,17 @@ fn initEquipDb(ctx: *context.Context, catalog: []const tables.EquipListRow) !Equ
             defer alloc.free(name);
             var img = ctx.templateImage(name) catch continue;
             defer img.deinit(alloc);
-            var full = try vision.resize(alloc, &img, equip_template_size.w, equip_template_size.h);
+            var full = try ctx.resizeImage(&img, equip_template_size.w, equip_template_size.h);
             errdefer full.deinit(alloc);
-            var cut = try vision.crop(alloc, &full, .{
+            var cut = try ctx.cropImage(&full, .{
                 .x = 0,
                 .y = equip_cut_top,
                 .w = equip_template_size.w,
                 .h = equip_template_size.h - equip_cut_top,
             });
             defer cut.deinit(alloc);
-            const fine = normalizedVector(alloc, &cut, equip_feature_w, equip_feature_h, false) catch continue;
-            const coarse = normalizedVector(alloc, &cut, equip_coarse_w, equip_coarse_h, true) catch {
+            const fine = normalizedVector(ctx, &cut, equip_feature_w, equip_feature_h, false) catch continue;
+            const coarse = normalizedVector(ctx, &cut, equip_coarse_w, equip_coarse_h, true) catch {
                 alloc.free(fine);
                 continue;
             };
@@ -406,11 +407,11 @@ fn equipPageHits(ctx: *context.Context, db: *const EquipDb, origins: []const i32
             const face_x = x + equip_x_offset;
             const feature_y = oy + equip_template_top_offset + equip_cut_top;
             if (feature_y < rarity_search_top or feature_y + 27 > rarity_search_bottom) continue;
-            var crop = vision.crop(alloc, frame, .{ .x = face_x, .y = feature_y, .w = 110, .h = 27 }) catch continue;
+            var crop = ctx.cropImage(frame, .{ .x = face_x, .y = feature_y, .w = 110, .h = 27 }) catch continue;
             defer crop.deinit(alloc);
-            const coarse = normalizedVector(alloc, &crop, equip_coarse_w, equip_coarse_h, true) catch continue;
+            const coarse = normalizedVector(ctx, &crop, equip_coarse_w, equip_coarse_h, true) catch continue;
             defer alloc.free(coarse);
-            const fine = normalizedVector(alloc, &crop, equip_feature_w, equip_feature_h, false) catch continue;
+            const fine = normalizedVector(ctx, &crop, equip_feature_w, equip_feature_h, false) catch continue;
             defer alloc.free(fine);
 
             var top_hits: [coarse_candidates]CoarseHit = undefined;
@@ -715,11 +716,11 @@ fn finerHit(ctx: *context.Context, db: *const Db, frame: *const vision.RgbaImage
     const right = x + scaled_x2; // +3 抖动在真机校准时再补，先按主区域/短区域两档
     if (top < rarity_search_top or bottom > rarity_search_bottom or left < 0 or right > 1280) return null;
 
-    var crop = vision.crop(alloc, frame, .{ .x = left, .y = top, .w = right - left, .h = bottom - top }) catch return null;
+    var crop = ctx.cropImage(frame, .{ .x = left, .y = top, .w = right - left, .h = bottom - top }) catch return null;
     defer crop.deinit(alloc);
-    const coarse = normalizedVector(alloc, &crop, coarse_w, coarse_h, true) catch return null;
+    const coarse = normalizedVector(ctx, &crop, coarse_w, coarse_h, true) catch return null;
     defer alloc.free(coarse);
-    const fine = normalizedVector(alloc, &crop, feature_w, feature_h, false) catch return null;
+    const fine = normalizedVector(ctx, &crop, feature_w, feature_h, false) catch return null;
     defer alloc.free(fine);
 
     // 第一级：12x12 灰度粗筛，每个图鉴号只留一个最优变体。
@@ -916,9 +917,9 @@ const Signature = struct {
 
 fn pageSignature(ctx: *context.Context, alloc: std.mem.Allocator) !Signature {
     const frame = ctx.frame() orelse return error.NoFrame;
-    var crop = try vision.crop(alloc, frame, .{ .x = 70, .y = 165, .w = 1160, .h = 530 });
+    var crop = try ctx.cropImage(frame, .{ .x = 70, .y = 165, .w = 1160, .h = 530 });
     defer crop.deinit(alloc);
-    var small = try vision.resize(alloc, &crop, 232, 106);
+    var small = try ctx.resizeImage(&crop, 232, 106);
     defer small.deinit(alloc);
     var sig: Signature = undefined;
     for (0..232 * 106) |i| {

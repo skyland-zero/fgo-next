@@ -15,9 +15,9 @@ pub fn build(b: *std.Build) void {
     // -Dort：Phase 6 前只是占位开关，打开后 ort.zig 仍为空实现，Phase 0 探针后填绑定。
     const enable_ort = b.option(bool, "ort", "LINK ONNX Runtime (Phase 6)") orelse false;
     // -Dopencv：裁剪静态 OpenCV shim（third_party/opencv-shim/prebuilt，约 5.4 MB）。
-    // 运行时动态加载、缺失时自动回退纯 Zig 实现，故链接期不需要它；
+    // 识别/缩放/裁剪运行时不回退纯 Zig，故默认安装（-Dopencv=false 仅用于无识别构建）。
     // 该开关只决定是否把 DLL 装进安装目录（见 src/opencv_shim.zig）。
-    const enable_opencv = b.option(bool, "opencv", "Install trimmed OpenCV shim DLL next to fgo-server") orelse false;
+    const enable_opencv = b.option(bool, "opencv", "Install trimmed OpenCV shim DLL next to fgo-server") orelse true;
     // -Dstrip：剥离调试符号（默认 false；Debug 模式保留错误信息与栈回溯）。
     const strip = b.option(bool, "strip", "Strip debug symbols") orelse false;
     // -Dno-llvm：Debug 模式改用 Zig 自研后端（~1.2s 极速编，但 Windows COFF 暂不生成 PDB 行号）。
@@ -53,8 +53,10 @@ pub fn build(b: *std.Build) void {
     mod.addOptions("build_options", build_options);
     // 生成表 TSV（tables/ 在模块包外，经匿名导入内嵌，见 src/tables.zig）。
     mod.addAnonymousImport("servantdata_tsv", .{ .root_source_file = b.path("tables/servantdata.tsv") });
+    mod.addAnonymousImport("skillmeta_tsv", .{ .root_source_file = b.path("tables/skillmeta.tsv") });
     mod.addAnonymousImport("servantlist_tsv", .{ .root_source_file = b.path("tables/servantlist.tsv") });
     mod.addAnonymousImport("equiplist_tsv", .{ .root_source_file = b.path("tables/equiplist.tsv") });
+    mod.addAnonymousImport("places_tsv", .{ .root_source_file = b.path("tables/places.tsv") });
     mod.addAnonymousImport("builtin_presets", .{ .root_source_file = b.path("tables/presets.json") });
     mod.addAnonymousImport("builtin_daily", .{ .root_source_file = b.path("tables/daily.json") });
 

@@ -38,12 +38,17 @@ pub const ShimError = error{ DllNotFound, CreateFailed, OutOfMemory };
 
 const FnCreate = *const fn ([*]const u8, i32, i32, i32) callconv(.c) ?*anyopaque;
 const FnMatch = *const fn (*anyopaque, [*]const u8, i32, i32, i32, i32, i32, i32, *f64, *i32, *i32) callconv(.c) i32;
+const FnResize = *const fn ([*]const u8, i32, i32, i32, i32, [*]u8) callconv(.c) i32;
+const FnCrop = *const fn ([*]const u8, i32, i32, i32, i32, i32, i32, [*]u8) callconv(.c) i32;
 const FnDestroy = *const fn (*anyopaque) callconv(.c) void;
 
 pub const Api = struct {
     create: FnCreate,
     match: FnMatch,
     destroy: FnDestroy,
+    /// ABI v2 新增；旧 DLL 为空，调用方回退纯 Zig 实现。
+    resize: ?FnResize = null,
+    crop: ?FnCrop = null,
 };
 
 // DLL 句柄进程内只加载一次（库永不卸载，与 device_mumu.zig 的 nemu 加载一致）。
@@ -63,10 +68,14 @@ fn tryLoad(allocator: std.mem.Allocator, lib_path: []const u8) ?Api {
     inline for (.{ "ocv_create", "ocv_match", "ocv_destroy" }) |name| {
         if (GetProcAddress(hexec, name) == 0) return null;
     }
+    const resize_addr = GetProcAddress(hexec, "ocv_resize");
+    const crop_addr = GetProcAddress(hexec, "ocv_crop");
     return .{
         .create = bindFn(FnCreate, GetProcAddress(hexec, "ocv_create")),
         .match = bindFn(FnMatch, GetProcAddress(hexec, "ocv_match")),
         .destroy = bindFn(FnDestroy, GetProcAddress(hexec, "ocv_destroy")),
+        .resize = if (resize_addr != 0) bindFn(FnResize, resize_addr) else null,
+        .crop = if (crop_addr != 0) bindFn(FnCrop, crop_addr) else null,
     };
 }
 
@@ -87,6 +96,12 @@ fn exeDirAlloc(allocator: std.mem.Allocator) ?[]u8 {
     return owned;
 }
 
+/// 给 `vision.resize` 注入的 OpenCV 实现（运行时无纯 Zig 回退）。
+fn resizeCached(allocator: std.mem.Allocator, src: *const vision.RgbaImage, w: u32, h: u32) anyerror!vision.RgbaImage {
+    const api: *const Api = if (cached_api) |*a| a else return error.DllNotFound;
+    return resizeRgba(api, allocator, src, w, h);
+}
+
 /// 加载 shim DLL 并缓存（进程级一次）。dll_path 非空时只尝试该路径
 /// （不走缓存，失败返回 DllNotFound）；为空时依次尝试：exe 同目录、
 /// 相对 cwd 的 third_party 预编译路径、裸文件名（系统搜索）。
@@ -98,6 +113,7 @@ pub fn load(io: std.Io, allocator: std.mem.Allocator, dll_path: ?[]const u8) Shi
     if (dll_path) |p| {
         const api = tryLoad(allocator, p) orelse return error.DllNotFound;
         cached_api = api;
+        vision.resize_impl = resizeCached;
         return &cached_api.?;
     }
     if (cached_api) |*a| return a;
@@ -108,16 +124,19 @@ pub fn load(io: std.Io, allocator: std.mem.Allocator, dll_path: ?[]const u8) Shi
             defer allocator.free(joined);
             if (tryLoad(allocator, joined)) |api| {
                 cached_api = api;
+                vision.resize_impl = resizeCached;
                 return &cached_api.?;
             }
         } else |_| {}
     }
     if (tryLoad(allocator, "third_party/opencv-shim/prebuilt/fgo_opencv_shim.dll")) |api| {
         cached_api = api;
+        vision.resize_impl = resizeCached;
         return &cached_api.?;
     }
     if (tryLoad(allocator, "fgo_opencv_shim.dll")) |api| {
         cached_api = api;
+        vision.resize_impl = resizeCached;
         return &cached_api.?;
     }
     return error.DllNotFound;
@@ -214,6 +233,42 @@ pub const Matcher = struct {
         return .{ .score = score, .x = x, .y = y };
     }
 };
+
+pub const ImageError = error{ Unsupported, OpFailed, OutOfMemory };
+
+/// OpenCV INTER_CUBIC 缩放 RGBA（ABI v2）；旧 DLL 返回 Unsupported，调用方回退。
+pub fn resizeRgba(
+    api: *const Api,
+    allocator: std.mem.Allocator,
+    src: *const vision.RgbaImage,
+    nw: u32,
+    nh: u32,
+) ImageError!vision.RgbaImage {
+    const f = api.resize orelse return error.Unsupported;
+    if (nw == 0 or nh == 0) return .{ .width = 0, .height = 0, .pix = try allocator.alloc(u8, 0) };
+    const out = allocator.alloc(u8, @as(usize, nw) * nh * 4) catch return error.OutOfMemory;
+    errdefer allocator.free(out);
+    if (f(src.pix.ptr, @intCast(src.width), @intCast(src.height), @intCast(nw), @intCast(nh), out.ptr) != 0)
+        return error.OpFailed;
+    return .{ .width = nw, .height = nh, .pix = out };
+}
+
+/// OpenCV 矩形裁剪 RGBA（ABI v2）；调用方保证区域在界内。
+pub fn cropRgba(
+    api: *const Api,
+    allocator: std.mem.Allocator,
+    src: *const vision.RgbaImage,
+    region: vision.Rect,
+) ImageError!vision.RgbaImage {
+    const f = api.crop orelse return error.Unsupported;
+    if (region.w <= 0 or region.h <= 0) return .{ .width = 0, .height = 0, .pix = try allocator.alloc(u8, 0) };
+    const out = allocator.alloc(u8, @as(usize, @intCast(region.w)) * @as(usize, @intCast(region.h)) * 4) catch
+        return error.OutOfMemory;
+    errdefer allocator.free(out);
+    if (f(src.pix.ptr, @intCast(src.width), @intCast(src.height), region.x, region.y, region.w, region.h, out.ptr) != 0)
+        return error.OpFailed;
+    return .{ .width = @intCast(region.w), .height = @intCast(region.h), .pix = out };
+}
 
 // ---- 测试 ----
 

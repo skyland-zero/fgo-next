@@ -66,7 +66,7 @@ pub const Deps = struct {
     interval_ms: u64 = 0,
 };
 
-pub const CtxError = error{ NoFrame, OcrUnavailable, NotImplemented, EmptyCrop, OrtFailed, OutOfMemory };
+pub const CtxError = error{ NoFrame, OcrUnavailable, NotImplemented, EmptyCrop, OrtFailed, OutOfMemory, OpenCvUnavailable, OpenCvFailed };
 pub const WaitError = error{ Cancelled, Timeout };
 
 /// Match 命中结果（与旧版 (bool, Point) 对应：Point 为全图中心点）。
@@ -105,10 +105,14 @@ pub const Context = struct {
             self.ocv = null;
         }
         if (!opencv_shim.supported) return;
-        const api = opencv_shim.load(self.deps.io, self.deps.allocator, null) catch return;
+        const api = opencv_shim.load(self.deps.io, self.deps.allocator, null) catch {
+            self.log("error", "OpenCV shim 不可用：识别/缩放/裁剪均 fail-closed（不再回退纯 Zig）");
+            return;
+        };
         const m = self.deps.allocator.create(opencv_shim.Matcher) catch return;
         m.* = opencv_shim.Matcher.init(self.deps.allocator, api, &self.frame_img.?, 4) catch {
             self.deps.allocator.destroy(m);
+            self.log("error", "OpenCV Matcher 初始化失败：识别 fail-closed");
             return;
         };
         self.ocv = m;
@@ -125,11 +129,25 @@ pub const Context = struct {
     pub fn refresh(self: *Context) device.CallError!*const vision.RgbaImage {
         const dev = self.deps.device orelse return error.DeviceUnavailable;
         var raw = try dev.screenshot(self.deps.allocator);
-        defer raw.deinit(self.deps.allocator);
-        var fitted = try vision.fit(self.deps.allocator, &raw);
+        var raw_owned = true;
+        defer if (raw_owned) raw.deinit(self.deps.allocator);
+        var fitted: vision.RgbaImage = undefined;
+        if (raw.width == vision.standard_width and raw.height == vision.standard_height) {
+            fitted = raw;
+            raw_owned = false;
+        } else {
+            // 归一化也走 OpenCV，不再回退 vision.fit 的纯 Zig 插值。
+            const api = opencv_shim.load(self.deps.io, self.deps.allocator, null) catch return error.BadFrame;
+            fitted = opencv_shim.resizeRgba(
+                api,
+                self.deps.allocator,
+                &raw,
+                vision.standard_width,
+                vision.standard_height,
+            ) catch return error.BadFrame;
+        }
         if (self.frame_img) |*old| old.deinit(self.deps.allocator);
         self.frame_img = fitted;
-        fitted = undefined;
         self.deps.on_frame_fn(self.deps.on_frame_ptr, &self.frame_img.?);
         self.rebuildOcv();
         return &self.frame_img.?;
@@ -217,6 +235,53 @@ pub const Context = struct {
         }
         if (best_name == null or best >= thr) return null;
         return best_name;
+    }
+
+    /// OpenCV 缩放（运行时不回退纯 Zig）；shim 未加载或旧 ABI 时返回错误。
+    pub fn resizeImage(self: *const Context, src: *const vision.RgbaImage, w: u32, h: u32) CtxError!vision.RgbaImage {
+        const m = self.ocv orelse return error.OpenCvUnavailable;
+        return opencv_shim.resizeRgba(m.api, self.deps.allocator, src, w, h) catch |err| switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => error.OpenCvFailed,
+        };
+    }
+
+    /// OpenCV 矩形裁剪（运行时不回退纯 Zig）。
+    pub fn cropImage(self: *const Context, src: *const vision.RgbaImage, region: vision.Rect) CtxError!vision.RgbaImage {
+        const m = self.ocv orelse return error.OpenCvUnavailable;
+        return opencv_shim.cropRgba(m.api, self.deps.allocator, src, region) catch |err| switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => error.OpenCvFailed,
+        };
+    }
+
+    /// 模板先经 OpenCV 缩放到目标尺寸，再用 OpenCV 在当前帧匹配；无纯 Zig 回退。
+    pub fn matchResized(
+        self: *const Context,
+        name: []const u8,
+        w: u32,
+        h: u32,
+        region: vision.Rect,
+        threshold: f64,
+    ) MatchHit {
+        var img = self.templateImage(name) catch return .{};
+        defer img.deinit(self.deps.allocator);
+        var small = self.resizeImage(&img, w, h) catch return .{};
+        defer small.deinit(self.deps.allocator);
+        var tmpl = vision.makeTemplate(self.deps.allocator, &small, name) catch return .{};
+        defer {
+            self.deps.allocator.free(tmpl.rgb);
+            self.deps.allocator.free(tmpl.mask);
+        }
+        const m = self.ocv orelse return .{};
+        const r = m.match(&tmpl, region);
+        const thr: f64 = if (threshold <= 0) 0.05 else threshold;
+        if (r.score >= thr) return .{};
+        return .{
+            .found = true,
+            .x = r.x + @as(i32, @intCast(tmpl.width / 2)),
+            .y = r.y + @as(i32, @intCast(tmpl.height / 2)),
+        };
     }
 
     pub fn ocrInt(self: *const Context, r: vision.Rect) CtxError!i64 {

@@ -474,7 +474,8 @@ export function HomeOverview() {
     const opts = taskOptsMap().farm ?? {};
     const times = opts.times || "1";
     const strat = opts.strategy || "auto";
-    return `${times} 场 · ${strat}`;
+    const prof = opts.battle_profile === "safe" ? "稳健高难" : "极限速刷";
+    return `${times} 场 · ${strat} · ${prof}`;
   };
 
   const devBadge = () => deviceBadge(currentDevice()?.state);

@@ -36,7 +36,7 @@ const tool_defs = [_]ToolDef{
     .{
         .name = "start_task",
         .description = "启动任务（与 POST /api/tasks/start 等价，支持 farm/daily/login 选项）",
-        .schema = "{\"type\":\"object\",\"properties\":{\"task_id\":{\"type\":\"string\",\"description\":\"任务 id，见 list_tasks\"},\"interval_ms\":{\"type\":\"integer\",\"default\":800},\"times\":{\"type\":\"integer\"},\"quest\":{\"type\":\"string\"},\"preset\":{\"type\":\"string\"},\"steps\":{\"type\":\"string\"},\"config\":{\"type\":\"string\"},\"paid_story\":{\"type\":\"boolean\",\"description\":\"每日 1 石（有偿），默认 false\"},\"battle_times\":{\"type\":\"integer\"},\"timeout_ms\":{\"type\":\"integer\"},\"output\":{\"type\":\"string\"},\"pkg\":{\"type\":\"string\"}},\"required\":[\"task_id\"]}",
+        .schema = "{\"type\":\"object\",\"properties\":{\"task_id\":{\"type\":\"string\",\"description\":\"任务 id，见 list_tasks\"},\"interval_ms\":{\"type\":\"integer\",\"default\":800},\"times\":{\"type\":\"integer\"},\"quest\":{\"type\":\"string\"},\"strategy\":{\"type\":\"string\"},\"battle_profile\":{\"type\":\"string\",\"enum\":[\"fast\",\"safe\"],\"default\":\"fast\"},\"preset\":{\"type\":\"string\"},\"steps\":{\"type\":\"string\"},\"config\":{\"type\":\"string\"},\"paid_story\":{\"type\":\"boolean\",\"description\":\"每日 1 石（有偿），默认 false\"},\"battle_times\":{\"type\":\"integer\"},\"timeout_ms\":{\"type\":\"integer\"},\"output\":{\"type\":\"string\"},\"pkg\":{\"type\":\"string\"}},\"required\":[\"task_id\"]}",
     },
     .{ .name = "stop_task", .description = "停止当前任务", .schema = "{\"type\":\"object\",\"properties\":{}}" },
     .{
@@ -220,8 +220,10 @@ const Server = struct {
             opts.max_turn = getInt(args, "max_turn", 40);
             opts.settle_ms = getInt(args, "settle_ms", 60000);
             opts.quest = getStr(args, "quest") orelse "";
+            opts.chapter = getStr(args, "chapter") orelse "";
             opts.team = getInt(args, "team", 0);
             opts.strategy = getStr(args, "strategy") orelse "auto";
+            opts.battle_profile = getStr(args, "battle_profile") orelse "fast";
             opts.support_json = getStr(args, "support") orelse "";
             opts.support_template = getStr(args, "support_template") orelse "";
             opts.skills_json = getStr(args, "skills") orelse "";

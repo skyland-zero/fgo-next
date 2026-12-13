@@ -15,7 +15,7 @@ MaaFgo 按用途分四组：基础流程 / 战斗相关 / 日常行为 / 其他�
 |---|---|---|---|---|
 | 登录 | 基础 | `login` | task_login.zig | 旧 Go 已实现同名任务，Phase 4 移植 |
 | 关闭游戏 | 基础 | `close-game` | task_login.zig | 仅 ADB 通道可强停 |
-| 地图导航 | 基础 | `map-nav` | navigate.zig | 旧 Go navigate.go 先行 |
+| 地图导航 | 基础 | `map-nav` | navigate.zig + nav_route/nav_atlas/places | 第二步接真：chapter/quest 数据驱动（entrance 模板 + atlas 相机 + places.tsv），有界滚动/停驻重试/fail-closed；Mictlan/Ordael 已接 FGO-py 固定点 |
 | 构建个人从者礼装库 | 基础 | `inventory-scan` | task_scan.zig（已落地 2026-12-13） | MaaFgo 8 列小图标/星级相位/头像特征矩阵/滚动条到底；从者 + 礼装（四五星/仅羁绊），完整模板 CCOEFF 复核；图鉴表 `tables/servantlist.tsv` + `tables/equiplist.tsv` |
 | 启动bbc / 关闭bbc | 基础 | — | 非目标 | BBC 为闭源运行时，不集成；由原生战斗替代 |
 | 日常战斗 | 战斗 | `farm` | task_farm.zig | 入口预设之一（quest=日常本） |
@@ -28,9 +28,9 @@ MaaFgo 按用途分四组：基础流程 / 战斗相关 / 日常行为 / 其他�
 | 芥雏子学姐连续代打 | 战斗 | `farm` | task_farm.zig | 指定次数连打预设；编队限制关处理待细化 |
 | Chaldea一键战斗 | 战斗 | `farm` | task_farm.zig + plan.zig | Chaldea 数据经 plan 接入，Phase 3+ |
 | 自动幕间副本 | 战斗 | `interlude` | task_interlude.zig + detect_interlude.zig | 已落地（2026-12-13）：逐行识别/专属地图/剧情跳过/限制编队，战斗复用 farm；不走通用 navigate |
-| 自动清free本 | 战斗 | `free-quest` | task_story.zig | 新骨架条目，依赖 navigate |
-| 自动推主线（beta） | 战斗 | `story-push` | task_story.zig | 新骨架条目，依赖 navigate |
-| 自动主线物语 | 战斗 | `story-push` | task_story.zig | 同上（物语地图入口变体） |
+| 自动清free本 | 战斗 | `free-quest` | task_story.zig | 第一步接真：与 story-push 共用骨架，按 CLEAR 标记过滤，待真机验证差异 |
+| 自动推主线（beta） | 战斗 | `story-push` | task_story.zig | 第一步接真：当前 0 AP 列表起步，纯决策层移植自达芬奇工房（MIT） |
+| 自动主线物语 | 战斗 | `story-push` | task_story.zig | 同上（物语地图入口变体；自动重定位未做） |
 | 免费友情10连 | 日常 | `daily-fp` | task_daily.zig | 旧 Go 已实现 |
 | 每日1石 | 日常 | `daily-story` | task_daily.zig | 旧 Go 已实现（剧情池） |
 | 常驻每日1抽 | 日常 | `daily-permanent` | task_daily.zig | 新骨架条目（常驻池，与剧情池分开） |

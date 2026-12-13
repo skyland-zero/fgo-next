@@ -370,6 +370,29 @@ data: {"kind":"frame","seq":77,"time":"…"}
   - `src/core/task_bond_fill.zig`：以 MaaFgo「当前编队版」为界，要求用户已停在编队确认页；识别空从者/礼装槽（灰度 std/通道差）、COST OCR（`915,671,154,43` 的 `used/max`）、本地库存 JSON id 白名单（要求 `scan_complete=true`）；候选按「羁绊礼装优先 → 星级 → 图鉴号」排序（MaaFgo 联合束搜索的保守近似），从人/礼装分别用 `servant_face`/`EquipFaces/list` 模板有界翻页定位；逐步复核 COST，最终提交编队决定。`replace_existing` 仅允许卸下重配已有礼装，已有从者与助战永不替换；任一步无证据即放弃变更回确认页（fail-closed）。
   - 接线：`FarmOptions.bond_fill_{replace_existing,max_fills}`、`engine.bondFillLoop`、`http_server`/`mcp` 解析 `replace_existing`/`max_fills`，`output` 复用为本地库存路径；`tasks.zig` 选项/描述、`feature-matrix.md`、`docs/mcp.md`、`src/core/README.md`、`AGENTS.md` 同步。
   - 验证证据：Zig 0.17.1 `zig build` 通过（双目标），`zig fmt` 通过；未跑单测、未连 MuMu；真机校准（槽位空判定/COST OCR/头像与礼装阈值/提交落点）待设备空闲。
+- ✅ story-push / free-quest / map-nav 接真第一步（2026-12-13）：
+  - `src/core/story_phase.zig`：移植达芬奇工房（MIT，仓库外只读参考）`story_phase.rs` 纯决策层——五道准入、候选选择与滚动去重、两个不可合并的 canonical、模糊标题三态匹配、进度验证（`Absent→完成`/`p+1>=t`）、`phaseNext` 11 级严格优先级；常量逐字平移（像素量按 1920→1280 换算）。
+  - `src/core/story_observe.zig`：`scanList` 行扫描 + `observe` 画面/危险弹窗观察，ROI 为初始稿，须用 fgo-mcp 真机量分。
+  - `src/core/task_story.zig`：`run()` 从 `NotImplemented` 改为真实主循环，战斗复用 `task_farm` 单场环且 `apples=0`；分支选项无识别命中中心即 fail-closed。
+  - `src/engine.zig`：新增 `storyLoop`/`mapNavLoop` 分发，`map-nav` 注册到已有 `navigate.run`（未重写导航状态机）。
+  - 验证证据：Zig 0.17.1 `zig build` 双目标通过；未跑单测、未连 MuMu。
+  - 未做/待校准：`story/{start_confirm,skip,skip_yes,reward_continue}` 四个模板需真机裁剪登记；列表行 ROI/阈值需 fgo-mcp 量分；首通台账、排程器、LB7 切层、`places.tsv` atlas 寻路未做；`free-quest` 与 `story-push` 共用骨架，差异未真机验证。
+- ✅ 导航弹窗全序仲裁（2026-12-13，按达芬奇工房 `cn_nav` 移植）：`src/core/nav_guard.zig` 移植 `cn_nav.rs::arbitrate_cn_modal` + `defeat_guard.rs` 判决树——AP恢复/续关/资源消耗词表、攻略提示与安全信息弹窗的严格分级，**危险永不因同时出现「关闭/取消」而降级**；`navigate.zig` 每轮刷新后先仲裁，危险零点击停机，安全提示取已识别按钮区域中心关闭。验证证据：Zig 0.17.1 `zig build` 双目标通过（临时 prefix 完整验证）；未跑单测、未连 MuMu；OCR 词表与 ROI 待真机量分。实施方案文档 `docs/story-push-mapnav-plan.md` 已按用户要求删除。
+- ✅ 地图导航数据驱动升级（2026-12-13，对比结论：参考达芬奇工房的**决策纪律**更优，但其 `quests.json` 在线目录与 OCR 文字块坐标/置信度本仓没有，不能整体照搬；底层改用本仓已有的 FGO-py 选关资产）：
+  - `src/core/places.zig`：内嵌 `tables/places.tsv`（FGO-py `fgoReishift` 数据），解析 list/map/mictlan/ordael、坐标、楼层、地标与移动序列；零分配前缀查找。
+  - `src/core/nav_route.zig`：纯决策层——`ListSearch`（有界滚动 + 重复屏签名判底 + 空帧 uncertain）、`PanPlanner`（FGO-py 相机平移公式 + 达芬奇式最大平移预算/停驻 1.35x 重试）、`inMapPolygon`（FGO-py `Map.poly`，避开左右下角 HUD）。
+  - `src/core/nav_atlas.zig`：帧中心 `(200,200,880,320)` 裁剪 → 0.3 缩放 → 在 `map/atlas/<章>-<节>` 上反查相机（OpenCV shim 的 haystack 为 atlas；DLL 缺失 fail-closed，不回退纯 Zig）。
+  - `src/core/navigate.zig`：新增带目标路径——`chapter`/`quest` 逐级 `map/entrance/*` 模板下钻 → atlas 相机平移到 `places.tsv` 坐标并点击 → `map/<chapter>` 图标确认关卡行 → 固定行矩形点击 → 助战/结算/战斗接管；空目标保留旧 `quest_node_mark` 路径。全程接入 `nav_guard`，危险零点击停机。
+  - 特殊地图：`doMictlan` 按 FGO-py `Mictlan.__call__` 固定点（电梯两步 + 地点坐标）；`doOrdael` 按 `OrdaelCall.__call__` 固定点（地标 + 小地图方向键 + 地点坐标），`5-1` 地标作为进图前缀后继续 atlas。`keys.zig` 新增 `elevatorRect`/`ordaelLandmarkRect`/`mapOverlayRect`/`mapArrowRect`。用户 2026-12-13 明确固定点可用。
+  - 接线：`FarmOptions.chapter`、HTTP/MCP 解析 `chapter`、`engine.mapNavLoop(opts)` 传递并持有字符串；`tasks.zig`/`ui/src/mockData.ts` 选项与描述同步。
+  - 验证证据：Zig 0.17.1 `zig build` Debug + ReleaseFast 双目标通过（临时 prefix 完整验证）；未跑单测、未连 MuMu。待真机校准：atlas 匹配阈值 0.5、章节入口阈值 0.05、章节列表回顶 12 屏/搜索 24 屏、地点列表 4 屏；Mictlan（LB7 竖井）与 Ordael（奥尔加玛丽）已按 FGO-py 固定点序列接入（用户决定固定点可用），仍待真机校准。
+- ✅ 战斗速度重构 + 智能战斗 AI v2 + `fast/safe` 档位切换（2026-12-13）：
+  - 全从者技能与战斗数据表：`dev/gen_skillmeta.ps1` 生成 `tables/skillmeta.tsv`（477 行）并补全 `tables/servantdata.tsv`（475 行至 `#487`），`src/tables.zig` 内嵌解析 `SkillTag` / `SkillSlotMeta` / `ServantMetaRow`。
+  - 模板资源补全（登记 `assets/templates/SOURCES.md`）：引入 `class/`、`class75/`、`class95/`、`class125/` 共 51 个职阶图标（含 `10-3/13-3/14-3`），从 `fgo-davinci-workshop`（MIT）缩放引入 `battle/{speed_1,speed_2,dialog_skill_use}.png`，并从 `FGO-py`（AGPL-3.0）补入 40 个新从者（含 `#444`）`portrait.png`/`card.png`。
+  - `battle_profile`（`fast` 极限 3T 速刷 [默认] / `safe` 稳健高难防翻车）：贯穿 `card.zig` / `tasks.zig` / `http_server.zig` / `engine.zig`（含补齐 `farm_strategy` / `farm_battle_profile` 线程所有权防悬垂） / `mcp.zig` / `task_farm.zig` / `task_interlude.zig` / `battle.zig` / `turn.zig` 与 `ui/`（`mockData.ts` / `store.ts` / `TaskWorkbench.tsx` / `HomeOverview.tsx`）。
+  - 速度与感知修复：`turn.zig` 移除 `performSeq` 选卡后 10–28s 死睡改 `tapSelectedOnly`、`accelerateSkillAnim` 连点加速 + `waitTurnBeginFast` + 动态 `waitCommandCards`、`findBattleSpeed1x` 自动切 2x、`captureTurnState` 快照将每回合 NP OCR 从至多 27 次降至 ≤3 次；`battle.zig` 缩至 90ms 轮询并节流 `isBattleResult` OCR（每 12 tick）；`detect.zig` 修复 3 敌用 `class95`（0.018–0.023 vs 原 75% 缩放 0.32–0.50）、阈限 0.18、移除战斗 HUD 误触 `battle/跳过文字`、`isServantDead` 双帧确认防瞬态误替换；`task_farm.zig` `settleBattle` 新增退出结算早退机制（25.6s→6.0s），并统一收紧非战斗点击/轮询间隔（`support` / `task_interlude` / `task_lottery` / `task_infinity_pool`）。
+  - 智能 AI 决策与文档：`Turn` 修复 `np_type` 0=单体/2=辅助倒置与 `color8[picks[0]]` 首卡染错、加入 `updateTeamPlan` 主 C 动态评选、波次/血线/1T Buff/充能优先级调度、`countdown_s` 防同回合双击、多敌低血切目标 vs 单怪 Brave 连携、Mighty Chain 与残血直砍收尾；完整设计沉淀于 `docs/battle-automation.md`。
+  - 验证证据：Zig `zig build`（临时 prefix `scratch/zig-out`）通过；UI `nsh check`、`nsh test`（5/5，同步修正 `App.test.tsx` `已就绪 (12)`）与 `nsh build App.tsx` 通过；MuMu `mumu:0` 上行实机通过残血收尾、Wave 1→3 完整打法及 `settleBattle` 结算。未做项：换人御主礼装未纳入 `Turn` 自动编排、`farm` 自身不跳预战剧情、高难特定 Boss 机制预设与 `safe` 档长期压测待补。
 
 ## 5. 编译与资源纪律
 

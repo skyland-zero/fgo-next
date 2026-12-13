@@ -20,13 +20,28 @@ pub const list_title = Rect{ .x = 1000, .y = 0, .w = 280, .h = 90 };
 pub const list_close = Rect{ .x = 0, .y = 0, .w = 175, .h = 90 };
 pub const row = Rect{ .x = 624, .y = 95, .w = 610, .h = 615 };
 pub const back = Rect{ .x = 0, .y = 0, .w = 230, .h = 100 };
+/// 地图顶层左上角「管理室」按钮（关闭任务抽屉后显示，点回主界面）。
+pub const terminal_btn = Rect{ .x = 10, .y = 12, .w = 165, .h = 58 };
 pub const restriction = Rect{ .x = 360, .y = 55, .w = 620, .h = 110 };
 pub const popup_close = Rect{ .x = 490, .y = 520, .w = 300, .h = 120 };
+/// 奖励/活动弹窗底部居中「关闭」按钮（实测 OCR 位于 y=580..650）。
+pub const center_close = Rect{ .x = 540, .y = 580, .w = 200, .h = 70 };
 pub const auto_formation = Rect{ .x = 260, .y = 640, .w = 85, .h = 75 };
 pub const third_slot = Rect{ .x = 440, .y = 263, .w = 187, .h = 77 };
 pub const skip = Rect{ .x = 1143, .y = 24, .w = 80, .h = 35 };
+/// 剧情「跳过」按钮的模板搜索区（OCR 对该白字小按钮实测只出 "BI"，故加模板兜底）。
+pub const skip_search = Rect{ .x = 1120, .y = 8, .w = 160, .h = 64 };
+pub const title_wide = Rect{ .x = 900, .y = 0, .w = 380, .h = 95 };
 pub const confirm_yes = Rect{ .x = 756, .y = 535, .w = 144, .h = 49 };
-pub const return_list = Rect{ .x = 0, .y = 90, .w = 190, .h = 90 };
+pub const return_list = Rect{ .x = 25, .y = 105, .w = 150, .h = 45 };
+/// 点击幕间条目后的「该关卡将在战斗前进行编队。是否开始关卡？」确认框按钮区。
+pub const start_confirm = Rect{ .x = 680, .y = 500, .w = 300, .h = 120 };
+/// 队伍确认页「编制限制：限制对象从者不可作为候补队员出击」弹窗（国服实测）。
+pub const restriction_title = Rect{ .x = 540, .y = 70, .w = 250, .h = 55 };
+pub const restriction_close = Rect{ .x = 590, .y = 570, .w = 110, .h = 45 };
+/// 「自动编成执行确认」弹窗（关掉编制限制后出现），点「自动编成」按钮。
+pub const auto_formation_title = Rect{ .x = 500, .y = 70, .w = 290, .h = 50 };
+pub const auto_formation_button = Rect{ .x = 830, .y = 575, .w = 190, .h = 45 };
 
 const row_ocr_dx: i32 = 765;
 const row_ocr_w: i32 = 335;
@@ -84,6 +99,16 @@ pub fn swipeEnds(roi: Rect, to_bottom: bool) SwipeEnds {
     return if (to_bottom) .{ .x = x, .y_from = top, .y_to = bottom } else .{ .x = x, .y_from = bottom, .y_to = top };
 }
 
+/// 小幅滑动端点：逐屏扫描入口时每次只挪约一行，避免整屏滑动跳过目标。
+/// 端点同样由识别 ROI 派生，不写死坐标。
+pub fn swipeStepEnds(roi: Rect, to_bottom: bool) SwipeEnds {
+    const x = roi.x + roi.w - 254;
+    const mid = roi.y + @divTrunc(roi.h, 2);
+    const span: i32 = 90;
+    return if (to_bottom) .{ .x = x, .y_from = mid - span, .y_to = mid + span }
+    else .{ .x = x, .y_from = mid + span, .y_to = mid - span };
+}
+
 /// 条目点击点由行矩形派生（源 x950 = row.x+326；远离任务/奖励/底部菜单）。
 pub fn tapPoint(r: Rect) struct { x: i32, y: i32 } {
     return .{
@@ -113,13 +138,54 @@ fn textOf(ctx: *const context.Context, roi: Rect) ?[]u8 {
     return ctx.ocrText(roi) catch null;
 }
 
-/// 去空白 + ASCII 小写（对应 Python `re.sub(r"\s+", "", ...).lower()`）。
+/// rec-only OCR 会把整行 144px 压扁成空串（实测）；分 4 条 36px 窄带识别后拼接，
+/// 恢复「前往故事 / 任务进行进度 / AP0 / 锁定文案」等分类证据。
+fn rowText(ctx: *const context.Context, c: Candidate) ?[]u8 {
+    const alloc = ctx.deps.allocator;
+    var out = std.Io.Writer.Allocating.init(alloc);
+    errdefer out.deinit();
+    const w = &out.writer;
+    const band: i32 = 36;
+    var i: usize = 0;
+    while (i < 4) : (i += 1) {
+        const y = c.row.y + 16 + @as(i32, @intCast(i)) * band;
+        if (y >= c.row.y + c.row.h) break;
+        const h = @min(band, c.row.y + c.row.h - y);
+        if (h < 12) break;
+        const t = textOf(ctx, .{ .x = row_ocr_dx, .y = y, .w = row_ocr_w, .h = h }) orelse continue;
+        defer alloc.free(t);
+        w.writeAll(t) catch return null;
+    }
+    return out.toOwnedSlice() catch null;
+}
+
+/// 去空白 + 全角 ASCII 归一化 + ASCII 小写（容忍 PP-OCR 对「Interlude」输出全角 `ｌ` 等字形）。
 fn compact(alloc: std.mem.Allocator, raw: []const u8) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(alloc);
-    for (raw) |c| {
-        if (c == ' ' or c == '\t' or c == '\n' or c == '\r' or c == 0x0b or c == 0x0c) continue;
+    var i: usize = 0;
+    while (i < raw.len) {
+        const c = raw[i];
+        if (c == ' ' or c == '\t' or c == '\n' or c == '\r' or c == 0x0b or c == 0x0c) {
+            i += 1;
+            continue;
+        }
+        if (i + 2 < raw.len and c == 0xef) {
+            const b1 = raw[i + 1];
+            const b2 = raw[i + 2];
+            if ((b1 == 0xbc and b2 >= 0x81 and b2 <= 0xbf) or
+                (b1 == 0xbd and b2 >= 0x80 and b2 <= 0x9e))
+            {
+                const cp: u21 = (@as(u21, c & 0x0f) << 12) | (@as(u21, b1 & 0x3f) << 6) | @as(u21, b2 & 0x3f);
+                var ascii: u8 = @intCast(cp - 0xfee0);
+                if (ascii >= 'A' and ascii <= 'Z') ascii += 32;
+                try out.append(alloc, ascii);
+                i += 3;
+                continue;
+            }
+        }
         try out.append(alloc, if (c >= 'A' and c <= 'Z') c + 32 else c);
+        i += 1;
     }
     return out.toOwnedSlice(alloc);
 }
@@ -401,7 +467,7 @@ pub fn greenRowTops(alloc: std.mem.Allocator, img: *const vision.RgbaImage) ![]i
 /// 行 OCR 分类（源 `scan_entries` 的判定式逐字平移，无 bbox 时用整行文本）。
 pub fn classify(ctx: *const context.Context, c: Candidate, map_mode: bool) Judgment {
     const alloc = ctx.deps.allocator;
-    const raw = textOf(ctx, .{ .x = row_ocr_dx, .y = c.row.y, .w = row_ocr_w, .h = c.row.h }) orelse return .{ .uncertain = true };
+    const raw = rowText(ctx, c) orelse return .{ .uncertain = true };
     defer alloc.free(raw);
     const text = compact(alloc, raw) catch return .{ .uncertain = true };
     defer alloc.free(text);
@@ -444,23 +510,38 @@ pub fn classify(ctx: *const context.Context, c: Candidate, map_mode: bool) Judgm
 // ---- 界面判定 ----
 
 pub fn hasGateTab(ctx: *const context.Context) bool {
-    return ctx.match("chaldea_gate/主界面页签-迦勒底之门", gate_tab, 0.8).found;
+    // SQDIFF_NORMED：分数越低越像（真匹配约 0.003，误匹配 >=0.1）。
+    return ctx.match("chaldea_gate/主界面页签-迦勒底之门", gate_tab, 0.08).found;
+}
+
+/// 识别左上角「后退/关闭」按钮，拒掉主界面「通知」（实测通知误匹配约 0.077，真关闭约 0.005）。
+pub fn findBack(ctx: *const context.Context) context.MatchHit {
+    var hit = ctx.match("后退按钮", back, 0.04);
+    if (!hit.found) return hit;
+    if (hasText(ctx, back, "通知")) hit.found = false;
+    return hit;
+}
+
+pub fn hasBack(ctx: *const context.Context) bool {
+    return findBack(ctx).found;
 }
 
 /// 迦勒底之门页：标题 OCR +（后退按钮或主界面页签）双证据。
 pub fn isGatePage(ctx: *const context.Context) bool {
     return hasText(ctx, gate_title, "迦勒底之门") and
-        (ctx.match("后退按钮", back, 0.8).found or hasGateTab(ctx));
+        (hasBack(ctx) or hasGateTab(ctx));
 }
 
 pub fn isInterludeList(ctx: *const context.Context) bool {
-    return hasText(ctx, list_title, "幕间物语") and hasText(ctx, list_close, "关闭");
+    // 左上角「关闭」按钮带菱形图标，rec-only OCR 会读成「《翔」而非「关闭」（实测），
+    // 故改用「后退按钮」模板（实测 0.0048）+ 标题 OCR 双证据。
+    return hasText(ctx, list_title, "幕间物语") and hasBack(ctx);
 }
 
 /// 专属地图：后退按钮 + 非总列表 + 行/绿卡证据（fail-closed，不把列表误判地图）。
 pub fn isOnMap(ctx: *const context.Context, detect: *const detect_mod.Detect) bool {
     _ = detect;
-    if (!ctx.match("后退按钮", back, 0.8).found) return false;
+    if (!hasBack(ctx)) return false;
     if (isInterludeList(ctx)) return false;
     const img = ctx.frame() orelse return false;
     const alloc = ctx.deps.allocator;
@@ -479,6 +560,17 @@ pub fn hasRestriction(ctx: *const context.Context) bool {
     return hasText(ctx, restriction, "先发成员不足") and hasText(ctx, popup_close, "关闭");
 }
 
+/// 队伍确认页「编制限制」弹窗：标题 + 窄 ROI 的「关闭」（宽 ROI 会把「关闭」压成单字「关」）。
+pub fn hasFormationRestrictionPopup(ctx: *const context.Context) bool {
+    return hasText(ctx, restriction_title, "编制限制") and hasText(ctx, restriction_close, "关闭");
+}
+
+/// 「自动编成执行确认」：标题 + 右侧「自动编成」按钮双证据。
+pub fn hasAutoFormationConfirm(ctx: *const context.Context) bool {
+    return hasText(ctx, auto_formation_title, "自动编成执行确认") and
+        hasText(ctx, auto_formation_button, "自动编成");
+}
+
 pub fn hasThirdSlotSelect(ctx: *const context.Context) bool {
     return hasText(ctx, third_slot, "选择");
 }
@@ -490,16 +582,64 @@ pub fn hasAutoFormation(ctx: *const context.Context) bool {
     return std.mem.eql(u8, t, "自") or containsAny(t, &.{ "自动编队", "自动编成", "自動編成" });
 }
 
+pub fn hasSupportHeader(ctx: *const context.Context) bool {
+    return hasText(ctx, title_wide, "助战");
+}
+
+fn hasSkipContrast(img: *const vision.RgbaImage, cx: i32, cy: i32) bool {
+    // 真实「跳过」按钮为深灰半透明底 + 白字；纯白过场闪屏（如列表进地图加载页，实测 dark=0, bright=1）
+    // 会以 0.00 分命中纯白蒙版，必须确认按钮区域内同时存在深底与白字笔划。
+    const box = Rect{ .x = cx - 40, .y = cy - 18, .w = 80, .h = 36 };
+    const x0 = @max(@as(i32, 0), box.x);
+    const y0 = @max(@as(i32, 0), box.y);
+    const x1 = @min(@as(i32, @intCast(img.width)), box.x + box.w);
+    const y1 = @min(@as(i32, @intCast(img.height)), box.y + box.h);
+    if (x0 >= x1 or y0 >= y1) return false;
+    var dark: usize = 0;
+    var bright: usize = 0;
+    var tot: usize = 0;
+    var y: i32 = y0;
+    while (y < y1) : (y += 1) {
+        var x: i32 = x0;
+        while (x < x1) : (x += 1) {
+            const p = pixel(img, x, y);
+            const l = (@as(u32, p[0]) + @as(u32, p[1]) + @as(u32, p[2])) / 3;
+            if (l < 130) dark += 1;
+            if (l > 185) bright += 1;
+            tot += 1;
+        }
+    }
+    if (tot == 0) return false;
+    const dr = @as(f64, @floatFromInt(dark)) / @as(f64, @floatFromInt(tot));
+    const br = @as(f64, @floatFromInt(bright)) / @as(f64, @floatFromInt(tot));
+    return dr >= 0.20 and br >= 0.05 and br <= 0.65;
+}
+
 pub fn hasSkip(ctx: *const context.Context) bool {
-    return hasAnyText(ctx, skip, &.{ "跳过", "SKIP" });
+    // 白字「跳过」OCR 在国服剧情页不稳定（实测只出 "BI"），
+    // 先尝试 OCR，再走蒙版模板；模板命中时排除纯白过场屏、有「后退」按钮或非剧情右上角标题的界面。
+    if (hasAnyText(ctx, skip, &.{ "跳过", "SKIP" })) return true;
+    const hit = ctx.match("battle/跳过文字", skip_search, 0.3);
+    if (!hit.found) return false;
+    const img = ctx.frame() orelse return false;
+    if (!hasSkipContrast(img, hit.x, hit.y)) return false;
+    if (hasBack(ctx)) return false;
+    const non_story = [_][]const u8{
+        "交换", "Shop", "道具", "助战", "选择", "编队", "编制", "队伍", "确认",
+        "出击", "迦勒底", "幕间", "特异点", "冬木", "菜单", "结果", "返回", "关闭",
+        "召唤", "强化", "活动", "商店", "礼物", "第", "亚种", "A.D.",
+    };
+    if (hasAnyText(ctx, skip_search, &non_story)) return false;
+    if (hasAnyText(ctx, title_wide, &non_story)) return false;
+    return true;
 }
 
 pub fn hasConfirmYes(ctx: *const context.Context) bool {
-    return ctx.match("battle/是", confirm_yes, 0.8).found;
+    return ctx.match("battle/是", confirm_yes, 0.08).found;
 }
 
 pub fn hasReturnToList(ctx: *const context.Context) bool {
-    return hasText(ctx, return_list, "前往幕间物语");
+    return hasAnyText(ctx, return_list, &.{ "前往幕间物语", "前往幕" });
 }
 
 // ---- 列表位移签名（same_list：标题色带 y 坐标 + 灰度均值双证据） ----
@@ -555,6 +695,74 @@ pub fn same(a: Signature, b: Signature) bool {
     for (0..a.count) |i| {
         if (@abs(a.tops[i] - b.tops[i]) > 2) return false;
         if (@abs(a.grays[i] - b.grays[i]) >= 1.5) return false;
+    }
+    return true;
+}
+
+// ---- 迦勒底之门滚动位置判定（轨槽滑块亮度 + 列表视口签名） ----
+
+pub const GateSig = struct {
+    bands: [12]f64 = @splat(0),
+    top_avg: f64 = 0,
+    bot_avg: f64 = 0,
+};
+
+fn rectMeanLuma(img: *const vision.RgbaImage, x0: i32, y0: i32, x1: i32, y1: i32, step_x: i32, step_y: i32) f64 {
+    const cx0 = @max(@as(i32, 0), x0);
+    const cy0 = @max(@as(i32, 0), y0);
+    const cx1 = @min(@as(i32, @intCast(img.width)), x1);
+    const cy1 = @min(@as(i32, @intCast(img.height)), y1);
+    if (cx0 >= cx1 or cy0 >= cy1) return 0;
+    var sum: f64 = 0;
+    var n: usize = 0;
+    var y: i32 = cy0;
+    while (y < cy1) : (y += step_y) {
+        var x: i32 = cx0;
+        while (x < cx1) : (x += step_x) {
+            const p = pixel(img, x, y);
+            sum += @as(f64, @floatFromInt(@as(u32, p[0]) + @as(u32, p[1]) + @as(u32, p[2]))) / 3.0;
+            n += 1;
+        }
+    }
+    return if (n == 0) 0 else sum / @as(f64, @floatFromInt(n));
+}
+
+/// 右侧列表滚动条是否已到顶（实测轨槽 x=1253..1259, y=105..140：迦门/地图在顶 ~244，幕间列表在顶 ~206，下滚后 80..110）。
+pub fn isScrollAtTop(ctx: *const context.Context) bool {
+    const img = ctx.frame() orelse return false;
+    return rectMeanLuma(img, 1253, 105, 1260, 140, 1, 1) >= 185.0;
+}
+
+pub fn isGateAtTop(ctx: *const context.Context) bool {
+    return isScrollAtTop(ctx);
+}
+
+/// 迦勒底之门滚动条是否已到底（实测轨槽 x=1253..1259, y=560..590 滑块在底约 211..225 / 未在底 128..143）。
+pub fn isGateAtBottom(ctx: *const context.Context) bool {
+    const img = ctx.frame() orelse return false;
+    return rectMeanLuma(img, 1253, 560, 1260, 590, 1, 1) >= 195.0;
+}
+
+/// 迦勒底之门右侧列表 12 带亮度签名，辅助确认滑屏是否到达端点或无滚动条。
+pub fn gateSignature(ctx: *const context.Context) ?GateSig {
+    const img = ctx.frame() orelse return null;
+    var sig = GateSig{
+        .top_avg = rectMeanLuma(img, 1253, 105, 1260, 140, 1, 1),
+        .bot_avg = rectMeanLuma(img, 1253, 560, 1260, 590, 1, 1),
+    };
+    const band_h = @divTrunc(interlude_tab.h, 12);
+    for (0..12) |i| {
+        const y0 = interlude_tab.y + @as(i32, @intCast(i)) * band_h;
+        sig.bands[i] = rectMeanLuma(img, interlude_tab.x + 80, y0, interlude_tab.x + interlude_tab.w - 40, y0 + band_h, 8, 4);
+    }
+    return sig;
+}
+
+pub fn gateSame(a: GateSig, b: GateSig) bool {
+    if (@abs(a.top_avg - b.top_avg) >= 3.0) return false;
+    if (@abs(a.bot_avg - b.bot_avg) >= 3.0) return false;
+    for (0..a.bands.len) |i| {
+        if (@abs(a.bands[i] - b.bands[i]) >= 2.0) return false;
     }
     return true;
 }

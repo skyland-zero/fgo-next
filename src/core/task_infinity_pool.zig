@@ -65,19 +65,19 @@ fn clearNotices(ctx: *context.Context, lr: *lottery.Runner) bool {
         hasAny(lr, list_update_close, &.{ "点击界面关闭", "點擊界面關閉" }))
     {
         tapRegion(ctx, list_update_close, "清单更新提示关闭");
-        _ = ctx.sleepMs(550);
+        _ = ctx.sleepMs(220);
         return true;
     }
     if (hasAny(lr, hundred_tutorial, &.{ "100个生成的功能", "100 個生成的功能" }) and
         ctx.match("lottery/draw100_help_close_cn", tutorial_x, th).found)
     {
         if (!tapMatch(ctx, "lottery/draw100_help_close_cn", tutorial_x, th)) return false;
-        _ = ctx.sleepMs(550);
+        _ = ctx.sleepMs(220);
         return true;
     }
     if (lr.resultBackVisible()) {
         if (!lr.tapResultBack()) return false;
-        _ = ctx.sleepMs(800);
+        _ = ctx.sleepMs(320);
         return true;
     }
     return false; // 无可清弹窗
@@ -99,7 +99,7 @@ fn enterPool(ctx: *context.Context, lr: *lottery.Runner, detect: *detect_mod.Det
             lr.brightCount(activity_bright) >= entry_min_pixels)
         {
             tapRegion(ctx, activity_entry, "活动报酬入口");
-            _ = ctx.sleepMs(500);
+            _ = ctx.sleepMs(220);
             continue;
         }
         // 活动奖励选择弹窗：唯一奖池候选（OCR）或最终物资补给横幅（模板）。
@@ -114,7 +114,7 @@ fn enterPool(ctx: *context.Context, lr: *lottery.Runner, detect: *detect_mod.Det
                 ctx.log("error", "活动奖励选择中未定位到无限池入口，停机");
                 return false;
             }
-            _ = ctx.sleepMs(700);
+            _ = ctx.sleepMs(280);
             continue;
         }
         if (detect.isMainInterface()) {
@@ -126,7 +126,7 @@ fn enterPool(ctx: *context.Context, lr: *lottery.Runner, detect: *detect_mod.Det
             ctx.log("error", "进入无限池超时，停机保留现场");
             return false;
         }
-        _ = ctx.sleepMs(500);
+        _ = ctx.sleepMs(180);
     }
     return false;
 }
@@ -154,14 +154,14 @@ fn resetBox(ctx: *context.Context, lr: *lottery.Runner) bool {
         return false;
     }
     tapRegion(ctx, reset_button, "重置奖池");
-    _ = ctx.sleepMs(600);
+    _ = ctx.sleepMs(250);
     if (!lr.refresh()) return false;
     if (!hasAny(lr, reset_confirm, &.{ "执行", "執行", "実行", "重置", "リセット", "更新" })) {
         ctx.log("error", "重置确认弹窗未出现，停机");
         return false;
     }
     tapRegion(ctx, reset_confirm, "确认重置");
-    _ = ctx.sleepMs(900);
+    _ = ctx.sleepMs(360);
     for (0..4) |_| {
         if (!lr.refresh()) return false;
         if (hasAny(lr, reset_tip, &.{ "已重置", "重置完成", "重置成功", "已更新生成", "リセット完了" })) {
@@ -170,7 +170,7 @@ fn resetBox(ctx: *context.Context, lr: *lottery.Runner) bool {
             }
             break;
         }
-        _ = ctx.sleepMs(400);
+        _ = ctx.sleepMs(160);
     }
     if (!lr.refresh() or !lr.inPool()) {
         ctx.log("error", "重置后未回到奖池页，停机");

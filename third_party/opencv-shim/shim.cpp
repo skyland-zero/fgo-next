@@ -12,6 +12,14 @@
 //                 double* outScore, int* outX, int* outY)
 //       templRgba 的 alpha>127 为掩膜（全掩膜时走无掩膜路径，结果一致）；
 //       返回 0 成功、非 0 失败。score 为 TM_SQDIFF_NORMED（越小越像）。
+//   int ocv_resize(const unsigned char* rgba, int w, int h,
+//                  int nw, int nh, unsigned char* out)
+//       4 通道 RGBA 双三次缩放（INTER_CUBIC，与 FGO-py cv2.resize 同口径）。
+//   int ocv_crop(const unsigned char* rgba, int w, int h,
+//                int x, int y, int cw, int ch, unsigned char* out)
+//       4 通道 RGBA 矩形裁剪（调用方保证 x/y/cw/ch 在界内）。
+//   int ocv_abi_version()
+//       当前 ABI 版本（新增导出时递增，供 Zig 侧判断能力）。
 //   void ocv_destroy(void* handle)
 //
 #include <opencv2/imgproc.hpp>
@@ -21,6 +29,8 @@
 struct Hay { cv::Mat img3; };
 
 extern "C" {
+
+int ocv_abi_version() { return 2; }
 
 void* ocv_create(const unsigned char* rgba, int w, int h, int threads) {
     if (threads > 0) cv::setNumThreads(threads);
@@ -64,6 +74,25 @@ int ocv_match(void* handle, const unsigned char* templRgba, int tw, int th,
     *outScore = minVal;
     *outX = rx + minX;
     *outY = ry + minY;
+    return 0;
+}
+
+int ocv_resize(const unsigned char* rgba, int w, int h, int nw, int nh,
+               unsigned char* out) {
+    if (rgba == nullptr || out == nullptr || w <= 0 || h <= 0 || nw <= 0 || nh <= 0) return 1;
+    cv::Mat src(h, w, CV_8UC4, const_cast<unsigned char*>(rgba));
+    cv::Mat dst(nh, nw, CV_8UC4, out);
+    cv::resize(src, dst, dst.size(), 0, 0, cv::INTER_CUBIC);
+    return 0;
+}
+
+int ocv_crop(const unsigned char* rgba, int w, int h, int x, int y, int cw, int ch,
+             unsigned char* out) {
+    if (rgba == nullptr || out == nullptr || w <= 0 || h <= 0 || cw <= 0 || ch <= 0) return 1;
+    if (x < 0 || y < 0 || x + cw > w || y + ch > h) return 2;
+    cv::Mat src(h, w, CV_8UC4, const_cast<unsigned char*>(rgba));
+    cv::Mat dst(ch, cw, CV_8UC4, out);
+    src(cv::Rect(x, y, cw, ch)).copyTo(dst);
     return 0;
 }
 

@@ -17,7 +17,7 @@ Maa 系做的轻量版，仅引擎模块以其为对照，core 其余部分不�
 | battle.go | battle.zig（✅ 单场状态环，2026-12-13） | 3 |
 | tasks.go（farm 部分） | task_farm.zig（✅ 骨架）+ plan.zig（✅ BBC 操作序列骨架） | 3 |
 | tasks_daily.go / mail.go | task_daily.zig（✅ 已实现）/ task_mail.zig（✅ 已实现；MaaFgo 筛选/领取 + FGO-py 逐行徽标） | 4 |
-| navigate.go | navigate.zig（✅ 骨架） | 4 |
+| navigate.go | navigate.zig + nav_route.zig + nav_atlas.zig + places.zig（✅ 数据驱动选关） | 4 |
 | support.go / support_select.go | support.zig（✅ 骨架） | 4 |
 | keys.go | keys.zig | 3 |
 | places_gen.go 等生成表 | `../../tables/*.tsv` + tables.zig 解析 | 3 |

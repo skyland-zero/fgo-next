@@ -170,7 +170,7 @@ pub const Runner = struct {
         const start = nowMs(ctx);
         while (!ctx.isCancelled()) {
             if (!self.refresh()) {
-                _ = ctx.sleepMs(250);
+                _ = ctx.sleepMs(100);
                 continue;
             }
             if (self.boxFull()) return .full;
@@ -180,7 +180,7 @@ pub const Runner = struct {
                     if (n < before) return .decreased;
                 }
             }
-            _ = ctx.sleepMs(250);
+            _ = ctx.sleepMs(110);
             if (expired(ctx, self.opts.timeout_ms, start)) return .timeout;
         }
         return .cancelled;
@@ -196,7 +196,7 @@ pub const Runner = struct {
             if (self.resultBackVisible()) {
                 if (!self.tapResultBack()) return false;
             }
-            _ = ctx.sleepMs(600);
+            _ = ctx.sleepMs(240);
             if (expired(ctx, self.opts.timeout_ms, start)) return false;
         }
         return false;
@@ -225,7 +225,7 @@ pub fn drawLoop(ctx: *context.Context, opts: task_farm.FarmOptions, progress: ta
         }
         if (r.resultBackVisible()) {
             if (!r.tapResultBack()) return .{ .outcome = .failed, .taps = taps };
-            _ = ctx.sleepMs(800);
+            _ = ctx.sleepMs(320);
             if (!r.recoverResult()) {
                 ctx.log("error", "抽取结果页未能返回奖池，停机保留现场");
                 return .{ .outcome = .failed, .taps = taps };
@@ -234,7 +234,7 @@ pub fn drawLoop(ctx: *context.Context, opts: task_farm.FarmOptions, progress: ta
         }
         if (!r.inPool()) {
             // 结算演出/公告等中间态：有界等待，不盲点。
-            _ = ctx.sleepMs(500);
+            _ = ctx.sleepMs(220);
             if (!r.recoverResult()) {
                 ctx.log("error", "奖池页面暂不可操作，停机保留现场");
                 return .{ .outcome = .failed, .taps = taps };
@@ -244,7 +244,7 @@ pub fn drawLoop(ctx: *context.Context, opts: task_farm.FarmOptions, progress: ta
         const before = r.ticketCount() orelse {
             unchanged += 1;
             ctx.logf("warn", "抽奖券读数失败（{d}/5）", .{unchanged});
-            _ = ctx.sleepMs(500);
+            _ = ctx.sleepMs(200);
             continue;
         };
         if (before <= 1) {
@@ -254,12 +254,12 @@ pub fn drawLoop(ctx: *context.Context, opts: task_farm.FarmOptions, progress: ta
         const kind = r.pickDraw() orelse {
             unchanged += 1;
             ctx.logf("warn", "未识别到可用抽取按钮（{d}/5）", .{unchanged});
-            _ = ctx.sleepMs(500);
+            _ = ctx.sleepMs(200);
             continue;
         };
         if (!r.tapDraw(kind)) {
             unchanged += 1;
-            _ = ctx.sleepMs(500);
+            _ = ctx.sleepMs(200);
             continue;
         }
         taps += 1;

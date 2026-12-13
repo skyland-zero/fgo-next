@@ -9,6 +9,7 @@ import {
 } from "nsh/base";
 import {
   APPLE_KIND_CHOICES,
+  BATTLE_PROFILE_LABELS,
   PRESET_LABELS,
   STRATEGY_LABELS,
   type MockTaskMeta,
@@ -71,9 +72,11 @@ function OptionField(props: {
   if (opt.type === "select" && opt.choices && opt.choices.length > 0) {
     const items = opt.choices.map((c) => {
       let title = c === "" ? "(默认 / 空)" : c;
-      if (taskId === "farm" && opt.key === "strategy") {
+      if (opt.key === "strategy") {
         title = STRATEGY_LABELS[c] ?? title;
-      } else if (taskId === "farm" && opt.key === "preset") {
+      } else if (opt.key === "battle_profile") {
+        title = BATTLE_PROFILE_LABELS[c] ?? title;
+      } else if (opt.key === "preset") {
         title = PRESET_LABELS[c] ?? title;
       } else if (taskId === "mail" && opt.key === "mode") {
         title = c === "stack" ? "stack · 按堆叠上限领取" : "all · 一键全部领取";
@@ -191,6 +194,7 @@ function FarmForm(props: {
   const questOpt = byKey("quest");
   const teamOpt = byKey("team");
   const strategyOpt = byKey("strategy");
+  const profileOpt = byKey("battle_profile");
   const presetOpt = byKey("preset");
   const applesOpt = byKey("apples");
   const maxTurnOpt = byKey("max_turn");
@@ -243,6 +247,15 @@ function FarmForm(props: {
             taskId="farm"
             opt={strategyOpt}
             value={val("strategy")}
+            disabled={props.disabled()}
+          />
+        ) : null}
+
+        {profileOpt ? (
+          <OptionField
+            taskId="farm"
+            opt={profileOpt}
+            value={val("battle_profile")}
             disabled={props.disabled()}
           />
         ) : null}

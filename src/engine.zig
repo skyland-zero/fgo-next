@@ -28,6 +28,8 @@ const task_infinity_pool = @import("core/task_infinity_pool.zig");
 const task_misc = @import("core/task_misc.zig");
 const task_daily = @import("core/task_daily.zig");
 const task_login = @import("core/task_login.zig");
+const task_story = @import("core/task_story.zig");
+const navigate = @import("core/navigate.zig");
 
 /// SSE 环形缓冲中的一条事件（data 由 engine 持有）。
 pub const StoredEvent = struct {
@@ -77,11 +79,14 @@ pub const Engine = struct {
 
     /// farm 字符串选项（引擎持有：startTaskOpts 时复制替换，任务运行期稳定，deinit 释放）。
     farm_quest: []u8 = &.{},
+    farm_chapter: []u8 = &.{},
     farm_skills: []u8 = &.{},
     farm_support: []u8 = &.{},
     farm_support_template: []u8 = &.{},
     farm_plan: []u8 = &.{},
     farm_preset: []u8 = &.{},
+    farm_strategy: []u8 = &.{},
+    farm_battle_profile: []u8 = &.{},
     task_output: []u8 = &.{},
     task_inventory_scope: []u8 = &.{},
     task_inventory_equip_filter: []u8 = &.{},
@@ -105,11 +110,13 @@ pub const Engine = struct {
     ocr_ort: ?*ort_mod.OrtOcr = null,
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io, adb_path: []const u8, templates_dir: []const u8) Engine {
+        var templates = templates_mod.TemplateStore.init(allocator, io, templates_dir);
+        templates.region = "cn";
         return .{
             .allocator = allocator,
             .io = io,
             .adb_path = adb_path,
-            .templates = templates_mod.TemplateStore.init(allocator, io, templates_dir),
+            .templates = templates,
         };
     }
 
@@ -132,11 +139,14 @@ pub const Engine = struct {
         self.templates.deinit();
         if (self.ocr_ort) |o| o.deinit();
         if (self.farm_quest.len > 0) self.allocator.free(self.farm_quest);
+        if (self.farm_chapter.len > 0) self.allocator.free(self.farm_chapter);
         if (self.farm_skills.len > 0) self.allocator.free(self.farm_skills);
         if (self.farm_support.len > 0) self.allocator.free(self.farm_support);
         if (self.farm_support_template.len > 0) self.allocator.free(self.farm_support_template);
         if (self.farm_plan.len > 0) self.allocator.free(self.farm_plan);
         if (self.farm_preset.len > 0) self.allocator.free(self.farm_preset);
+        if (self.farm_strategy.len > 0) self.allocator.free(self.farm_strategy);
+        if (self.farm_battle_profile.len > 0) self.allocator.free(self.farm_battle_profile);
         if (self.task_output.len > 0) self.allocator.free(self.task_output);
         if (self.task_inventory_scope.len > 0) self.allocator.free(self.task_inventory_scope);
         if (self.task_inventory_equip_filter.len > 0) self.allocator.free(self.task_inventory_equip_filter);
@@ -692,15 +702,26 @@ pub const Engine = struct {
             self.publishLog("info", m);
         } else |_| {}
 
-        // farm/interlude 字符串选项转入引擎持有（任务线程异步，调用方缓冲不得悬垂）。
+        // farm/interlude/story 字符串选项转入引擎持有（任务线程异步，调用方缓冲不得悬垂）。
         var farm_opts = farm;
-        if (std.mem.eql(u8, def.def.id, "farm") or std.mem.eql(u8, def.def.id, "interlude")) {
+        if (std.mem.eql(u8, def.def.id, "farm") or
+            std.mem.eql(u8, def.def.id, "interlude") or
+            std.mem.eql(u8, def.def.id, "story-push") or
+            std.mem.eql(u8, def.def.id, "free-quest"))
+        {
             farm_opts.quest = self.replaceOwned(&self.farm_quest, farm.quest);
+            farm_opts.chapter = self.replaceOwned(&self.farm_chapter, farm.chapter);
+            farm_opts.strategy = self.replaceOwned(&self.farm_strategy, if (farm.strategy.len > 0) farm.strategy else "auto");
             farm_opts.skills_json = self.replaceOwned(&self.farm_skills, farm.skills_json);
             farm_opts.support_json = self.replaceOwned(&self.farm_support, farm.support_json);
             farm_opts.support_template = self.replaceOwned(&self.farm_support_template, farm.support_template);
             farm_opts.plan_file = self.replaceOwned(&self.farm_plan, farm.plan_file);
             farm_opts.preset = self.replaceOwned(&self.farm_preset, farm.preset);
+            farm_opts.battle_profile = self.replaceOwned(&self.farm_battle_profile, if (farm.battle_profile.len > 0) farm.battle_profile else "fast");
+        } else if (std.mem.eql(u8, def.def.id, "map-nav")) {
+            // 地图导航目标：chapter/quest 两条字符串都要活到任务线程结束。
+            farm_opts.chapter = self.replaceOwned(&self.farm_chapter, farm.chapter);
+            farm_opts.quest = self.replaceOwned(&self.farm_quest, farm.quest);
         }
         // 通用小任务选项。
         if (std.mem.eql(u8, def.def.id, "screenshot") or std.mem.eql(u8, def.def.id, "inventory-scan") or
@@ -732,6 +753,12 @@ pub const Engine = struct {
             std.Thread.spawn(.{}, farmLoop, .{ self, farm_opts })
         else if (std.mem.eql(u8, def.def.id, "interlude"))
             std.Thread.spawn(.{}, interludeLoop, .{ self, farm_opts })
+        else if (std.mem.eql(u8, def.def.id, "story-push"))
+            std.Thread.spawn(.{}, storyLoop, .{ self, farm_opts, task_story.Mode.story_push })
+        else if (std.mem.eql(u8, def.def.id, "free-quest"))
+            std.Thread.spawn(.{}, storyLoop, .{ self, farm_opts, task_story.Mode.free_quest })
+        else if (std.mem.eql(u8, def.def.id, "map-nav"))
+            std.Thread.spawn(.{}, mapNavLoop, .{ self, farm_opts })
         else if (std.mem.eql(u8, def.def.id, "mail"))
             std.Thread.spawn(.{}, mailLoop, .{ self, farm_opts })
         else if (std.mem.eql(u8, def.def.id, "lottery"))
@@ -825,6 +852,27 @@ pub const Engine = struct {
         defer ctx.deinit();
         if (!task_interlude.run(&ctx, opts, .{ .ptr = self, .set = farmProgressSet })) {
             self.publishLog("error", "自动幕间副本未完成（见上条日志，现场已保留）");
+        }
+    }
+
+    /// 剧情推进任务体（第一步）：当前 0 AP 列表逐关推进，战斗复用 farm 单场环。
+    fn storyLoop(self: *Engine, opts: task_farm.FarmOptions, mode: task_story.Mode) void {
+        const name = if (mode == .story_push) "自动推主线" else "自动清free本";
+        defer finishTask(self, name);
+        var ctx = self.createContext();
+        defer ctx.deinit();
+        if (!task_story.run(&ctx, opts, .{ .ptr = self, .set = farmProgressSet }, mode)) {
+            self.publishLog("error", "剧情推进未完成（已 fail-closed 保留现场）");
+        }
+    }
+
+    /// 地图导航任务体（第二步）：chapter/quest 走数据驱动选关，空目标保留旧路径。
+    fn mapNavLoop(self: *Engine, opts: task_farm.FarmOptions) void {
+        defer finishTask(self, "地图导航");
+        var ctx = self.createContext();
+        defer ctx.deinit();
+        if (!navigate.run(&ctx, .{ .chapter = opts.chapter, .quest = opts.quest })) {
+            self.publishLog("error", "地图导航未完成（未知界面已保留现场）");
         }
     }
 

@@ -27,17 +27,19 @@ AGPL-3.0）`assets/resource/cn/image/`，已按旧工程先例登记：
 | `summon/network_error.png` | `cn/image/断网重连.png` | 断网重连提示 |
 | `summon/back.png` | `cn/image/后退按钮.png` | 返回按钮 |
 
-`chaldea_gate/`、`后退按钮.png`、`battle/是.png`、`free_quest/clear.png` 同样取自
-**MaaFgo**（AGPL-3.0，自动幕间副本/主线限制编队/Free 完成角标链路，见
-`docs/interlude-plan.md`）：
+`chaldea_gate/`、`后退按钮.png`、`battle/是.png`、`battle/开始.png`、`free_quest/clear.png`
+同样取自 **MaaFgo**（AGPL-3.0，自动幕间副本/主线限制编队/Free 完成角标链路，见
+`docs/interlude-plan.md`）。注意本项目匹配用 SQDIFF_NORMED（**分数越低越像**），
+故下列阈值已从 MaaFgo 的 CCOEFF 语义（0.8）换算为 0.08：
 
 | 文件 | 来源文件 | 用途 |
 |---|---|---|
-| `chaldea_gate/主界面页签-迦勒底之门.png` | `cn/image/chaldea_gate/主界面页签-迦勒底之门.png`（210×45；base 版 211×49，CN 优先） | 主界面迦勒底之门页签，thr 0.8 |
-| `chaldea_gate/幕间物语.png` | `cn/image/chaldea_gate/幕间物语.png`（200×68） | 迦门页的幕间物语页签，thr 0.85；**已是预裁图**（源 pipeline crop `[776,210,200,68]`），不要再裁 |
-| `后退按钮.png` | `cn/image/后退按钮.png`（129×31） | 幕间列表/专属地图返回，thr 0.8 |
-| `battle/是.png` | `cn/image/battle/是.png` | 跳过剧情确认弹窗，thr 0.8 |
-| `free_quest/clear.png` | `base/image/free_quest/clear.png`（116×23） | 专属地图行完成角标（总列表模式不用） |
+| `chaldea_gate/主界面页签-迦勒底之门.png` | `cn/image/chaldea_gate/主界面页签-迦勒底之门.png`（210×45；base 版 211×49，CN 优先） | 主界面迦勒底之门页签，thr 0.08 |
+| `chaldea_gate/幕间物语.png` | `cn/image/chaldea_gate/幕间物语.png`（200×68） | 迦门页的幕间物语页签，thr 0.08；**已是预裁图**（源 pipeline crop `[776,210,200,68]`），不要再裁 |
+| `后退按钮.png` | `cn/image/后退按钮.png`（129×31） | 幕间列表/专属地图返回，thr 0.08 |
+| `battle/是.png` | `cn/image/battle/是.png` | 跳过剧情确认弹窗，thr 0.08 |
+| `battle/开始.png` | `cn/image/开始.png`（MaaFgo `进本-编队提示-点击开始`） | 幕间点击条目后的「是否开始关卡」确认框，thr 0.08 |
+| `free_quest/clear.png` | `base/image/free_quest/clear.png`（116×23） | 专属地图行完成角标（总列表模式不用），thr 0.1 |
 
 `giftbox/` 取自 **MaaFgo**（AGPL-3.0）`assets/resource/{cn,base}/image/整理礼物盒/`；
 `mail/` 取自 **FGO-py**（AGPL-3.0）`fgoImage/mail/`（旧 Go 工程的同名模板即源于此）。
@@ -123,7 +125,11 @@ AGPL-3.0）`assets/resource/cn/image/`，已按旧工程先例登记：
 | `main_story/` | `next.png`、`next_mask.png`（cn 版）、`next_cn.png`、`next_1280.png` | MaaFgo `assets/resource/{cn,base}/image/main_story/` | AGPL-3.0；`next_cn/next_1280` 为 mask 合并/缩放后的派生 |
 | `support/` | `npcflag.png`、`npc.png` | MaaFgo `assets/resource/base/image/support/助战编入确认.png` / `助战NPC.png` | AGPL-3.0；`npcflag` 另有一版从国服截图裁剪以匹配当前布局 |
 | `class/` | 48 个职阶模板（`0-0.png` 等） | 旧 Go 工程 `../fgo-go/assets/templates/class/`（FGO-py 派生） | AGPL-3.0；必须放主目录，因 `TemplateStore.names()` 不扫 fallback，否则从者身份识别失败导致技能/宝具全跳过 |
+| `class125/`、`class75/` | 各 48 张（`0-0.png` 等） | 由 `class/` 经 OpenCV 5.1.0 `cv::resize(INTER_CUBIC)` 预生成 | AGPL-3.0 派生；运行时直接加载，避免自写插值器与 FGO-py `cv2.resize` 口径不一致（实测 1.25 倍职阶匹配分数会从 ~0.19 恶化到 ~0.85） |
+| `servant/` | 435–477 号从者的 `portrait.png` / `card.png` | FGO-py `fgoImage/servant/<id>/`（AGPL-3.0） | 场上身份识别用 63px portrait 切片、指令卡归属用 47px card 切片；旧 Go fallback 只到 434，新从者缺失会被判 0 而跳过技能/宝具，故补入主目录 |
 | 根目录 | `listbar.png`、`dropitem.png` | 旧 Go 工程（`dropitem` 取自 `cn/` 区服覆盖） | AGPL-3.0 |
 | `settle/` | `result_title.png`、`tap_hint.png`、`loot_title.png`、`next_step.png`、`dialog_close.png`、`continue_title.png`、`continue_close.png` | MuMu 国服实机截图裁剪（战斗结果/牵绊/战利品/连续对话框） | 自采，无第三方来源 |
+| `battle/跳过文字.png` | 剧情页右上「跳过」按钮（仅保留白字 alpha 蒙版） | MuMu 国服实机截图裁剪 | 自采，无第三方来源；OCR 对该白字小按钮实测只出 "BI"，故用模板兜底 |
+| `menu_cn.png` | 主界面右下「菜单」按钮（163×63） | MuMu 国服实机截图裁剪 | 自采，无第三方来源；旧 `menu` 模板与国服 UI 分数 1.36，主界面判定改用本模板 |
 
 > 直接拷贝的第三方资源仅用于本项目内部识别比对，来源与许可证如上；参考克隆保持只读。

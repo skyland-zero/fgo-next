@@ -80,7 +80,7 @@ pub fn choose(ctx: *context.Context, detect: *detect_mod.Detect, cfg: *const Con
     var refreshes: u32 = 0;
     while (!ctx.isCancelled()) {
         _ = ctx.refresh() catch {
-            _ = ctx.sleepMs(300);
+            _ = ctx.sleepMs(110);
             continue;
         };
         if (detect.isBattleFormation()) return true;
@@ -90,7 +90,7 @@ pub fn choose(ctx: *context.Context, detect: *detect_mod.Detect, cfg: *const Con
                 return false;
             }
             keys.tapCenter(ctx, keys.supportRefreshRect());
-            _ = ctx.sleepMs(500);
+            _ = ctx.sleepMs(260);
             refreshes += 1;
             continue;
         }
@@ -122,7 +122,7 @@ pub fn choose(ctx: *context.Context, detect: *detect_mod.Detect, cfg: *const Con
             ctx.log("error", "助战界面无法定位条目（模板缺失或布局变化），停机");
             return false;
         }
-        _ = ctx.sleepMs(300);
+        _ = ctx.sleepMs(110);
         if (timeout_ms > 0) {
             const elapsed_ns = std.Io.Timestamp.now(io, .awake).toNanoseconds() - start_ns;
             if (elapsed_ns > @as(i128, @intCast(timeout_ms)) * 1_000_000) {
@@ -137,7 +137,7 @@ pub fn choose(ctx: *context.Context, detect: *detect_mod.Detect, cfg: *const Con
 fn tapHit(ctx: *context.Context, p: detect_mod.HitPoint) bool {
     const n = vision.toNormalized(p.x, p.y);
     ctx.tap(n.x, n.y) catch {};
-    _ = ctx.sleepMs(1500);
+    _ = ctx.sleepMs(220);
     return true;
 }
 

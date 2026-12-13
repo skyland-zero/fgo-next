@@ -30,17 +30,6 @@ fn charRect(c: u8) vision.Rect {
     };
 }
 
-/// 逐键点击（矩形中心）+ 键间延时（源 perform(seq, delays)：delays[i] 为第 i 键后等待，缺省用末值）。
-fn performSeq(ctx: *context.Context, seq: []const u8, delays: []const u64) void {
-    for (seq, 0..) |c, i| {
-        keys.tapCenter(ctx, charRect(c));
-        if (delays.len > 0) {
-            const d = delays[@min(i, delays.len - 1)];
-            if (d > 0) _ = ctx.sleepMs(d);
-        }
-    }
-}
-
 /// 攻击按钮点击：优先 attack 模板命中中心，无命中回落攻击矩形中心（状态已由判定确认）。
 fn tapAttack(ctx: *context.Context, detect: *detect_mod.Detect) void {
     if (detect.find("attack", keys.attackRect(), 0.05)) |p| {
@@ -69,17 +58,81 @@ fn tapSkillTarget(ctx: *context.Context, detect: *detect_mod.Detect, col_idx: us
     return true;
 }
 
-/// 等待回到回合开始界面（攻击按钮在场），随后额外停 500ms（源 Detect(.5) 前置延时）。
-fn waitTurnBegin(ctx: *context.Context, detect: *detect_mod.Detect) void {
-    while (!ctx.isCancelled()) {
+/// 只点击实际选中的牌/宝具（最多 3 张），不点废卡、不尾部死睡（交由 battle 轮询接管）。
+fn tapSelectedOnly(ctx: *context.Context, seq: []const u8, profile: card.BattleProfile) void {
+    const pick_delay: u64 = if (profile == .fast) 110 else 180;
+    const tail_delay: u64 = if (profile == .fast) 40 else 90;
+    for (seq, 0..) |c, i| {
+        keys.tapCenter(ctx, charRect(c));
+        if (i + 1 < seq.len) {
+            _ = ctx.sleepMs(pick_delay);
+        } else if (tail_delay > 0) {
+            _ = ctx.sleepMs(tail_delay);
+        }
+    }
+}
+
+/// 技能点击/选目标后连点右上角加速动画（对齐 MaaFgo 战斗_技能末步加速 / 达芬奇 skip_after_confirmed_skill）。
+fn accelerateSkillAnim(ctx: *context.Context, profile: card.BattleProfile) void {
+    const gap: u64 = if (profile == .fast) 35 else 60;
+    keys.tapCenter(ctx, keys.backRect());
+    _ = ctx.sleepMs(gap);
+    keys.tapCenter(ctx, keys.backRect());
+}
+
+/// 等待攻击按钮回到视野，并处理可能与主界面同帧出现的「技能使用」确认弹窗。
+fn waitTurnBeginFast(ctx: *context.Context, detect: *detect_mod.Detect, profile: card.BattleProfile) void {
+    const poll: u64 = if (profile == .fast) 70 else 110;
+    const settle: u64 = if (profile == .fast) 30 else 100;
+    _ = ctx.sleepMs(if (profile == .fast) 120 else 220);
+    var ticks: usize = 0;
+    while (!ctx.isCancelled()) : (ticks += 1) {
         _ = ctx.refresh() catch {
-            _ = ctx.sleepMs(200);
+            _ = ctx.sleepMs(poll);
             continue;
         };
+        const dlg = detect.checkSkillConfirmDialog();
+        if (dlg.state == .confirm) {
+            if (dlg.confirm_pt) |pt| {
+                const n = vision.toNormalized(pt.x, pt.y);
+                ctx.tap(n.x, n.y) catch {};
+                _ = ctx.sleepMs(100);
+                accelerateSkillAnim(ctx, profile);
+                continue;
+            }
+        } else if (dlg.state == .already_used) {
+            if (dlg.close_pt) |pt| {
+                const n = vision.toNormalized(pt.x, pt.y);
+                ctx.tap(n.x, n.y) catch {};
+                _ = ctx.sleepMs(100);
+                continue;
+            }
+        }
         if (detect.isTurnBegin()) break;
-        _ = ctx.sleepMs(200);
+        if (ticks > 0 and ticks % 3 == 0) {
+            keys.tapCenter(ctx, keys.backRect());
+        }
+        _ = ctx.sleepMs(poll);
     }
-    _ = ctx.sleepMs(500);
+    if (settle > 0) _ = ctx.sleepMs(settle);
+}
+
+/// 点完 Attack 后动态等待指令卡入场，不再硬等 2100ms。
+fn waitCommandCards(ctx: *context.Context, detect: *detect_mod.Detect, profile: card.BattleProfile) void {
+    _ = ctx.sleepMs(if (profile == .fast) 550 else 950);
+    const poll: u64 = if (profile == .fast) 70 else 110;
+    var tries: usize = 0;
+    while (tries < 20 and !ctx.isCancelled()) : (tries += 1) {
+        refreshOrLog(ctx);
+        if (detect.areCommandCardsVisible()) break;
+        _ = ctx.sleepMs(poll);
+    }
+    _ = ctx.sleepMs(if (profile == .fast) 30 else 100);
+}
+
+/// 等待回到回合开始界面（兼容保留），内部走加速等待。
+fn waitTurnBegin(ctx: *context.Context, detect: *detect_mod.Detect) void {
+    waitTurnBeginFast(ctx, detect, .safe);
 }
 
 fn refreshOrLog(ctx: *context.Context) void {
@@ -274,6 +327,7 @@ fn splitGroups(alloc: std.mem.Allocator, text: []const u8) [][]i32 {
 pub const ClassicTurn = struct {
     cfg: ClassicConfig = .{},
     detect: detect_mod.Detect,
+    profile: card.BattleProfile = .fast,
     stage: i64 = 0,
     stage_turn: i64 = 0,
     stage_total: i64 = 0,
@@ -338,6 +392,7 @@ pub const ClassicTurn = struct {
                     const mx = @max(self.servant[0], @max(self.servant[1], self.servant[2]));
                     self.servant[i] = mx + 1;
                     self.countdown_s[i] = .{ 0, 0, 0 };
+                    self.detect.updateServantWatch(i, self.friend[i]);
                 }
             }
         }
@@ -345,7 +400,7 @@ pub const ClassicTurn = struct {
         if (self.stage_turn == 1) _ = self.detect.setupEnemyGrid();
         self.dispatchSkill();
         tapAttack(ctx, &self.detect);
-        _ = ctx.sleepMs(2100);
+        waitCommandCards(ctx, &self.detect, self.profile);
         self.selectCard();
     }
 
@@ -394,29 +449,42 @@ pub const ClassicTurn = struct {
                 .servant => self.castServantSkill(best_pos, best_skill),
                 .master => self.castMasterSkill(best_pos),
             }
-            keys.tapCenter(ctx, keys.backRect());
-            _ = ctx.sleepMs(700);
-            waitTurnBegin(ctx, &self.detect);
+            accelerateSkillAnim(ctx, self.profile);
+            waitTurnBeginFast(ctx, &self.detect, self.profile);
         }
     }
 
     fn castServantSkill(self: *ClassicTurn, pos: usize, skill: usize) void {
         const ctx = self.detect.ctx;
         keys.tapCenter(ctx, keys.servantSkillRect(pos, skill));
-        _ = ctx.sleepMs(700);
+        _ = ctx.sleepMs(if (self.profile == .fast) 140 else 300);
         refreshOrLog(ctx);
+        const dlg = self.detect.checkSkillConfirmDialog();
+        if (dlg.state == .confirm) {
+            if (dlg.confirm_pt) |pt| {
+                const n = vision.toNormalized(pt.x, pt.y);
+                ctx.tap(n.x, n.y) catch {};
+                _ = ctx.sleepMs(if (self.profile == .fast) 120 else 200);
+                refreshOrLog(ctx);
+            }
+        } else if (dlg.state == .already_used) {
+            if (dlg.close_pt) |pt| {
+                const n = vision.toNormalized(pt.x, pt.y);
+                ctx.tap(n.x, n.y) catch {};
+            }
+            self.countdown_s[pos][skill] = 1;
+            return;
+        }
         if (self.detect.isSkillNone()) {
             ctx.logf("warn", "从者{}技能{}不可用(X)", .{ pos + 1, skill + 1 });
             self.countdown_s[pos][skill] = 999;
         } else if (self.detect.isSkillCastFailed()) {
-            // 源注记：Classic 此行原写 countDown[pos][skill]=1（疑笔误串到御主表），
-            // 取 Turn 的正确索引 [0][pos][skill]（见 turn 文件头注记）。
             self.countdown_s[pos][skill] = 1;
             keys.tapCenter(ctx, keys.cancelRect());
         } else if (self.detect.getSkillTargetCount() > 0) {
             const tgt: usize = @intCast(@max(0, @min(3, self.getSkillInfo(pos, skill, 2))));
             _ = tapSkillTarget(ctx, &self.detect, tgt);
-            _ = ctx.sleepMs(300);
+            _ = ctx.sleepMs(if (self.profile == .fast) 80 else 150);
         }
     }
 
@@ -495,7 +563,7 @@ pub const ClassicTurn = struct {
                 }
             }
             tapEnemyRect(ctx, &self.detect, target);
-            _ = ctx.sleepMs(500);
+            _ = ctx.sleepMs(if (self.profile == .fast) 160 else 280);
         }
         var seq_buf: [8]u8 = undefined;
         var seq_len: usize = 0;
@@ -528,20 +596,21 @@ pub const ClassicTurn = struct {
                 }
             }
             for (card_order) |idx| {
+                if (seq_len >= 3) break;
                 seq_buf[seq_len] = '1' + @as(u8, @intCast(idx));
                 seq_len += 1;
             }
         } else {
-            scoreAndTapCards(ctx, &self.detect);
+            scoreAndTapCards(ctx, &self.detect, self.profile);
             return;
         }
-        performSeq(ctx, seq_buf[0..seq_len], &.{ 300, 300, 2300, 1300, 6000 });
+        tapSelectedOnly(ctx, seq_buf[0..@min(3, seq_len)], self.profile);
     }
 };
 
 /// 评分选卡（Classic 无宝具分支与 Plan 回落共用）：读卡色/相性/暴击/封印/分组，
 /// 60 排列打分后按序点卡牌矩形中心。
-fn scoreAndTapCards(ctx: *context.Context, detect: *detect_mod.Detect) void {
+fn scoreAndTapCards(ctx: *context.Context, detect: *detect_mod.Detect, profile: card.BattleProfile) void {
     const colors = detect.getCardColor();
     const resists = detect.getCardResist();
     const crits = detect.getCardCriticalRate();
@@ -559,11 +628,12 @@ fn scoreAndTapCards(ctx: *context.Context, detect: *detect_mod.Detect) void {
     }
     const combo = card.chooseCards(inputs);
     ctx.logf("info", "选卡 {d}{d}{d}", .{ combo[0] + 1, combo[1] + 1, combo[2] + 1 });
-    for (combo) |idx| {
+    const pick_delay: u64 = if (profile == .fast) 110 else 180;
+    for (combo, 0..) |idx, i| {
         keys.tapCenter(ctx, keys.cardRect(idx));
-        _ = ctx.sleepMs(300);
+        if (i + 1 < combo.len) _ = ctx.sleepMs(pick_delay);
     }
-    _ = ctx.sleepMs(2300);
+    _ = ctx.sleepMs(if (profile == .fast) 40 else 90);
 }
 
 // ---- PlanTurn（显式技能/宝具/选卡序列，手动顺序扩展） ----
@@ -571,6 +641,7 @@ fn scoreAndTapCards(ctx: *context.Context, detect: *detect_mod.Detect) void {
 pub const PlanTurn = struct {
     detect: detect_mod.Detect,
     plan: *const plan_mod.Plan,
+    profile: card.BattleProfile = .fast,
 
     pub fn init(ctx: *context.Context, p: *const plan_mod.Plan) PlanTurn {
         return .{ .detect = detect_mod.Detect.init(ctx), .plan = p };
@@ -588,27 +659,40 @@ pub const PlanTurn = struct {
     fn castOneSkill(self: *PlanTurn, pos: usize, skill: usize, target: i32) void {
         const ctx = self.detect.ctx;
         keys.tapCenter(ctx, keys.servantSkillRect(pos, skill));
-        _ = ctx.sleepMs(700);
+        _ = ctx.sleepMs(if (self.profile == .fast) 260 else 420);
         refreshOrLog(ctx);
+        const dlg = self.detect.checkSkillConfirmDialog();
+        if (dlg.state == .confirm) {
+            if (dlg.confirm_pt) |pt| {
+                const n = vision.toNormalized(pt.x, pt.y);
+                ctx.tap(n.x, n.y) catch {};
+                _ = ctx.sleepMs(220);
+                refreshOrLog(ctx);
+            }
+        } else if (dlg.state == .already_used) {
+            if (dlg.close_pt) |pt| {
+                const n = vision.toNormalized(pt.x, pt.y);
+                ctx.tap(n.x, n.y) catch {};
+            }
+            return;
+        }
         if (self.detect.isSkillNone()) {
             ctx.logf("warn", "计划：从者{}技能{}不可用(X)", .{ pos + 1, skill + 1 });
-            keys.tapCenter(ctx, keys.backRect());
-            _ = ctx.sleepMs(700);
+            accelerateSkillAnim(ctx, self.profile);
             return;
         }
         if (self.detect.isSkillCastFailed()) {
             ctx.logf("warn", "计划：从者{}技能{}施放失败", .{ pos + 1, skill + 1 });
             keys.tapCenter(ctx, keys.cancelRect());
-            _ = ctx.sleepMs(700);
+            _ = ctx.sleepMs(300);
             return;
         }
         if (self.detect.getSkillTargetCount() > 0) {
             tapSkillTargetFor(ctx, &self.detect, target, pos);
-            _ = ctx.sleepMs(300);
+            _ = ctx.sleepMs(160);
         }
-        keys.tapCenter(ctx, keys.backRect());
-        _ = ctx.sleepMs(700);
-        waitTurnBegin(ctx, &self.detect);
+        accelerateSkillAnim(ctx, self.profile);
+        waitTurnBeginFast(ctx, &self.detect, self.profile);
     }
 
     fn runServantSkills(self: *PlanTurn, spec: []const u8, target: i32) void {
@@ -652,9 +736,8 @@ pub const PlanTurn = struct {
             refreshOrLog(ctx);
             if (self.detect.getSkillTargetCount() > 0) _ = tapSkillTarget(ctx, &self.detect, 0);
             _ = ctx.sleepMs(300);
-            keys.tapCenter(ctx, keys.backRect());
-            _ = ctx.sleepMs(700);
-            waitTurnBegin(ctx, &self.detect);
+            accelerateSkillAnim(ctx, self.profile);
+            waitTurnBeginFast(ctx, &self.detect, self.profile);
         }
     }
 
@@ -672,18 +755,17 @@ pub const PlanTurn = struct {
             return;
         }
         keys.tapCenter(ctx, keys.masterSkillRect(0));
-        _ = ctx.sleepMs(300);
+        _ = ctx.sleepMs(240);
         keys.tapCenter(ctx, keys.masterSkillRect(3));
-        _ = ctx.sleepMs(300);
+        _ = ctx.sleepMs(240);
         keys.tapCenter(ctx, keys.orderSlotRect(@intCast(from - 1)));
-        _ = ctx.sleepMs(300);
+        _ = ctx.sleepMs(200);
         keys.tapCenter(ctx, keys.orderSlotRect(@intCast(to - 1)));
-        _ = ctx.sleepMs(300);
+        _ = ctx.sleepMs(200);
         keys.tapCenter(ctx, keys.orderConfirmRect());
-        _ = ctx.sleepMs(2600);
-        keys.tapCenter(ctx, keys.backRect());
-        _ = ctx.sleepMs(2300);
-        waitTurnBegin(ctx, &self.detect);
+        _ = ctx.sleepMs(1800);
+        accelerateSkillAnim(ctx, self.profile);
+        waitTurnBeginFast(ctx, &self.detect, self.profile);
     }
 
     pub fn runTurn(self: *PlanTurn, turn_no: i64) void {
@@ -692,8 +774,8 @@ pub const PlanTurn = struct {
         const tp = self.plan.turnFor(turn_no) orelse {
             ctx.logf("info", "回合 {d} 无计划，回落评分打法", .{turn_no});
             tapAttack(ctx, &self.detect);
-            _ = ctx.sleepMs(2100);
-            scoreAndTapCards(ctx, &self.detect);
+            waitCommandCards(ctx, &self.detect, self.profile);
+            scoreAndTapCards(ctx, &self.detect, self.profile);
             return;
         };
         ctx.logf("info", "回合 {d} 执行计划（技能 {s}，宝具 {d}，卡 {s}）", .{ turn_no, tp.servant_skills, tp.noble_phantasm, tp.cards });
@@ -718,19 +800,20 @@ pub const PlanTurn = struct {
                     break :blk best;
                 };
                 tapEnemyRect(ctx, &self.detect, tgt);
-                _ = ctx.sleepMs(500);
+                _ = ctx.sleepMs(if (self.profile == .fast) 70 else 160);
                 keys.tapCenter(ctx, keys.npRect(slot));
-                _ = ctx.sleepMs(300);
+                _ = ctx.sleepMs(if (self.profile == .fast) 100 else 180);
             } else {
                 ctx.logf("warn", "计划宝具 {d} 未就绪，跳过（不猜）", .{tp.noble_phantasm});
             }
         }
         tapAttack(ctx, &self.detect);
-        _ = ctx.sleepMs(2100);
+        waitCommandCards(ctx, &self.detect, self.profile);
         refreshOrLog(ctx);
         if (tp.cards.len > 0) {
             var it = std.mem.splitScalar(u8, tp.cards, ',');
             var tapped: usize = 0;
+            const pick_delay: u64 = if (self.profile == .fast) 110 else 180;
             while (it.next()) |tok_raw| {
                 const tok = std.mem.trim(u8, tok_raw, " \t");
                 if (tok.len == 0) continue;
@@ -740,13 +823,13 @@ pub const PlanTurn = struct {
                     continue;
                 }
                 keys.tapCenter(ctx, keys.cardRect(@intCast(idx - 1)));
-                _ = ctx.sleepMs(300);
                 tapped += 1;
                 if (tapped == 3) break;
+                _ = ctx.sleepMs(pick_delay);
             }
-            _ = ctx.sleepMs(2300);
+            _ = ctx.sleepMs(if (self.profile == .fast) 40 else 90);
         } else {
-            scoreAndTapCards(ctx, &self.detect);
+            scoreAndTapCards(ctx, &self.detect, self.profile);
         }
     }
 };
@@ -762,14 +845,47 @@ fn singleScore(colors: [5]u8, resists: [8]u8, crits: [5]u8, sealed: [5]bool, idx
 
 pub const Turn = struct {
     detect: detect_mod.Detect,
+    profile: card.BattleProfile = .fast,
     rows: []tables.ServantRow = &.{},
+    meta_rows: []tables.ServantMetaRow = &.{},
     servant_id: [3]i32 = .{ 0, 0, 0 },
+    servant_class: [3]i32 = .{ -1, -1, -1 },
+    enemy_class: [6]i32 = @splat(-1),
     stage: i64 = 0,
     stage_turn: i64 = 0,
     stage_total: i64 = 0,
     enemy_hp: [6]i64 = @splat(0),
     target: usize = 2,
     countdown_s: [3][3]i32 = .{ .{ 0, 0, 0 }, .{ 0, 0, 0 }, .{ 0, 0, 0 } },
+    main_carry: usize = 0,
+    speed_checked: bool = false,
+
+    const TurnState = struct {
+        np: [3]i64 = .{ 0, 0, 0 },
+        hp: [3]i64 = .{ 999999, 999999, 999999 },
+        hp_scanned: bool = false,
+        enemy_hp_max: i64 = 0,
+        enemy_hp_sum: i64 = 0,
+        enemy_alive: usize = 0,
+        hp_readable: bool = false,
+        enemy_np_full: bool = false,
+        enemy_np_scanned: bool = false,
+        waves_left: i64 = 0,
+        is_final_wave: bool = false,
+    };
+
+    const SkillDecision = struct {
+        target_slot: usize = 0,
+        prio: i32 = 999,
+        untargeted_known: bool = false,
+    };
+
+    const EvalContext = struct {
+        multi_kill: bool = false,
+        prefers_np_recharge: bool = false,
+        first_buster: bool = false,
+        servant_atk: [3]i32 = .{ 10000, 10000, 10000 },
+    };
 
     pub fn init(ctx: *context.Context) Turn {
         return .{ .detect = detect_mod.Detect.init(ctx) };
@@ -777,12 +893,17 @@ pub const Turn = struct {
 
     pub fn deinit(self: *Turn) void {
         if (self.rows.len > 0) self.detect.ctx.deps.allocator.free(self.rows);
+        if (self.meta_rows.len > 0) self.detect.ctx.deps.allocator.free(self.meta_rows);
         self.detect.deinit();
     }
 
     fn ensureRows(self: *Turn) void {
-        if (self.rows.len > 0) return;
-        self.rows = tables.loadServantData(self.detect.ctx.deps.allocator) catch &.{};
+        if (self.rows.len == 0) {
+            self.rows = tables.loadServantData(self.detect.ctx.deps.allocator) catch &.{};
+        }
+        if (self.meta_rows.len == 0) {
+            self.meta_rows = tables.loadServantMeta(self.detect.ctx.deps.allocator) catch &.{};
+        }
     }
 
     fn rowOf(self: *const Turn, pos: usize) ?*const tables.ServantRow {
@@ -790,10 +911,40 @@ pub const Turn = struct {
         return tables.findServant(self.rows, self.servant_id[pos]);
     }
 
+    fn metaOf(self: *const Turn, pos: usize) ?*const tables.ServantMetaRow {
+        if (self.servant_id[pos] == 0) return null;
+        return tables.findServantMeta(self.meta_rows, self.servant_id[pos]);
+    }
+
+    fn npTypeOf(self: *const Turn, pos: usize) u8 {
+        if (self.metaOf(pos)) |m| return m.np_type;
+        if (self.rowOf(pos)) |r| return @intCast(std.math.clamp(r.np[0], 0, 2));
+        return 1;
+    }
+
+    fn atkOf(self: *const Turn, pos: usize) i32 {
+        if (self.metaOf(pos)) |m| return m.atk;
+        return 10000;
+    }
+
+    fn slotActive(self: *const Turn, pos: usize) bool {
+        return self.servant_id[pos] != 0 or self.servant_class[pos] >= 0;
+    }
+
     pub fn runTurn(self: *Turn, turn_no: i64) void {
         const ctx = self.detect.ctx;
         refreshOrLog(ctx);
         self.ensureRows();
+        // 回合开始的职阶图标有入场动画；立刻识别会拿到动画帧（实测 6-0 从 0.15 恶化到 0.79）。
+        // 先等动画落定再抓一帧，身份识别失败时 resolveServantId 还会重试。
+        if (turn_no == 1) {
+            _ = ctx.sleepMs(if (self.profile == .fast) 320 else 500);
+            refreshOrLog(ctx);
+        } else {
+            // 回合切换时 Attack 先于底部状态栏淡入：稍候一帧再检测阵亡与血量，避免瞬态闪光误判换人。
+            _ = ctx.sleepMs(if (self.profile == .fast) 90 else 150);
+            refreshOrLog(ctx);
+        }
         const stage_new = self.detect.getStage();
         if (stage_new >= 0 and stage_new != self.stage) self.stage_turn = 0;
         if (stage_new >= 0) self.stage = stage_new;
@@ -804,204 +955,593 @@ pub const Turn = struct {
             self.detect.setupServantDead(friend);
             const total = self.detect.getStageTotal();
             if (total >= 0) self.stage_total = total;
-            for (&self.servant_id, 0..3) |*sid, i| sid.* = self.detect.getFieldServantId(i, self.rows);
+            for (0..3) |i| self.resolveServantSlot(i);
         } else {
             for (0..3) |i| {
-                if (self.servant_id[i] != 0 and self.detect.isServantDead(i, self.detect.isServantFriend(i))) {
-                    self.servant_id[i] = self.detect.getFieldServantId(i, self.rows);
-                    self.countdown_s[i] = .{ 0, 0, 0 };
+                const friend_now = self.detect.isServantFriend(i);
+                if (self.slotActive(i) and self.detect.isServantDead(i, friend_now)) {
+                    _ = ctx.sleepMs(90);
+                    refreshOrLog(ctx);
+                    const friend_chk = self.detect.isServantFriend(i);
+                    if (self.detect.isServantDead(i, friend_chk)) {
+                        self.resolveServantSlot(i);
+                        self.countdown_s[i] = .{ 0, 0, 0 };
+                        self.detect.updateServantWatch(i, friend_chk);
+                    }
                 }
             }
         }
-        ctx.logf("info", "回合 {d} 波次 {d}-{d} 从者 {},{},{}", .{ turn_no, self.stage, self.stage_turn, self.servant_id[0], self.servant_id[1], self.servant_id[2] });
         if (self.stage_turn == 1) {
             const grid = self.detect.setupEnemyGrid();
             self.target = if (grid == 2) 5 else 2;
+            self.enemy_class = @splat(-1);
+            const max_slots: usize = if (grid == 2) 6 else 3;
+            for (0..max_slots) |i| {
+                self.enemy_class[i] = self.detect.getEnemyClass(i) orelse -1;
+            }
         }
         self.enemy_hp = self.detect.getEnemyHpAll();
-        self.dispatchSkill();
+        var st = self.captureTurnState();
+        self.updateTeamPlan(&st);
+        ctx.logf(
+            "info",
+            "回合 {d} 波次 {d}/{d}(T{d}) [{s}] 从者 {},{},{} 主C=位{d} 敌HP={d}",
+            .{ turn_no, self.stage, self.stage_total, self.stage_turn, @tagName(self.profile), self.servant_id[0], self.servant_id[1], self.servant_id[2], self.main_carry + 1, st.enemy_hp_sum },
+        );
+        self.dispatchSkill(&st);
         tapAttack(ctx, &self.detect);
-        _ = ctx.sleepMs(2100);
+        waitCommandCards(ctx, &self.detect, self.profile);
         self.selectCard();
     }
 
-    fn dispatchSkill(self: *Turn) void {
+    fn resolveServantSlot(self: *Turn, pos: usize) void {
+        const ctx = self.detect.ctx;
+        var tries: usize = 0;
+        var cls: i32 = -1;
+        while (tries < 4 and !ctx.isCancelled()) : (tries += 1) {
+            if (self.detect.getFieldServantClassRank(pos)) |c| cls = c;
+            const id = self.detect.getFieldServantId(pos, self.rows);
+            if (id != 0) {
+                self.servant_id[pos] = id;
+                self.servant_class[pos] = if (cls >= 0) cls else if (self.rowOf(pos)) |r| r.class else -1;
+                return;
+            }
+            _ = ctx.sleepMs(if (self.profile == .fast) 110 else 180);
+            refreshOrLog(ctx);
+        }
+        self.servant_id[pos] = 0;
+        self.servant_class[pos] = cls;
+    }
+
+    fn captureTurnState(self: *const Turn) TurnState {
+        var st = TurnState{};
+        for (0..3) |i| {
+            if (self.slotActive(i)) {
+                st.np[i] = self.detect.getFieldServantNp(i);
+            }
+        }
+        for (self.enemy_hp) |hp| {
+            st.enemy_hp_sum += hp;
+            if (hp > 0) st.enemy_alive += 1;
+            st.enemy_hp_max = @max(st.enemy_hp_max, hp);
+        }
+        st.hp_readable = st.enemy_hp_sum > 0;
+        if (!st.hp_readable) {
+            var alive_cls: usize = 0;
+            for (self.enemy_class) |c| {
+                if (c >= 0) alive_cls += 1;
+            }
+            if (alive_cls > 0) st.enemy_alive = alive_cls;
+        }
+        st.is_final_wave = self.stage_total > 0 and self.stage >= self.stage_total;
+        st.waves_left = if (self.stage_total > 0) @max(0, self.stage_total - self.stage) else 1;
+        return st;
+    }
+
+    fn ensureServantHp(self: *const Turn, st: *TurnState) void {
+        if (st.hp_scanned) return;
+        st.hp_scanned = true;
+        for (0..3) |i| {
+            if (self.slotActive(i)) st.hp[i] = self.detect.getFieldServantHp(i);
+        }
+    }
+
+    fn ensureEnemyNpFull(self: *Turn, st: *TurnState) void {
+        if (st.enemy_np_scanned) return;
+        st.enemy_np_scanned = true;
+        const max_slots: usize = if (self.detect.enemy_grid == 2) 6 else 3;
+        for (0..max_slots) |i| {
+            const en = self.detect.getEnemyNp(i);
+            if (en[1] > 0 and en[0] == en[1]) {
+                st.enemy_np_full = true;
+                return;
+            }
+        }
+    }
+
+    fn bestAdvantageForServant(self: *const Turn, pos: usize, st: *const TurnState) f64 {
+        const atk_cls = self.servant_class[pos];
+        if (atk_cls < 0) return 1.0;
+        var sum_adv: f64 = 0;
+        var count: usize = 0;
+        var max_hp: i64 = -1;
+        var boss_adv: f64 = 1.0;
+        const max_slots: usize = if (self.detect.enemy_grid == 2) 6 else 3;
+        for (0..max_slots) |e| {
+            if (st.hp_readable and self.enemy_hp[e] <= 0) continue;
+            const ec = self.enemy_class[e];
+            if (ec < 0) continue;
+            const adv = detect_mod.Detect.classAdvantage(atk_cls, ec);
+            sum_adv += adv;
+            count += 1;
+            if (self.enemy_hp[e] > max_hp) {
+                max_hp = self.enemy_hp[e];
+                boss_adv = adv;
+            }
+        }
+        if (count == 0) return 1.0;
+        if (self.npTypeOf(pos) == 0) return boss_adv;
+        return sum_adv / @as(f64, @floatFromInt(count));
+    }
+
+    /// 结合从者 ATK、职阶克制、宝具定位与当前 NP 就绪度计算本波主 C。
+    fn updateTeamPlan(self: *Turn, st: *const TurnState) void {
+        var best_pos: usize = 0;
+        var best_score: f64 = -1000.0;
+        for (0..3) |i| {
+            if (!self.slotActive(i)) continue;
+            const atk_f = @as(f64, @floatFromInt(@max(1000, self.atkOf(i)))) / 10000.0;
+            const adv = self.bestAdvantageForServant(i, st);
+            const np_t = self.npTypeOf(i);
+            const role_fit: f64 = switch (np_t) {
+                2 => 0.35,
+                0 => if (st.enemy_alive <= 1 or (st.enemy_hp_max >= 55000 and st.is_final_wave)) 1.35 else 0.95,
+                else => if (st.enemy_alive >= 2) 1.35 else 1.05,
+            };
+            const np_ready_bonus: f64 = if (st.np[i] >= 100) 0.65 else if (st.np[i] >= 50) 0.25 else 0.0;
+            const np_s: f64 = if (self.metaOf(i)) |m| @as(f64, @floatFromInt(m.np_score)) / 40.0 else 0.0;
+            const score = atk_f * adv * role_fit + np_ready_bonus + np_s;
+            if (score > best_score) {
+                best_score = score;
+                best_pos = i;
+            }
+        }
+        self.main_carry = best_pos;
+    }
+
+    fn dispatchSkill(self: *Turn, st: *TurnState) void {
         for (&self.countdown_s) |*row| {
             for (row) |*v| v.* = @max(0, v.* - 1);
         }
         while (!self.detect.ctx.isCancelled()) {
-            var acted = false;
+            var best_pos: usize = 0;
+            var best_skill: usize = 0;
+            var best_dec: ?SkillDecision = null;
             for (0..3) |pos| {
-                const row = self.rowOf(pos) orelse continue;
+                if (!self.slotActive(pos)) continue;
                 for (0..3) |skill| {
                     if (self.countdown_s[pos][skill] != 0) continue;
-                    const typ = row.skills[skill][0];
-                    const par = row.skills[skill][1];
-                    if (typ == 0) continue;
                     if (!self.detect.isSkillReady(pos, skill)) continue;
-                    const cast_target = self.decideSkillCast(pos, typ, par);
-                    if (cast_target) |tgt| {
-                        self.castServantSkill(pos, skill, tgt);
-                        acted = true;
-                    } else {
-                        self.countdown_s[pos][skill] = 1;
+                    const dec = self.decideSkillCastSmart(pos, skill, st) orelse continue;
+                    if (best_dec == null or dec.prio < best_dec.?.prio) {
+                        best_dec = dec;
+                        best_pos = pos;
+                        best_skill = skill;
                     }
                 }
             }
-            if (!acted) break;
+            const chosen = best_dec orelse break;
+            self.castServantSkillFast(best_pos, best_skill, chosen.target_slot, chosen.untargeted_known);
+            // 仅刷新 NP/HP（敌方血量与波次未变，节省重复 OCR）。
+            st.* = self.captureTurnState();
+            self.updateTeamPlan(st);
         }
     }
 
-    fn fieldNpList(self: *const Turn) [3]i64 {
-        var np = [_]i64{ 100, 100, 100 };
-        for (&np, 0..) |*v, i| {
-            if (self.servant_id[i] != 0) v.* = self.detect.getFieldServantNp(i);
+    fn pickAllyForBattery(self: *const Turn, caster: usize, charge_amt: i32, st: *const TurnState, allow_full_if_boss: bool) ?usize {
+        var best_j: ?usize = null;
+        var best_score: f64 = -9999.0;
+        const charge_f: i64 = @max(10, charge_amt);
+        for (0..3) |j| {
+            if (!self.slotActive(j)) continue;
+            const np_t = self.npTypeOf(j);
+            var sc: f64 = 0;
+            if (st.np[j] >= 100) {
+                if (!allow_full_if_boss) continue;
+                sc -= 60.0;
+            } else if (st.np[j] + charge_f >= 100) {
+                sc += 60.0;
+            } else {
+                sc += @as(f64, @floatFromInt(st.np[j])) * 0.35;
+            }
+            if (j == self.main_carry) sc += 45.0;
+            if (np_t == 2) {
+                if (self.profile == .fast and (!st.is_final_wave or charge_amt >= 30)) sc -= 120.0 else sc -= 40.0;
+            } else if (np_t == 1 and st.enemy_alive >= 2) {
+                sc += 25.0;
+            } else if (np_t == 0 and (st.enemy_alive <= 1 or st.enemy_hp_max >= 55000)) {
+                sc += 25.0;
+            }
+            if (j == caster) sc -= 2.0;
+            if (sc > best_score) {
+                best_score = sc;
+                best_j = j;
+            }
         }
-        return np;
+        return best_j;
     }
 
-    /// 返回是否施放及目标参数（源 match 分派，target 为传给 castServantSkill 的 target 标量）。
-    fn decideSkillCast(self: *Turn, pos: usize, typ: i32, par: i32) ?i32 {
+    fn hasReadyAttackNp(self: *const Turn, st: *const TurnState) bool {
+        for (0..3) |i| {
+            if (!self.slotActive(i)) continue;
+            if (st.np[i] >= 100 and self.npTypeOf(i) != 2) return true;
+        }
+        return false;
+    }
+
+    fn anyDpsNeedsNp(self: *const Turn, st: *const TurnState) bool {
+        for (0..3) |i| {
+            if (!self.slotActive(i)) continue;
+            if (self.npTypeOf(i) != 2 and st.np[i] < 100) return true;
+        }
+        return false;
+    }
+
+    fn decideSkillCastSmart(self: *Turn, pos: usize, skill: usize, st: *TurnState) ?SkillDecision {
+        const final_sweep_easy = st.is_final_wave and st.hp_readable and
+            st.enemy_hp_sum <= (if (self.profile == .fast) @as(i64, 15000) else 6000) and
+            st.enemy_hp_max <= (if (self.profile == .fast) @as(i64, 10000) else 5000);
+        const enemy_easy = final_sweep_easy or ((!st.is_final_wave) and st.hp_readable and
+            st.enemy_hp_sum <= (if (self.profile == .fast) @as(i64, 28000) else 18000) and
+            st.enemy_hp_max <= (if (self.profile == .fast) @as(i64, 18000) else 12000));
+        const is_boss_wave = (!final_sweep_easy) and (st.is_final_wave or (!st.hp_readable) or
+            st.enemy_hp_max >= (if (self.profile == .fast) @as(i64, 55000) else 35000));
+
+        const m = self.metaOf(pos) orelse {
+            if (self.rowOf(pos)) |r| {
+                const typ = r.skills[skill][0];
+                const par = r.skills[skill][1];
+                if (typ == 0) return null;
+                if (self.decideSkillCastLegacy(pos, typ, par, st, enemy_easy, is_boss_wave)) |tgt| {
+                    return .{
+                        .target_slot = if (tgt <= 0) 0 else @intCast(@min(2, tgt - 1)),
+                        .prio = if (typ == 2) 10 else if (typ == 1 or typ == 3) 20 else 40,
+                        .untargeted_known = false,
+                    };
+                }
+                return null;
+            }
+            // 未收录新从者保守兜底：仅在终波或中高血量波释放，优先选主 C 为目标。
+            if (st.is_final_wave or (!enemy_easy and st.enemy_hp_max >= 40000)) {
+                return .{ .target_slot = self.main_carry, .prio = 45, .untargeted_known = false };
+            }
+            return null;
+        };
+
+        const smeta = m.skills[skill];
+        if (smeta.tags == 0) {
+            if (self.rowOf(pos)) |r| {
+                const typ = r.skills[skill][0];
+                const par = r.skills[skill][1];
+                if (typ != 0) {
+                    if (self.decideSkillCastLegacy(pos, typ, par, st, enemy_easy, is_boss_wave)) |tgt| {
+                        return .{
+                            .target_slot = if (tgt <= 0) 0 else @intCast(@min(2, tgt - 1)),
+                            .prio = if (typ == 2) 10 else 25,
+                            .untargeted_known = smeta.target_kind == 0,
+                        };
+                    }
+                    return null;
+                }
+            }
+            if (is_boss_wave) {
+                return .{ .target_slot = self.main_carry, .prio = 45, .untargeted_known = smeta.target_kind == 0 };
+            }
+            return null;
+        }
+
+        const untargeted = smeta.target_kind == 0 or smeta.target_kind == 2;
+        const opt_slot: usize = @intCast(std.math.clamp(m.np_color, 0, 2));
+
+        // 1. 纯生存 / 治疗类
+        if (smeta.isPureDefensiveOrHeal()) {
+            if (smeta.has(tables.SkillTag.heal)) {
+                self.ensureServantHp(st);
+                var min_hp: i64 = 999999;
+                var min_pos: usize = pos;
+                for (0..3) |j| {
+                    if (self.slotActive(j) and st.hp[j] < min_hp) {
+                        min_hp = st.hp[j];
+                        min_pos = j;
+                    }
+                }
+                const thresh: i64 = if (self.profile == .fast) 2800 else 6600;
+                if (min_hp < thresh) {
+                    return .{
+                        .target_slot = if (smeta.target_kind == 1) min_pos else self.main_carry,
+                        .prio = 55,
+                        .untargeted_known = untargeted,
+                    };
+                }
+            }
+            if (smeta.has(tables.SkillTag.survive)) {
+                self.ensureServantHp(st);
+                self.ensureEnemyNpFull(st);
+                const low_hp = st.hp[pos] < (if (self.profile == .fast) @as(i64, 3000) else 4200);
+                const urgent = st.enemy_np_full and (self.profile == .safe or (st.is_final_wave and st.enemy_hp_max >= 60000));
+                if (low_hp or urgent) {
+                    return .{
+                        .target_slot = if (smeta.target_kind == 1) self.main_carry else pos,
+                        .prio = 52,
+                        .untargeted_known = untargeted,
+                    };
+                }
+            }
+            return null;
+        }
+
+        // 2. 纯控场类
+        if (smeta.has(tables.SkillTag.control) and !smeta.has(tables.SkillTag.offense | tables.SkillTag.np_charge)) {
+            self.ensureEnemyNpFull(st);
+            if (st.enemy_np_full and (self.profile == .safe or is_boss_wave)) {
+                return .{ .target_slot = pos, .prio = 50, .untargeted_known = untargeted };
+            }
+            return null;
+        }
+
+        // 3. 充能类（最高优先级先抬 NP，便于后续判断）
+        if (smeta.has(tables.SkillTag.np_charge)) {
+            if (final_sweep_easy) return null;
+            const has_offense = smeta.has(tables.SkillTag.offense);
+            if (smeta.target_kind == 1) {
+                if (self.profile == .fast and enemy_easy and self.hasReadyAttackNp(st)) return null;
+                const allow_full = has_offense and st.is_final_wave and st.enemy_hp_max >= 50000;
+                if (self.pickAllyForBattery(pos, smeta.charge_np, st, allow_full)) |tgt| {
+                    return .{ .target_slot = tgt, .prio = 10, .untargeted_known = false };
+                }
+                return null;
+            }
+            if (smeta.has(tables.SkillTag.team_ally)) {
+                if (final_sweep_easy) return null;
+                if (self.profile == .fast and enemy_easy and self.hasReadyAttackNp(st) and !has_offense) return null;
+                if (self.anyDpsNeedsNp(st) or (has_offense and (st.is_final_wave or !enemy_easy))) {
+                    const tgt = if (smeta.target_kind == 3) opt_slot else self.main_carry;
+                    return .{ .target_slot = tgt, .prio = 12, .untargeted_known = untargeted };
+                }
+                return null;
+            }
+            // 自充
+            if (st.np[pos] >= 100) {
+                if (!(has_offense and (st.is_final_wave or is_boss_wave) and pos == self.main_carry)) return null;
+            }
+            if (self.profile == .fast and enemy_easy and self.hasReadyAttackNp(st)) return null;
+            if (smeta.has(tables.SkillTag.short_1t) and !st.is_final_wave and enemy_easy and self.main_carry != pos) return null;
+            const tgt = if (smeta.target_kind == 3) opt_slot else pos;
+            return .{ .target_slot = tgt, .prio = 14, .untargeted_known = untargeted };
+        }
+
+        // 4. 增伤/攻防混合类
+        if (smeta.has(tables.SkillTag.offense)) {
+            if (final_sweep_easy) return null;
+            const is_1t = smeta.has(tables.SkillTag.short_1t);
+            if (is_1t) {
+                if (self.profile == .fast and !st.is_final_wave) {
+                    const high_wave = (!st.hp_readable) or st.enemy_hp_max >= 32000 or st.enemy_hp_sum >= 45000;
+                    const carrying_np = st.hp_readable and st.enemy_hp_max >= 26000 and
+                        ((smeta.target_kind == 1 and st.np[self.main_carry] >= 100) or (smeta.target_kind != 1 and st.np[pos] >= 100));
+                    if (!high_wave and !carrying_np) return null;
+                } else if (enemy_easy and !st.is_final_wave) {
+                    return null;
+                }
+            } else if (self.profile == .fast and enemy_easy and st.waves_left >= 2) {
+                // 超简单 1T 杂鱼波省动画保留 3T Buff 给第 2~3 波
+                return null;
+            }
+            if (smeta.target_kind == 1) {
+                // 单体增伤给主 C（非辅助）
+                const tgt = self.main_carry;
+                if (self.profile == .fast and self.npTypeOf(tgt) == 2 and !is_boss_wave) return null;
+                return .{ .target_slot = tgt, .prio = if (is_1t) 30 else 20, .untargeted_known = false };
+            }
+            const tgt = if (smeta.target_kind == 3) opt_slot else pos;
+            return .{ .target_slot = tgt, .prio = if (is_1t) 32 else 22, .untargeted_known = untargeted };
+        }
+
+        // 5. NP 回收率 / 产星辅助类（不无脑点）
+        if (smeta.has(tables.SkillTag.np_gain | tables.SkillTag.star)) {
+            if (enemy_easy) return null;
+            if (smeta.target_kind == 1) {
+                if (st.np[self.main_carry] < 100 or is_boss_wave) {
+                    return .{ .target_slot = self.main_carry, .prio = 36, .untargeted_known = false };
+                }
+                return null;
+            }
+            if (st.np[pos] < 100 or is_boss_wave) {
+                const tgt = if (smeta.target_kind == 3) opt_slot else pos;
+                return .{ .target_slot = tgt, .prio = 38, .untargeted_known = untargeted };
+            }
+            return null;
+        }
+
+        // 6. 剩余携带 survive 混合类（例如无敌产星等）：仅终波或高压启用
+        if (smeta.has(tables.SkillTag.survive)) {
+            self.ensureServantHp(st);
+            self.ensureEnemyNpFull(st);
+            if (st.enemy_np_full or (self.profile == .safe and st.hp[pos] < 4500)) {
+                return .{ .target_slot = if (smeta.target_kind == 1) self.main_carry else pos, .prio = 52, .untargeted_known = untargeted };
+            }
+            return null;
+        }
+        return null;
+    }
+
+    fn decideSkillCastLegacy(self: *Turn, pos: usize, typ: i32, par: i32, st: *TurnState, enemy_easy: bool, is_boss_wave: bool) ?i32 {
         switch (typ) {
-            1 => return @intCast(pos + 1),
+            1 => {
+                if (self.profile == .fast and enemy_easy and st.waves_left >= 2) return null;
+                return @intCast(pos + 1);
+            },
             2 => {
-                var np = self.fieldNpList();
+                var np = st.np;
                 switch (par) {
                     0 => {
-                        if (np[0] < 100 or np[1] < 100 or np[2] < 100) return 0;
+                        if (self.anyDpsNeedsNp(st)) return 0;
                     },
                     1 => {
-                        var tgt: usize = 0;
-                        for (np, 0..) |v, i| {
-                            if (v < np[tgt]) tgt = i;
-                        }
-                        if (np[tgt] < 100) return @intCast(tgt + 1);
+                        if (self.profile == .fast and enemy_easy and self.hasReadyAttackNp(st)) return null;
+                        if (self.pickAllyForBattery(pos, 30, st, false)) |tgt| return @intCast(tgt + 1);
                     },
                     2 => {
                         np[pos] = 100;
                         if (np[0] < 100 or np[1] < 100 or np[2] < 100) return 0;
                     },
                     3, 4 => {
-                        if (self.stage_turn > 1) return 0;
+                        if (self.stage_turn <= 1 and !enemy_easy) return 0;
                     },
                     5 => {
-                        if (np[pos] < 100) return @intCast(pos + 1);
+                        if (np[pos] < 100 and !(self.profile == .fast and enemy_easy and self.hasReadyAttackNp(st))) {
+                            return @intCast(pos + 1);
+                        }
                     },
                     else => return 0,
                 }
                 return null;
             },
             3 => {
-                var np = [_]i64{ 0, 0, 0 };
-                for (&np, 0..) |*v, i| {
-                    if (self.servant_id[i] != 0) v.* = self.detect.getFieldServantNp(i);
-                }
                 switch (par) {
                     0, 3, 4 => {
-                        if (np[0] >= 100 or np[1] >= 100 or np[2] >= 100) return 0;
+                        if (st.np[0] >= 100 or st.np[1] >= 100 or st.np[2] >= 100) return 0;
                     },
                     1 => {
+                        if (st.np[self.main_carry] >= 100) return @intCast(self.main_carry + 1);
                         var tgt: usize = 0;
-                        for (np, 0..) |v, i| {
-                            if (v > np[tgt]) tgt = i;
+                        for (st.np, 0..) |v, i| {
+                            if (v > st.np[tgt]) tgt = i;
                         }
-                        if (np[tgt] >= 100) return @intCast(tgt + 1);
+                        if (st.np[tgt] >= 100) return @intCast(tgt + 1);
                     },
                     2 => {
-                        np[pos] = 0;
-                        if (np[0] >= 100 or np[1] >= 100 or np[2] >= 100) return 0;
+                        for (0..3) |i| {
+                            if (i != pos and st.np[i] >= 100) return 0;
+                        }
                     },
                     5 => {
-                        if (np[pos] >= 100) return @intCast(pos + 1);
+                        if (st.np[pos] >= 100) return @intCast(pos + 1);
                     },
                     else => return 0,
                 }
                 return null;
             },
-            4, 5, 6 => return 0,
+            4, 5, 6 => {
+                if (self.profile == .fast and enemy_easy and !st.is_final_wave) return null;
+                return @intCast(self.main_carry + 1);
+            },
             7 => {
-                var hp = [_]i64{ 999999, 999999, 999999 };
-                for (&hp, 0..) |*v, i| {
-                    if (self.servant_id[i] != 0) v.* = self.detect.getFieldServantHp(i);
-                }
+                self.ensureServantHp(st);
+                const thresh: i64 = if (self.profile == .fast) 2800 else 6600;
                 switch (par) {
                     0 => {
-                        if (hp[0] < 6600 or hp[1] < 6600 or hp[2] < 6600) return 0;
+                        if (st.hp[0] < thresh or st.hp[1] < thresh or st.hp[2] < thresh) return 0;
                     },
                     1 => {
                         var tgt: usize = 0;
-                        for (hp, 0..) |v, i| {
-                            if (v < hp[tgt]) tgt = i;
+                        for (st.hp, 0..) |v, i| {
+                            if (v < st.hp[tgt]) tgt = i;
                         }
-                        if (hp[tgt] < 6600) return @intCast(tgt + 1);
+                        if (st.hp[tgt] < thresh) return @intCast(tgt + 1);
                     },
                     2 => {
-                        hp[pos] = 999999;
-                        if (hp[0] < 6600 or hp[1] < 6600 or hp[2] < 6600) return 0;
+                        for (0..3) |i| {
+                            if (i != pos and st.hp[i] < thresh) return 0;
+                        }
                     },
-                    3, 4 => return 0,
                     5 => {
-                        if (hp[pos] < 6600) return @intCast(pos + 1);
+                        if (st.hp[pos] < thresh) return @intCast(pos + 1);
                     },
-                    else => return 0,
+                    else => {},
                 }
                 return null;
             },
             8 => {
-                for (0..6) |i| {
-                    const en = self.detect.getEnemyNp(i);
-                    if (en[1] > 0 and en[0] == en[1]) return @intCast(pos + 1);
-                }
+                self.ensureEnemyNpFull(st);
+                if (st.enemy_np_full and (self.profile == .safe or is_boss_wave)) return @intCast(pos + 1);
                 return null;
             },
             9 => {
-                if (self.detect.getFieldServantHp(pos) < 3300) return @intCast(pos + 1);
-                for (0..6) |i| {
-                    const en = self.detect.getEnemyNp(i);
-                    if (en[1] > 0 and en[0] == en[1]) return @intCast(pos + 1);
-                }
+                self.ensureServantHp(st);
+                self.ensureEnemyNpFull(st);
+                if (st.hp[pos] < (if (self.profile == .fast) @as(i64, 2800) else 3500)) return @intCast(pos + 1);
+                if (st.enemy_np_full and (self.profile == .safe or is_boss_wave)) return @intCast(pos + 1);
                 return null;
             },
             else => return null,
         }
     }
 
-    fn castServantSkill(self: *Turn, pos: usize, skill: usize, target: i32) void {
+    fn castServantSkillFast(self: *Turn, pos: usize, skill: usize, target_slot: usize, untargeted_known: bool) void {
         const ctx = self.detect.ctx;
         keys.tapCenter(ctx, keys.servantSkillRect(pos, skill));
-        _ = ctx.sleepMs(700);
+        _ = ctx.sleepMs(if (self.profile == .fast) 140 else 280);
         refreshOrLog(ctx);
+
+        const dlg = self.detect.checkSkillConfirmDialog();
+        if (dlg.state == .confirm) {
+            if (dlg.confirm_pt) |pt| {
+                const n = vision.toNormalized(pt.x, pt.y);
+                ctx.tap(n.x, n.y) catch {};
+                _ = ctx.sleepMs(if (self.profile == .fast) 120 else 200);
+                refreshOrLog(ctx);
+            }
+        } else if (dlg.state == .already_used) {
+            if (dlg.close_pt) |pt| {
+                const n = vision.toNormalized(pt.x, pt.y);
+                ctx.tap(n.x, n.y) catch {};
+            }
+            self.countdown_s[pos][skill] = 1;
+            return;
+        }
+
         if (self.detect.isSkillNone()) {
             ctx.logf("warn", "从者{}技能{}不可用(X)", .{ pos + 1, skill + 1 });
             self.countdown_s[pos][skill] = 999;
-            keys.tapCenter(ctx, keys.backRect());
-            _ = ctx.sleepMs(700);
-        } else if (self.detect.isSkillCastFailed()) {
+            return;
+        }
+        if (self.detect.isSkillCastFailed()) {
             ctx.logf("warn", "从者{}技能{}施放失败", .{ pos + 1, skill + 1 });
             self.countdown_s[pos][skill] = 1;
             keys.tapCenter(ctx, keys.cancelRect());
-        } else if (self.detect.getSkillTargetCount() > 0) {
-            const f = self.rowOf(pos).?.skills[skill][1];
-            const raw_idx: usize = if (f >= 6 and f <= 8) @intCast(f - 5) else @intCast(@max(0, @min(3, target)));
-            const col: usize = if (raw_idx == 0) 0 else raw_idx - 1;
-            _ = tapSkillTarget(ctx, &self.detect, col);
-            _ = ctx.sleepMs(300);
-            keys.tapCenter(ctx, keys.backRect());
-            _ = ctx.sleepMs(700);
-        } else {
-            keys.tapCenter(ctx, keys.backRect());
-            _ = ctx.sleepMs(700);
+            _ = ctx.sleepMs(120);
+            return;
         }
-        waitTurnBegin(ctx, &self.detect);
+
+        const n_targets = self.detect.getSkillTargetCount();
+        if (n_targets > 0) {
+            const col: usize = if (target_slot < n_targets) target_slot else 0;
+            _ = tapSkillTarget(ctx, &self.detect, col);
+            _ = ctx.sleepMs(if (self.profile == .fast) 80 else 150);
+        } else if (!untargeted_known) {
+            // 仅在未知是否无选人框时留短缓冲防止动画还没进
+        }
+        self.countdown_s[pos][skill] = 1;
+        accelerateSkillAnim(ctx, self.profile);
+        waitTurnBeginFast(ctx, &self.detect, self.profile);
     }
 
-    /// Turn 选卡评分（源 evaluate，见文件头注记的移植范围）。
-    fn evaluate(self: *const Turn, picks: []const usize, color8: [8]u8, sealed5: [5]bool, resist8: [8]f64, crit5: [5]f64, group8: [8]u8, np_not_ready: [3]bool) f64 {
+    /// Turn 选卡评分（修正首卡色 bug、加入 Mighty Chain/多怪切目标/高血连携与 ATK 权重）。
+    fn evaluate(
+        picks: []const usize,
+        color8: [8]u8,
+        sealed5: [5]bool,
+        resist8: [8]f64,
+        crit5: [5]f64,
+        group8: [8]u8,
+        np_not_ready: [3]bool,
+        eval_ctx: EvalContext,
+    ) f64 {
         var chain_error = false;
         for (picks) |p| {
             if (p < 5 and sealed5[p]) chain_error = true;
         }
-        // colorChain 码：单色 0/1/2、三色齐全 3、其余 -1。
         var seen = [_]bool{ false, false, false };
         var distinct: usize = 0;
         var only_color: u8 = 0;
@@ -1014,25 +1554,33 @@ pub const Turn = struct {
             }
         }
         const code: i32 = if (distinct == 1) @intCast(only_color) else if (distinct == 3) 3 else -1;
-        const fb: u32 = if (code == 3) 7 else (@as(u32, 1) << @intCast(color8[0]));
-        const turn_color_w = [_]f64{ 1.0, 0.8, 1.1 };
+        // 修正：首卡染色看 picks[0]，三色 Mighty Chain 视为三首卡同时生效 (fb = 7)
+        const fb: u32 = if (code == 3) 7 else (@as(u32, 1) << @intCast(color8[picks[0]]));
+        const turn_color_w = [_]f64{ 1.0, 0.8, 1.15 };
         var score: f64 = 0;
         for (picks, 0..) |p, i| {
             if (p >= 5) continue;
             const bonus: f64 = (if ((fb & 4) != 0) @as(f64, 0.3) else 0) + (if ((fb & 1) != 0) @as(f64, 0.1) else 0);
             var crit_boost = crit5[p];
             if ((fb & 2) != 0) crit_boost += 0.2;
-            const term = (bonus + card.position_weight[i] * turn_color_w[color8[p]]) *
+            const g = group8[p];
+            const atk_w: f64 = if (g < 3)
+                0.85 + 0.15 * @min(1.6, @as(f64, @floatFromInt(@max(1000, eval_ctx.servant_atk[g]))) / 10000.0)
+            else
+                1.0;
+            var term = (bonus + card.position_weight[i] * turn_color_w[color8[p]]) *
                 (1.0 + @min(1.0, crit_boost)) +
                 @as(f64, @floatFromInt(@intFromBool(code == 2)));
-            score += term * resist8[p] * @as(f64, @floatFromInt(@intFromBool(!sealed5[p])));
+            if (eval_ctx.first_buster and i == 0 and color8[p] == 2) term += 0.45;
+            score += term * resist8[p] * atk_w * @as(f64, @floatFromInt(@intFromBool(!sealed5[p])));
         }
-        // 组切换项。
-        var alive: usize = 0;
-        for (self.enemy_hp) |hp| {
-            if (hp > 0) alive += 1;
+        if (code == 3) score += 2.2;
+
+        var same_group = true;
+        for (picks[1..]) |p| {
+            if (group8[p] != group8[picks[0]]) same_group = false;
         }
-        if (alive > 1 and self.enemy_hp[self.target] < 20000) {
+        if (eval_ctx.multi_kill) {
             var switches: usize = 0;
             var prev: ?u8 = null;
             for (picks) |p| {
@@ -1042,17 +1590,12 @@ pub const Turn = struct {
                 }
                 prev = group8[p];
             }
-            score += 4.0 * @as(f64, @floatFromInt(switches));
+            score += 5.5 * @as(f64, @floatFromInt(switches));
+            if (same_group) score -= 4.5;
+        } else if (!chain_error and same_group) {
+            score += (if (code == -1) @as(f64, 2.4) else 3.8) * resist8[picks[0]];
         }
-        // 同组项。
-        var same_group = true;
-        for (picks[1..]) |p| {
-            if (group8[p] != group8[picks[0]]) same_group = false;
-        }
-        if (!chain_error and same_group) {
-            score += (if (code == -1) @as(f64, 1.8) else 3.0) * resist8[picks[0]];
-        }
-        // Arts 同色 + NP 未满组加成。
+
         if (code == 0) {
             var seen_groups = [_]bool{ false, false, false };
             var count: usize = 0;
@@ -1064,25 +1607,62 @@ pub const Turn = struct {
                     count += 1;
                 }
             }
-            score += 2.3 * @as(f64, @floatFromInt(count));
+            const arts_w: f64 = if (eval_ctx.prefers_np_recharge) 2.8 else 2.1;
+            score += arts_w * @as(f64, @floatFromInt(count));
         }
         if (code == 1) score += 3.0;
         return score;
     }
 
+    fn estAoeNpDmg(self: *const Turn, pos: usize, conservative: bool) i64 {
+        const atk_f = @as(f64, @floatFromInt(@max(6000, self.atkOf(pos)))) / 10000.0;
+        var adv_sum: f64 = 0.0;
+        var count: usize = 0;
+        const max_slots: usize = if (self.detect.enemy_grid == 2) 6 else 3;
+        for (0..max_slots) |e| {
+            if (self.enemy_hp[e] <= 0) continue;
+            const ec = self.enemy_class[e];
+            if (ec >= 0) {
+                adv_sum += detect_mod.Detect.classAdvantage(self.servant_class[pos], ec);
+                count += 1;
+            }
+        }
+        const avg_adv = if (count > 0) adv_sum / @as(f64, @floatFromInt(count)) else 1.0;
+        const base: f64 = if (conservative) 16000.0 else 22000.0;
+        return @intFromFloat(@round(base * avg_adv * atk_f));
+    }
+
+    fn estSingleNpDmg(self: *const Turn, pos: usize, target_pos: usize, conservative: bool) i64 {
+        const atk_f = @as(f64, @floatFromInt(@max(6000, self.atkOf(pos)))) / 10000.0;
+        const adv = detect_mod.Detect.classAdvantage(self.servant_class[pos], self.enemy_class[target_pos]);
+        const base: f64 = if (conservative) 34000.0 else 46000.0;
+        return @intFromFloat(@round(base * adv * atk_f));
+    }
+
     pub fn selectCard(self: *Turn) void {
         const ctx = self.detect.ctx;
         self.ensureRows();
+        if (!self.speed_checked) {
+            self.speed_checked = true;
+            if (self.detect.findBattleSpeed1x()) |sp| {
+                const n = vision.toNormalized(sp.x, sp.y);
+                ctx.tap(n.x, n.y) catch {};
+                ctx.log("info", "检测到 1x 战斗倍速，切换为 2x");
+                _ = ctx.sleepMs(70);
+                refreshOrLog(ctx);
+            }
+        }
+
         const colors5 = self.detect.getCardColor();
         var color8: [8]u8 = @splat(0);
         @memcpy(color8[0..5], &colors5);
         for (0..3) |i| {
-            color8[5 + i] = if (self.rowOf(i)) |r| @intCast(@max(0, @min(2, r.np[1]))) else 0;
+            color8[5 + i] = if (self.metaOf(i)) |m| m.np_color else if (self.rowOf(i)) |r| @intCast(@max(0, @min(2, r.np[1]))) else 0;
         }
         const sealed5 = self.detect.isCardSealed();
         const ready = self.detect.isHouguReady();
         var np_not_ready = [_]bool{ false, false, false };
-        for (&np_not_ready, 0..) |*v, i| v.* = self.detect.getFieldServantNp(i) < 100;
+        for (&np_not_ready, 0..) |*v, i| v.* = !ready[i];
         const resist_raw = self.detect.getCardResist();
         var resist8: [8]f64 = @splat(0);
         for (&resist8, 0..) |*v, i| v.* = card.resist_weight[resist_raw[i]];
@@ -1095,9 +1675,7 @@ pub const Turn = struct {
         group8[6] = 1;
         group8[7] = 2;
 
-        var support: []const usize = &.{};
-        var area: []const usize = &.{};
-        var targeted: []const usize = &.{};
+        // 修正：0=单体(ST), 1=光炮(AoE), 2=辅助(Support)
         var support_buf: [3]usize = undefined;
         var area_buf: [3]usize = undefined;
         var targeted_buf: [3]usize = undefined;
@@ -1105,19 +1683,26 @@ pub const Turn = struct {
         var area_n: usize = 0;
         var targeted_n: usize = 0;
         for (0..3) |j| {
-            if (!ready[j] or self.servant_id[j] == 0) continue;
-            const cat = if (self.rowOf(j)) |r| r.np[0] else -1;
+            if (!ready[j] or !self.slotActive(j)) continue;
+            if (self.servant_id[j] == 0) {
+                // 未知新从者已满 NP：在末波或非低血波按 AoE 保守出牌
+                area_buf[area_n] = j;
+                area_n += 1;
+                continue;
+            }
+            const cat = self.npTypeOf(j);
             if (cat == 0) {
-                support_buf[support_n] = j;
-                support_n += 1;
+                targeted_buf[targeted_n] = j;
+                targeted_n += 1;
             } else if (cat == 1) {
                 area_buf[area_n] = j;
                 area_n += 1;
-            } else if (cat == 2) {
-                targeted_buf[targeted_n] = j;
-                targeted_n += 1;
+            } else {
+                support_buf[support_n] = j;
+                support_n += 1;
             }
         }
+
         var sum_hp: i64 = 0;
         var alive: usize = 0;
         var max_hp: i64 = 0;
@@ -1126,46 +1711,154 @@ pub const Turn = struct {
             if (hp > 0) alive += 1;
             max_hp = @max(max_hp, hp);
         }
-        const keep_area = self.stage == self.stage_total or (alive > 1 and sum_hp > 12000);
-        if (!keep_area) area_n = 0;
-        const keep_targeted = self.stage == self.stage_total or max_hp > 23000 + 8000 * @as(i64, @intCast(area_n));
-        if (!keep_targeted) targeted_n = 0;
-        support = support_buf[0..support_n];
-        area = area_buf[0..area_n];
-        targeted = targeted_buf[0..targeted_n];
+        const hp_readable = sum_hp > 0;
+        const is_final = self.stage_total > 0 and self.stage >= self.stage_total;
+        const conservative = self.profile == .safe or is_final;
 
+        // 光炮排序：预估高伤光炮排前面，尽量 1 发清场省动画
+        if (area_n > 1) {
+            var a: usize = 0;
+            while (a < area_n) : (a += 1) {
+                var b: usize = a + 1;
+                while (b < area_n) : (b += 1) {
+                    if (self.estAoeNpDmg(area_buf[b], conservative) > self.estAoeNpDmg(area_buf[a], conservative)) {
+                        const tmp = area_buf[a];
+                        area_buf[a] = area_buf[b];
+                        area_buf[b] = tmp;
+                    }
+                }
+            }
+        }
+
+        // 光炮门控 + 防多余动画溢杀（残血收尾直接平砍省宝具动画）
+        const final_easy_kill = is_final and hp_readable and
+            ((alive == 1 and max_hp <= (if (self.profile == .fast) @as(i64, 12000) else 5000)) or
+            (alive <= 2 and sum_hp <= (if (self.profile == .fast) @as(i64, 15000) else 6000)));
+        const area_sum_thresh: i64 = if (self.profile == .fast) 10000 else 14000;
+        const area_solo_thresh: i64 = if (self.profile == .fast) 24000 else 28000;
+        const keep_area = (!final_easy_kill) and (is_final or !hp_readable or (alive >= 2 and sum_hp > area_sum_thresh) or (alive == 1 and max_hp > area_solo_thresh));
+        var sim_hp = self.enemy_hp;
+        var kept_area_n: usize = 0;
+        if (keep_area) {
+            for (area_buf[0..area_n]) |j| {
+                if (hp_readable and kept_area_n > 0) {
+                    const left_hp = maxAliveHp(sim_hp);
+                    if (self.profile == .fast and left_hp <= 4000) break;
+                    if (is_final and self.profile == .safe) {
+                        // 高难稳健终波可多补光炮
+                    } else if (left_hp <= 2500) {
+                        break;
+                    }
+                }
+                area_buf[kept_area_n] = j;
+                kept_area_n += 1;
+                if (hp_readable) {
+                    const dmg = self.estAoeNpDmg(j, conservative);
+                    for (&sim_hp) |*hp| hp.* = @max(0, hp.* - dmg);
+                }
+            }
+        }
+        area_n = kept_area_n;
+
+        // 单体门控
+        const st_base: i64 = if (self.profile == .fast) 18000 else 22000;
+        const keep_targeted = (!final_easy_kill) and (is_final or !hp_readable or max_hp > st_base + 12000 * @as(i64, @intCast(area_n)));
+        if (!keep_targeted) targeted_n = 0;
+
+        // 辅助宝具门控：速刷非高压/非终波绝不放动画，终波低血杂鱼也跳过
+        const keep_support = if (final_easy_kill)
+            false
+        else if (self.profile == .fast)
+            (is_final and (!hp_readable or max_hp >= 45000)) or (hp_readable and max_hp >= 85000)
+        else
+            (is_final and (!hp_readable or max_hp >= 22000)) or (!hp_readable) or (alive >= 2 and sum_hp >= 50000) or (max_hp >= 55000);
+        if (!keep_support) support_n = 0;
+
+        // 确定本回合首选目标（决定单敌集火还是多敌连杀）
+        const prev_target = self.target;
+        var tgt_before = prev_target;
+        if (hp_readable) {
+            if (targeted_n > 0) {
+                tgt_before = highestAlive(self.enemy_hp) orelse 0;
+            } else {
+                const post_aoe_alive = countAlive(sim_hp);
+                const kill_thresh: i64 = if (self.profile == .fast) 24000 else 18000;
+                if (post_aoe_alive >= 2) {
+                    if (lowestAlive(sim_hp)) |low_pos| {
+                        tgt_before = if (sim_hp[low_pos] < kill_thresh) low_pos else (highestAlive(sim_hp) orelse low_pos);
+                    }
+                } else if (highestAlive(sim_hp)) |hi_pos| {
+                    tgt_before = hi_pos;
+                }
+            }
+        }
+        self.target = tgt_before;
+        if (hp_readable and (self.stage_turn == 1 or targeted_n > 0 or self.target != prev_target or self.enemy_hp[prev_target] <= 0)) {
+            tapEnemyRect(ctx, &self.detect, self.target);
+            _ = ctx.sleepMs(if (self.profile == .fast) 70 else 150);
+        }
+
+        // 模拟单体宝具减伤并截断溢出单体宝具
+        var kept_st_n: usize = 0;
+        var sim_tgt = self.target;
+        for (targeted_buf[0..targeted_n]) |j| {
+            if (hp_readable and kept_st_n > 0) {
+                if (!anyAlive(sim_hp)) break;
+                if (sim_hp[sim_tgt] <= 0) {
+                    sim_tgt = highestAlive(sim_hp) orelse break;
+                }
+                if (self.profile == .fast and sim_hp[sim_tgt] <= 4000) break;
+            }
+            if (hp_readable and sim_hp[sim_tgt] <= 0 and !is_final) continue;
+            targeted_buf[kept_st_n] = j;
+            kept_st_n += 1;
+            if (hp_readable) {
+                const dmg = self.estSingleNpDmg(j, sim_tgt, conservative);
+                sim_hp[sim_tgt] = @max(0, sim_hp[sim_tgt] - dmg);
+                if (anyAlive(sim_hp) and sim_hp[sim_tgt] == 0) {
+                    sim_tgt = highestAlive(sim_hp) orelse sim_tgt;
+                }
+            }
+        }
+        targeted_n = kept_st_n;
+        self.target = sim_tgt;
+
+        // 最多 3 张牌：先辅助宝具，再光炮，再单体
         var hougu_picks: [3]usize = undefined;
         var hougu_len: usize = 0;
-        for (support) |j| {
-            hougu_picks[hougu_len] = j + 5;
-            hougu_len += 1;
-        }
-        for (area) |j| {
-            hougu_picks[hougu_len] = j + 5;
-            hougu_len += 1;
-        }
-        for (targeted) |j| {
-            hougu_picks[hougu_len] = j + 5;
-            hougu_len += 1;
-        }
-
-        if (self.stage_turn == 1 or targeted.len > 0 or self.enemy_hp[self.target] == 0) {
-            var tgt: usize = 0;
-            for (self.enemy_hp, 0..) |hp, i| {
-                if (hp > self.enemy_hp[tgt]) tgt = i;
+        for (support_buf[0..support_n]) |j| {
+            if (hougu_len < 3) {
+                hougu_picks[hougu_len] = j + 5;
+                hougu_len += 1;
             }
-            self.target = tgt;
-            tapEnemyRect(ctx, &self.detect, self.target);
-            _ = ctx.sleepMs(500);
         }
-        for (&self.enemy_hp) |*hp| hp.* = @max(0, hp.* - 18000 * @as(i64, @intCast(area.len)));
-        if (anyAlive(self.enemy_hp) and self.enemy_hp[self.target] == 0) self.target = lastAlive(self.enemy_hp);
-        for (targeted) |_| {
-            self.enemy_hp[self.target] = @max(0, self.enemy_hp[self.target] - 48000);
-            if (anyAlive(self.enemy_hp) and self.enemy_hp[self.target] == 0) self.target = lastAlive(self.enemy_hp);
+        for (area_buf[0..area_n]) |j| {
+            if (hougu_len < 3) {
+                hougu_picks[hougu_len] = j + 5;
+                hougu_len += 1;
+            }
+        }
+        for (targeted_buf[0..targeted_n]) |j| {
+            if (hougu_len < 3) {
+                hougu_picks[hougu_len] = j + 5;
+                hougu_len += 1;
+            }
         }
 
-        // 枚举剩余卡排列取 evaluate 最大组合。
+        const sim_alive_post = if (hp_readable) countAlive(sim_hp) else 1;
+        const post_min_hp: i64 = if (hp_readable) blk: {
+            if (lowestAlive(sim_hp)) |lp| break :blk sim_hp[lp];
+            break :blk 0;
+        } else 999999;
+        const kill_thresh: i64 = if (self.profile == .fast) 24000 else 18000;
+        const multi_kill = hp_readable and sim_alive_post >= 2 and post_min_hp > 0 and post_min_hp < kill_thresh;
+        const eval_ctx = EvalContext{
+            .multi_kill = multi_kill,
+            .prefers_np_recharge = (!is_final) and self.anyDpsStillCharging(&ready),
+            .first_buster = self.profile == .fast and multi_kill,
+            .servant_atk = .{ self.atkOf(0), self.atkOf(1), self.atkOf(2) },
+        };
+
         const need: usize = 3 - hougu_len;
         var best_picks: [3]usize = .{ 0, 1, 2 };
         var best_score: f64 = -std.math.inf(f64);
@@ -1174,13 +1867,14 @@ pub const Turn = struct {
             var all: [3]usize = undefined;
             @memcpy(all[0..hougu_len], hougu_picks[0..hougu_len]);
             @memcpy(all[hougu_len..3], perm[0..need]);
-            const s = self.evaluate(all[0..3], color8, sealed5, resist8, crit5, group8, np_not_ready);
+            const s = evaluate(all[0..3], color8, sealed5, resist8, crit5, group8, np_not_ready, eval_ctx);
             if (s > best_score) {
                 best_score = s;
                 best_picks = perm;
             }
         }
-        var seq_buf: [8]u8 = undefined;
+
+        var seq_buf: [3]u8 = undefined;
         var seq_len: usize = 0;
         for (hougu_picks[0..hougu_len]) |p| {
             seq_buf[seq_len] = '1' + @as(u8, @intCast(p - 5)) + 5; // '6'..'8'
@@ -1190,17 +1884,14 @@ pub const Turn = struct {
             seq_buf[seq_len] = '1' + @as(u8, @intCast(idx));
             seq_len += 1;
         }
-        for (0..5) |idx| {
-            var used = false;
-            for (best_picks[0..need]) |b| {
-                if (b == idx) used = true;
-            }
-            if (!used) {
-                seq_buf[seq_len] = '1' + @as(u8, @intCast(idx));
-                seq_len += 1;
-            }
+        tapSelectedOnly(ctx, seq_buf[0..seq_len], self.profile);
+    }
+
+    fn anyDpsStillCharging(self: *const Turn, ready: *const [3]bool) bool {
+        for (0..3) |i| {
+            if (self.slotActive(i) and self.npTypeOf(i) != 2 and !ready[i]) return true;
         }
-        performSeq(ctx, seq_buf[0..seq_len], &.{ 300, 300, 2300, 1300, 6000 });
+        return false;
     }
 };
 
@@ -1210,13 +1901,39 @@ fn anyAlive(hp: [6]i64) bool {
     }
     return false;
 }
-fn lastAlive(hp: [6]i64) usize {
-    var i: usize = 6;
-    while (i > 0) {
-        i -= 1;
-        if (hp[i] > 0) return i;
+fn countAlive(hp: [6]i64) usize {
+    var c: usize = 0;
+    for (hp) |v| {
+        if (v > 0) c += 1;
     }
-    return 0;
+    return c;
+}
+fn maxAliveHp(hp: [6]i64) i64 {
+    var mx: i64 = 0;
+    for (hp) |v| mx = @max(mx, v);
+    return mx;
+}
+fn highestAlive(hp: [6]i64) ?usize {
+    var best: ?usize = null;
+    var best_hp: i64 = 0;
+    for (hp, 0..) |v, i| {
+        if (v > best_hp) {
+            best_hp = v;
+            best = i;
+        }
+    }
+    return best;
+}
+fn lowestAlive(hp: [6]i64) ?usize {
+    var best: ?usize = null;
+    var best_hp: i64 = std.math.maxInt(i64);
+    for (hp, 0..) |v, i| {
+        if (v > 0 and v < best_hp) {
+            best_hp = v;
+            best = i;
+        }
+    }
+    return best;
 }
 
 /// 5 选 need 的有序排列迭代器（里程表步进 + 合法性过滤，need<=3）。

@@ -24,8 +24,11 @@ pub const FarmOptions = struct {
     max_turn: i64 = 40,
     settle_ms: i64 = 60000,
     quest: []const u8 = "",
+    /// 地图导航任务复用：章节/篇章路径（如 "1-0"）或地点（"1-0-0"）。
+    chapter: []const u8 = "",
     team: i64 = 0,
     strategy: []const u8 = "auto",
+    battle_profile: []const u8 = "fast",
     support_json: []const u8 = "",
     /// 助战定向模板名（空=通用旗标定位首行；高级筛选 Phase 4）。
     support_template: []const u8 = "",
@@ -102,37 +105,54 @@ pub fn isSettling(ctx: *const context.Context) bool {
 /// 模板均从国服截图裁剪，来源见 PLAN.md；不写死裸坐标点击。
 pub fn settleBattle(ctx: *context.Context) void {
     var ticks: usize = 0;
+    var saw_settle = false;
+    var idle_ticks: usize = 0;
     while (ticks < 80 and !ctx.isCancelled()) : (ticks += 1) {
         _ = ctx.refresh() catch {
-            _ = ctx.sleepMs(400);
+            _ = ctx.sleepMs(120);
             continue;
         };
 
         // 1) 战后「是否连续进行同一关卡？」→ 点左侧「关闭」回地图，不连续出击。
         if (ctx.match("settle/continue_title", .{ .x = 0, .y = 0, .w = 1280, .h = 200 }, 0.15).found) {
+            saw_settle = true;
+            idle_ticks = 0;
             if (tapTmpl(ctx, "settle/continue_close", .{ .x = 250, .y = 530, .w = 350, .h = 120 }, 0.15)) {
-                _ = ctx.sleepMs(1000);
+                _ = ctx.sleepMs(220);
                 continue;
             }
         }
         // 2) 战利品详情弹窗 → 点弹窗「关闭」。
         if (tapTmpl(ctx, "settle/dialog_close", .{ .x = 450, .y = 500, .w = 400, .h = 150 }, 0.15)) {
-            _ = ctx.sleepMs(700);
+            saw_settle = true;
+            idle_ticks = 0;
+            _ = ctx.sleepMs(160);
             continue;
         }
         // 3) 「请点击游戏界面」→ 点提示中心推进。
         if (tapTmpl(ctx, "settle/tap_hint", .{ .x = 350, .y = 580, .w = 580, .h = 120 }, 0.15)) {
-            _ = ctx.sleepMs(800);
+            saw_settle = true;
+            idle_ticks = 0;
+            _ = ctx.sleepMs(150);
             continue;
         }
         // 4) 「获得的战利品」→ 点右下「下一步」。
         if (ctx.match("settle/loot_title", .{ .x = 0, .y = 20, .w = 900, .h = 100 }, 0.15).found) {
+            saw_settle = true;
+            idle_ticks = 0;
             if (tapTmpl(ctx, "settle/next_step", .{ .x = 950, .y = 580, .w = 300, .h = 120 }, 0.15)) {
-                _ = ctx.sleepMs(800);
+                _ = ctx.sleepMs(180);
                 continue;
             }
         }
-        _ = ctx.sleepMs(400);
+        if (isSettling(ctx)) {
+            saw_settle = true;
+            idle_ticks = 0;
+        } else if (saw_settle) {
+            idle_ticks += 1;
+            if (idle_ticks >= 10) break;
+        }
+        _ = ctx.sleepMs(90);
     }
 }
 
@@ -190,12 +210,12 @@ pub fn eatApple(ctx: *context.Context, left: *i64, kind: i64) bool {
     const kind_clamped: usize = @intCast(std.math.clamp(kind, 0, 4));
     if (kind_clamped == 3) {
         keys.tapCenter(ctx, keys.appleBlueRect());
-        _ = ctx.sleepMs(600);
+        _ = ctx.sleepMs(200);
     }
     keys.tapCenter(ctx, keys.appleRect(kind_clamped));
-    _ = ctx.sleepMs(600);
+    _ = ctx.sleepMs(200);
     keys.tapCenter(ctx, keys.appleConfirmRect());
-    _ = ctx.sleepMs(1200);
+    _ = ctx.sleepMs(450);
     left.* -= 1;
     ctx.log("warn", "已吃苹果");
     return true;
@@ -205,7 +225,7 @@ fn waitFormation(ctx: *context.Context, detect: *detect_mod.Detect, settle_ms: i
     const start = nowMs(ctx);
     while (!ctx.isCancelled()) {
         if (refreshOrLog(ctx) and detect.isBattleFormation()) return true;
-        _ = ctx.sleepMs(250);
+        _ = ctx.sleepMs(90);
         if (settle_ms > 0 and nowMs(ctx) - start > settle_ms) {
             ctx.log("error", "等待编队界面超时，停机");
             return false;
@@ -220,6 +240,10 @@ pub const FightResult = struct {
     exceeded: bool = false,
 };
 
+pub fn battleProfile(raw: []const u8) battle_mod.BattleProfile {
+    return if (std.mem.eql(u8, raw, "safe")) .safe else .fast;
+}
+
 /// 单场战斗（farm 与 interlude 共用）；plan 由调用方持有至返回。
 /// 行为取自原 run 的 Battle.init/setPlan/run/deinit + 超限判定，farm 语义不变。
 pub fn fightOnce(
@@ -228,10 +252,11 @@ pub fn fightOnce(
     cfg: turn.ClassicConfig,
     plan: *const plan_mod.Plan,
     max_turn: i64,
+    profile: battle_mod.BattleProfile,
     progress: Progress,
 ) FightResult {
     progress.set(progress.ptr, "战斗中", 0);
-    var battle = battle_mod.Battle.init(ctx, mode, cfg, .{ .max_turns = max_turn });
+    var battle = battle_mod.Battle.init(ctx, mode, cfg, .{ .max_turns = max_turn, .profile = profile });
     if (mode == .plan) battle.setPlan(plan);
     const result = battle.run();
     battle.deinit();
@@ -316,7 +341,7 @@ pub fn run(ctx: *context.Context, opts_in: FarmOptions, progress: Progress) void
         var entered = false;
         while (!ctx.isCancelled()) {
             if (!refreshOrLog(ctx)) {
-                _ = ctx.sleepMs(300);
+                _ = ctx.sleepMs(120);
                 continue;
             }
             // 任务从结算页恢复时先推进结算（模板识别，不盲点）。
@@ -348,7 +373,7 @@ pub fn run(ctx: *context.Context, opts_in: FarmOptions, progress: Progress) void
                 } else {
                     keys.tapCenter(ctx, keys.attackRect());
                 }
-                _ = ctx.sleepMs(2000);
+                _ = ctx.sleepMs(400);
                 entered = true;
                 break;
             }
@@ -358,11 +383,11 @@ pub fn run(ctx: *context.Context, opts_in: FarmOptions, progress: Progress) void
                     break :outer;
                 }
                 keys.tapCenter(ctx, keys.mainStartRect());
-                _ = ctx.sleepMs(1200);
+                _ = ctx.sleepMs(500);
                 _ = refreshOrLog(ctx);
                 if (detect.isBattleContinue()) {
                     keys.tapCenter(ctx, keys.continueRect());
-                    _ = ctx.sleepMs(500);
+                    _ = ctx.sleepMs(220);
                 } else if (detect.isSkillCastFailed()) {
                     keys.tapCenter(ctx, keys.cancelRect());
                     ctx.log("warn", "体力罐不足，停止刷本");
@@ -378,7 +403,7 @@ pub fn run(ctx: *context.Context, opts_in: FarmOptions, progress: Progress) void
                     const cur = detect.getTeamIndex() orelse -1;
                     if (cur + 1 != opts.team) {
                         keys.tapCenter(ctx, keys.teamTabRect(@intCast(@max(0, @min(14, opts.team - 1)))));
-                        _ = ctx.sleepMs(1000);
+                        _ = ctx.sleepMs(350);
                     }
                 }
                 // 编队开始：模板命中中心点击（battlebegin 即开始战斗按钮），无命中回落空格键位。
@@ -389,7 +414,7 @@ pub fn run(ctx: *context.Context, opts_in: FarmOptions, progress: Progress) void
                 } else {
                     keys.tapCenter(ctx, keys.attackRect());
                 }
-                _ = ctx.sleepMs(2000);
+                _ = ctx.sleepMs(400);
                 entered = true;
                 break;
             } else if (detect.isBattleContinue()) {
@@ -399,14 +424,14 @@ pub fn run(ctx: *context.Context, opts_in: FarmOptions, progress: Progress) void
                     break :outer;
                 }
                 keys.tapCenter(ctx, keys.continueRect());
-                _ = ctx.sleepMs(500);
+                _ = ctx.sleepMs(220);
                 _ = refreshOrLog(ctx);
                 if (detect.isApEmpty() and !eatApple(ctx, &apples_left, opts.apple_kind)) {
                     ctx.log("info", "AP 不足且无苹果，停止刷本");
                     break :outer;
                 }
                 if (!support_mod.choose(ctx, &detect, &support_cfg, opts.settle_ms)) break :outer;
-                _ = ctx.sleepMs(6000);
+                _ = ctx.sleepMs(800);
                 entered = true;
                 break;
             } else if (detect.isSkillCastFailed()) {
@@ -418,12 +443,12 @@ pub fn run(ctx: *context.Context, opts_in: FarmOptions, progress: Progress) void
                 break;
             } else if (detect.isAddFriend()) {
                 keys.tapCenter(ctx, keys.addFriendRect());
-                _ = ctx.sleepMs(300);
+                _ = ctx.sleepMs(180);
             } else if (detect.isSpecialDropSuspended()) {
                 keys.tapCenter(ctx, keys.escRect());
-                _ = ctx.sleepMs(300);
+                _ = ctx.sleepMs(180);
             } else {
-                _ = ctx.sleepMs(300);
+                _ = ctx.sleepMs(120);
             }
         }
         if (!entered) break;
@@ -431,7 +456,7 @@ pub fn run(ctx: *context.Context, opts_in: FarmOptions, progress: Progress) void
         // ---- 单场战斗（战斗体抽到 fightOnce，行为不变） ----
         battles_done += 1;
         ctx.logf("info", "第 {d} 场战斗", .{battles_done});
-        const result = fightOnce(ctx, mode, cfg, &plan, opts.max_turn, progress);
+        const result = fightOnce(ctx, mode, cfg, &plan, opts.max_turn, battleProfile(opts.battle_profile), progress);
         if (result.exceeded) {
             ctx.log("error", "单场回合数超限，停止刷本");
             break;

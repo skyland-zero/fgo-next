@@ -612,12 +612,13 @@ export async function startTask(taskIdOverride?: string): Promise<void> {
   if (tid === "farm") {
     const totalTimes = Math.max(1, Number(opts.times || "1") || 1);
     const strat = opts.strategy || "auto";
+    const prof = opts.battle_profile || "fast";
     const preset = opts.preset ? ` · 预设 ${opts.preset}` : "";
     let step = 0;
     const totalSteps = totalTimes * 4;
     appendLog(
       "info",
-      `farm 启动：计划 ${totalTimes} 场，策略 ${strat}${preset}，关卡 ${opts.quest || "手动当前关"}`,
+      `farm 启动：计划 ${totalTimes} 场，策略 ${strat}(${prof})${preset}，关卡 ${opts.quest || "手动当前关"}`,
     );
 
     runnerTimer = setInterval(() => {

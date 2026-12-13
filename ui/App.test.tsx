@@ -14,7 +14,7 @@ test("renders light desktop workbench with Home portal by default without monito
   expect(texts).toContain("当前体力 AP");
   expect(texts).toContain("快捷启动台");
   expect(texts).toContain("全部 (23)");
-  expect(texts).toContain("已就绪 (11)");
+  expect(texts).toContain("已就绪 (12)");
   expect(texts).toContain("战斗相关");
   expect(texts).toContain("日常行为");
   expect(texts).toContain("基础流程");

@@ -8,6 +8,7 @@ const std = @import("std");
 const context = @import("context.zig");
 const vision = @import("../vision.zig");
 const templates_mod = @import("../templates.zig");
+const opencv_shim = @import("../opencv_shim.zig");
 const tables = @import("../tables.zig");
 
 pub const Rect = vision.Rect;
@@ -22,22 +23,31 @@ fn rr(x1: i32, y1: i32, x2: i32, y2: i32) Rect {
 
 const ClassTmpl = struct {
     name: []const u8,
-    tmpl: vision.Template,
+    /// 指向 TemplateStore 缓存（reload 后失效）；classCache 不拥有模板内存。
+    tmpl: *const vision.Template,
 };
+
+const watch_grid_n: usize = 14;
+const watch_sample_bytes: usize = watch_grid_n * watch_grid_n * 3;
 
 pub const Detect = struct {
     ctx: *context.Context,
     /// 敌方阵型：0=横排 3 敌（CN 默认），2=两行 6 敌（FGO-py enemyGird 语义，1 从未启用）。
     enemy_grid: u8 = 0,
-    // 死亡监视基线（portrait 区域像素指纹 + 助战标记），setupServantDead 时建立。
-    watch_ready: bool = false,
-    watch_hash: [3]u64 = .{ 0, 0, 0 },
+    // 死亡监视基线（portrait 区域降采样补丁 + 助战标记），setupServantDead 时建立。
+    watch_ready: [3]bool = .{ false, false, false },
+    watch_patch: [3][watch_sample_bytes]u8 = std.mem.zeroes([3][watch_sample_bytes]u8),
     watch_friend: [3]bool = .{ false, false, false },
-    // 职阶模板缩放缓存（75% 敌方阵型判定 / 125% 场上从者职阶）。
+    // 职阶模板缩放缓存（75% 6敌小标 / 95% 3敌大标 / 125% 我方底部职阶）。
     class_75: ?[]ClassTmpl = null,
+    class_95: ?[]ClassTmpl = null,
     class_125: ?[]ClassTmpl = null,
     // 充能图标小图缓存（77% 缩放，6 敌阵型用；源 CHARGE{i}_SMALL）。
     charge_small: ?[3]vision.Template = null,
+    // 场上从者识别切片缓存：servant/<id>/portrait.png 按 63px 行切、
+    // servant/<id>/card.png 按 47px 行切（源 FGO-py readSplit；旧 Go 同法）。
+    portrait_cache: std.AutoHashMapUnmanaged(i32, []vision.Template) = .empty,
+    card_cache: std.AutoHashMapUnmanaged(i32, []vision.Template) = .empty,
 
     pub fn init(ctx: *context.Context) Detect {
         return .{ .ctx = ctx };
@@ -45,6 +55,7 @@ pub const Detect = struct {
 
     pub fn deinit(self: *Detect) void {
         if (self.class_75) |list| freeClassList(self.ctx.deps.allocator, list);
+        if (self.class_95) |list| freeClassList(self.ctx.deps.allocator, list);
         if (self.class_125) |list| freeClassList(self.ctx.deps.allocator, list);
         if (self.charge_small) |*arr| {
             for (arr) |*t| {
@@ -52,16 +63,40 @@ pub const Detect = struct {
                 self.ctx.deps.allocator.free(t.mask);
             }
         }
+        self.freeChunkCache(&self.portrait_cache);
+        self.freeChunkCache(&self.card_cache);
         self.* = undefined;
     }
 
-    fn freeClassList(alloc: std.mem.Allocator, list: []ClassTmpl) void {
-        for (list) |ct| {
-            alloc.free(ct.name);
-            alloc.free(ct.tmpl.rgb);
-            alloc.free(ct.tmpl.mask);
+    fn freeChunkCache(self: *Detect, cache: *std.AutoHashMapUnmanaged(i32, []vision.Template)) void {
+        const alloc = self.ctx.deps.allocator;
+        var it = cache.iterator();
+        while (it.next()) |entry| {
+            for (entry.value_ptr.*) |*t| {
+                alloc.free(t.rgb);
+                alloc.free(t.mask);
+            }
+            alloc.free(entry.value_ptr.*);
         }
+        cache.deinit(alloc);
+    }
+
+    fn freeClassList(alloc: std.mem.Allocator, list: []ClassTmpl) void {
+        for (list) |ct| alloc.free(ct.name);
         alloc.free(list);
+    }
+
+    /// OpenCV INTER_CUBIC 缩放（运行时不回退纯 Zig）；旧 DLL/未加载返回错误。
+    /// 与 FGO-py `cv2.resize(..., INTER_CUBIC)` 同口径。
+    fn resizeImage(self: *Detect, src: *const vision.RgbaImage, nw: u32, nh: u32) !vision.RgbaImage {
+        const m = self.ctx.ocv orelse return error.OpenCvUnavailable;
+        return opencv_shim.resizeRgba(m.api, self.ctx.deps.allocator, src, nw, nh);
+    }
+
+    /// OpenCV 矩形裁剪（运行时不回退纯 Zig）。
+    fn cropImage(self: *Detect, src: *const vision.RgbaImage, region: Rect) !vision.RgbaImage {
+        const m = self.ctx.ocv orelse return error.OpenCvUnavailable;
+        return opencv_shim.cropRgba(m.api, self.ctx.deps.allocator, src, region);
     }
 
     // ---- 基础匹配工具 ----
@@ -134,11 +169,111 @@ pub const Detect = struct {
 
     // ---- 界面判定（FGO-py 同名函数逐项平移） ----
 
+    /// 五张手卡是否已入场可点（至少第 1/3/5 卡位任两位能识别出卡色）。
+    pub fn areCommandCardsVisible(self: *const Detect) bool {
+        const img = self.frame() orelse return false;
+        var hits: usize = 0;
+        inline for (.{ 0, 2, 4 }) |i| {
+            const x = 80 + 257 * @as(i32, @intCast(i));
+            if (self.selectBest(img, &.{ "arts", "quick", "buster" }, rr(x, 537, x + 51, 581), 0.2) != null) {
+                hits += 1;
+            }
+        }
+        return hits >= 2;
+    }
+
+    /// 选卡界面的 1x 战斗倍速图标检测（MIT 模板自 davinci 1920→1280 缩放）；若已在 2x 返回 null。
+    pub fn findBattleSpeed1x(self: *const Detect) ?HitPoint {
+        const roi = rr(1080, 18, 1185, 92);
+        if (self.has("battle/speed_2", roi, 0.14)) return null;
+        return self.find("battle/speed_1", roi, 0.14);
+    }
+
+    pub const SkillConfirmState = enum { none, confirm, already_used };
+    pub const SkillConfirmResult = struct {
+        state: SkillConfirmState = .none,
+        confirm_pt: ?HitPoint = null,
+        close_pt: ?HitPoint = null,
+    };
+
+    /// 检测国服「技能使用」二次确认弹窗（仅当弹窗标题命中时才根据确认按钮亮度与模板派生点击点）。
+    pub fn checkSkillConfirmDialog(self: *const Detect) SkillConfirmResult {
+        const dlg = self.find("battle/dialog_skill_use", rr(515, 138, 740, 222), 0.14) orelse return .{};
+        // SKILL_USE_CONFIRM_REGION (0.566, 0.565, 0.039, 0.044) -> 1280x720 = (724, 407, 50, 32)
+        const luma = self.meanBrightness(rr(724, 407, 774, 439));
+        if (luma > 180.0) {
+            return .{
+                .state = .confirm,
+                .confirm_pt = .{ .x = dlg.x + 205, .y = dlg.y + 238 },
+            };
+        }
+        const close_pt = self.find("close", rr(1040, 130, 1160, 230), 0.15) orelse
+            HitPoint{ .x = dlg.x + 468, .y = dlg.y - 3 };
+        return .{
+            .state = .already_used,
+            .close_pt = close_pt,
+        };
+    }
+
+    /// 通用结算推进提示识别（仅在「点击屏幕继续」等底部横幅真正出现时触发，绝不误触角落 HUD）。
+    pub fn findScreenAdvanceHint(self: *const Detect) ?HitPoint {
+        if (self.find("settle/tap_hint", rr(350, 580, 930, 700), 0.08)) |p| return p;
+        return null;
+    }
+
+    /// 敌方第 pos 位职阶（grid=0 用 class95 支持 0..2，grid=2 用 class75 支持 0..5；无命中返回 null）。
+    pub fn getEnemyClass(self: *Detect, pos: usize) ?i32 {
+        if (self.enemy_grid == 2) {
+            if (pos >= 6) return null;
+            const col: i32 = @intCast(pos % 3);
+            const row: i32 = @intCast(pos / 3);
+            const x = 110 + col * 200 - row * 100;
+            const y = 1 + row * 99;
+            return self.selectClass(.s75, rr(x, y, x + 63, y + 48));
+        }
+        if (pos >= 3) return null;
+        const x = 5 + 250 * @as(i32, @intCast(pos));
+        return self.selectClass(.s95, rr(x, 2, x + 92, 76));
+    }
+
+    /// 职阶克制倍率（进攻方 atk_cls 对 防御方 def_cls）。未知职阶按 1.0 处理。
+    pub fn classAdvantage(atk_cls: i32, def_cls: i32) f64 {
+        if (atk_cls < 0 or def_cls < 0) return 1.0;
+        if (atk_cls == 7) { // Berserker: 1.5x against almost all, 0.5x vs Foreigner, 1.0x Shielder
+            if (def_cls == 12) return 0.5;
+            if (def_cls == 0) return 1.0;
+            return 1.5;
+        }
+        return switch (atk_cls) {
+            1 => if (def_cls == 3 or def_cls == 7) @as(f64, 2.0) else if (def_cls == 2 or def_cls == 8) @as(f64, 0.5) else 1.0,
+            2 => if (def_cls == 1 or def_cls == 7) @as(f64, 2.0) else if (def_cls == 3 or def_cls == 8) @as(f64, 0.5) else 1.0,
+            3 => if (def_cls == 2 or def_cls == 7) @as(f64, 2.0) else if (def_cls == 1 or def_cls == 8) @as(f64, 0.5) else 1.0,
+            4 => if (def_cls == 5 or def_cls == 7 or def_cls == 14) @as(f64, 2.0) else if (def_cls == 6 or def_cls == 8) @as(f64, 0.5) else 1.0,
+            5 => if (def_cls == 6 or def_cls == 7 or def_cls == 14) @as(f64, 2.0) else if (def_cls == 4 or def_cls == 8) @as(f64, 0.5) else 1.0,
+            6 => if (def_cls == 4 or def_cls == 7 or def_cls == 14) @as(f64, 2.0) else if (def_cls == 5 or def_cls == 8) @as(f64, 0.5) else 1.0,
+            8 => if (def_cls == 11 or def_cls == 7) @as(f64, 2.0) else if (def_cls == 9) @as(f64, 0.5) else 1.0,
+            9 => if (def_cls == 8 or def_cls == 7 or def_cls == 14) @as(f64, 2.0) else if (def_cls == 11) @as(f64, 0.5) else 1.0,
+            10 => if (def_cls == 4 or def_cls == 5 or def_cls == 6) @as(f64, 1.5) else if (def_cls == 12 or def_cls == 7) @as(f64, 2.0) else if (def_cls == 1 or def_cls == 2 or def_cls == 3 or def_cls == 13) @as(f64, 0.5) else 1.0,
+            11 => if (def_cls == 9 or def_cls == 7) @as(f64, 2.0) else if (def_cls == 8) @as(f64, 0.5) else 1.0,
+            12 => if (def_cls == 7 or def_cls == 12 or def_cls == 13) @as(f64, 2.0) else if (def_cls == 10) @as(f64, 0.5) else 1.0,
+            13 => if (def_cls == 1 or def_cls == 2 or def_cls == 3) @as(f64, 1.5) else if (def_cls == 10 or def_cls == 7) @as(f64, 2.0) else if (def_cls == 4 or def_cls == 5 or def_cls == 6 or def_cls == 12) @as(f64, 0.5) else 1.0,
+            else => if (def_cls == 7) @as(f64, 1.5) else 1.0,
+        };
+    }
+
     pub fn isTurnBegin(self: *const Detect) bool {
         return self.hasDefault("attack", rr(1155, 635, 1210, 682));
     }
     pub fn isBattleFinished(self: *const Detect) bool {
         return self.hasDefault("dropitem", rr(110, 30, 264, 76));
+    }
+
+    /// 国服「战斗结果」结算页（实测 dropitem 角标不在此页，需 OCR 双通道确认）。
+    pub fn isBattleResult(self: *const Detect) bool {
+        const ctx = self.ctx;
+        const t = ctx.ocrText(rr(520, 30, 770, 90)) catch return false;
+        defer ctx.deps.allocator.free(t);
+        return std.mem.indexOf(u8, t, "战斗结果") != null;
     }
     pub fn isBattleDefeated(self: *const Detect) bool {
         return self.hasDefault("defeated", rr(603, 100, 690, 176));
@@ -147,7 +282,8 @@ pub const Detect = struct {
         return self.hasDefault("battlecontinue", rr(704, 530, 976, 618));
     }
     pub fn isMainInterface(self: *const Detect) bool {
-        return self.hasDefault("menu", rr(1104, 613, 1267, 676));
+        return self.hasDefault("menu", rr(1104, 613, 1267, 676)) or
+            self.hasDefault("menu_cn", rr(1104, 613, 1267, 676));
     }
     pub fn isApEmpty(self: *const Detect) bool {
         return self.hasDefault("apempty", rr(522, 582, 758, 652));
@@ -297,7 +433,7 @@ pub const Detect = struct {
     /// 手卡归属分组（头像条纹互匹配聚类，FGO-py getCardGroup 原算法）：
     /// 第 i 张卡的 (113+257i,460)-(144+257i,472) 条纹作模板，
     /// 在被比卡的 (106+257item,440)-(150+257item,492) 区内找 <0.025 同簇；组号按发现序。
-    pub fn getCardGroup(self: *const Detect) [5]u8 {
+    pub fn getCardGroup(self: *Detect) [5]u8 {
         var result = [_]u8{ 255, 255, 255, 255, 255 };
         const img = self.frame() orelse return result;
         const m = self.ctx.ocv orelse return result;
@@ -309,7 +445,7 @@ pub const Detect = struct {
             var item: usize = 0;
             while (!universe[item]) : (item += 1) {}
             const strip_rect = rr(113 + 257 * @as(i32, @intCast(item)), 460, 144 + 257 * @as(i32, @intCast(item)), 472);
-            var strip = vision.crop(alloc, img, strip_rect) catch return result;
+            var strip = self.cropImage(img, strip_rect) catch return result;
             var tmpl = vision.makeTemplate(alloc, &strip, "") catch {
                 strip.deinit(alloc);
                 return result;
@@ -411,48 +547,38 @@ pub const Detect = struct {
 
     // ---- 敌方 ----
 
-    /// 构建缩放职阶模板缓存（scale 为 0.75 或 1.25）；条目自持 name 副本，
+    const ClassScale = enum { s75, s95, s125 };
+
+    /// 构建缩放职阶模板缓存（75 / 95 / 125）；条目自持 name 副本，
     /// 与 freeClassList 对称释放。
-    fn classCache(self: *Detect, scale: f64) ?[]ClassTmpl {
+    fn classCache(self: *Detect, scale: ClassScale) ?[]ClassTmpl {
         const alloc = self.ctx.deps.allocator;
         const store = self.ctx.deps.templates orelse return null;
         const names = store.names("class") catch return null;
         defer templates_mod.freeNames(alloc, names);
         var list: std.ArrayList(ClassTmpl) = .empty;
         errdefer {
-            for (list.items) |ct| {
-                alloc.free(ct.name);
-                alloc.free(ct.tmpl.rgb);
-                alloc.free(ct.tmpl.mask);
-            }
+            for (list.items) |ct| alloc.free(ct.name);
             list.deinit(alloc);
         }
+        const scaled_dir: []const u8 = switch (scale) {
+            .s75 => "class75",
+            .s95 => "class95",
+            .s125 => "class125",
+        };
         for (names) |name| {
-            var raw = store.loadImage(name) catch continue;
-            const tw: u32 = @max(1, @as(u32, @intFromFloat(@round(@as(f64, @floatFromInt(raw.width)) * scale))));
-            const th: u32 = @max(1, @as(u32, @intFromFloat(@round(@as(f64, @floatFromInt(raw.height)) * scale))));
-            var scaled = vision.resize(alloc, &raw, tw, th) catch {
-                raw.deinit(alloc);
-                continue;
-            };
-            raw.deinit(alloc);
-            const tmpl = vision.makeTemplate(alloc, &scaled, name) catch {
-                scaled.deinit(alloc);
-                continue;
-            };
-            scaled.deinit(alloc);
-            const owned_name = alloc.dupe(u8, name) catch {
-                alloc.free(tmpl.rgb);
-                alloc.free(tmpl.mask);
-                continue;
-            };
+            // names("class") 返回不带前缀的 stem（如 "6-0"）。
+            // 直接复用 TemplateStore.load 的缓存模板，保证与 MCP match 同源同 mask。
+            var scaled_buf: [128]u8 = undefined;
+            const scaled_name = std.fmt.bufPrint(&scaled_buf, "{s}/{s}", .{ scaled_dir, name }) catch continue;
+            const tmpl = store.load(scaled_name) catch continue;
+            const owned_name = alloc.dupe(u8, name) catch continue;
             list.append(alloc, .{ .name = owned_name, .tmpl = tmpl }) catch {
                 alloc.free(owned_name);
-                alloc.free(tmpl.rgb);
-                alloc.free(tmpl.mask);
                 continue;
             };
         }
+        self.ctx.logf("debug", "职阶模板 scale={s} names={d} loaded={d}", .{ scaled_dir, names.len, list.items.len });
         return list.toOwnedSlice(alloc) catch return null;
     }
 
@@ -461,12 +587,15 @@ pub const Detect = struct {
         return std.fmt.parseInt(i32, name[0..dash], 10) catch null;
     }
 
-    /// 职阶判定（缩放档 75 或 125；无命中返回 null）。pos 为该档对应的槽位下标语义调用方给出 region。
-    fn selectClass(self: *Detect, scaled125: bool, region: Rect) ?i32 {
-        const alloc = self.ctx.deps.allocator;
-        const cache: *?[]ClassTmpl = if (scaled125) &self.class_125 else &self.class_75;
+    /// 职阶判定（缩放档 75 / 95 / 125；无命中返回 null）。
+    fn selectClass(self: *Detect, scale: ClassScale, region: Rect) ?i32 {
+        const cache: *?[]ClassTmpl = switch (scale) {
+            .s75 => &self.class_75,
+            .s95 => &self.class_95,
+            .s125 => &self.class_125,
+        };
         if (cache.* == null) {
-            cache.* = self.classCache(if (scaled125) 1.25 else 0.75);
+            cache.* = self.classCache(scale);
         }
         const list = cache.* orelse return null;
         _ = self.frame() orelse return null;
@@ -474,14 +603,18 @@ pub const Detect = struct {
         var best_idx: ?usize = null;
         var best: f64 = std.math.inf(f64);
         for (list, 0..) |ct, i| {
-            const s = m.match(&ct.tmpl, region).score;
+            const s = m.match(ct.tmpl, region).score;
             if (s < best) {
                 best = s;
                 best_idx = i;
             }
         }
-        _ = alloc;
-        if (best_idx == null or best >= 0.2) return null;
+        if (best_idx) |idx| {
+            self.ctx.logf("debug", "职阶匹配 x={d} best={s} score={d:.4}", .{ region.x, list[idx].name, best });
+        } else {
+            self.ctx.logf("debug", "职阶匹配 x={d} 无模板", .{region.x});
+        }
+        if (best_idx == null or best >= 0.18) return null;
         return classIdOf(list[best_idx.?].name);
     }
 
@@ -489,7 +622,7 @@ pub const Detect = struct {
     pub fn setupEnemyGrid(self: *Detect) u8 {
         for (0..3) |i| {
             const x = 110 + 200 * @as(i32, @intCast(i));
-            if (self.selectClass(false, rr(x, 1, x + 63, 48)) != null) {
+            if (self.selectClass(.s75, rr(x, 1, x + 63, 48)) != null) {
                 self.enemy_grid = 2;
                 return self.enemy_grid;
             }
@@ -580,7 +713,7 @@ pub const Detect = struct {
             defer raw.deinit(alloc);
             const tw: u32 = @max(1, @as(u32, @intFromFloat(@round(@as(f64, @floatFromInt(raw.width)) * 0.77))));
             const th: u32 = @max(1, @as(u32, @intFromFloat(@round(@as(f64, @floatFromInt(raw.height)) * 0.77))));
-            var scaled = vision.resize(alloc, &raw, tw, th) catch return null;
+            var scaled = self.resizeImage(&raw, tw, th) catch return null;
             defer scaled.deinit(alloc);
             arr[i] = vision.makeTemplate(alloc, &scaled, "") catch return null;
         }
@@ -619,28 +752,42 @@ pub const Detect = struct {
     }
 
     /// 卡面从者槽位归属（hint 为前排三位从者 id；每张卡在三者头像中取 argmin 槽位）。
-    /// 供 Turn 的 group8 计算（源 getCardServant + id→槽位映射）。
-    pub fn getCardServantSlot(self: *const Detect, hint: [3]i32) [5]u8 {
+    /// 对未知身份/缺卡图模板的从者改用 getCardGroup() 聚类（偏移 +3），避免全并入 0 号位误连携。
+    pub fn getCardServantSlot(self: *Detect, hint: [3]i32) [5]u8 {
         var out = [_]u8{ 0, 0, 0, 0, 0 };
         _ = self.frame() orelse return out;
-        const store = self.ctx.deps.templates orelse return out;
         const m = self.ctx.ocv orelse return out;
+        var unknown_mask: [5]bool = @splat(false);
+        var has_unknown = false;
         for (&out, 0..) |*slot, i| {
             const x = 76 + 257 * @as(i32, @intCast(i));
+            const region = rr(x, 431, x + 108, 498);
             var best: f64 = std.math.inf(f64);
             var best_slot: u8 = 0;
             for (hint, 0..) |sid, s| {
                 if (sid == 0) continue;
-                var name_buf: [48]u8 = undefined;
-                const name = std.fmt.bufPrint(&name_buf, "servant_face/f_{d}", .{sid}) catch continue;
-                const tmpl = store.load(name) catch continue;
-                const sc = m.match(tmpl, rr(x, 431, x + 108, 498)).score;
-                if (sc < best) {
-                    best = sc;
-                    best_slot = @intCast(s);
+                const chunks = self.servantChunks(sid, "card", 47);
+                for (chunks) |*tmpl| {
+                    if (tmpl.width > @as(u32, @intCast(region.w)) or
+                        tmpl.height > @as(u32, @intCast(region.h))) continue;
+                    const sc = m.match(tmpl, region).score;
+                    if (sc < best) {
+                        best = sc;
+                        best_slot = @intCast(s);
+                    }
                 }
             }
+            if (best >= 0.30) {
+                unknown_mask[i] = true;
+                has_unknown = true;
+            }
             slot.* = best_slot;
+        }
+        if (has_unknown) {
+            const grp = self.getCardGroup();
+            for (0..5) |i| {
+                if (unknown_mask[i]) out[i] = 3 + grp[i];
+            }
         }
         return out;
     }
@@ -648,14 +795,65 @@ pub const Detect = struct {
     /// 场上第 pos 位从者的职阶（125% 档模板；无命中 null）。
     pub fn getFieldServantClassRank(self: *Detect, pos: usize) ?i32 {
         const x = 13 + 318 * @as(i32, @intCast(pos));
-        return self.selectClass(true, rr(x, 618, x + 104, 702));
+        const rank = self.selectClass(.s125, rr(x, 618, x + 104, 702));
+        // 身份识别依赖职阶；先留一条 debug 级证据，便于阈值校准（不影响正常日志）。
+        self.ctx.logf("debug", "职阶识别 slot={d} -> {?d}", .{ pos, rank });
+        return rank;
     }
 
-    /// 场上第 pos 位从者身份（职阶过滤候选后头像匹配 argmin；无候选记 0）。
+    /// 按行高切片加载 servant/<id>/<kind>.png（源 FGO-py readSplit / 旧 Go servantChunks）。
+    /// 进程内按 id 缓存；缺失资源返回空表（新从者不猜身份）。
+    fn servantChunks(self: *Detect, id: i32, kind: []const u8, row_h: u32) []vision.Template {
+        const alloc = self.ctx.deps.allocator;
+        const cache = if (std.mem.eql(u8, kind, "portrait")) &self.portrait_cache else &self.card_cache;
+        if (cache.get(id)) |hit| return hit;
+        const store = self.ctx.deps.templates orelse return &.{};
+        var name_buf: [64]u8 = undefined;
+        const name = std.fmt.bufPrint(&name_buf, "servant/{d}/{s}", .{ id, kind }) catch return &.{};
+        var img = store.loadImage(name) catch return &.{};
+        defer img.deinit(alloc);
+
+        var list: std.ArrayList(vision.Template) = .empty;
+        var y: u32 = 0;
+        while (y + row_h <= img.height) : (y += row_h) {
+            var chunk = self.cropImage(&img, .{
+                .x = 0,
+                .y = @intCast(y),
+                .w = @intCast(img.width),
+                .h = @intCast(row_h),
+            }) catch continue;
+            defer chunk.deinit(alloc);
+            const tmpl = vision.makeTemplate(alloc, &chunk, "") catch continue;
+            list.append(alloc, tmpl) catch {
+                alloc.free(tmpl.rgb);
+                alloc.free(tmpl.mask);
+                break;
+            };
+        }
+        const owned = list.toOwnedSlice(alloc) catch {
+            for (list.items) |t| {
+                alloc.free(t.rgb);
+                alloc.free(t.mask);
+            }
+            list.deinit(alloc);
+            return &.{};
+        };
+        cache.put(alloc, id, owned) catch {
+            for (owned) |t| {
+                alloc.free(t.rgb);
+                alloc.free(t.mask);
+            }
+            alloc.free(owned);
+            return &.{};
+        };
+        return owned;
+    }
+
+    /// 场上第 pos 位从者身份：职阶过滤候选后，用 portrait 切片做 argmin；
+    /// 最佳分数 >= 0.35 视为不可信并返回 0（旧 Go servants 同源阈值）。
     pub fn getFieldServantId(self: *Detect, pos: usize, rows: []const tables.ServantRow) i32 {
         const cls = self.getFieldServantClassRank(pos) orelse return 0;
         _ = self.frame() orelse return 0;
-        const store = self.ctx.deps.templates orelse return 0;
         const m = self.ctx.ocv orelse return 0;
         const x = 120 + 318 * @as(i32, @intCast(pos));
         const region = rr(x, 421, x + 87, 490);
@@ -665,53 +863,95 @@ pub const Detect = struct {
         var best: f64 = std.math.inf(f64);
         var i: usize = 0;
         while (i < n) : (i += 1) {
-            var name_buf: [64]u8 = undefined;
-            const name = std.fmt.bufPrint(&name_buf, "servant_face/f_{d}", .{cand_buf[i]}) catch continue;
-            const tmpl = store.load(name) catch continue;
-            const s = m.match(tmpl, region).score;
-            if (s < best) {
-                best = s;
-                best_id = cand_buf[i];
+            const chunks = self.servantChunks(cand_buf[i], "portrait", 63);
+            for (chunks) |*tmpl| {
+                if (tmpl.width > @as(u32, @intCast(region.w)) or
+                    tmpl.height > @as(u32, @intCast(region.h))) continue;
+                const s = m.match(tmpl, region).score;
+                if (s < best) {
+                    best = s;
+                    best_id = cand_buf[i];
+                }
             }
         }
+        if (best >= 0.35) {
+            self.ctx.logf("debug", "从者身份不可信 slot={d} cls={d} best={d} score={d:.3}", .{ pos, cls, best_id, best });
+            return 0;
+        }
+        self.ctx.logf("debug", "从者身份 slot={d} cls={d} id={d} score={d:.3}", .{ pos, cls, best_id, best });
         return best_id;
     }
 
     // ---- 死亡/abandon 监视（头像指纹 + 助战标记变化） ----
 
-    fn portraitHash(self: *const Detect, pos: usize) u64 {
-        const img = self.frame() orelse return 0;
+    fn samplePortrait(self: *const Detect, pos: usize) ?[watch_sample_bytes]u8 {
+        if (pos >= 3) return null;
+        const img = self.frame() orelse return null;
         const x0: usize = 130 + 318 * pos;
         const y0: usize = 426;
         const x1: usize = 197 + 318 * pos;
         const y1: usize = 494;
-        var h: u64 = 1469598103934665603;
-        var y: usize = y0;
-        while (y < y1) : (y += 5) {
-            var x: usize = x0;
-            while (x < x1) : (x += 5) {
-                if (x >= img.width or y >= img.height) break;
+        if (x1 > img.width or y1 > img.height) return null;
+        if (img.pix.len < (y1 - 1) * img.width * 4 + x1 * 4) return null;
+
+        var out: [watch_sample_bytes]u8 = undefined;
+        var k: usize = 0;
+        var gy: usize = 0;
+        while (gy < watch_grid_n) : (gy += 1) {
+            const y = y0 + gy * 5;
+            var gx: usize = 0;
+            while (gx < watch_grid_n) : (gx += 1) {
+                const x = x0 + gx * 5;
                 const i = (y * img.width + x) * 4;
-                h ^= @as(u64, img.pix[i]) +% (@as(u64, img.pix[i + 1]) << 8) +% (@as(u64, img.pix[i + 2]) << 16);
-                h *%= 1099511628211;
+                out[k] = img.pix[i];
+                out[k + 1] = img.pix[i + 1];
+                out[k + 2] = img.pix[i + 2];
+                k += 3;
             }
         }
-        return h;
+        return out;
+    }
+
+    fn portraitSqdiffNormed(a: *const [watch_sample_bytes]u8, b: *const [watch_sample_bytes]u8) f32 {
+        var diff_sq: f64 = 0;
+        var norm_a: f64 = 0;
+        var norm_b: f64 = 0;
+        for (a, b) |pa, pb| {
+            const fa: f64 = @floatFromInt(pa);
+            const fb: f64 = @floatFromInt(pb);
+            const d = fa - fb;
+            diff_sq += d * d;
+            norm_a += fa * fa;
+            norm_b += fb * fb;
+        }
+        const denom = @sqrt(norm_a * norm_b);
+        if (denom <= 1.0) return if (diff_sq <= 1.0) 0.0 else 1.0;
+        return @floatCast(diff_sq / denom);
+    }
+
+    pub fn updateServantWatch(self: *Detect, pos: usize, friend_now: bool) void {
+        if (pos >= 3) return;
+        if (self.samplePortrait(pos)) |patch| {
+            self.watch_patch[pos] = patch;
+            self.watch_ready[pos] = true;
+        } else {
+            self.watch_ready[pos] = false;
+        }
+        self.watch_friend[pos] = friend_now;
     }
 
     pub fn setupServantDead(self: *Detect, friend: [3]bool) void {
-        for (0..3) |i| {
-            self.watch_hash[i] = self.portraitHash(i);
-            self.watch_friend[i] = friend[i];
-        }
-        self.watch_ready = true;
+        for (0..3) |i| self.updateServantWatch(i, friend[i]);
     }
 
-    /// 第 pos 位是否已阵亡（头像指纹或助战标记变化）。friend 参数为本回合实时助战判定，
-    /// 与 setup 时基线比较（源语义：portrait 变化或 friend 标记变化任一即判死）。
+    /// 第 pos 位是否已阵亡（头像区域 SQDIFF_NORMED > 0.035 或助战标记变化）。
+    /// 对标 FGO-py `_asyncImageChange((130+318*i, 426, 197+318*i, 494), threshold=.02)`，
+    /// 容忍回合过渡/buff 粒子微噪，避免精确像素哈希每波误判。
     pub fn isServantDead(self: *Detect, pos: usize, friend_now: bool) bool {
-        if (!self.watch_ready) return false;
-        return self.portraitHash(pos) != self.watch_hash[pos] or friend_now != self.watch_friend[pos];
+        if (pos >= 3 or !self.watch_ready[pos]) return false;
+        if (friend_now != self.watch_friend[pos]) return true;
+        const curr = self.samplePortrait(pos) orelse return false;
+        return portraitSqdiffNormed(&self.watch_patch[pos], &curr) > 0.035;
     }
 
     // ---- 测试辅助：供 turn 的贴图场景复用（同文件测试）

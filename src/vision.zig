@@ -10,6 +10,7 @@
 //! @Vector SIMD 版待基准结论后再定（属可选优化，不改变分数语义）。
 
 const std = @import("std");
+const builtin = @import("builtin");
 
 pub const Rect = struct {
     x: i32 = 0,
@@ -65,6 +66,37 @@ pub const Template = struct {
         return s;
     }
 };
+
+/// 从 RGBA 图像构造模板（全部像素参与匹配；alpha 忽略）。
+/// 用于“帧裁剪缩放后当模板、在 atlas 大图上反查相机”这类反向匹配。
+pub fn templateFromImage(allocator: std.mem.Allocator, img: *const RgbaImage) !Template {
+    const total: usize = @as(usize, img.width) * img.height;
+    const rgb = try allocator.alloc(u8, total * 3);
+    errdefer allocator.free(rgb);
+    const mask = try allocator.alloc(u8, total);
+    errdefer allocator.free(mask);
+    var i: usize = 0;
+    while (i < total) : (i += 1) {
+        rgb[i * 3] = img.pix[i * 4];
+        rgb[i * 3 + 1] = img.pix[i * 4 + 1];
+        rgb[i * 3 + 2] = img.pix[i * 4 + 2];
+        mask[i] = 255;
+    }
+    var tmpl = Template{
+        .name = "",
+        .width = img.width,
+        .height = img.height,
+        .rgb = rgb,
+        .mask = mask,
+    };
+    tmpl.sum_sq = Template.computeSumSq(&tmpl);
+    return tmpl;
+}
+
+pub fn deinitTemplate(allocator: std.mem.Allocator, tmpl: *const Template) void {
+    allocator.free(tmpl.rgb);
+    allocator.free(tmpl.mask);
+}
 
 /// 匹配结果。score 是 SQDIFF_NORMED 分数：0 最相似、越大越不像
 /// （理论上可超过 1，如模板与窗口正交时）。x/y 是命中左上角在
@@ -265,9 +297,19 @@ fn catmullRomWeight(t: f64) f64 {
     return 0;
 }
 
-/// 把图像缩放到 w×h（四通道同核处理；帧为不透明图，无预乘差异问题）。
-/// 结果归调用方（deinit 释放）。尺寸已合时返回独立副本；w/h 为 0 时返回空图。
+/// 运行时缩放走 OpenCV shim（由 opencv_shim.load 注入）；无实现时 fail-closed。
+/// 纯 Zig 实现只保留给单元测试的参考路径，运行时不回退。
+pub const ResizeFn = *const fn (std.mem.Allocator, *const RgbaImage, u32, u32) anyerror!RgbaImage;
+pub var resize_impl: ?ResizeFn = null;
+
+/// 把图像缩放到 w×h。运行时必须已注入 OpenCV 实现；测试可用纯 Zig 参考实现。
 pub fn resize(allocator: std.mem.Allocator, src: *const RgbaImage, w: u32, h: u32) !RgbaImage {
+    if (resize_impl) |f| return f(allocator, src, w, h);
+    if (comptime builtin.is_test) return resizeReference(allocator, src, w, h);
+    return error.OpenCvUnavailable;
+}
+
+fn resizeReference(allocator: std.mem.Allocator, src: *const RgbaImage, w: u32, h: u32) !RgbaImage {
     if (w == 0 or h == 0 or src.width == 0 or src.height == 0) {
         return .{ .width = 0, .height = 0, .pix = try allocator.alloc(u8, 0) };
     }
@@ -392,7 +434,7 @@ fn solidPatch(alloc: std.mem.Allocator, w: u32, h: u32) !RgbaImage {
     return .{ .width = w, .height = h, .pix = pix };
 }
 
-fn templateFromImage(alloc: std.mem.Allocator, img: *const RgbaImage, mask_zero_right_half: bool) !Template {
+fn testTemplateFromImage(alloc: std.mem.Allocator, img: *const RgbaImage, mask_zero_right_half: bool) !Template {
     const n = @as(usize, img.width) * img.height;
     const rgb = try alloc.alloc(u8, n * 3);
     const mask = try alloc.alloc(u8, n);
@@ -426,7 +468,7 @@ test "matchTemplate 找到完整贴图 (TestMatchFindsExactPatch)" {
     defer patch.deinit(alloc);
     var hay = try makeHay(alloc, 120, 100, &patch, 40, 30);
     defer hay.deinit(alloc);
-    var tmpl = try templateFromImage(alloc, &patch, false);
+    var tmpl = try testTemplateFromImage(alloc, &patch, false);
     defer freeTemplate(alloc, &tmpl);
     const r = matchTemplate(&hay, &tmpl, default_rect);
     try std.testing.expect(r.score < 0.01);
@@ -440,7 +482,7 @@ test "matchTemplate 拒绝不存在的模板 (TestMatchRejectsAbsentTemplate)" {
     defer hay.deinit(alloc);
     var patch = try solidPatch(alloc, 24, 18);
     defer patch.deinit(alloc);
-    var tmpl = try templateFromImage(alloc, &patch, false);
+    var tmpl = try testTemplateFromImage(alloc, &patch, false);
     defer freeTemplate(alloc, &tmpl);
     const r = matchTemplate(&hay, &tmpl, default_rect);
     try std.testing.expect(r.score >= 0.05);
@@ -475,7 +517,7 @@ test "matchTemplate 遵守 mask (TestMatchHonorsMask)" {
             hay.pix[di + 2] = base.pix[si + 2];
         }
     }
-    var tmpl = try templateFromImage(alloc, &base, true);
+    var tmpl = try testTemplateFromImage(alloc, &base, true);
     defer freeTemplate(alloc, &tmpl);
     const r = matchTemplate(&hay, &tmpl, default_rect);
     try std.testing.expect(r.score < 0.01);
@@ -489,7 +531,7 @@ test "matchTemplate 区域命中与中心点 (TestMatchRegionIsRelativeToRegion)
     defer patch.deinit(alloc);
     var hay = try makeHay(alloc, 160, 120, &patch, 100, 70);
     defer hay.deinit(alloc);
-    var tmpl = try templateFromImage(alloc, &patch, false);
+    var tmpl = try testTemplateFromImage(alloc, &patch, false);
     defer freeTemplate(alloc, &tmpl);
     const region = Rect{ .x = 80, .y = 50, .w = 80, .h = 70 };
     const r = matchTemplate(&hay, &tmpl, region);
@@ -508,7 +550,7 @@ test "matchTemplate 模板大于区域返回最差分数" {
     defer patch.deinit(alloc);
     var hay = try makeHay(alloc, 120, 100, &patch, 40, 30);
     defer hay.deinit(alloc);
-    var tmpl = try templateFromImage(alloc, &patch, false);
+    var tmpl = try testTemplateFromImage(alloc, &patch, false);
     defer freeTemplate(alloc, &tmpl);
     const r = matchTemplate(&hay, &tmpl, .{ .x = 0, .y = 0, .w = 10, .h = 10 });
     try std.testing.expectEqual(@as(f64, 1.0), r.score);
@@ -520,7 +562,7 @@ test "matchTemplate 剪枝与全算结果一致" {
     defer patch.deinit(alloc);
     var hay = try makeHay(alloc, 120, 100, &patch, 40, 30);
     defer hay.deinit(alloc);
-    var tmpl = try templateFromImage(alloc, &patch, false);
+    var tmpl = try testTemplateFromImage(alloc, &patch, false);
     defer freeTemplate(alloc, &tmpl);
     const a = search(&hay, &tmpl, default_rect, true);
     const b = search(&hay, &tmpl, default_rect, false);

@@ -463,7 +463,7 @@ fn runBattleStep(ctx: *context.Context, times: i64, max_turn: i64) bool {
     var i: i64 = 0;
     while (i < times) : (i += 1) {
         ctx.logf("info", "日常战斗 {d}/{d}：导航到关卡", .{ i + 1, times });
-        if (!navigate.run(ctx)) {
+        if (!navigate.run(ctx, .{})) {
             ctx.log("error", "选关导航失败，停止后续战斗（fail-closed）");
             return false;
         }

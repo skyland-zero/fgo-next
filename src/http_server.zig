@@ -310,8 +310,12 @@ pub fn handleConnection(ctx: *ConnectionContext) void {
         // farm 选项（字符串字段先取出，startTaskOpts 内复制入引擎持有）。
         const quest = extractStringField(alloc, body, "quest") catch "";
         defer if (quest.len > 0) alloc.free(quest);
+        const chapter = extractStringField(alloc, body, "chapter") catch "";
+        defer if (chapter.len > 0) alloc.free(chapter);
         const strategy = extractStringField(alloc, body, "strategy") catch "";
         defer if (strategy.len > 0) alloc.free(strategy);
+        const battle_profile = extractStringField(alloc, body, "battle_profile") catch "";
+        defer if (battle_profile.len > 0) alloc.free(battle_profile);
         const support = extractStringField(alloc, body, "support") catch "";
         defer if (support.len > 0) alloc.free(support);
         const support_template = extractStringField(alloc, body, "support_template") catch "";
@@ -346,8 +350,10 @@ pub fn handleConnection(ctx: *ConnectionContext) void {
             .max_turn = optInt(alloc, body, "max_turn", 40),
             .settle_ms = optInt(alloc, body, "settle_ms", 60000),
             .quest = if (quest.len > 0) quest else "",
+            .chapter = if (chapter.len > 0) chapter else "",
             .team = optInt(alloc, body, "team", 0),
             .strategy = if (strategy.len > 0) strategy else "auto",
+            .battle_profile = if (battle_profile.len > 0) battle_profile else "fast",
             .support_json = support,
             .support_template = support_template,
             .skills_json = skills,
