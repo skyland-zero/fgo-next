@@ -15,6 +15,7 @@ const device = @import("../device.zig");
 const vision = @import("../vision.zig");
 const templates_mod = @import("../templates.zig");
 const ocr_mod = @import("../ocr.zig");
+const opencv_shim = @import("../opencv_shim.zig");
 
 /// 可取消令牌：任务线程在每个等待点检查；引擎 Stop 时置位。
 pub const CancelToken = struct {
@@ -78,6 +79,8 @@ pub const MatchHit = struct {
 pub const Context = struct {
     deps: Deps,
     frame_img: ?vision.RgbaImage = null,
+    /// 裁剪 OpenCV shim 的按帧匹配器（refresh 后重建；缺失时识别 fail-closed）。
+    ocv: ?*opencv_shim.Matcher = null,
 
     pub fn init(deps: Deps) Context {
         var d = deps;
@@ -86,8 +89,29 @@ pub const Context = struct {
     }
 
     pub fn deinit(self: *Context) void {
+        if (self.ocv) |m| {
+            m.deinit();
+            self.deps.allocator.destroy(m);
+        }
         if (self.frame_img) |*f| f.deinit(self.deps.allocator);
         self.* = undefined;
+    }
+
+    /// refresh 后重建 matcher：shim 内部持有当前帧的 RGB 副本，一帧多问复用。
+    fn rebuildOcv(self: *Context) void {
+        if (self.ocv) |m| {
+            m.deinit();
+            self.deps.allocator.destroy(m);
+            self.ocv = null;
+        }
+        if (!opencv_shim.supported) return;
+        const api = opencv_shim.load(self.deps.io, self.deps.allocator, null) catch return;
+        const m = self.deps.allocator.create(opencv_shim.Matcher) catch return;
+        m.* = opencv_shim.Matcher.init(self.deps.allocator, api, &self.frame_img.?, 4) catch {
+            self.deps.allocator.destroy(m);
+            return;
+        };
+        self.ocv = m;
     }
 
     /// 当前帧（未 Refresh 时为 null）。
@@ -107,6 +131,7 @@ pub const Context = struct {
         self.frame_img = fitted;
         fitted = undefined;
         self.deps.on_frame_fn(self.deps.on_frame_ptr, &self.frame_img.?);
+        self.rebuildOcv();
         return &self.frame_img.?;
     }
 
@@ -147,7 +172,7 @@ pub const Context = struct {
     /// 用命名模板在区域内匹配（SQDIFF_NORMED + alpha mask）；threshold<=0 用 0.05。
     /// 模板不可用只告警并返回未命中（不让识别失败拖垮任务循环）。
     pub fn match(self: *const Context, name: []const u8, region: vision.Rect, threshold: f64) MatchHit {
-        const img = self.frame() orelse return .{};
+        _ = self.frame() orelse return .{};
         const thr: f64 = if (threshold <= 0) 0.05 else threshold;
         const store = self.deps.templates orelse {
             self.log("warn", "模板库未配置");
@@ -157,21 +182,34 @@ pub const Context = struct {
             self.logf("warn", "模板 {s} 不可用", .{name});
             return .{};
         };
-        const c = vision.findCenter(img, tmpl, region, thr) orelse return .{};
-        return .{ .found = true, .x = c.x, .y = c.y };
+        const m = self.ocv orelse {
+            self.log("error", "OpenCV shim 不可用，识别 fail-closed");
+            return .{};
+        };
+        const r = m.match(tmpl, region);
+        if (r.score >= thr) return .{};
+        return .{
+            .found = true,
+            .x = r.x + @as(i32, @intCast(tmpl.width / 2)),
+            .y = r.y + @as(i32, @intCast(tmpl.height / 2)),
+        };
     }
 
     /// 在多个模板里选分数最小的一个（低于阈值才算命中）；返回的名字是入参切片的借用。
     pub fn matchAny(self: *const Context, names: []const []const u8, region: vision.Rect, threshold: f64) ?[]const u8 {
-        const img = self.frame() orelse return null;
+        _ = self.frame() orelse return null;
         if (names.len == 0) return null;
         const thr: f64 = if (threshold <= 0) 0.05 else threshold;
         const store = self.deps.templates orelse return null;
+        const m = self.ocv orelse {
+            self.log("error", "OpenCV shim 不可用，识别 fail-closed");
+            return null;
+        };
         var best: f64 = 2.0;
         var best_name: ?[]const u8 = null;
         for (names) |n| {
             const tmpl = store.load(n) catch continue;
-            const score = vision.matchTemplate(img, tmpl, region).score;
+            const score = m.match(tmpl, region).score;
             if (score < best) {
                 best = score;
                 best_name = n;

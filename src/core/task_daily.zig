@@ -87,11 +87,30 @@ fn mainVisible(ctx: *const context.Context) bool {
     return menuButtonVisible(ctx) and !backVisible(ctx);
 }
 
+/// 关闭可能遗留的「是否退出游戏？」确认框：OCR 检出后按返回键取消。
+/// 返回键在此有识别证据（对话框文案），不是盲按。
+fn dismissExitDialog(ctx: *context.Context) void {
+    const text = ctx.ocrText(.{ .x = 400, .y = 270, .w = 480, .h = 180 }) catch return;
+    defer ctx.deps.allocator.free(text);
+    if (std.mem.indexOf(u8, text, "退出") == null) return;
+    ctx.log("info", "检测到退出确认框，取消");
+    ctx.key(4) catch {};
+    _ = ctx.sleepMs(600);
+    _ = ctx.refresh() catch {};
+}
+
 /// 等待主界面；期间处理断网提示。返回 false 表示超时/取消。
 fn waitMain(ctx: *context.Context, timeout_ms: i64) bool {
     const start = nowMs(ctx);
+    var refresh_fail: usize = 0;
     while (!ctx.isCancelled()) {
+        if (timeout_ms > 0 and nowMs(ctx) - start > timeout_ms) {
+            ctx.log("error", "等待主界面超时");
+            return false;
+        }
         _ = ctx.refresh() catch {
+            refresh_fail += 1;
+            if (refresh_fail == 1) ctx.log("warn", "等待主界面：取帧失败，重试中");
             _ = ctx.sleepMs(300);
             continue;
         };
@@ -125,7 +144,9 @@ fn summonPageVisible(ctx: *context.Context) bool {
 /// 主界面 → MENU → 召唤页。失败返回 false（不盲点）。
 fn openSummonPage(ctx: *context.Context) bool {
     _ = ctx.refresh() catch {};
+    dismissExitDialog(ctx);
     if (!mainVisible(ctx)) {
+        ctx.log("info", "当前非主界面，先返回主界面");
         // 已在召唤/结果页：优先点识别到的「关闭」返回（识别驱动）；没有关闭
         // 按钮时再用 Android 返回键兜底（纯导航动作）；最多 6 步，每步后仍用
         // MENU 可见且「关闭」不可见来确认主界面。
@@ -139,8 +160,16 @@ fn openSummonPage(ctx: *context.Context) bool {
             const back = ctx.match("summon/back", r_back, 0.05);
             if (back.found) {
                 tapAt(ctx, .{ .x = back.x, .y = back.y });
+            } else if (findAny(ctx, &.{ "fpcontinue", "summonfinish" }, r_result_buttons, 0.05)) |p| {
+                tapAt(ctx, p);
             } else {
-                ctx.key(4) catch {};
+                const d = ctx.match("summon/decide", r_decide, 0.15);
+                if (d.found) {
+                    tapAt(ctx, .{ .x = d.x, .y = d.y });
+                } else {
+                    // 页面切换中可能瞬时无按钮，继续下一轮；6 步后由 waitMain 超时兜底。
+                    ctx.log("warn", "非主界面，暂未识别到返回/结果按钮，重试中（不盲按返回键）");
+                }
             }
             _ = ctx.sleepMs(1200);
         }
@@ -154,22 +183,41 @@ fn openSummonPage(ctx: *context.Context) bool {
         ctx.log("error", "主界面 MENU 未识别，停机");
         return false;
     }
+    ctx.log("info", "已回主界面，点 MENU 打开抽屉");
     tapAt(ctx, .{ .x = menu_hit.x, .y = menu_hit.y });
-    _ = ctx.sleepMs(700);
+    _ = ctx.sleepMs(1000);
 
-    // 抽屉里的召唤入口：先用窄 ROI，再放宽一次；都识别不到就停机。
+    // 抽屉里的召唤入口：先用窄 ROI，再放宽一次。连续步骤间前一步刚回主界面时
+    // MENU 点击可能被过渡动画吞掉，故允许重试一次；重试前用 OCR 确认抽屉尚未
+    // 打开（已开则点 MENU 反而会关掉）。
     var entry: ?Tap = null;
-    var tries: usize = 0;
-    while (tries < 6 and entry == null) : (tries += 1) {
-        _ = ctx.refresh() catch {
-            _ = ctx.sleepMs(250);
-            continue;
-        };
-        entry = findAny(ctx, &.{"summon/entry"}, r_summon_entry, summon_threshold);
-        if (entry == null) entry = findAny(ctx, &.{"summon/entry"}, r_summon_entry_wide, 0.08);
-        if (entry == null) _ = ctx.sleepMs(250);
+    var menu_attempt: usize = 0;
+    while (menu_attempt < 2 and entry == null) : (menu_attempt += 1) {
+        if (menu_attempt > 0) {
+            _ = ctx.refresh() catch {};
+            const again = ctx.match("menu", r_menu, 0.05);
+            if (again.found) tapAt(ctx, .{ .x = again.x, .y = again.y });
+            _ = ctx.sleepMs(1000);
+        }
+        var tries: usize = 0;
+        while (tries < 10 and entry == null) : (tries += 1) {
+            _ = ctx.refresh() catch {
+                _ = ctx.sleepMs(300);
+                continue;
+            };
+            entry = findAny(ctx, &.{"summon/entry"}, r_summon_entry, summon_threshold);
+            if (entry == null) entry = findAny(ctx, &.{"summon/entry"}, r_summon_entry_wide, 0.08);
+            if (entry == null) _ = ctx.sleepMs(350);
+        }
+        if (entry == null and menu_attempt == 0) {
+            if (ctx.ocrText(.{ .x = 0, .y = 470, .w = 1280, .h = 250 })) |text| {
+                defer ctx.deps.allocator.free(text);
+                if (std.mem.indexOf(u8, text, "召唤") != null) break; // 抽屉已开，问题在模板，别点关
+            } else |_| {}
+        }
     }
     if (entry) |p| {
+        ctx.logf("info", "识别到召唤入口 ({d},{d})，进入召唤页", .{ p.x, p.y });
         tapAt(ctx, p);
     } else {
         ctx.log("error", "MENU 抽屉里未识别到召唤入口（模板/布局变化），停机");
@@ -266,9 +314,11 @@ fn returnToMain(ctx: *context.Context) bool {
             _ = ctx.sleepMs(1000);
             continue;
         }
-        // 返回键是导航动作，不是内容选择；在有抽卡界面证据的路径上使用。
-        ctx.key(4) catch {};
-        _ = ctx.sleepMs(1200);
+        // 主界面按返回键会弹出「是否退出游戏？」并遮挡 UI，故只在识别到按钮时点；
+        // 无证据则停机（fail-closed），不盲按返回键。
+        // 页面切换中的瞬时帧可能既无返回钮也未到主界面：继续下一轮再判，
+        // 不因单帧失败停机；也不盲按返回键（会触发退出确认框）。
+        _ = ctx.sleepMs(400);
     }
     _ = ctx.refresh() catch return false;
     if (mainVisible(ctx)) return true;
@@ -285,7 +335,9 @@ pub fn runDailyFp(ctx: *context.Context) bool {
     if (!openSummonPage(ctx)) return false;
 
     // 1) 先切到友情页；fpsummon 是友情池标题图标（实机精确命中 ~0.015）。
-    if (!ctx.match("fpsummon", r_summon_title, 0.1).found) {
+    if (ctx.match("fpsummon", r_summon_title, 0.1).found) {
+        ctx.log("info", "已在友情池页签");
+    } else {
         _ = cycleTo(ctx, &.{"fpsummon"}, r_summon_title, 0.1, 14) orelse {
             ctx.log("warn", "未找到友情池页签，跳过每日免费友情");
             return returnToMain(ctx);
@@ -294,6 +346,7 @@ pub fn runDailyFp(ctx: *context.Context) bool {
     }
 
     // 2) 友情页上确认「免费召唤10次」。没有就是今日已抽（或活动期无免费），跳过。
+    ctx.log("info", "扫描「免费召唤10次」按钮");
     var free_hit: ?Tap = null;
     var tries: usize = 0;
     while (tries < 3 and free_hit == null) : (tries += 1) {

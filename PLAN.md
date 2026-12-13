@@ -308,12 +308,21 @@ data: {"kind":"frame","seq":77,"time":"…"}
   - `build.zig` 增加 `fgo-mcp` 可执行文件目标；`docs/mcp.md` + `dev/mcp-config.json` 记录工具语义、SQDIFF 分数方向（越低越像）与客户端配置。
   - 验证证据：zig 0.17.1 `zig build` 通过；stdio 握手/`tools/list`/`status` 正常；MuMu 16384 实机量到 `menu` 0.003 命中、`summon/back` 对主界面「通知」误匹配 0.077（印证召唤阈值 0.05 的必要性）；`ocr`/`wait_template`/`screenshot`（含内联图片）/`start_task`+`status`+`stop_task` 端到端通过。
 
+- **2026-12-13 日常链路实机打通（MCP + MuMu 16384，全程未跑单测）**：
+  - `src/mcp.zig`：`tap`/`swipe` 参数原为 1280×720 像素却直传 `ctx.tap`（要 0..1 归一化），导致调试点击落到屏幕外；已用 `vision.toNormalized` 修正。
+  - `src/core/context.zig`：生产识别**全量切到已集成的裁剪 OpenCV shim**（`opencv_shim.Matcher`，一帧多问复用），不再用自实现纯 Zig 匹配；DLL 缺失改为 fail-closed（记 error + 未命中），不再静默回退。`refresh` 后按帧重建 matcher。
+  - `src/core/task_daily.zig`：修 `waitMain` 取帧失败分支跳过超时检查的 bug；去掉主界面/召唤子页盲按 `key(4)`（会弹「是否退出游戏？」遮挡 UI），改为识别驱动（back/结果页/决定弹窗模板）+ fail-closed；新增退出确认框 OCR 检测与取消；连续步骤间 MENU 点击加长等待 + 一次重试（OCR 判断抽屉是否已开，避免点关）。
+  - 性能证据：纯 Zig 标量匹配 Debug 单次 ~8.5s、ReleaseFast ~0.5s；切 OpenCV + ReleaseFast 后单次 MCP match 总耗时 ~0.9s（含截图/fit/JPEG 回写），任务内一帧多问复用 matcher 后一键日常全程 ~51s。
+  - 功能证据：实机跑通 `daily-fp`（进召唤→友情页→未见免费按钮→幂等跳过→回主界面）；`daily-permanent`（今日次数已用→幂等跳过）；`daily` 一键日常 3/3 步（login + daily-fp + daily-permanent）全部完成、无 error。OpenCV 分数仍满足阈值：`menu` 0.0034 命中、`summon/back` 主界面误匹配 0.077 拒绝、付费按钮对免费模板误匹配 0.15 拒绝。
+  - 未做：`daily-battle`（选关导航 `navigate.zig` 仍是骨架；当前模板库只有 `summon/`，缺地图/章节/关卡模板，且涉及 AGPL 资源来源登记）；`daily-story` 有偿 1 石默认关闭、未实抽（仅确认门控）；`mail`/`lottery` 仍为骨架。
+
 ## 5. 编译与资源纪律
 
 - 依赖预算：除 `third_party/` 的单头文件外零外部依赖；新增任何库先过
   `zig build --timings` 基线对比（`cargo` 类教训：先量再扩）。
   例外：裁剪 OpenCV shim 预编译 DLL（先过性能/体积基准后定版，见
-  `third_party/opencv-shim/`），且为可选动态加载、缺失不影响纯 Zig 路径。
+  `third_party/opencv-shim/`），生产识别走它；DLL 缺失时 fail-closed 停机，
+  不再回退纯 Zig（自实现仅留作测试/基准对照）。
 - 开发内循环：`zig build test` 按模块过滤；`zig build run` 用开发端口 60716 + Replay 设备，
   不碰真机正式实例（60715）。发布：`zig build -Doptimize=ReleaseFast -Dort=true`。
 - 资源：帧缓冲复用不逐帧分配；mask bitset；ORT 会话限线程；模板懒加载；
