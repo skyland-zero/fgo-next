@@ -65,10 +65,12 @@ pub const defs: []const Def = &.{
         .def = .{
             .id = "inventory-scan",
             .name = "构建从者库",
-            .description = "打开灵基一览，逐页扫描持有的从者（识别头像 + OCR 等级），输出库存 JSON。对应 MaaFgo「构建个人从者礼装库」（从者部分）。",
+            .description = "自动进入灵基一览，按 MaaFgo 8 列小图标逐页识别持有从者与概念礼装（星级锚行相位 + 头像特征 + 完整模板复核），扫到底后原子输出库存 JSON。范围可选从者/礼装/两者（默认两者），礼装可选全部四五星或仅羁绊。",
             .options = &.{
                 .{ .key = "output", .label = "输出文件", .type = "text", .default = "servant_inventory.json" },
                 .{ .key = "max_pages", .label = "最多页数", .type = "number", .default = "400" },
+                .{ .key = "scope", .label = "构建范围", .type = "select", .default = "both", .choices = &.{ "servants", "equips", "both" }, .help = "servants=只扫从者；equips=只扫礼装；both=先扫从者再扫礼装" },
+                .{ .key = "equip_filter", .label = "礼装范围", .type = "select", .default = "all", .choices = &.{ "all", "bond" }, .help = "all=全部四五星礼装；bond=仅羁绊礼装" },
             },
             .group = "基础流程",
         },
@@ -127,9 +129,22 @@ pub const defs: []const Def = &.{
         .def = .{
             .id = "interlude",
             .name = "自动幕间副本",
-            .description = "从幕间列表进入并逐关完成从者幕间副本（骨架，对应 MaaFgo 自动幕间副本）。",
+            .description = "从迦门「幕间物语」列表逐行识别并挑战从者幕间（含专属地图/纯剧情；复用 farm 战斗与助战）。对应 MaaFgo 自动幕间副本。",
             .options = &.{
-                .{ .key = "max_challenges", .label = "最多挑战小关次数", .type = "number", .default = "10" },
+                .{ .key = "max_challenges", .label = "最多挑战次数(含纯剧情，0=不限)", .type = "number", .default = "10" },
+                .{ .key = "skip_story", .label = "跳过纯剧情并计次", .type = "bool", .default = "true" },
+                .{ .key = "auto_handle_restrictions", .label = "先发不足时自动编队", .type = "bool", .default = "true" },
+                .{ .key = "strategy", .label = "回合策略", .type = "select", .default = "auto", .choices = &.{ "auto", "smart", "classic", "cards" } },
+                .{ .key = "preset", .label = "打法预设", .type = "select", .default = "", .choices = &.{ "", "safe", "burst", "np-loop", "charge" } },
+                .{ .key = "plan", .label = "操作序列plan文件(JSON；空=自动)", .type = "text", .default = "" },
+                .{ .key = "support", .label = "助战筛选配置JSON(空=模板方式)", .type = "text", .default = "" },
+                .{ .key = "support_template", .label = "助战定向模板名", .type = "text", .default = "" },
+                .{ .key = "skills", .label = "技能/宝具配置JSON(classic用)", .type = "textarea", .default = "" },
+                .{ .key = "apples", .label = "苹果数量", .type = "number", .default = "0" },
+                .{ .key = "apple_kind", .label = "苹果种类(0金 1银 2铜 3蓝 4彩)", .type = "number", .default = "0" },
+                .{ .key = "max_turn", .label = "单场回合上限", .type = "number", .default = "40" },
+                .{ .key = "settle_ms", .label = "结算/进本等待(ms)", .type = "number", .default = "60000" },
+                .{ .key = "timeout_ms", .label = "单步超时(ms)", .type = "number", .default = "90000" },
             },
             .group = "战斗相关",
         },
@@ -171,7 +186,7 @@ pub const defs: []const Def = &.{
         .def = .{
             .id = "infinity-pool",
             .name = "无限池",
-            .description = "在无限池（活动抽奖盒）循环抽奖至抽空或盒满（骨架；与搓丸子不同，这里指真正抽取奖励）。",
+            .description = "自动从活动报酬进入无限池奖池，连抽至抽空后重置奖池继续下一箱；满盒停机。与 lottery 的区别：本任务自动进池并管理多箱。",
             .options = &.{
                 .{ .key = "max_rounds", .label = "最多轮数(0=抽空为止)", .type = "number", .default = "0" },
             },
@@ -267,9 +282,11 @@ pub const defs: []const Def = &.{
         .def = .{
             .id = "enhance",
             .name = "强化从者",
-            .description = "自动给从者喂狗粮强化到目标等级（含突破）（骨架，对应 MaaFgo 强化从者 / BBC 自动喂从者）。",
+            .description = "自动进入从者强化界面（空 servant_id 时接管当前已选从者），自动填充狗粮强化到目标等级；识别到道具/狗粮不足或达标即停机。对应 MaaFgo 强化从者。",
             .options = &.{
+                .{ .key = "servant_id", .label = "目标从者ID(空=当前已选)", .type = "text", .default = "", .help = "填入图鉴 ID（如 1100100）后在列表中按头像模板定位；留空则要求已停在从者强化页" },
                 .{ .key = "target_level", .label = "目标等级", .type = "number", .default = "90" },
+                .{ .key = "max_upgrades", .label = "最多强化次数", .type = "number", .default = "120" },
             },
             .group = "日常行为",
         },
@@ -279,9 +296,10 @@ pub const defs: []const Def = &.{
         .def = .{
             .id = "skill-up",
             .name = "技能升级",
-            .description = "在从者技能强化界面自动强化技能（骨架，对应 MaaFgo 技能升级）。",
+            .description = "在从者技能强化界面自动强化 3 个主动技能到目标等级（需手动进入该界面；不负责导航）。对应 MaaFgo 技能升级。",
             .options = &.{
-                .{ .key = "target_level", .label = "目标技能等级", .type = "number", .default = "10" },
+                .{ .key = "target_level", .label = "目标技能等级(1-10)", .type = "number", .default = "10" },
+                .{ .key = "max_upgrades", .label = "最多强化次数", .type = "number", .default = "120" },
             },
             .group = "日常行为",
         },
@@ -291,9 +309,11 @@ pub const defs: []const Def = &.{
         .def = .{
             .id = "append-skill",
             .name = "被动升级",
-            .description = "在追加技能强化界面自动强化追加技能（骨架，对应 MaaFgo 被动升级）。",
+            .description = "在追加技能强化界面自动强化 5 个追加技能到目标等级（需手动进入该界面）；未解锁技能默认跳过。对应 MaaFgo 被动升级。",
             .options = &.{
-                .{ .key = "target_level", .label = "目标等级", .type = "number", .default = "10" },
+                .{ .key = "target_level", .label = "目标技能等级(1-10)", .type = "number", .default = "10" },
+                .{ .key = "max_upgrades", .label = "最多强化次数", .type = "number", .default = "120" },
+                .{ .key = "unlock_skills", .label = "自动解放未解锁技能", .type = "bool", .default = "false" },
             },
             .group = "日常行为",
         },
@@ -314,9 +334,11 @@ pub const defs: []const Def = &.{
         .def = .{
             .id = "bond-fill",
             .name = "自动补齐礼装",
-            .description = "从编队确认页用剩余 COST 按羁绊最大化补齐从者礼装（骨架，对应 MaaFgo 自动补齐从者礼装）。",
+            .description = "从编队确认页进入编辑页，只填真正的空从者/礼装位（已有人选不替换），按本地库存与星级/羁绊礼装优先挑选，复核 COST 后提交编队。需用户先停在编队确认页；对应 MaaFgo 当前编队羁绊补齐的最小闭环。",
             .options = &.{
-                .{ .key = "replace_existing", .label = "允许更换已有礼装", .type = "bool", .default = "false" },
+                .{ .key = "replace_existing", .label = "允许卸下并重配已有礼装", .type = "bool", .default = "false", .help = "默认关闭：只填空位，已有从者与礼装不动；开启后礼装可卸下重配（助战不动）" },
+                .{ .key = "max_fills", .label = "最多补入空位数", .type = "number", .default = "5" },
+                .{ .key = "output", .label = "本地库存JSON(留空用默认)", .type = "text", .default = "servant_inventory.json" },
             },
             .group = "其他",
         },

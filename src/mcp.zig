@@ -237,6 +237,31 @@ const Server = struct {
             opts.paid_story = getBool(args, "paid_story", false);
             opts.battle_times = getInt(args, "battle_times", 0);
             opts.timeout_ms = getInt(args, "timeout_ms", 90000);
+            // 幕间选项（start_task 调试时可显式覆盖）。
+            opts.max_challenges = getInt(args, "max_challenges", 10);
+            opts.skip_story = getBool(args, "skip_story", true);
+            opts.auto_handle_restrictions = getBool(args, "auto_handle_restrictions", true);
+            // 整理礼物盒选项（start_task 调试时可显式覆盖）。
+            const mode = getStr(args, "mode") orelse "stack";
+            opts.mail_all = std.mem.eql(u8, mode, "all");
+            opts.mail_max_stack = getInt(args, "max_stack", 10);
+            opts.mail_max_select = getInt(args, "max_select", 99);
+            opts.mail_star3 = getBool(args, "star3", true);
+            opts.mail_star4 = getBool(args, "star4", true);
+            opts.mail_star5 = getBool(args, "star5", true);
+            opts.mail_scrolls_per_batch = getInt(args, "scrolls_per_batch", 10);
+            opts.mail_max_batches = getInt(args, "max_batches", 20);
+            opts.lottery_max_taps = getInt(args, "max_taps", 20000);
+            opts.infinity_max_rounds = getInt(args, "max_rounds", 0);
+            opts.inventory_max_pages = getInt(args, "max_pages", 400);
+            opts.inventory_scope = getStr(args, "scope") orelse "both";
+            opts.inventory_equip_filter = getStr(args, "equip_filter") orelse "all";
+            opts.enhance_servant_id = getStr(args, "servant_id") orelse "";
+            opts.enhance_target_level = getInt(args, "target_level", 90);
+            opts.enhance_max_rounds = getInt(args, "max_upgrades", 120);
+            opts.enhance_unlock_skills = getBool(args, "unlock_skills", false);
+            opts.bond_fill_replace_existing = getBool(args, "replace_existing", false);
+            opts.bond_fill_max_fills = getInt(args, "max_fills", 5);
             const interval = getInt(args, "interval_ms", 800);
             self.eng.startTaskOpts(task_id, interval, opts) catch return self.failEngine(a, "启动任务失败");
             const snap = self.eng.snapshot();

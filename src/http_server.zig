@@ -88,6 +88,15 @@ fn optInt(alloc: std.mem.Allocator, body: []const u8, field: []const u8, fallbac
     return std.fmt.parseInt(i64, s, 10) catch fallback;
 }
 
+/// 布尔选项：UI 把所有 opts 以字符串传（"true"/"false"），MCP/脚本也常用 "1"/"0"。
+fn optBool(alloc: std.mem.Allocator, body: []const u8, field: []const u8, fallback: bool) bool {
+    const s = extractStringField(alloc, body, field) catch return fallback;
+    defer alloc.free(s);
+    if (std.mem.eql(u8, s, "true") or std.mem.eql(u8, s, "1") or std.mem.eql(u8, s, "yes")) return true;
+    if (std.mem.eql(u8, s, "false") or std.mem.eql(u8, s, "0") or std.mem.eql(u8, s, "no")) return false;
+    return fallback;
+}
+
 fn extractStringField(alloc: std.mem.Allocator, body: []const u8, field: []const u8) ![]u8 {
     var key_buf: [96]u8 = undefined;
     const key = std.fmt.bufPrint(&key_buf, "\"{s}\"", .{field}) catch return alloc.dupe(u8, "");
@@ -324,6 +333,14 @@ pub fn handleConnection(ctx: *ConnectionContext) void {
         const paid = extractStringField(alloc, body, "paid") catch "";
         defer if (paid.len > 0) alloc.free(paid);
         const paid_story = std.mem.eql(u8, paid, "true") or std.mem.eql(u8, paid, "1");
+        const mail_mode = extractStringField(alloc, body, "mode") catch "";
+        defer if (mail_mode.len > 0) alloc.free(mail_mode);
+        const inventory_scope = extractStringField(alloc, body, "scope") catch "";
+        defer if (inventory_scope.len > 0) alloc.free(inventory_scope);
+        const equip_filter = extractStringField(alloc, body, "equip_filter") catch "";
+        defer if (equip_filter.len > 0) alloc.free(equip_filter);
+        const servant_id = extractStringField(alloc, body, "servant_id") catch "";
+        defer if (servant_id.len > 0) alloc.free(servant_id);
         const farm_opts = task_farm.FarmOptions{
             .times = optInt(alloc, body, "times", 1),
             .max_turn = optInt(alloc, body, "max_turn", 40),
@@ -346,6 +363,30 @@ pub fn handleConnection(ctx: *ConnectionContext) void {
             .apples = optInt(alloc, body, "apples", 0),
             .apple_kind = optInt(alloc, body, "apple_kind", 0),
             .auto_formation = optInt(alloc, body, "auto_formation", 0) != 0,
+            // 幕间任务选项（farm 等任务忽略这些通用字段）。
+            .max_challenges = optInt(alloc, body, "max_challenges", 10),
+            .skip_story = optBool(alloc, body, "skip_story", true),
+            .auto_handle_restrictions = optBool(alloc, body, "auto_handle_restrictions", true),
+            // 整理礼物盒选项（其他任务忽略）。
+            .mail_all = std.mem.eql(u8, mail_mode, "all"),
+            .mail_max_stack = optInt(alloc, body, "max_stack", 10),
+            .mail_max_select = optInt(alloc, body, "max_select", 99),
+            .mail_star3 = optBool(alloc, body, "star3", true),
+            .mail_star4 = optBool(alloc, body, "star4", true),
+            .mail_star5 = optBool(alloc, body, "star5", true),
+            .mail_scrolls_per_batch = optInt(alloc, body, "scrolls_per_batch", 10),
+            .mail_max_batches = optInt(alloc, body, "max_batches", 20),
+            .lottery_max_taps = optInt(alloc, body, "max_taps", 20000),
+            .infinity_max_rounds = optInt(alloc, body, "max_rounds", 0),
+            .inventory_max_pages = optInt(alloc, body, "max_pages", 400),
+            .inventory_scope = if (inventory_scope.len > 0) inventory_scope else "both",
+            .inventory_equip_filter = if (equip_filter.len > 0) equip_filter else "all",
+            .enhance_servant_id = servant_id,
+            .enhance_target_level = optInt(alloc, body, "target_level", 90),
+            .enhance_max_rounds = optInt(alloc, body, "max_upgrades", 120),
+            .enhance_unlock_skills = optBool(alloc, body, "unlock_skills", false),
+            .bond_fill_replace_existing = optBool(alloc, body, "replace_existing", false),
+            .bond_fill_max_fills = optInt(alloc, body, "max_fills", 5),
         };
         ctx.cfg.engine.startTaskOpts(task_id, interval_ms, farm_opts) catch {
             const msg = ctx.cfg.engine.lastErrorDup(alloc) catch alloc.dupe(u8, "启动任务失败") catch {

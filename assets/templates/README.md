@@ -27,4 +27,89 @@ AGPL-3.0）`assets/resource/cn/image/`，已按旧工程先例登记：
 | `summon/network_error.png` | `cn/image/断网重连.png` | 断网重连提示 |
 | `summon/back.png` | `cn/image/后退按钮.png` | 返回按钮 |
 
+`chaldea_gate/`、`后退按钮.png`、`battle/是.png`、`free_quest/clear.png` 同样取自
+**MaaFgo**（AGPL-3.0，自动幕间副本/主线限制编队/Free 完成角标链路，见
+`docs/interlude-plan.md`）：
+
+| 文件 | 来源文件 | 用途 |
+|---|---|---|
+| `chaldea_gate/主界面页签-迦勒底之门.png` | `cn/image/chaldea_gate/主界面页签-迦勒底之门.png`（210×45；base 版 211×49，CN 优先） | 主界面迦勒底之门页签，thr 0.8 |
+| `chaldea_gate/幕间物语.png` | `cn/image/chaldea_gate/幕间物语.png`（200×68） | 迦门页的幕间物语页签，thr 0.85；**已是预裁图**（源 pipeline crop `[776,210,200,68]`），不要再裁 |
+| `后退按钮.png` | `cn/image/后退按钮.png`（129×31） | 幕间列表/专属地图返回，thr 0.8 |
+| `battle/是.png` | `cn/image/battle/是.png` | 跳过剧情确认弹窗，thr 0.8 |
+| `free_quest/clear.png` | `base/image/free_quest/clear.png`（116×23） | 专属地图行完成角标（总列表模式不用） |
+
+`giftbox/` 取自 **MaaFgo**（AGPL-3.0）`assets/resource/{cn,base}/image/整理礼物盒/`；
+`mail/` 取自 **FGO-py**（AGPL-3.0）`fgoImage/mail/`（旧 Go 工程的同名模板即源于此）。
+两者对应 `docs/interlude-plan.md` 之外的「整理礼物盒」任务，来源逐条登记：
+
+| 文件 | 来源文件 | 用途 |
+|---|---|---|
+| `giftbox/礼物盒界面标志.png` | MaaFgo `cn/image/整理礼物盒/礼物盒界面标志.png` | 礼物盒界面标志，ROI `(189,5,328,145)` |
+| `giftbox/全部领取按钮可领取.png` | MaaFgo `cn/image/整理礼物盒/全部领取按钮可领取.png` | 「全部领取」可点，ROI `(1047,193,120,53)` |
+| `giftbox/全部领取按钮已领完.png` | MaaFgo `cn/image/整理礼物盒/全部领取按钮已领完.png` | 「全部领取」已灰，停机证据 |
+| `giftbox/礼物盒已满提示.png` | MaaFgo `cn/image/整理礼物盒/礼物盒已满提示.png` | 持有上限弹窗，ROI `(785,389,287,130)` |
+| `giftbox/领取确认按钮.png` | MaaFgo `cn/image/整理礼物盒/领取确认按钮.png` | 确认弹窗右侧「领取」，ROI `(700,518,271,79)`（左侧「取消」必须排除） |
+| `giftbox/筛选面板决定按钮.png` | MaaFgo `cn/image/整理礼物盒/筛选面板决定按钮.png` | 筛选「决定」 |
+| `giftbox/初始设定按钮.png` | MaaFgo `cn/image/整理礼物盒/初始设定按钮.png` | 筛选重置 |
+| `giftbox/3星未选中.png`、`4星未选中.png`、`5星未选中.png` | MaaFgo `cn/image/整理礼物盒/<同名>.png` | 筛选星级选中态 |
+| `giftbox/勾选框未选中.png`、`勾选框已选中.png` | MaaFgo `base/image/整理礼物盒/<同名>.png` | 狗粮行勾选框状态 |
+| `giftbox/三星狗粮图标.png`、`四星狗粮图标.png`、`五星狗粮图标.png` | MaaFgo `base/image/整理礼物盒/<同名>.png` | 按星级定位左列狗粮行 |
+| `mail/1.png`–`mail/6.png`、`mail/unused/7.png`–`9.png` | FGO-py `fgoImage/mail/<同名>.png` | 堆叠数 ×N 徽标兜底（`findMail` ROI `(73,166,920,720)`） |
+
+注意：MaaFgo pipeline 的阈值是 CCOEFF_NORMED（**越高越像**，0.65~0.9）；
+本工程 `ctx.match` 是 SQDIFF_NORMED（**越低越像**），移植时阈值换算为 0.05~0.15，
+不能照抄数值（见 `src/core/task_mail.zig` 注释）。
+
+`lottery/` 取自 **MaaFgo**（AGPL-3.0）`assets/resource/base/image/无限池/`（国服按钮模板在 base 层）：
+
+| 文件 | 来源文件 | 用途 |
+|---|---|---|
+| `lottery/lottery_details_cn.png` | `base/image/无限池/lottery_details_cn.png` | 奖池页「抽奖详情」标志，ROI `(234,607,365,113)` |
+| `lottery/draw_one_cn.png` | `base/image/无限池/draw_one_cn.png` | 单抽按钮/数量，ROI `(63,397,211,130)` |
+| `lottery/draw_ten_cn.png` | `base/image/无限池/draw_ten_cn.png` | 十抽按钮/数量，ROI `(322,394,224,126)` |
+| `lottery/draw100_ch.png` | `base/image/无限池/draw100_ch.png` | 百抽按钮/数量，ROI `(299,386,258,134)` |
+| `lottery/result_return_cn.png` | `base/image/无限池/result_return_cn.png` | 抽取结果页「返回」，ROI `(12,4,165,80)` |
+
+| `lottery/final_supply_banner.png`、`lottery/final_supply_banner_top.png` | MaaFgo `base/image/无限池/<同名>.png` | 最终物资补给作战横幅，ROI `(356,101,580,473)` |
+| `lottery/draw100_help_close_cn.png` | MaaFgo `base/image/无限池/draw100_help_close_cn.png` | 百抽教学关闭叉号，ROI `(1204,0,76,79)` |
+
+阈值同为 CCOEFF→SQDIFF 换算（见上节注记）。
+
+`inventory/` 取自 **MaaFgo**（AGPL-3.0）`assets/resource/{cn,base}/image/`，
+用于「构建从者库」的进池导航、小图标布局与行相位检测：
+
+| 文件 | 来源文件 | 用途 |
+|---|---|---|
+| `inventory/menu.png` | MaaFgo `cn/image/菜单.png` | 主界面 MENU 抽屉，ROI `(1089,599,191,86)` |
+| `inventory/formation.png` | MaaFgo `base/image/team/编队.png` | 编队菜单入口，ROI `(185,521,235,178)` |
+| `inventory/servant_list_entry.png` | MaaFgo `cn/image/强化从者/英灵一览模块.png` | 「灵基一览」入口，ROI `(640,67,598,526)` |
+| `inventory/filter_all.png`、`inventory/filter_all_inventory.png` | MaaFgo `cn/image/强化从者/无活动筛选.png`、`无活动筛选-英灵一览仓库用.png` | 筛选「全部/ALL」状态，ROI `(624,80,276,85)` |
+| `inventory/filter_servant_unselected.png` | MaaFgo `cn/image/整理礼物盒/变还_从者未选中.png` | 筛选面板「从者」分类，ROI `(108,28,433,617)` |
+| `inventory/filter_reset.png` | MaaFgo `cn/image/整理礼物盒/初始设定按钮.png` | 回到初始设定（全量列表） |
+| `inventory/filter_confirm.png` | MaaFgo `cn/image/整理礼物盒/贩卖-筛选决定按钮.png` | 筛选「决定」 |
+| `inventory/icon_scale_small.png` | MaaFgo `base/image/整理礼物盒/图标缩放按钮小.png` | 小图标布局确认（每行 8 张），ROI `(2,598,110,122)` |
+| `inventory/rarity1_0.png` | MaaFgo `base/image/个人库存/稀有度/rarity1_0.png` | 星级锚点求 8 列行相位（绿幕须在运行时转 mask） |
+| `inventory/rarity4_0.png` | MaaFgo `base/image/个人库存/稀有度/rarity4_0.png` | 羁绊礼装短列表行相位（同绿幕 mask） |
+| `inventory/equip_bond_checkbox.png` | MaaFgo `cn/image/EquipFaces/羁绊效果礼装勾选项.png`（base 版 138×27） | 礼装筛选「羁绊效果」勾选项，ROI `(160,90,900,500)` |
+| `礼装星标` 复用 `giftbox/5星未选中.png`、`giftbox/4星未选中.png` | 见 `giftbox/` 表 | 礼装「全部四五星」筛选 |
+
+`EquipFaces/list/`（1248 张，`f_*.png`，147×56）取自 **MaaFgo**（AGPL-3.0）
+`assets/resource/base/image/EquipFaces/list/`，供礼装扫描与羁绊补齐的礼装定位使用；
+本工程不复制其 `EquipFaces/team/`（编队复核用，本次最小闭环只填空位不识别已有礼装）。
+`bond_fill/` 取自 **MaaFgo**（AGPL-3.0）`battle/{配置变更,编队决定,助战标记}.png`、
+`从者技能强化/卸下.png`、`EquipFaces/{礼装决定,满破判断}.png`、
+`整理礼物盒/图标缩放按钮大.png`，用于编队页定界/提交与礼装操作。
+
+`enhance/` 取自 **MaaFgo**（AGPL-3.0）`assets/resource/{cn,base}/image/`
+下的 `强化从者/` 与 `从者技能强化/`（以及根目录 `决定.png`/`实行按钮.png`），
+用于「强化从者 / 技能升级 / 被动升级」三任务：导航标志、自动填充、强化/确认/
+完成/素材不足按钮、技能与追加技能界面识别。阈值 CCOEFF 0.8→SQDIFF 约 0.14。
+
+从者头像模板 `servant_face/f_*.png`（2572 张）与图鉴 `servant_list.json`
+同样源自 **MaaFgo**（AGPL-3.0）：本仓库只内嵌格式转换后的
+`tables/servantlist.tsv`（见 `dev/gen_servantlist.ps1`），头像模板通过
+`-templates-fallback ../fgo-go/assets/templates` 复用旧工程已登记的资源，
+不复制二进制；打包阶段需按许可证要求一并分发。
+
 其余模板仍在旧工程 `../fgo-go/assets/templates`（FGO-py 派生，AGPL-3.0，旧工程已登记）。

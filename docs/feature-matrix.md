@@ -16,7 +16,7 @@ MaaFgo 按用途分四组：基础流程 / 战斗相关 / 日常行为 / 其他�
 | 登录 | 基础 | `login` | task_login.zig | 旧 Go 已实现同名任务，Phase 4 移植 |
 | 关闭游戏 | 基础 | `close-game` | task_login.zig | 仅 ADB 通道可强停 |
 | 地图导航 | 基础 | `map-nav` | navigate.zig | 旧 Go navigate.go 先行 |
-| 构建个人从者礼装库 | 基础 | `inventory-scan` | task_scan.zig | 旧 Go 已实现从者部分；礼装部分待扩展 |
+| 构建个人从者礼装库 | 基础 | `inventory-scan` | task_scan.zig（已落地 2026-12-13） | MaaFgo 8 列小图标/星级相位/头像特征矩阵/滚动条到底；从者 + 礼装（四五星/仅羁绊），完整模板 CCOEFF 复核；图鉴表 `tables/servantlist.tsv` + `tables/equiplist.tsv` |
 | 启动bbc / 关闭bbc | 基础 | — | 非目标 | BBC 为闭源运行时，不集成；由原生战斗替代 |
 | 日常战斗 | 战斗 | `farm` | task_farm.zig | 入口预设之一（quest=日常本） |
 | 直接战斗 | 战斗 | `farm` | task_farm.zig | quest 留空=当前界面直接开始，已有此语义 |
@@ -27,7 +27,7 @@ MaaFgo 按用途分四组：基础流程 / 战斗相关 / 日常行为 / 其他�
 | 地狱的试炼 | 战斗 | `farm` | task_farm.zig | 活动特殊本预设（日服 2026 年活动，参考） |
 | 芥雏子学姐连续代打 | 战斗 | `farm` | task_farm.zig | 指定次数连打预设；编队限制关处理待细化 |
 | Chaldea一键战斗 | 战斗 | `farm` | task_farm.zig + plan.zig | Chaldea 数据经 plan 接入，Phase 3+ |
-| 自动幕间副本 | 战斗 | `interlude` | task_story.zig | 新骨架条目，依赖 navigate |
+| 自动幕间副本 | 战斗 | `interlude` | task_interlude.zig + detect_interlude.zig | 已落地（2026-12-13）：逐行识别/专属地图/剧情跳过/限制编队，战斗复用 farm；不走通用 navigate |
 | 自动清free本 | 战斗 | `free-quest` | task_story.zig | 新骨架条目，依赖 navigate |
 | 自动推主线（beta） | 战斗 | `story-push` | task_story.zig | 新骨架条目，依赖 navigate |
 | 自动主线物语 | 战斗 | `story-push` | task_story.zig | 同上（物语地图入口变体） |
@@ -35,20 +35,21 @@ MaaFgo 按用途分四组：基础流程 / 战斗相关 / 日常行为 / 其他�
 | 每日1石 | 日常 | `daily-story` | task_daily.zig | 旧 Go 已实现（剧情池） |
 | 常驻每日1抽 | 日常 | `daily-permanent` | task_daily.zig | 新骨架条目（常驻池，与剧情池分开） |
 | 自动抽护符 | 日常 | `talisman` | task_daily.zig | 新骨架条目 |
-| 技能升级 | 日常 | `skill-up` | task_enhance.zig | 新骨架条目 |
-| 被动升级 | 日常 | `append-skill` | task_enhance.zig | 新骨架条目 |
-| 强化从者 | 日常 | `enhance` | task_enhance.zig | 新骨架条目（BBC 自动喂从者同类） |
-| 搓丸子 | 日常 | `lottery` | task_lottery.zig | 旧 Go 已实现连点推进；强化联动为扩展子流程 |
-| 整理礼物盒 | 日常 | `mail` + `infinity-pool` | task_mail.zig / task_lottery.zig | MaaFgo 的无限池/贩卖开关拆为独立任务由用户编排 |
+| 技能升级 | 日常 | `skill-up` | task_enhance.zig（已落地 2026-12-13） | 3 技能 OCR 等级 + ROI 派生点击；需手动进入技能强化界面；素材不足/满级停机 |
+| 被动升级 | 日常 | `append-skill` | task_enhance.zig（已落地 2026-12-13） | 5 追加技能 + 解放分支（默认不解锁）+ 硬币不足停机 |
+| 强化从者 | 日常 | `enhance` | task_enhance.zig（已落地 2026-12-13） | 自动导航 + 头像模板定位目标从者（可留空接管当前页）+ 自动填充狗粮/突破循环；对应 BBC 自动喂从者 |
+| 搓丸子 | 日常 | `lottery` | task_lottery.zig（已落地 2026-12-13） | MaaFgo 无限池按钮/结果/满盒识别 + FGO-py 连续 5 轮无变化停机；旧 Go 写死键位不移植；强化联动仍属扩展 |
+| 整理礼物盒 | 日常 | `mail` + `infinity-pool` | task_mail.zig / task_infinity_pool.zig（均已落地 2026-12-13） | `mail` 按 MaaFgo 筛选/领取/满盒判定 + FGO-py 逐行徽标；`infinity-pool` 自动进池/抽空重置/多箱循环，满盒停机后交给 mail 整理 |
 | 种树 | 日常 | 待定 | — | MaaFgo 描述为空，立项前需先调研其确切行为 |
 | 打开编队与战斗编辑器 | 其他 | — | 非目标 | 桌面编辑器；先以 plan JSON 文件替代（Phase 7 打包再议） |
 | 截图 | 其他 | `screenshot` | task_misc.zig | trivial，Phase 4 首个可落地小任务 |
 | BBC配置转Chaldea本地队伍 | 其他 | — | 非目标 | 不解析 BBC 闭源配置格式 |
 | Chaldea自动编队 | 其他 | `farm` 子流程 | task_farm.zig | 编队模块 Phase 4 |
-| 自动补齐从者礼装（羁绊最大化） | 其他 | `bond-fill` | task_farm.zig | farm 子流程（编队确认页） |
+| 自动补齐从者礼装（羁绊最大化） | 其他 | `bond-fill` | task_bond_fill.zig（已落地 2026-12-13） | 当前编队版最小闭环：只填空位/可卸下重配礼装，本地库存白名单 + 羁绊礼装优先，COST 复核后提交；不做 NarrowFigures 全量识别与联合束搜索 |
 
-命名注意：旧 Go 版的 `lottery` 是"搓丸子连点推进"，与 MaaFgo「无限池抽奖」
-不是一回事——本项目用 `infinity-pool` 专指后者，避免混淆。
+命名注意：旧 Go 的 `lottery` 是"彩票箱界面写死键位连点"，已按识别驱动重写为
+「手动进池后的单箱连抽」；`infinity-pool` 是「自动进池 + 抽空重置 + 多箱循环」
+的完整版，两者共用 `task_lottery.drawLoop` 连抽核心。
 
 ## 2. BBChannel 功能 → 本项目落点
 
@@ -74,11 +75,12 @@ MaaFgo 按用途分四组：基础流程 / 战斗相关 / 日常行为 / 其他�
 | login | `login` | 骨架（Phase 4） |
 | daily-fp / daily-story / fp | 同 id | 骨架（Phase 4） |
 | lottery | `lottery` | 骨架（Phase 4） |
-| inventory-scan | `inventory-scan` | 骨架（Phase 4） |
+| inventory-scan | `inventory-scan` | ✅ 已实现（Phase 4，从者部分；礼装待扩展） |
 
-新骨架条目（旧 Go 无）：`close-game`、`map-nav`、`story-push`、`interlude`、
-`free-quest`、`daily-permanent`、`talisman`、`enhance`、`skill-up`、
-`append-skill`、`infinity-pool`、`screenshot`、`bond-fill`，来源见第 1 节。
+新骨架条目（旧 Go 无）：`close-game`、`map-nav`、`story-push`、
+`free-quest`、`daily-permanent`、`talisman`、`infinity-pool`、`screenshot`，
+来源见第 1 节；`interlude`、`enhance`、`skill-up`、`append-skill`、
+`bond-fill` 已按 MaaFgo 流水线落地，待真机校准。
 
 ## 4. 骨架期行为与约定
 

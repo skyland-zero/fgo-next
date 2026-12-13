@@ -44,6 +44,36 @@ pub const FarmOptions = struct {
     paid_story: bool = false,
     battle_times: i64 = 0,
     timeout_ms: i64 = 90_000,
+    // 幕间任务复用（farm 自身忽略）：完成上限/纯剧情跳过/限制编队自动处理。
+    max_challenges: i64 = 10,
+    skip_story: bool = true,
+    auto_handle_restrictions: bool = true,
+    // 整理礼物盒任务复用（farm 等任务忽略；语义与 tasks.zig 的 mail 选项一致）。
+    mail_all: bool = false,
+    mail_max_stack: i64 = 10,
+    mail_max_select: i64 = 99,
+    mail_star3: bool = true,
+    mail_star4: bool = true,
+    mail_star5: bool = true,
+    mail_scrolls_per_batch: i64 = 10,
+    mail_max_batches: i64 = 20,
+    // 搓丸子任务复用（farm 等任务忽略）。
+    lottery_max_taps: i64 = 20000,
+    infinity_max_rounds: i64 = 0,
+    // 构建从者库任务复用（farm 等任务忽略）：扫描页数上限。
+    inventory_max_pages: i64 = 400,
+    /// 库存扫描范围：servants / equips / both（对应 MaaFgo 的「构建范围」选项）。
+    inventory_scope: []const u8 = "both",
+    /// 礼装扫描模式：all=全部四五星 / bond=仅羁绊礼装。
+    inventory_equip_filter: []const u8 = "all",
+    // 强化类三任务复用（farm 等任务忽略）：目标从者/目标等级/轮次上限/追加技能解锁。
+    enhance_servant_id: []const u8 = "",
+    enhance_target_level: i64 = 90,
+    enhance_max_rounds: i64 = 120,
+    enhance_unlock_skills: bool = false,
+    // 羁绊补齐任务复用（farm 等任务忽略）：是否重配已有礼装 / 最多填空数。
+    bond_fill_replace_existing: bool = false,
+    bond_fill_max_fills: i64 = 5,
 };
 
 /// 进度回调（引擎注入：写 stage/turn 并发布 status 事件）。
@@ -52,8 +82,8 @@ pub const Progress = struct {
     set: *const fn (*anyopaque, []const u8, i64) void,
 };
 
-/// 读取 plan 文件文本（绝对/相对路径均可；失败告警返回 null）。
-fn readPlanFile(ctx: *const context.Context, path: []const u8) ?[]u8 {
+/// 读取 plan 文件文本（绝对/相对路径均可；失败告警返回 null；幕间任务复用）。
+pub fn readPlanFile(ctx: *const context.Context, path: []const u8) ?[]u8 {
     const io = ctx.deps.io;
     const alloc = ctx.deps.allocator;
     const text = blk: {
@@ -90,7 +120,8 @@ fn refreshOrLog(ctx: *context.Context) bool {
     return true;
 }
 
-fn eatApple(ctx: *context.Context, left: *i64, kind: i64) bool {
+/// 吃苹果（幕间任务复用，行为不变）；left==0 时点「无苹果」确认并返回 false。
+pub fn eatApple(ctx: *context.Context, left: *i64, kind: i64) bool {
     if (left.* == 0) {
         // 源语义：无苹果额度时点确认钮（弹 AP 恢复窗）后由调用方停机。
         keys.tapCenter(ctx, keys.appleNoneRect());
@@ -121,6 +152,34 @@ fn waitFormation(ctx: *context.Context, detect: *detect_mod.Detect, settle_ms: i
         }
     }
     return false;
+}
+
+pub const FightResult = struct {
+    won: bool = false,
+    turns: i64 = 0,
+    exceeded: bool = false,
+};
+
+/// 单场战斗（farm 与 interlude 共用）；plan 由调用方持有至返回。
+/// 行为取自原 run 的 Battle.init/setPlan/run/deinit + 超限判定，farm 语义不变。
+pub fn fightOnce(
+    ctx: *context.Context,
+    mode: battle_mod.Strategy,
+    cfg: turn.ClassicConfig,
+    plan: *const plan_mod.Plan,
+    max_turn: i64,
+    progress: Progress,
+) FightResult {
+    progress.set(progress.ptr, "战斗中", 0);
+    var battle = battle_mod.Battle.init(ctx, mode, cfg, .{ .max_turns = max_turn });
+    if (mode == .plan) battle.setPlan(plan);
+    const result = battle.run();
+    battle.deinit();
+    if (result.exceeded) {
+        progress.set(progress.ptr, "已停止", result.turns);
+        ctx.log("error", "单场回合数超限，停止刷本");
+    }
+    return .{ .won = result.won, .turns = result.turns, .exceeded = result.exceeded };
 }
 
 pub fn run(ctx: *context.Context, opts_in: FarmOptions, progress: Progress) void {
@@ -303,16 +362,11 @@ pub fn run(ctx: *context.Context, opts_in: FarmOptions, progress: Progress) void
         }
         if (!entered) break;
 
-        // ---- 单场战斗 ----
+        // ---- 单场战斗（战斗体抽到 fightOnce，行为不变） ----
         battles_done += 1;
-        progress.set(progress.ptr, "战斗中", 0);
         ctx.logf("info", "第 {d} 场战斗", .{battles_done});
-        var battle = battle_mod.Battle.init(ctx, mode, cfg, .{ .max_turns = opts.max_turn });
-        if (mode == .plan) battle.setPlan(&plan);
-        const result = battle.run();
-        battle.deinit();
+        const result = fightOnce(ctx, mode, cfg, &plan, opts.max_turn, progress);
         if (result.exceeded) {
-            progress.set(progress.ptr, "已停止", result.turns);
             ctx.log("error", "单场回合数超限，停止刷本");
             break;
         }

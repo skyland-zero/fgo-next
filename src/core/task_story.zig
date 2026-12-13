@@ -8,7 +8,8 @@
 const std = @import("std");
 const context = @import("context.zig");
 
-pub const task_ids = [_][]const u8{ "story-push", "interlude", "free-quest" };
+/// `interlude` 已由 task_interlude.zig 实现并从注册表分发，此处只留未实现的两个。
+pub const task_ids = [_][]const u8{ "story-push", "free-quest" };
 
 /// 骨架桩：Phase 4 在 navigate + farm 组合上实现。
 pub fn run(cancel: *const context.CancelToken) error{NotImplemented}!void {
@@ -20,5 +21,5 @@ test "task_story 骨架" {
     const testing = std.testing;
     var token: context.CancelToken = .{};
     try testing.expectError(error.NotImplemented, run(&token));
-    try testing.expectEqual(@as(usize, 3), task_ids.len);
+    try testing.expectEqual(@as(usize, 2), task_ids.len);
 }

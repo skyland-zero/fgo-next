@@ -15,4 +15,12 @@
 `tools/gen_*.ps1` 改为输出 TSV（过渡期双写：旧 Go 常量文件供对拍、
 新 TSV 供 Zig，数值比对通过后再删旧的）。
 
-表结构与解析器随 Phase 3 的 core 移植一起设计，当前目录为空占位。
+表结构与解析器随 Phase 3 的 core 移植一起设计。
+
+## 已生成的表
+
+| 文件 | 生成脚本 | 来源 / 用途 |
+|---|---|---|
+| `servantdata.tsv` | `dev/gen_servantdata.ps1` | FGO-py `fgoMetadata.servantData`，Turn 技能评分 |
+| `servantlist.tsv` | `dev/gen_servantlist.ps1` | MaaFgo `agent/custom/servant_list.json`（AGPL-3.0），构建从者库：图鉴号/名称/职阶/稀有度/头像模板清单；列 `id, collection_no, name, class, rarity, images`（images 为逗号分隔的模板 stem，无 `.png`），排除 2 个无正式图鉴号的内部变体 |
+| `equiplist.tsv` | `dev/gen_equiplist.ps1` | MaaFgo `agent/custom/equip_list.json`（AGPL-3.0），构建礼装库：列 `id, collection_no, name, rarity, images, filter_tag`；1176 条 |

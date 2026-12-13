@@ -8,8 +8,10 @@
 
 const std = @import("std");
 
-// 经 build.zig 的 addAnonymousImport("servantdata_tsv") 引入（tables/ 在 src/ 包外）。
+// 经 build.zig 的匿名导入引入（tables/ 在 src/ 包外）。
 const servantdata_tsv = @embedFile("servantdata_tsv");
+const servantlist_tsv = @embedFile("servantlist_tsv");
+const equiplist_tsv = @embedFile("equiplist_tsv");
 
 pub const ServantRow = struct {
     id: i32,
@@ -52,6 +54,103 @@ pub fn loadServantData(allocator: std.mem.Allocator) ![]ServantRow {
     return rows.toOwnedSlice(allocator);
 }
 
+/// 从者图鉴/头像表（MaaFgo servant_list.json 的格式转换，见 dev/gen_servantlist.ps1）。
+/// 字符串字段直接借用内嵌表的内存；images 是逗号分隔的头像模板 stem（不含 .png）。
+pub const ServantListRow = struct {
+    id: []const u8,
+    collection_no: i32,
+    name: []const u8,
+    class: []const u8,
+    rarity: i32,
+    images_raw: []const u8,
+};
+
+pub fn loadServantList(allocator: std.mem.Allocator) ![]ServantListRow {
+    var rows: std.ArrayList(ServantListRow) = .empty;
+    errdefer rows.deinit(allocator);
+    var lines = std.mem.splitScalar(u8, servantlist_tsv, '\n');
+    _ = lines.next(); // 表头
+    while (lines.next()) |line| {
+        const trimmed = std.mem.trim(u8, line, "\r");
+        if (trimmed.len == 0) continue;
+        var fields = std.mem.splitScalar(u8, trimmed, '\t');
+        const id = fields.next() orelse return error.InvalidData;
+        const collection_s = fields.next() orelse return error.InvalidData;
+        const name = fields.next() orelse return error.InvalidData;
+        const class = fields.next() orelse return error.InvalidData;
+        const rarity_s = fields.next() orelse return error.InvalidData;
+        const images = fields.next() orelse return error.InvalidData;
+        try rows.append(allocator, .{
+            .id = id,
+            .collection_no = std.fmt.parseInt(i32, collection_s, 10) catch return error.InvalidData,
+            .name = name,
+            .class = class,
+            .rarity = std.fmt.parseInt(i32, rarity_s, 10) catch return error.InvalidData,
+            .images_raw = images,
+        });
+    }
+    return rows.toOwnedSlice(allocator);
+}
+
+pub fn findServantListById(rows: []const ServantListRow, id: []const u8) ?*const ServantListRow {
+    for (rows) |*r| {
+        if (std.mem.eql(u8, r.id, id)) return r;
+    }
+    return null;
+}
+
+pub fn servantListHasImage(row: *const ServantListRow, stem: []const u8) bool {
+    var it = std.mem.splitScalar(u8, row.images_raw, ',');
+    while (it.next()) |name| {
+        if (std.mem.eql(u8, name, stem)) return true;
+    }
+    return false;
+}
+
+/// 概念礼装图鉴（MaaFgo equip_list.json 的格式转换，见 dev/gen_equiplist.ps1）。
+pub const EquipListRow = struct {
+    id: []const u8,
+    collection_no: i32,
+    name: []const u8,
+    rarity: i32,
+    images_raw: []const u8,
+    filter_tag: []const u8,
+};
+
+pub fn loadEquipList(allocator: std.mem.Allocator) ![]EquipListRow {
+    var rows: std.ArrayList(EquipListRow) = .empty;
+    errdefer rows.deinit(allocator);
+    var lines = std.mem.splitScalar(u8, equiplist_tsv, '\n');
+    _ = lines.next();
+    while (lines.next()) |line| {
+        const trimmed = std.mem.trim(u8, line, "\r");
+        if (trimmed.len == 0) continue;
+        var fields = std.mem.splitScalar(u8, trimmed, '\t');
+        const id = fields.next() orelse return error.InvalidData;
+        const collection_s = fields.next() orelse return error.InvalidData;
+        const name = fields.next() orelse return error.InvalidData;
+        const rarity_s = fields.next() orelse return error.InvalidData;
+        const images = fields.next() orelse return error.InvalidData;
+        const tag = fields.next() orelse "-";
+        try rows.append(allocator, .{
+            .id = id,
+            .collection_no = std.fmt.parseInt(i32, collection_s, 10) catch return error.InvalidData,
+            .name = name,
+            .rarity = std.fmt.parseInt(i32, rarity_s, 10) catch return error.InvalidData,
+            .images_raw = images,
+            .filter_tag = tag,
+        });
+    }
+    return rows.toOwnedSlice(allocator);
+}
+
+pub fn findEquipListById(rows: []const EquipListRow, id: []const u8) ?*const EquipListRow {
+    for (rows) |*r| {
+        if (std.mem.eql(u8, r.id, id)) return r;
+    }
+    return null;
+}
+
 /// 按 id 查行（线性扫描；表仅数百行，调用频率低，可接受）。
 pub fn findServant(rows: []const ServantRow, id: i32) ?*const ServantRow {
     for (rows) |*r| {
@@ -87,4 +186,26 @@ test "servantdata 解析与查找" {
     var buf: [600]i32 = undefined;
     const n = classServantIds(rows, 1, &buf);
     try std.testing.expect(n > 10);
+}
+
+test "servantlist 解析与查找" {
+    const alloc = std.testing.allocator;
+    const rows = try loadServantList(alloc);
+    defer alloc.free(rows);
+    try std.testing.expect(rows.len > 400);
+    const s = findServantListById(rows, "1100100").?;
+    try std.testing.expectEqual(@as(i32, 107), s.collection_no);
+    try std.testing.expectEqualStrings("avenger", s.class);
+    try std.testing.expect(servantListHasImage(s, "f_11001000"));
+    try std.testing.expect(!servantListHasImage(s, "f_99999999"));
+}
+
+test "equiplist 解析与查找" {
+    const alloc = std.testing.allocator;
+    const rows = try loadEquipList(alloc);
+    defer alloc.free(rows);
+    try std.testing.expect(rows.len > 1000);
+    const e = findEquipListById(rows, "9400180").?;
+    try std.testing.expectEqual(@as(i32, 18), e.collection_no);
+    try std.testing.expectEqual(@as(i32, 3), e.rarity);
 }
