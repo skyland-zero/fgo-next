@@ -308,7 +308,9 @@ const Server = struct {
             const x = getFloat(args, "x", std.math.nan(f64));
             const y = getFloat(args, "y", std.math.nan(f64));
             if (std.math.isNan(x) or std.math.isNan(y)) return self.missing(a, "x/y");
-            ctx.tap(x, y) catch return self.failEngine(a, "点击失败");
+            // ctx.tap 收 0..1 归一化坐标；工具参数是 1280x720 基准的像素坐标。
+            const n = vision.toNormalized(@intFromFloat(x), @intFromFloat(y));
+            ctx.tap(n.x, n.y) catch return self.failEngine(a, "点击失败");
             var r: Obj = .empty;
             try r.put(a, "tapped", .{ .bool = true });
             try r.put(a, "x", numberValue(f64, x));
@@ -322,7 +324,9 @@ const Server = struct {
             const y2 = getFloat(args, "y2", std.math.nan(f64));
             if (std.math.isNan(x1) or std.math.isNan(y1) or std.math.isNan(x2) or std.math.isNan(y2)) return self.missing(a, "x1/y1/x2/y2");
             const duration: i32 = @intCast(getInt(args, "duration_ms", 300));
-            ctx.swipe(x1, y1, x2, y2, duration) catch return self.failEngine(a, "滑动失败");
+            const n1 = vision.toNormalized(@intFromFloat(x1), @intFromFloat(y1));
+            const n2 = vision.toNormalized(@intFromFloat(x2), @intFromFloat(y2));
+            ctx.swipe(n1.x, n1.y, n2.x, n2.y, duration) catch return self.failEngine(a, "滑动失败");
             return self.ok(a, "{\"swiped\":true}");
         }
         if (std.mem.eql(u8, name, "key")) {
