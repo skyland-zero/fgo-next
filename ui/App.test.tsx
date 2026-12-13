@@ -24,6 +24,12 @@ test("renders light desktop workbench with Home portal by default without monito
   expect(app.shows("id:home-overview")).toBe(true);
   expect(app.shows("id:monitor-pane")).toBe(false);
   expect(app.shows("id:nav-home-btn")).toBe(true);
+  // 点击一级「常用」默认打开其中第一项（实时预览），不再无反应。
+  await app.press("id:nav-pinned-btn");
+  expect(app.shows("id:task-workbench")).toBe(true);
+  expect(app.texts()).toContain("实时预览");
+  await app.press("id:nav-home-btn");
+  expect(app.shows("id:home-overview")).toBe(true);
   // 默认仅展开「常用」，其余分组默认折叠。
   expect(app.shows("id:pin-task-item-farm")).toBe(true);
   expect(app.shows("id:task-item-mail")).toBe(false);

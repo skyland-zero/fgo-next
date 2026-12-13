@@ -1,4 +1,4 @@
-import { Scroll, Text, View } from "nsh";
+import { Canvas, Scroll, Text, View, type CanvasRenderingContext2D } from "nsh";
 import { Button, Collapsible, Input } from "nsh/base";
 import { GROUP_ORDER, type MockTaskMeta } from "../mockData";
 import {
@@ -67,6 +67,118 @@ function TaskNavRow(props: { task: MockTaskMeta; testPrefix?: string }) {
   );
 }
 
+type NavGlyphKind = "home" | "pinned" | "battle" | "daily" | "flow" | "other";
+
+const GROUP_GLYPH: Record<string, NavGlyphKind> = {
+  战斗相关: "battle",
+  日常行为: "daily",
+  基础流程: "flow",
+  其他: "other",
+};
+
+/** 一级导航统一 14×14 矢量图标（首页 / 常用 / 四个分组共用同一图标列）。 */
+function NavGlyph(props: { kind: NavGlyphKind; active?: boolean }) {
+  return (
+    <View class="w-[14px] h-[14px] items-center justify-center shrink-0">
+      <Canvas
+        style={{ width: 14, height: 14 }}
+        draw={(cx: CanvasRenderingContext2D) => {
+          const tint = props.active ? "#0067C0" : "#57606A";
+          cx.strokeStyle = tint;
+          cx.fillStyle = tint;
+          cx.lineWidth = 1.2;
+          cx.lineCap = "round";
+          cx.lineJoin = "round";
+
+          if (props.kind === "home") {
+            cx.beginPath();
+            cx.moveTo(1.8, 6.6);
+            cx.lineTo(7, 2.2);
+            cx.lineTo(12.2, 6.6);
+            cx.moveTo(3.2, 6);
+            cx.lineTo(3.2, 11.6);
+            cx.lineTo(10.8, 11.6);
+            cx.lineTo(10.8, 6);
+            cx.stroke();
+          } else if (props.kind === "pinned") {
+            cx.beginPath();
+            for (let i = 0; i < 10; i++) {
+              const r = i % 2 === 0 ? 5.4 : 2.4;
+              const a = -Math.PI / 2 + (i * Math.PI) / 5;
+              const x = 7 + r * Math.cos(a);
+              const y = 7.4 + r * Math.sin(a);
+              if (i === 0) cx.moveTo(x, y);
+              else cx.lineTo(x, y);
+            }
+            cx.closePath();
+            cx.stroke();
+          } else if (props.kind === "battle") {
+            cx.beginPath();
+            cx.moveTo(2.6, 11.4);
+            cx.lineTo(11, 3);
+            cx.moveTo(11.4, 11.4);
+            cx.lineTo(3, 3);
+            cx.moveTo(3.8, 9.2);
+            cx.lineTo(5.8, 11.2);
+            cx.moveTo(10.2, 9.2);
+            cx.lineTo(8.2, 11.2);
+            cx.stroke();
+          } else if (props.kind === "daily") {
+            cx.beginPath();
+            cx.roundRect(2, 3, 10, 9, 1.8);
+            cx.moveTo(2, 6);
+            cx.lineTo(12, 6);
+            cx.moveTo(4.8, 1.8);
+            cx.lineTo(4.8, 4);
+            cx.moveTo(9.2, 1.8);
+            cx.lineTo(9.2, 4);
+            cx.stroke();
+          } else if (props.kind === "flow") {
+            cx.beginPath();
+            cx.moveTo(2, 4);
+            cx.lineTo(12, 4);
+            cx.moveTo(2, 7);
+            cx.lineTo(12, 7);
+            cx.moveTo(2, 10);
+            cx.lineTo(12, 10);
+            cx.stroke();
+            cx.fillStyle = "#F4F6F9";
+            for (const [x, y] of [
+              [9, 4],
+              [5, 7],
+              [9, 10],
+            ]) {
+              cx.beginPath();
+              cx.arc(x, y, 1.6, 0, Math.PI * 2);
+              cx.fill();
+              cx.stroke();
+            }
+          } else {
+            for (const x of [3, 7, 11]) {
+              cx.beginPath();
+              cx.arc(x, 7, 1.2, 0, Math.PI * 2);
+              cx.fill();
+            }
+          }
+        }}
+      />
+    </View>
+  );
+}
+
+/** 一级分组右侧折叠箭头（随展开旋转 90°）。 */
+function NavChevron(props: { open: boolean }) {
+  return (
+    <Text
+      class={`w-3 text-center text-[11px] text-muted-foreground transition-transform duration-150 ease-out ${
+        props.open ? "rotate-90" : "rotate-0"
+      }`}
+    >
+      ▸
+    </Text>
+  );
+}
+
 export function TaskSidebar() {
   const filteredTasks = () => {
     const q = searchQuery().trim().toLowerCase();
@@ -103,7 +215,7 @@ export function TaskSidebar() {
       class="h-full bg-transparent flex-col"
     >
       {/* 搜索与模式过滤 */}
-      <View class="px-1 pt-0.5 pb-1.5 gap-1.5">
+      <View class="px-1.5 pt-0.5 pb-1.5 gap-1.5">
         <Input
           testID="task-search-input"
           accessibilityLabel="搜索任务"
@@ -157,64 +269,72 @@ export function TaskSidebar() {
         </View>
       </View>
 
-      {/* 首页置顶入口 + 任务分组列表（一级标题加粗顶格 + 数量胶囊；二级任务整体右缩进 10px） */}
+      {/* 首页置顶入口 + 任务分组列表（一级标题统一左齐 + 数量胶囊；二级任务整体右缩进 10px） */}
       <Scroll scrollbar={false} class="flex-1" contentClass="px-1.5 pb-2 gap-3">
         <If when={showHomeNav()}>
-          <View class="pt-0.5">
-            <Button
-              testID="nav-home-btn"
-              accessibilityLabel="首页"
-              selected={isHomeSelected()}
-              onPress={() => selectHome()}
-              class={`w-full min-h-[29px] pr-1.5 pl-1 py-0.5 rounded-[6px] flex-row items-center justify-between gap-1 transition-all duration-150 ease-out active:scale-[0.985] ${
+          <Button
+            testID="nav-home-btn"
+            accessibilityLabel="首页"
+            selected={isHomeSelected()}
+            onPress={() => selectHome()}
+            class={`relative w-full min-h-[29px] pl-[7px] pr-1.5 py-0.5 rounded-[6px] border flex-row items-center justify-between gap-1 transition-all duration-150 ease-out active:scale-[0.985] ${
+              isHomeSelected()
+                ? "bg-white/95 dark:bg-white/12 border-black/[0.05]"
+                : "bg-transparent border-transparent hover:bg-white/55 dark:hover:bg-white/[0.06]"
+            }`}
+          >
+            <View
+              class={`absolute left-[2px] top-[8px] w-[3px] h-[12px] rounded-full transition-all duration-150 ease-out ${
                 isHomeSelected()
-                  ? "bg-white/95 dark:bg-white/12 border border-black/[0.05]"
-                  : "bg-transparent hover:bg-white/55 dark:hover:bg-white/[0.06]"
+                  ? "bg-primary scale-y-100 opacity-100"
+                  : "bg-transparent scale-y-50 opacity-0"
               }`}
-            >
-              <View class="flex-1 flex-row items-center gap-1.5">
-                <View
-                  class={`w-[3px] h-[12px] rounded-full transition-all duration-150 ease-out ${
-                    isHomeSelected()
-                      ? "bg-primary scale-y-100 opacity-100"
-                      : "bg-transparent scale-y-50 opacity-0"
-                  }`}
-                />
-                <Text
-                  class={`text-[12.5px] flex-1 ${
-                    isHomeSelected()
-                      ? "font-medium text-foreground"
-                      : "font-normal text-[#4B5563] dark:text-foreground/80"
-                  }`}
-                  style={{ numberOfLines: 1 }}
-                >
-                  首页
-                </Text>
-              </View>
-            </Button>
-          </View>
+            />
+            <View class="flex-1 flex-row items-center gap-1.5">
+              <NavGlyph kind="home" active={isHomeSelected()} />
+              <Text
+                class={`text-[12.5px] font-medium flex-1 ${
+                  isHomeSelected()
+                    ? "text-foreground"
+                    : "text-[#4B5563] dark:text-foreground/85"
+                }`}
+                style={{ numberOfLines: 1 }}
+              >
+                首页
+              </Text>
+            </View>
+          </Button>
         </If>
 
         <If when={pinnedTasks().length > 0}>
           <View class="gap-1">
-            <View class="w-full px-1 py-0.5 flex-row items-center justify-between">
-              <View class="flex-row items-center gap-1">
-                <Text class="w-3 text-center text-[10px] text-primary">
-                  •
-                </Text>
+            <Button
+              testID="nav-pinned-btn"
+              accessibilityLabel="常用（打开第一项）"
+              onPress={() => {
+                const first = pinnedTasks()[0];
+                if (first) selectTask(first.id);
+              }}
+              class="w-full pl-2 pr-1 py-0.5 rounded-[6px] flex-row items-center justify-between hover:bg-black/[0.04] transition-colors duration-150 ease-out active:scale-[0.99]"
+            >
+              <View class="flex-row items-center gap-1.5">
+                <NavGlyph kind="pinned" />
                 <Text class="text-[12.5px] font-medium text-foreground">
                   常用
                 </Text>
               </View>
-              <View class="px-1.5 rounded-full bg-black/[0.045] dark:bg-white/[0.08]">
-                <Text
-                  class="text-[10.5px] font-normal text-muted-foreground"
-                  style={{ fontVariant: ["tabular-nums"] }}
-                >
-                  {pinnedTasks().length}
-                </Text>
+              <View class="flex-row items-center gap-1">
+                <View class="px-1.5 rounded-full bg-black/[0.045] dark:bg-white/[0.08]">
+                  <Text
+                    class="text-[10.5px] font-normal text-muted-foreground"
+                    style={{ fontVariant: ["tabular-nums"] }}
+                  >
+                    {pinnedTasks().length}
+                  </Text>
+                </View>
+                <View class="w-3" />
               </View>
-            </View>
+            </Button>
             <View class="pl-2.5 gap-0.5">
               <Each of={pinnedTasks()} key={(t) => `pin-${t.id}`}>
                 {(t) => <TaskNavRow task={t()} testPrefix="pin-task-item" />}
@@ -246,27 +366,24 @@ export function TaskSidebar() {
                     accessibilityLabel={`折叠或展开 ${groupName()}`}
                     accessibilityState={{ expanded: !isCollapsed() }}
                     onPress={() => toggleGroupCollapsed(groupName())}
-                    class="w-full px-1 py-0.5 rounded-[6px] flex-row items-center justify-between hover:bg-black/[0.04] transition-colors duration-150 ease-out active:scale-[0.99]"
+                    class="w-full pl-2 pr-1 py-0.5 rounded-[6px] flex-row items-center justify-between hover:bg-black/[0.04] transition-colors duration-150 ease-out active:scale-[0.99]"
                   >
-                    <View class="flex-row items-center gap-1">
-                      <Text
-                        class={`w-3 text-center text-[11px] text-muted-foreground transition-transform duration-150 ease-out ${
-                          isCollapsed() ? "rotate-0" : "rotate-90"
-                        }`}
-                      >
-                        ▸
-                      </Text>
+                    <View class="flex-row items-center gap-1.5">
+                      <NavGlyph kind={GROUP_GLYPH[groupName()] ?? "other"} />
                       <Text class="text-[12.5px] font-medium text-foreground">
                         {groupName()}
                       </Text>
                     </View>
-                    <View class="px-1.5 rounded-full bg-black/[0.045] dark:bg-white/[0.08]">
-                      <Text
-                        class="text-[10.5px] font-normal text-muted-foreground"
-                        style={{ fontVariant: ["tabular-nums"] }}
-                      >
-                        {groupItems().length}
-                      </Text>
+                    <View class="flex-row items-center gap-1">
+                      <View class="px-1.5 rounded-full bg-black/[0.045] dark:bg-white/[0.08]">
+                        <Text
+                          class="text-[10.5px] font-normal text-muted-foreground"
+                          style={{ fontVariant: ["tabular-nums"] }}
+                        >
+                          {groupItems().length}
+                        </Text>
+                      </View>
+                      <NavChevron open={!isCollapsed()} />
                     </View>
                   </Button>
                 </Collapsible>
