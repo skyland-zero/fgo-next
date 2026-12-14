@@ -10,6 +10,7 @@ import { TitleBarBar } from "./src/components/TitleBarBar";
 import {
   activePage,
   compactTab,
+  hydrateNotify,
   hydratePersistedState,
   isRunning,
   monitorWidth,
@@ -157,6 +158,7 @@ function WorkbenchShell() {
 
 function App() {
   void hydratePersistedState();
+  void hydrateNotify();
 
   const windowProgress = () => {
     const r = taskProgressRatio();

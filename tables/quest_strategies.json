@@ -1,0 +1,539 @@
+{
+  "version": 1,
+  "note": "FGO 国服特殊关卡攻略策略库（涵盖幕间物语 / 强化任务 / 灵基解放 / 进阶关卡 / 主线第一部·1.5部·第2部·奏章）。支持直接编辑本文件热更新（无需重启，下场战斗自动检测内容变化并切换；或在任务参数 config 中指定自定义攻略 JSON 路径）。",
+  "rules": [
+    {
+      "category": "interlude",
+      "keys": ["阎魔帐的秘密", "阎魔帐"],
+      "name": "红阎魔幕间：强制NPC/先清鬼之腕防无限战续",
+      "target_mode": "adds_first",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "allow_support_np": true,
+      "detect_immortal_boss": true,
+      "focus_danger_np": true
+    },
+    {
+      "category": "interlude",
+      "keys": ["没有质量", "存在之物"],
+      "name": "齐格鲁德幕间：3节7回合限期破血条",
+      "target_mode": "rush_break",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "focus_danger_np": true
+    },
+    {
+      "category": "interlude",
+      "keys": ["阿耳戈船英雄", "第三届阿耳戈", "第二、或是第三届"],
+      "name": "伊阿宋幕间：多高危Boss集火速杀",
+      "target_mode": "multi_class_sweep",
+      "force_safe": true,
+      "focus_danger_np": true
+    },
+    {
+      "category": "interlude",
+      "keys": ["王后〇〇", "王后OO", "王后00", "王后的", "拉克什米"],
+      "name": "拉克什米幕间：无御主单挑续航",
+      "target_mode": "auto",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true
+    },
+    {
+      "category": "interlude",
+      "keys": ["圣枪曰", "骑士啊，不要迷茫", "不要迷茫"],
+      "name": "珀西瓦尔幕间：无御主限编稳健防暴击",
+      "target_mode": "auto",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "focus_danger_np": true
+    },
+    {
+      "category": "interlude",
+      "keys": ["邪龙小姐，宣泄压力", "宣泄压力"],
+      "name": "弗栗多幕间：单挑3次战续/清小怪破耐性",
+      "target_mode": "adds_first",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "allow_support_np": true
+    },
+    {
+      "category": "interlude",
+      "keys": ["畅所欲言虞美人", "午后迦勒底"],
+      "name": "虞美人幕间：强编奥特瑙斯/兰陵王耐久控充",
+      "target_mode": "auto",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "allow_support_np": true,
+      "focus_danger_np": true
+    },
+    {
+      "category": "interlude",
+      "keys": ["少女狼", "即便如此，少女狼"],
+      "name": "加雷斯幕间：满充能破条速攻",
+      "target_mode": "rush_break",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "focus_danger_np": true
+    },
+    {
+      "category": "interlude",
+      "keys": ["太公望，于异乡封神", "于异乡封神"],
+      "name": "太公望幕间：5回合耐久撑场",
+      "target_mode": "stall_survive",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "allow_support_np": true
+    },
+    {
+      "category": "interlude",
+      "keys": ["人曰画龙", "画龙理应不点睛"],
+      "name": "兰陵王幕间：无御主战续耐久撑回合",
+      "target_mode": "stall_survive",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "allow_support_np": true,
+      "detect_immortal_boss": true
+    },
+    {
+      "category": "interlude",
+      "keys": ["由神创造", "由人编织", "回归泥土"],
+      "name": "恩奇都II幕间：莫德雷德单挑破41万首管血",
+      "target_mode": "rush_break",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "focus_danger_np": true
+    },
+    {
+      "category": "interlude",
+      "keys": ["于终有一天", "终有一天的天空"],
+      "name": "魔神总司幕间：每回合满充能高压竞速",
+      "target_mode": "rush_break",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "focus_danger_np": true
+    },
+    {
+      "category": "interlude",
+      "keys": ["愿闻吾爱之名", "在此，愿闻"],
+      "name": "幕间强编首领速攻压制",
+      "target_mode": "focus_boss_first",
+      "force_safe": true,
+      "no_wave_hold": true,
+      "focus_danger_np": true
+    },
+    {
+      "category": "interlude",
+      "keys": ["奥德赛之梦"],
+      "name": "奥德修斯幕间：喀耳刻首回合满充能破条",
+      "target_mode": "rush_break",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "focus_danger_np": true
+    },
+    {
+      "category": "interlude",
+      "keys": ["绝望性的过去", "希望性的未来"],
+      "name": "安娜塔西亚幕间：3节单挑续航",
+      "target_mode": "auto",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true
+    },
+    {
+      "category": "interlude",
+      "keys": ["大熊猫大作战"],
+      "name": "秦良玉幕间：高压暴击与异职防翻车",
+      "target_mode": "auto",
+      "force_safe": true,
+      "no_wave_hold": true,
+      "focus_danger_np": true
+    },
+    {
+      "category": "interlude",
+      "keys": ["即便此身并无记忆", "此身并无记忆"],
+      "name": "伊吹童子幕间：优先压制主目标破无敌贯通",
+      "target_mode": "focus_boss_first",
+      "force_safe": true,
+      "no_wave_hold": true,
+      "focus_danger_np": true
+    },
+    {
+      "category": "interlude",
+      "keys": ["堕落常伴汝身", "常伴汝身侧"],
+      "name": "迦摩幕间：强编前排蓝卡充能爆发",
+      "target_mode": "auto",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true
+    },
+    {
+      "category": "interlude",
+      "keys": ["所谓挂念你"],
+      "name": "曼迪卡尔多幕间：强编前排续航保护",
+      "target_mode": "auto",
+      "force_safe": true,
+      "no_wave_hold": true,
+      "allow_support_np": true
+    },
+    {
+      "category": "interlude",
+      "keys": ["仰望白月"],
+      "name": "水少纳言幕间：无御主限编充能续航",
+      "target_mode": "auto",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true
+    },
+    {
+      "category": "interlude",
+      "keys": ["带感的我们", "超脱世俗的她们"],
+      "name": "泳装清少纳言幕间：限编机制安全通关",
+      "target_mode": "auto",
+      "force_safe": true,
+      "prefer_arts_charge": true
+    },
+    {
+      "category": "interlude",
+      "keys": ["夜访名家"],
+      "name": "梵高幕间：哥伦布战续与加充能防翻车",
+      "target_mode": "auto",
+      "force_safe": true,
+      "no_wave_hold": true,
+      "focus_danger_np": true
+    },
+    {
+      "category": "interlude",
+      "keys": ["鬼灯之朱夏"],
+      "name": "宇津见绘里世幕间：限编机制续航",
+      "target_mode": "auto",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true
+    },
+    {
+      "category": "interlude",
+      "keys": ["间隙中窥见", "过去之碎片"],
+      "name": "凯妮斯幕间：限编高压机制安全策略",
+      "target_mode": "auto",
+      "force_safe": true,
+      "prefer_arts_charge": true
+    },
+    {
+      "category": "interlude",
+      "keys": ["拜启，祖先", "拜启祖先"],
+      "name": "太岁幕间：限编高压攻防节奏",
+      "target_mode": "auto",
+      "force_safe": true,
+      "no_wave_hold": true
+    },
+    {
+      "category": "interlude",
+      "keys": ["新月之下"],
+      "name": "特斯卡特利波卡幕间：限编机制集火",
+      "target_mode": "auto",
+      "force_safe": true,
+      "no_wave_hold": true,
+      "focus_danger_np": true
+    },
+    {
+      "category": "interlude",
+      "keys": ["无限复活"],
+      "name": "安哥拉曼纽幕间：先清从属防无限战续",
+      "target_mode": "adds_first",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "allow_support_np": true,
+      "detect_immortal_boss": true,
+      "focus_danger_np": true
+    },
+    {
+      "category": "rank_up",
+      "keys": ["强化关卡安哥拉曼纽", "强化任务 安哥拉曼纽", "安哥拉曼纽"],
+      "name": "安哥拉曼纽强化本：双血条Beast连战全开保命与续航",
+      "target_mode": "focus_boss_first",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "allow_support_np": true,
+      "focus_danger_np": true
+    },
+    {
+      "category": "liberation",
+      "keys": ["灵基解放关卡", "奥伯龙·伏提庚"],
+      "name": "灵基解放关卡：多血条睡眠/强解/耐性切换速攻续航",
+      "target_mode": "rush_break",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "allow_support_np": true,
+      "focus_danger_np": true
+    },
+    {
+      "category": "advanced",
+      "keys": ["沙盘魔女", "魔女的沙盒", "小小的魔女"],
+      "name": "进阶关卡·沙盘魔女：先清从属防Boss减伤/战续",
+      "target_mode": "adds_first",
+      "force_safe": true,
+      "no_wave_hold": true,
+      "allow_support_np": true,
+      "detect_immortal_boss": true
+    },
+    {
+      "category": "advanced",
+      "keys": ["五色之鬼", "头盔闪亮的赫克托耳", "罗德斯"],
+      "name": "进阶关卡·多层耐性/高血目标集火磨层",
+      "target_mode": "focus_boss_first",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "allow_support_np": true,
+      "detect_immortal_boss": true,
+      "focus_danger_np": true
+    },
+    {
+      "category": "advanced",
+      "keys": ["邪龙小姐测验", "战斗训练程序", "赐予那灵魂安息", "铮铮骨气", "八大蛇王", "谜之末日装置破坏指令"],
+      "name": "进阶关卡·无助战不可续关稳健机制战",
+      "target_mode": "multi_class_sweep",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "allow_support_np": true,
+      "detect_immortal_boss": true,
+      "focus_danger_np": true
+    },
+    {
+      "category": "main_story",
+      "keys": ["叹息之壁", "圣都正门", "光辉之银腕", "不夜的高文", "太阳骑士高文"],
+      "name": "第6特异点·高文：50%全耐性与每回合+2充能防翻车",
+      "target_mode": "focus_boss_first",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "allow_support_np": true,
+      "focus_danger_np": true
+    },
+    {
+      "category": "main_story",
+      "keys": ["狮子王", "女神伦戈米尼亚德"],
+      "name": "第6特异点·狮子王：高压无敌贯通光炮对策",
+      "target_mode": "focus_boss_first",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "allow_support_np": true,
+      "focus_danger_np": true
+    },
+    {
+      "category": "main_story",
+      "keys": ["你好，太阳女神", "太阳的神殿", "羽蛇神", "魁札尔"],
+      "name": "第7特异点·羽蛇神：善属性耐性高血集火",
+      "target_mode": "focus_boss_first",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "allow_support_np": true,
+      "focus_danger_np": true
+    },
+    {
+      "category": "main_story",
+      "keys": ["魔兽母神", "戈耳工", "提亚马特", "绝对魔兽战线美索不达米亚"],
+      "name": "第7特异点·戈耳工/提亚马特：高Hit蓝卡续航与耐久对抗",
+      "target_mode": "focus_boss_first",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "allow_support_np": true,
+      "detect_immortal_boss": true,
+      "focus_danger_np": true
+    },
+    {
+      "category": "main_story",
+      "keys": ["人王盖提亚", "魔神王盖提亚", "盖提亚", "冠位时间神殿"],
+      "name": "终局特异点·盖提亚：首回合人理装填高压开局对策",
+      "target_mode": "focus_boss_first",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "allow_support_np": true,
+      "focus_danger_np": true
+    },
+    {
+      "category": "main_story",
+      "keys": ["梅加洛斯", "黄金乡的Berserker"],
+      "name": "1.5部雅戈泰·梅加洛斯：多层战续狂阶速破",
+      "target_mode": "rush_break",
+      "force_safe": true,
+      "no_wave_hold": true,
+      "allow_support_np": true,
+      "focus_danger_np": true
+    },
+    {
+      "category": "main_story",
+      "keys": ["英灵剑豪", "番胜负", "宝藏院胤舜", "巴御前", "望月千代女", "厌离秽土", "柳生但马守", "天草四郎", "宿业"],
+      "name": "1.5部下总国·剑豪决战：强制NPC武藏/禁令咒稳健续航",
+      "target_mode": "multi_class_sweep",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "allow_support_np": true,
+      "focus_danger_np": true
+    },
+    {
+      "category": "main_story",
+      "keys": ["阿比盖尔", "魔女审判", "虚空之扉"],
+      "name": "1.5部塞勒姆·阿比盖尔：灭气恐惧异职持久应对",
+      "target_mode": "focus_boss_first",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "allow_support_np": true,
+      "focus_danger_np": true
+    },
+    {
+      "category": "main_story",
+      "keys": ["伊凡雷帝", "米诺陶洛斯", "苏尔特尔", "无间冰焰", "始皇帝"],
+      "name": "第2部前半主线王：强制破条与高压强解防翻车",
+      "target_mode": "focus_boss_first",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "allow_support_np": true,
+      "focus_danger_np": true
+    },
+    {
+      "category": "main_story",
+      "keys": ["阿周那〔Alter〕", "超级迦尔纳", "阿什瓦塔曼", "创世灭亡轮回"],
+      "name": "2.4创世灭亡轮回：神之阿周那与强制NPC单挑速攻",
+      "target_mode": "rush_break",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "allow_support_np": true,
+      "focus_danger_np": true
+    },
+    {
+      "category": "main_story",
+      "keys": ["海神波塞冬", "波塞冬核心", "宙斯"],
+      "name": "2.5亚特兰蒂斯/奥林波斯·波塞冬/宙斯：先清核心部件再压本体",
+      "target_mode": "adds_first",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "allow_support_np": true,
+      "detect_immortal_boss": true,
+      "focus_danger_np": true
+    },
+    {
+      "category": "main_story",
+      "keys": ["神明坠落之日", "德墨忒尔"],
+      "name": "2.5.2奥林波斯·德墨忒尔：强制凯妮斯助战高回复限时爆破",
+      "target_mode": "rush_break",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "allow_support_np": true,
+      "focus_danger_np": true
+    },
+    {
+      "category": "main_story",
+      "keys": ["阿佛洛狄忒", "基尔什塔利亚", "沃戴姆"],
+      "name": "2.5.2奥林波斯·阿佛洛狄忒/队长：开局强解/精神封印对策",
+      "target_mode": "focus_boss_first",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "allow_support_np": true,
+      "focus_danger_np": true
+    },
+    {
+      "category": "main_story",
+      "keys": ["芦屋道满", "平安京"],
+      "name": "2.5.5平安京·道满/伊吹：破条强解与高危宝具压制",
+      "target_mode": "focus_boss_first",
+      "force_safe": true,
+      "no_wave_hold": true,
+      "allow_support_np": true,
+      "focus_danger_np": true
+    },
+    {
+      "category": "main_story",
+      "keys": ["凯尔努诺斯", "诅咒之手"],
+      "name": "2.6妖精国·凯尔努诺斯：多层诅咒续航与本体集火",
+      "target_mode": "focus_boss_first",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "allow_support_np": true,
+      "focus_danger_np": true
+    },
+    {
+      "category": "main_story",
+      "keys": ["妖精骑士", "美露莘", "芭班·希", "伍德沃斯", "女王摩根", "伏提庚"],
+      "name": "2.6妖精国强敌：多血条变身与高暴击速破",
+      "target_mode": "rush_break",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "allow_support_np": true,
+      "focus_danger_np": true
+    },
+    {
+      "category": "main_story",
+      "keys": ["ORT", "奥尔特", "卡玛佐兹"],
+      "name": "2.7黄金树海·ORT/蝙蝠神：每队不留技能倾泻全爆发",
+      "target_mode": "rush_break",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "allow_support_np": true,
+      "focus_danger_np": true
+    },
+    {
+      "category": "main_story",
+      "keys": ["特拉洛克", "杜尔迦", "迦梨", "难攻不落"],
+      "name": "2.7/奏章I强敌：场地/神威多条高压稳定集火",
+      "target_mode": "focus_boss_first",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "allow_support_np": true,
+      "focus_danger_np": true
+    },
+    {
+      "category": "main_story",
+      "keys": ["尼托克丽丝〔Alter〕", "黑尼托", "阿育王", "人类裁决法庭", "梅塔特隆"],
+      "name": "奏章II/IV：禁盲目清小怪罚则·单体锁Boss稳健推进",
+      "target_mode": "focus_boss_first",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "allow_support_np": true,
+      "avoid_aoe_when_adds": true,
+      "focus_danger_np": true
+    },
+    {
+      "category": "main_story",
+      "keys": ["岸波白野", "BB宇宙", "新灵长后继战"],
+      "name": "奏章III：月之癌车轮/高难锁助战速破",
+      "target_mode": "rush_break",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "allow_support_np": true,
+      "focus_danger_np": true
+    }
+  ]
+}

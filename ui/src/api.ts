@@ -6,7 +6,17 @@
 //   - 事件走 SSE（GET /api/events），带 Last-Event-ID 断线补发；
 //   - 截图由调用方在收到 frame 事件后按序号拉取并节流（见 App，Phase 1 落地）。
 
-import type { DeviceInfo, FgoEvent, Status, TaskDef, VersionInfo } from "./types";
+import type {
+  DeviceInfo,
+  FgoEvent,
+  NotifyConfig,
+  NotifyRegisterBegin,
+  NotifyRegisterPoll,
+  NotifyStatus,
+  Status,
+  TaskDef,
+  VersionInfo,
+} from "./types";
 
 export const DEFAULT_BASE_URL = "http://127.0.0.1:60715";
 export const DEV_BASE_URL = "http://127.0.0.1:60716";
@@ -157,17 +167,84 @@ export function stopTask(
   return postJson<{ ok: boolean }>(baseUrl, "/api/tasks/stop", {}, token);
 }
 
-/** 模板热重载：清空缓存并重数目录，返回文件数。 */
+/** 模板与幕间攻略热重载：清空模板缓存并重数目录/校验攻略库。 */
 export function reloadTemplates(
   baseUrl: string = DEFAULT_BASE_URL,
   token?: string,
-): Promise<{ ok: boolean; templates: boolean; count: number }> {
-  return postJson<{ ok: boolean; templates: boolean; count: number }>(
+): Promise<{
+  ok: boolean;
+  templates: boolean;
+  count: number;
+  interlude_strategies?: number;
+  quest_strategies?: number;
+}> {
+  return postJson<{
+    ok: boolean;
+    templates: boolean;
+    count: number;
+    interlude_strategies?: number;
+    quest_strategies?: number;
+  }>(
     baseUrl,
     "/api/admin/reload",
     { templates: true },
     token,
   );
+}
+
+// ---------------------------------------------------------------- 通知渠道
+
+export function fetchNotifyConfig(
+  baseUrl: string = DEFAULT_BASE_URL,
+  token?: string,
+): Promise<NotifyConfig> {
+  return getJson<NotifyConfig>(baseUrl, "/api/notify/config", token);
+}
+
+export function saveNotifyConfig(
+  config: NotifyConfig,
+  baseUrl: string = DEFAULT_BASE_URL,
+  token?: string,
+): Promise<{ ok: boolean }> {
+  return postJson<{ ok: boolean }>(baseUrl, "/api/notify/config", config, token);
+}
+
+export function fetchNotifyStatus(
+  baseUrl: string = DEFAULT_BASE_URL,
+  token?: string,
+): Promise<NotifyStatus> {
+  return getJson<NotifyStatus>(baseUrl, "/api/notify/status", token);
+}
+
+export function sendNotifyTest(
+  text: string,
+  baseUrl: string = DEFAULT_BASE_URL,
+  token?: string,
+): Promise<{ ok: boolean }> {
+  return postJson<{ ok: boolean }>(baseUrl, "/api/notify/test", { text }, token);
+}
+
+export function beginNotifyRegister(
+  baseUrl: string = DEFAULT_BASE_URL,
+  token?: string,
+): Promise<NotifyRegisterBegin> {
+  return postJson<NotifyRegisterBegin>(baseUrl, "/api/notify/register/begin", {}, token);
+}
+
+export function pollNotifyRegister(
+  session: string,
+  baseUrl: string = DEFAULT_BASE_URL,
+  token?: string,
+): Promise<NotifyRegisterPoll> {
+  return postJson<NotifyRegisterPoll>(baseUrl, "/api/notify/register/poll", { session }, token);
+}
+
+export function cancelNotifyRegister(
+  session: string,
+  baseUrl: string = DEFAULT_BASE_URL,
+  token?: string,
+): Promise<{ ok: boolean }> {
+  return postJson<{ ok: boolean }>(baseUrl, "/api/notify/register/cancel", { session }, token);
 }
 
 /** 解析一个 SSE 事件块（以空行分隔的一组行）。 */

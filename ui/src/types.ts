@@ -46,6 +46,59 @@ export interface TaskDef {
 }
 
 /** SSE 事件的 data 负荷（kind 未知时 UI 忽略）。 */
+/** 通知渠道配置（与 src/api.zig 镜像；Secret 在 GET 时置空，has_* 表示已保存）。 */
+export interface NotifyChannelConfig {
+  id: string;
+  kind: string;
+  enabled: boolean;
+  /** "app" | "webhook" */
+  mode: string;
+  app_id: string;
+  app_secret: string;
+  /** "feishu" | "lark" */
+  domain: string;
+  receive_id_type: string;
+  receive_id: string;
+  webhook_url: string;
+  webhook_secret: string;
+  allowed_users: string[];
+  realtime: boolean;
+  notify_events: string[];
+  progress_cooldown_s: number;
+  has_app_secret: boolean;
+  has_webhook_secret: boolean;
+  status: string;
+  last_error: string;
+}
+
+export interface NotifyConfig {
+  version: number;
+  channels: NotifyChannelConfig[];
+}
+
+export interface NotifyStatus {
+  configured: boolean;
+  channels: NotifyChannelConfig[];
+  last_error: string;
+}
+
+export interface NotifyRegisterBegin {
+  session: string;
+  url: string;
+  user_code: string;
+  expires_in: number;
+  interval_s: number;
+}
+
+/** state: pending | success | denied | expired | error */
+export interface NotifyRegisterPoll {
+  state: string;
+  app_id: string;
+  app_secret: string;
+  open_id: string;
+  message: string;
+}
+
 export interface FgoEvent {
   kind: "log" | "status" | "frame" | "error" | string;
   time?: string;

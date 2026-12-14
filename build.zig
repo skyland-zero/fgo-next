@@ -51,6 +51,16 @@ pub fn build(b: *std.Build) void {
         .strip = strip,
     });
     mod.addOptions("build_options", build_options);
+    // vendored websocket.zig（MIT, Karl Seguin）：飞书长连接客户端，纯 Zig 零外部依赖。
+    const ws_options = b.addOptions();
+    ws_options.addOption(bool, "websocket_blocking", false);
+    const ws_mod = b.addModule("websocket", .{
+        .root_source_file = b.path("third_party/websocket/src/websocket.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    ws_mod.addOptions("build", ws_options);
+    mod.addImport("websocket", ws_mod);
     // 生成表 TSV（tables/ 在模块包外，经匿名导入内嵌，见 src/tables.zig）。
     mod.addAnonymousImport("servantdata_tsv", .{ .root_source_file = b.path("tables/servantdata.tsv") });
     mod.addAnonymousImport("skillmeta_tsv", .{ .root_source_file = b.path("tables/skillmeta.tsv") });
@@ -59,6 +69,7 @@ pub fn build(b: *std.Build) void {
     mod.addAnonymousImport("places_tsv", .{ .root_source_file = b.path("tables/places.tsv") });
     mod.addAnonymousImport("builtin_presets", .{ .root_source_file = b.path("tables/presets.json") });
     mod.addAnonymousImport("builtin_daily", .{ .root_source_file = b.path("tables/daily.json") });
+    mod.addAnonymousImport("builtin_quest_strategies", .{ .root_source_file = b.path("tables/quest_strategies.json") });
 
     const use_self_hosted = (optimize == .debug and no_llvm);
     const exe = b.addExecutable(.{

@@ -20,6 +20,7 @@ const plan_mod = @import("plan.zig");
 const presets_mod = @import("presets.zig");
 const support_mod = @import("support.zig");
 const task_farm = @import("task_farm.zig");
+const interlude_strategy = @import("interlude_strategy.zig");
 
 pub const task_id = "interlude";
 
@@ -29,7 +30,11 @@ const Target = struct {
     kind: il.Kind,
     x: i32,
     y: i32,
+    title_buf: [128]u8 = @splat(0),
+    title_len: usize = 0,
 };
+
+const FightOutcome = enum { won, retreated, failed };
 
 const Runner = struct {
     ctx: *context.Context,
@@ -46,9 +51,67 @@ const Runner = struct {
     apples_left: i64 = 0,
     completed: i64 = 0,
     battles: i64 = 0,
+    defeated: i64 = 0,
     /// 防重进：同一完成数不重复从主界面重进（MaaFgo `_reentered_at`）。
     reentered_at: i64 = -1,
     skip_next_reset: bool = false,
+    last_list_title: [128]u8 = @splat(0),
+    last_list_title_len: usize = 0,
+    last_map_title: [128]u8 = @splat(0),
+    last_map_title_len: usize = 0,
+    failed_titles: [16][128]u8 = @splat(@splat(0)),
+    failed_lens: [16]usize = @splat(0),
+    failed_count: usize = 0,
+    strategies: ?interlude_strategy.Loaded = null,
+
+    fn setBufTitle(buf: *[128]u8, len_out: *usize, s: []const u8) void {
+        const n = @min(s.len, buf.len);
+        if (n > 0) @memcpy(buf[0..n], s[0..n]);
+        len_out.* = n;
+    }
+
+    fn recordFailedTitle(self: *Runner, title: []const u8) void {
+        if (title.len < 2 or self.isFailedTitle(title)) return;
+        if (self.failed_count >= self.failed_titles.len) return;
+        const idx = self.failed_count;
+        const n = @min(title.len, self.failed_titles[idx].len);
+        @memcpy(self.failed_titles[idx][0..n], title[0..n]);
+        self.failed_lens[idx] = n;
+        self.failed_count += 1;
+    }
+
+    fn isFailedTitle(self: *const Runner, title: []const u8) bool {
+        if (title.len < 2) return false;
+        for (0..self.failed_count) |i| {
+            const ft = self.failed_titles[i][0..self.failed_lens[i]];
+            if (ft.len < 2) continue;
+            if (std.mem.eql(u8, ft, title)) return true;
+            if (ft.len >= 4 and title.len >= 4 and (std.mem.indexOf(u8, ft, title) != null or std.mem.indexOf(u8, title, ft) != null)) {
+                return true;
+            }
+            if (hasTriCharOverlap(ft, title)) return true;
+        }
+        return false;
+    }
+
+    fn hasTriCharOverlap(a: []const u8, b: []const u8) bool {
+        if (a.len < 9 or b.len < 9) return false;
+        var pos: usize = 0;
+        while (pos < a.len) {
+            var end = pos;
+            var chars: usize = 0;
+            while (end < a.len and chars < 3) : (chars += 1) {
+                const clen = std.unicode.utf8ByteSequenceLength(a[end]) catch 1;
+                end = @min(a.len, end + clen);
+            }
+            if (chars == 3 and end - pos >= 6 and std.mem.indexOf(u8, b, a[pos..end]) != null) {
+                return true;
+            }
+            const step = std.unicode.utf8ByteSequenceLength(a[pos]) catch 1;
+            pos += step;
+        }
+        return false;
+    }
 
     fn init(ctx: *context.Context, opts: task_farm.FarmOptions, progress: task_farm.Progress) Runner {
         const alloc = ctx.deps.allocator;
@@ -94,15 +157,22 @@ const Runner = struct {
             if (r.support_cfg.template.len > 0) alloc.free(r.support_cfg.template);
             r.support_cfg.template = alloc.dupe(u8, opts.support_template) catch &.{};
         }
+        interlude_strategy.refreshCtx(&r.strategies, ctx, opts.config);
         return r;
     }
 
     fn deinit(self: *Runner) void {
         const alloc = self.ctx.deps.allocator;
+        if (self.strategies) |*s| s.deinit();
         self.detect.deinit();
         if (self.plan_owned) self.plan.deinit(alloc);
         if (self.presets_owned) self.presets.deinit(alloc);
         self.support_cfg.deinit(alloc);
+    }
+
+    /// 每次进入战斗前检测关卡攻略 JSON 变化（文件改动自动热更新，解析失败保持可用旧表）。
+    fn refreshStrategies(self: *Runner) void {
+        interlude_strategy.refreshCtx(&self.strategies, self.ctx, self.opts.config);
     }
 
     fn refresh(self: *Runner) bool {
@@ -129,10 +199,33 @@ const Runner = struct {
     }
 
     /// 清四类奖励/详情弹窗（MaaFgo `interrupt` 的 fgo-next 简化：OCR 证据驱动）。
+    /// 当「跳过」置灰锁死或连点未弹出确认框时，处理强制剧情选项 / 点对话区推进。
+    fn tryAdvanceBlockedStory(self: *Runner, blocked_tries: *usize) bool {
+        const ctx = self.ctx;
+        const disabled = il.isSkipDisabled(ctx);
+        if (!disabled and blocked_tries.* < 3) return false;
+        if (il.findStoryChoiceRect(ctx)) |choice_rect| {
+            ctx.log("info", "检测到剧情强制选项，点击首项推进");
+            keys.tapCenter(ctx, choice_rect);
+            blocked_tries.* = 0;
+            self.sleep(850);
+            return true;
+        }
+        if (il.hasStoryContinueMark(ctx) or (disabled and il.hasDialogueBoxText(ctx))) {
+            ctx.log("info", "跳过置灰等待对白，点击对话区展开");
+            keys.tapCenter(ctx, il.story_dialogue_box);
+            blocked_tries.* = 0;
+            self.sleep(750);
+            return true;
+        }
+        return false;
+    }
+
     fn clearDialogs(self: *Runner) bool {
         var tries: usize = 0;
         var saw_story_action = false;
         var fade_waits: usize = 0;
+        var skip_blocked_tries: usize = 0;
         // 序章剧情可能有数行；每行要「跳过」+「是」两次，5 次不够（实测启动即停机）。
         while (tries < 36 and !self.ctx.isCancelled()) : (tries += 1) {
             if (!self.refresh()) return false;
@@ -141,6 +234,7 @@ const Runner = struct {
             if (il.hasConfirmYes(self.ctx)) {
                 saw_story_action = true;
                 fade_waits = 0;
+                skip_blocked_tries = 0;
                 keys.tapCenter(self.ctx, il.confirm_yes);
                 self.sleep(480);
                 continue;
@@ -148,7 +242,7 @@ const Runner = struct {
             if (il.hasFormationRestrictionPopup(self.ctx)) {
                 fade_waits = 0;
                 keys.tapCenter(self.ctx, il.restriction_close);
-                self.sleep(220);
+                self.sleep(450);
                 continue;
             }
             if (self.opts.auto_handle_restrictions and il.hasAutoFormationConfirm(self.ctx)) {
@@ -160,8 +254,14 @@ const Runner = struct {
             if (self.opts.skip_story and !self.detect.isMainInterface() and il.hasSkip(self.ctx)) {
                 saw_story_action = true;
                 fade_waits = 0;
-                keys.tapCenter(self.ctx, il.skip);
-                self.sleep(320); // 跳过框紧随其后弹出，无需盲等 4000ms
+                if (self.tryAdvanceBlockedStory(&skip_blocked_tries)) continue;
+                if (!il.isSkipDisabled(self.ctx)) {
+                    skip_blocked_tries += 1;
+                    keys.tapCenter(self.ctx, il.skip);
+                    self.sleep(320); // 跳过框紧随其后弹出，无需盲等 4000ms
+                    continue;
+                }
+                self.sleep(220);
                 continue;
             }
             if (il.hasTapHint(self.ctx)) {
@@ -221,13 +321,24 @@ const Runner = struct {
         if (!self.clearDialogs()) return null;
         if (!self.refresh()) return null;
         if (il.isInterludeList(self.ctx)) return self.scanEntries(false);
-        if (il.isOnMap(self.ctx, &self.detect)) return self.scanEntries(true);
+        if (il.isOnMap(self.ctx, &self.detect)) {
+            if (self.scanEntries(true)) |t| return t;
+            // 当前地图节点已清完：回主界面重进「幕间物语」总列表，排查其余章节是否仍有可挑战条目。
+            if (self.reentered_at == self.completed) return null;
+            self.reentered_at = self.completed;
+            self.ctx.log("info", "当前章节地图已无开启幕间，返回幕间物语总列表继续排查");
+            if (!self.reenterFromHome(false)) return null;
+            if (!self.refresh()) return null;
+            if (il.isInterludeList(self.ctx)) return self.scanEntries(false);
+            if (il.isOnMap(self.ctx, &self.detect)) return self.scanEntries(true);
+            return null;
+        }
         if (self.reentered_at == self.completed) {
             self.ctx.log("error", "重进幕间列表后画面仍未识别，停机保留现场");
             return null;
         }
         self.reentered_at = self.completed;
-        if (!self.reenterFromHome()) return null;
+        if (!self.reenterFromHome(true)) return null;
         if (!self.refresh()) return null;
         if (il.isInterludeList(self.ctx)) return self.scanEntries(false);
         if (il.isOnMap(self.ctx, &self.detect)) return self.scanEntries(true);
@@ -284,14 +395,30 @@ const Runner = struct {
                     continue;
                 }
                 if (j.accepted) |kind| {
+                    if (self.isFailedTitle(j.title())) {
+                        ctx.logf("info", "跳过本轮已败北条目: {s}", .{j.title()});
+                        continue;
+                    }
                     const p = il.tapPoint(c.row);
                     const n = vision.toNormalized(p.x, p.y);
-                    ctx.logf("info", "命中幕间条目 ({d},{d})，类型 {s}", .{ p.x, p.y, if (kind == .story) "剧情" else "战斗" });
+                    ctx.logf("info", "命中幕间条目 ({d},{d})，类型 {s} title='{s}'", .{ p.x, p.y, if (kind == .story) "剧情" else "战斗", j.title() });
                     ctx.tap(n.x, n.y) catch {
                         ctx.log("error", "点击幕间条目失败，停机");
                         return null;
                     };
-                    return .{ .kind = kind, .x = p.x, .y = p.y };
+                    if (map_mode) {
+                        setBufTitle(&self.last_map_title, &self.last_map_title_len, j.title());
+                    } else {
+                        setBufTitle(&self.last_list_title, &self.last_list_title_len, j.title());
+                        self.last_map_title_len = 0;
+                    }
+                    return .{
+                        .kind = kind,
+                        .x = p.x,
+                        .y = p.y,
+                        .title_buf = j.title_buf,
+                        .title_len = j.title_len,
+                    };
                 }
             }
             const e = il.swipeEnds(il.row, false).normalized();
@@ -405,80 +532,16 @@ const Runner = struct {
     }
 
     /// 助战 → 编队 → 开战 → 单场战斗 → 战后空格推进（与 farm 的入本面一致）。
-    fn fightAndSettle(self: *Runner) bool {
+    fn isInSettle(ctx: *context.Context, detect: *const detect_mod.Detect) bool {
+        return detect.isBattleFinished() or
+            detect.isBattleResult() or
+            ctx.match("settle/loot_title", .{ .x = 0, .y = 20, .w = 900, .h = 100 }, 0.15).found or
+            ctx.match("settle/continue_title", .{ .x = 0, .y = 0, .w = 1280, .h = 200 }, 0.15).found;
+    }
+
+    fn finishSettlement(self: *Runner, turns: i64) bool {
         const ctx = self.ctx;
-        if (!self.refresh()) return false;
-        if (!self.detect.isTurnBegin()) {
-            // 尚未开战：AP → 助战 → 编队 → 开始按钮（若「该支援角色不存在」退回助战，最多自动重选 2 轮）。
-            var friend_round: usize = 0;
-            while (friend_round < 2 and !ctx.isCancelled()) : (friend_round += 1) {
-                if (!self.refresh()) return false;
-                if (self.detect.isTurnBegin()) break;
-                if (self.detect.isApEmpty() and !task_farm.eatApple(ctx, &self.apples_left, self.opts.apple_kind)) {
-                    ctx.log("info", "AP 不足且无苹果，停机");
-                    return false;
-                }
-                if (self.detect.isChooseFriend()) {
-                    if (!support_mod.choose(ctx, &self.detect, &self.support_cfg, self.opts.settle_ms)) return false;
-                }
-                if (!self.waitFormation()) return false;
-                if (!self.refresh()) return false;
-                support_mod.cacheFormation(ctx, &self.detect);
-                if (self.detect.isTurnBegin()) break;
-                // 自动编队/弹窗过场中第一次点击可能被吞：有界重试，每轮重新截图+模板命中中心。
-                const start_rect = vision.Rect{ .x = 1070, .y = 632, .w = 200, .h = 78 };
-                var tries: usize = 0;
-                var kicked_back = false;
-                while (tries < 16 and !ctx.isCancelled()) : (tries += 1) {
-                    if (!self.refresh()) return false;
-                    if (self.detect.isTurnBegin()) break;
-                    if (self.detect.isChooseFriend()) {
-                        ctx.log("warn", "助战变更退回助战列表，重新选择助战");
-                        kicked_back = true;
-                        break;
-                    }
-                    // 战斗条目也可能先播一段序章剧情：跳过至战斗/编队界面再继续等开战按钮。
-                    if (il.hasSkip(ctx)) {
-                        if (!self.skipDialogue(true)) return false;
-                        continue;
-                    }
-                    if (il.hasConfirmYes(ctx)) {
-                        keys.tapCenter(ctx, il.confirm_yes);
-                        self.sleep(320);
-                        continue;
-                    }
-                    if (il.hasAnyText(ctx, il.popup_close, &.{ "退出", "关闭", "返回" })) {
-                        keys.tapCenter(ctx, il.popup_close);
-                        self.sleep(600);
-                        continue;
-                    }
-                    if (self.tapMatch("battlebegin", start_rect, 0.05)) {
-                        self.sleep(450);
-                        if (!self.refresh()) return false;
-                        if (self.detect.isTurnBegin()) break;
-                    }
-                    self.sleep(250);
-                }
-                if (kicked_back) continue;
-                break;
-            }
-            if (!self.detect.isTurnBegin()) {
-                ctx.log("error", "多次点击开始战斗后仍未进本，停机保留现场");
-                return false;
-            }
-        }
-        const result = task_farm.fightOnce(ctx, self.mode, self.cfg, &self.plan, self.opts.max_turn, task_farm.battleProfile(self.opts.battle_profile), self.progress);
-        if (result.exceeded) {
-            ctx.log("error", "单场回合数超限，停止幕间");
-            return false;
-        }
-        if (!result.won) {
-            ctx.log("warn", "本场败北，停机保留现场");
-            keys.tapCenter(ctx, keys.defeatedRects()[0]);
-            self.sleep(300);
-            return false;
-        }
-        self.progress.set(self.progress.ptr, "结算中", result.turns);
+        self.progress.set(self.progress.ptr, "结算中", turns);
         // 先走识别驱动标准结算，再快进剩余「羁绊提升 / 幕间开放 / 圣晶石奖励」弹窗。
         task_farm.settleBattle(ctx);
         for (0..6) |_| {
@@ -496,32 +559,267 @@ const Runner = struct {
         return true;
     }
 
+    fn retreatAfterDefeat(self: *Runner) bool {
+        const ctx = self.ctx;
+        const prompt_title_roi = vision.Rect{ .x = 440, .y = 260, .w = 400, .h = 50 };
+        const confirm_search_roi = vision.Rect{ .x = 700, .y = 300, .w = 450, .h = 120 };
+        const confirm_ocr_roi = vision.Rect{ .x = 730, .y = 315, .w = 360, .h = 80 };
+        const retreated_title_roi = vision.Rect{ .x = 420, .y = 240, .w = 440, .h = 80 };
+        const close_search_roi = vision.Rect{ .x = 450, .y = 500, .w = 380, .h = 120 };
+        const close_ocr_roi = vision.Rect{ .x = 520, .y = 525, .w = 240, .h = 70 };
+
+        // 1. 败北画面点击撤退区触发「是否要撤退？」弹窗，后续按钮全部走模板/OCR定位。
+        keys.tapCenter(ctx, keys.defeatedRects()[0]);
+        self.sleep(450);
+
+        var confirm_tries: usize = 0;
+        var confirmed = false;
+        while (confirm_tries < 16 and !ctx.isCancelled()) : (confirm_tries += 1) {
+            if (!self.refresh()) return false;
+            if (il.hasText(ctx, prompt_title_roi, "撤退") or il.hasText(ctx, confirm_ocr_roi, "决定")) {
+                const hit = ctx.match("enhance/confirm_btn", confirm_search_roi, 0.22);
+                if (hit.found) {
+                    const n = vision.toNormalized(hit.x, hit.y);
+                    ctx.tap(n.x, n.y) catch return false;
+                    confirmed = true;
+                    break;
+                }
+                if (il.hasText(ctx, confirm_ocr_roi, "决定")) {
+                    keys.tapCenter(ctx, confirm_ocr_roi);
+                    confirmed = true;
+                    break;
+                }
+            }
+            if (confirm_tries == 4 and self.detect.isBattleDefeated()) {
+                keys.tapCenter(ctx, keys.defeatedRects()[0]);
+            }
+            self.sleep(250);
+        }
+        if (!confirmed) {
+            ctx.log("error", "败北后未能识别「是否要撤退？」确认按钮，停机保留现场");
+            return false;
+        }
+        self.sleep(500);
+
+        var close_tries: usize = 0;
+        while (close_tries < 20 and !ctx.isCancelled()) : (close_tries += 1) {
+            if (!self.refresh()) return false;
+            if (il.hasText(ctx, retreated_title_roi, "撤退") or il.hasText(ctx, close_ocr_roi, "关闭")) {
+                const chit = ctx.match("enhance/close_btn", close_search_roi, 0.08);
+                if (chit.found) {
+                    const n = vision.toNormalized(chit.x, chit.y);
+                    ctx.tap(n.x, n.y) catch return false;
+                    self.sleep(900);
+                    return true;
+                }
+                if (il.hasText(ctx, close_ocr_roi, "关闭")) {
+                    keys.tapCenter(ctx, close_ocr_roi);
+                    self.sleep(900);
+                    return true;
+                }
+            }
+            self.sleep(250);
+        }
+        ctx.log("error", "确认撤退后未见「已从任务中撤退」关闭按钮，停机保留现场");
+        return false;
+    }
+
+    fn exitToInterludeListAfterRetreat(self: *Runner) bool {
+        const ctx = self.ctx;
+        if (!self.clearDialogs()) return false;
+        var tries: usize = 0;
+        while (tries < 10 and !ctx.isCancelled()) : (tries += 1) {
+            if (!self.refresh()) return false;
+            if (il.isInterludeList(ctx)) return true;
+            const b = il.findBack(ctx);
+            if (b.found) {
+                const n = vision.toNormalized(b.x, b.y);
+                ctx.tap(n.x, n.y) catch {};
+                self.sleep(850);
+                continue;
+            }
+            self.sleep(350);
+        }
+        return self.reenterFromHome(false);
+    }
+
+    fn fightAndSettle(self: *Runner) FightOutcome {
+        const ctx = self.ctx;
+        if (!self.refresh()) return .failed;
+        if (isInSettle(ctx, &self.detect)) {
+            return if (self.finishSettlement(0)) .won else .failed;
+        }
+        var saw_choose_friend = false;
+        var saw_restriction = false;
+        ctx.team_cache.forced_npc = false;
+        const already_in_battle = self.detect.isTurnBegin() or self.detect.areCommandCardsVisible();
+        if (!already_in_battle) {
+            // 尚未开战：AP → 助战 → 编队 → 开始按钮（若「该支援角色不存在」退回助战，最多自动重选 2 轮）。
+            var friend_round: usize = 0;
+            while (friend_round < 2 and !ctx.isCancelled()) : (friend_round += 1) {
+                if (!self.refresh()) return .failed;
+                if (self.detect.isTurnBegin()) break;
+                if (self.detect.isApEmpty() and !task_farm.eatApple(ctx, &self.apples_left, self.opts.apple_kind)) {
+                    ctx.log("info", "AP 不足且无苹果，停机");
+                    return .failed;
+                }
+                if (self.detect.isChooseFriend()) {
+                    saw_choose_friend = true;
+                    if (!support_mod.choose(ctx, &self.detect, &self.support_cfg, self.opts.settle_ms)) return .failed;
+                }
+                if (!self.waitFormation()) return .failed;
+                if (il.hasFormationRestrictionPopup(ctx) or il.hasRestriction(ctx) or il.hasAutoFormationConfirm(ctx)) {
+                    saw_restriction = true;
+                }
+                // 进入队伍确认页后可能新弹出「编制限制 / 自动编成执行确认 / 先发成员不足」，须先清理再缓存编队与点开战。
+                if (!self.clearDialogs()) return .failed;
+                if (!self.handleRestrictedFormation()) return .failed;
+                if (!self.refresh()) return .failed;
+                support_mod.cacheFormation(ctx, &self.detect);
+                if (self.detect.isTurnBegin()) break;
+                // 自动编队/弹窗过场中第一次点击可能被吞：区分「按钮卡住」与「正常黑屏加载/进场动画」，
+                // 点开战超过 15 次立即报错，点击消失后最长等 45s（重模型/多客将首载实测约 20s）。
+                const start_rect = vision.Rect{ .x = 1070, .y = 632, .w = 200, .h = 78 };
+                const enter_timeout_ms: i64 = if (self.opts.settle_ms > 0) @max(self.opts.settle_ms, 45_000) else 45_000;
+                const enter_start = nowMs(ctx);
+                var begin_taps: usize = 0;
+                var kicked_back = false;
+                while (!ctx.isCancelled()) {
+                    if (!self.refresh()) return .failed;
+                    if (self.detect.isTurnBegin() or self.detect.areCommandCardsVisible() or isInSettle(ctx, &self.detect)) break;
+                    if (self.detect.isChooseFriend()) {
+                        saw_choose_friend = true;
+                        ctx.log("warn", "助战变更退回助战列表，重新选择助战");
+                        kicked_back = true;
+                        break;
+                    }
+                    // 战斗条目也可能先播一段序章剧情：跳过至战斗/编队界面再继续等开战按钮。
+                    if (il.hasSkip(ctx)) {
+                        if (!self.skipDialogue(true)) return .failed;
+                        continue;
+                    }
+                    if (il.hasConfirmYes(ctx)) {
+                        keys.tapCenter(ctx, il.confirm_yes);
+                        self.sleep(320);
+                        continue;
+                    }
+                    if (il.isFadeScreen(ctx) or il.isLoading(ctx)) {
+                        self.sleep(350);
+                        if (expired(ctx, enter_timeout_ms, enter_start)) break;
+                        continue;
+                    }
+                    if (il.hasFormationRestrictionPopup(ctx)) {
+                        saw_restriction = true;
+                        keys.tapCenter(ctx, il.restriction_close);
+                        self.sleep(450);
+                        continue;
+                    }
+                    if (self.opts.auto_handle_restrictions and il.hasAutoFormationConfirm(ctx)) {
+                        saw_restriction = true;
+                        keys.tapCenter(ctx, il.auto_formation_button);
+                        self.sleep(650);
+                        continue;
+                    }
+                    if (il.hasRestriction(ctx)) {
+                        saw_restriction = true;
+                        if (!self.handleRestrictedFormation()) return .failed;
+                        continue;
+                    }
+                    if (il.hasAnyText(ctx, il.popup_close, &.{ "退出", "关闭", "返回" })) {
+                        keys.tapCenter(ctx, il.popup_close);
+                        self.sleep(600);
+                        continue;
+                    }
+                    if (self.tapMatch("battlebegin", start_rect, 0.05)) {
+                        begin_taps += 1;
+                        if (begin_taps >= 15) break;
+                        self.sleep(450);
+                        if (!self.refresh()) return .failed;
+                        if (self.detect.isTurnBegin() or self.detect.areCommandCardsVisible() or isInSettle(ctx, &self.detect)) break;
+                    }
+                    if (expired(ctx, enter_timeout_ms, enter_start)) break;
+                    self.sleep(250);
+                }
+                if (kicked_back) continue;
+                break;
+            }
+            if (!self.detect.isTurnBegin() and !self.detect.areCommandCardsVisible() and !isInSettle(ctx, &self.detect)) {
+                ctx.log("error", "多次点击开始战斗后仍未进本，停机保留现场");
+                return .failed;
+            }
+        }
+        self.refreshStrategies();
+        const is_forced_npc = saw_restriction or ctx.team_cache.forced_npc or (!already_in_battle and !saw_choose_friend);
+        const list_t = self.last_list_title[0..self.last_list_title_len];
+        const map_t = self.last_map_title[0..self.last_map_title_len];
+        const rule = if (self.strategies) |*s| s.matchQuest(list_t, map_t) else null;
+        const directive = interlude_strategy.directiveFor(rule, is_forced_npc);
+        if (directive.guide_name.len > 0) {
+            ctx.logf("info", "套用关卡攻略[{s}/{s}]: {s} (npc={})", .{
+                directive.guide_category,
+                @tagName(directive.target_mode),
+                directive.guide_name,
+                is_forced_npc,
+            });
+        }
+        const profile = if (directive.force_safe) battle_mod.BattleProfile.safe else task_farm.battleProfile(self.opts.battle_profile);
+        const result = task_farm.fightOnceFull(ctx, self.mode, self.cfg, &self.plan, self.opts.max_turn, profile, directive, self.opts.skip_story, self.progress);
+        if (result.exceeded) {
+            ctx.log("error", "单场回合数超限，停止幕间");
+            return .failed;
+        }
+        if (!result.won) {
+            ctx.logf("warn", "本场败北，自动撤退并记录跳过: list='{s}' map='{s}'", .{
+                self.last_list_title[0..self.last_list_title_len],
+                self.last_map_title[0..self.last_map_title_len],
+            });
+            if (!self.retreatAfterDefeat()) return .failed;
+            self.defeated += 1;
+            self.recordFailedTitle(self.last_list_title[0..self.last_list_title_len]);
+            self.recordFailedTitle(self.last_map_title[0..self.last_map_title_len]);
+            return .retreated;
+        }
+        return if (self.finishSettlement(result.turns)) .won else .failed;
+    }
+
     /// 跳过纯剧情：OCR「跳过/SKIP」命中框点击 + 「是」确认。
     /// `exit_on_battle` 为真（战斗前序章）时，进入回合/助战/编队/结算界面即视为跳过完成。
     fn skipDialogue(self: *Runner, exit_on_battle: bool) bool {
         const ctx = self.ctx;
         var tries: usize = 0;
         var idle: usize = 0;
+        var skip_blocked_tries: usize = 0;
         while (tries < 240 and idle < 100 and !ctx.isCancelled()) : (tries += 1) {
             if (!self.refresh()) return false;
             if (exit_on_battle) {
                 if (self.detect.isTurnBegin() or self.detect.isBattleFormation() or
-                    self.detect.isChooseFriend() or self.detect.isBattleFinished()) return true;
+                    self.detect.isChooseFriend() or self.detect.areCommandCardsVisible() or
+                    self.detect.isBattleFinished() or
+                    ctx.match("settle/loot_title", .{ .x = 0, .y = 20, .w = 900, .h = 100 }, 0.15).found or
+                    ctx.match("settle/continue_title", .{ .x = 0, .y = 0, .w = 1280, .h = 200 }, 0.15).found) return true;
                 if (tries % 4 == 0 and self.detect.isBattleResult()) return true;
             }
             // 确认框弹出后右上角「跳过」仍可见；必须先点「是」，
             // 否则会无限点「跳过」空转（与 clearDialogs 同序）。
             if (il.hasConfirmYes(ctx)) {
                 idle = 0;
+                skip_blocked_tries = 0;
                 keys.tapCenter(ctx, il.confirm_yes);
                 self.sleep(420);
                 continue;
             }
             if (il.hasSkip(ctx)) {
-                idle = 0;
-                keys.tapCenter(ctx, il.skip);
-                self.sleep(300);
-                continue;
+                if (self.tryAdvanceBlockedStory(&skip_blocked_tries)) {
+                    idle = 0;
+                    continue;
+                }
+                if (!il.isSkipDisabled(ctx)) {
+                    idle = 0;
+                    skip_blocked_tries += 1;
+                    keys.tapCenter(ctx, il.skip);
+                    self.sleep(300);
+                    continue;
+                }
             }
             if (tries % 2 == 0 and (il.isInterludeList(ctx) or il.isOnMap(ctx, &self.detect))) return true;
             if (tries % 3 == 0) {
@@ -576,7 +874,10 @@ const Runner = struct {
                 self.sleep(300);
                 continue;
             }
-            if (il.isInterludeList(ctx) or il.isOnMap(ctx, &self.detect)) return true;
+            if (il.isInterludeList(ctx) or il.isOnMap(ctx, &self.detect) or
+                self.detect.isTurnBegin() or self.detect.isBattleFormation() or
+                self.detect.isChooseFriend() or self.detect.areCommandCardsVisible() or
+                Runner.isInSettle(ctx, &self.detect)) return true;
             self.sleep(500);
             if (expired(ctx, self.opts.timeout_ms, start)) {
                 ctx.log("error", "等待剧情结束超时，停机");
@@ -624,11 +925,11 @@ const Runner = struct {
             return false;
         }
         self.reentered_at = self.completed;
-        return self.reenterFromHome();
+        return self.reenterFromHome(true);
     }
 
-    /// 回主界面 → 迦门页签 → 幕间页签 → 总列表；每段有界，失败即停。
-    fn reenterFromHome(self: *Runner) bool {
+    /// 回主界面 → 迦门页签 → 幕间页签 → 总列表；`stop_on_map=false` 时强制退回总列表。
+    fn reenterFromHome(self: *Runner, stop_on_map: bool) bool {
         const ctx = self.ctx;
         var backs: usize = 0;
         var unknown_ticks: usize = 0;
@@ -637,19 +938,21 @@ const Runner = struct {
         while (backs < 24 and !ctx.isCancelled()) : (backs += 1) {
             if (!self.clearDialogs()) return false;
             if (!self.refresh()) return false;
-            if (il.isInterludeList(ctx) or il.isOnMap(ctx, &self.detect)) return true;
+            if (il.isInterludeList(ctx)) return true;
+            if (stop_on_map and il.isOnMap(ctx, &self.detect)) return true;
             if (il.isGatePage(ctx)) {
                 on_gate = true;
                 break;
             }
             const b = il.findBack(ctx);
-            if (!b.found and (self.detect.isMainInterface() or il.hasGateTab(ctx))) break;
+            if (!b.found and il.hasGateTab(ctx)) break;
             if (!b.found and il.hasText(ctx, il.terminal_btn, "管理室")) {
                 unknown_ticks = 0;
                 keys.tapCenter(ctx, il.terminal_btn);
                 self.sleep(800);
                 continue;
             }
+            if (!b.found and self.detect.isMainInterface()) break;
             if (!b.found) {
                 if (loading_waits < 24 and il.isLoading(ctx)) {
                     loading_waits += 1;
@@ -843,18 +1146,35 @@ pub fn run(ctx: *context.Context, opts_in: task_farm.FarmOptions, progress: task
     if (!r.refresh()) return false;
     // 启动时先清弹窗（剧情跳过确认框等会挡住界面判定，否则误报「未知界面」停机）。
     if (!r.clearDialogs()) return false;
-    if (!r.refresh()) return false;
+    var wait_boot: usize = 0;
+    while (wait_boot < 24 and !ctx.isCancelled()) : (wait_boot += 1) {
+        if (!r.refresh()) return false;
+        if (il.isInterludeList(ctx) or il.isOnMap(ctx, &r.detect) or
+            r.detect.isChooseFriend() or r.detect.isBattleFormation() or
+            r.detect.isTurnBegin() or r.detect.areCommandCardsVisible() or
+            Runner.isInSettle(ctx, &r.detect)) break;
+        if (il.hasSkip(ctx)) {
+            _ = r.skipDialogue(true);
+            continue;
+        }
+        // 只在确认落到首页/子页面（迦勒底之门标签、后退按钮、管理室或主界面）时提前退出，
+        // 避免在进场黑屏/「BATTLE START」非纯黑动画帧提前打断而误走 reenterFromHome。
+        if (il.hasGateTab(ctx) or il.findBack(ctx).found or
+            il.hasText(ctx, il.terminal_btn, "管理室") or r.detect.isMainInterface()) break;
+        r.sleep(350);
+    }
     var selected_at_start = false;
     if (il.isInterludeList(ctx) or il.isOnMap(ctx, &r.detect)) {
         // 已在面板：常规扫描。
     } else if (r.detect.isChooseFriend() or r.detect.isBattleFormation() or
-        r.detect.isTurnBegin() or r.detect.isBattleResult())
+        r.detect.isTurnBegin() or r.detect.areCommandCardsVisible() or
+        Runner.isInSettle(ctx, &r.detect))
     {
         // 启动时已选好关卡或已在战斗/结算：只接管这一关（也计入上限）。
         selected_at_start = true;
     } else {
         r.reentered_at = 0;
-        if (!r.reenterFromHome()) return false;
+        if (!r.reenterFromHome(true)) return false;
     }
 
     const limit = if (opts_in.max_challenges > 0) opts_in.max_challenges else 0;
@@ -872,18 +1192,42 @@ pub fn run(ctx: *context.Context, opts_in: task_farm.FarmOptions, progress: task
         }
 
         if (kind == .map) continue; // 进入专属地图不计次
-        if (kind == .battle) {
-            if (!r.clearDialogs()) break;
-            if (!r.handleRestrictedFormation()) break;
-            if (!r.fightAndSettle()) break;
-            r.battles += 1;
-            if (!r.backToList()) break;
-        } else if (kind == .story) {
+        if (kind == .map) continue; // 进入专属地图不计次
+        var enter_battle = (kind == .battle);
+        if (kind == .story) {
             if (!r.clearDialogs()) break;
             if (opts_in.skip_story) {
-                if (!r.skipDialogue(false)) break;
+                // 幕间前段剧情播完可能直接接助战选择/战斗，必须允许跳出至战斗流而非干等到超时。
+                if (!r.skipDialogue(true)) break;
             } else if (!r.waitStoryDone()) break;
-            if (!r.backToList()) break;
+            if (!r.refresh()) break;
+            enter_battle = r.detect.isChooseFriend() or r.detect.isBattleFormation() or
+                r.detect.isTurnBegin() or r.detect.areCommandCardsVisible() or
+                Runner.isInSettle(ctx, &r.detect);
+            if (!enter_battle) {
+                if (!r.backToList()) break;
+            }
+        }
+        var retreated = false;
+        if (enter_battle) {
+            if (!r.clearDialogs()) break;
+            if (!r.handleRestrictedFormation()) break;
+            switch (r.fightAndSettle()) {
+                .failed => break,
+                .retreated => {
+                    retreated = true;
+                    progress.set(progress.ptr, "败北撤退跳过中", r.completed);
+                    if (!r.exitToInterludeListAfterRetreat()) break;
+                },
+                .won => {
+                    r.battles += 1;
+                    if (!r.backToList()) break;
+                },
+            }
+        }
+        if (retreated) {
+            r.skip_next_reset = false;
+            continue;
         }
         r.completed += 1; // 纯剧情也计一次
         r.skip_next_reset = true; // 结算后直接扫描，不先复位

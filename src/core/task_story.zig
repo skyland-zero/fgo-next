@@ -103,13 +103,22 @@ const Runner = struct {
                     _ = why;
                 },
                 .hand_off_battle => {
-                    // 0 AP 剧情：禁止吃苹果/茶壶；战斗交给 farm 单场环。
+                    // 0 AP 剧情/自由关：禁止吃苹果；把当前列表识别出的关卡标题与攻略配置传给 farm 战斗环。
                     task_farm.run(self.ctx, .{
                         .times = 1,
                         .max_turn = if (self.opts.max_turn > 0) self.opts.max_turn else 40,
                         .settle_ms = self.opts.settle_ms,
                         .apples = 0,
-                        .strategy = "auto",
+                        .strategy = if (self.opts.strategy.len > 0) self.opts.strategy else "auto",
+                        .battle_profile = self.opts.battle_profile,
+                        .preset = self.opts.preset,
+                        .plan_file = self.opts.plan_file,
+                        .support_json = self.opts.support_json,
+                        .support_template = self.opts.support_template,
+                        .skills_json = self.opts.skills_json,
+                        .config = self.opts.config,
+                        .quest_title = self.active_title orelse "",
+                        .auto_formation = self.opts.auto_formation,
                     }, self.progress);
                     self.battles += 1;
                     self.route.markBattleCompleted();

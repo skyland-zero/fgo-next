@@ -22,6 +22,9 @@ pub const ocr = @import("ocr.zig");
 pub const ort = @import("ort.zig");
 pub const opencv_shim = @import("opencv_shim.zig");
 pub const tables = @import("tables.zig");
+pub const notify = @import("notify.zig");
+pub const notify_feishu = @import("notify_feishu.zig");
+pub const feishu_ws = @import("feishu_ws.zig");
 
 pub const core_context = @import("core/context.zig");
 pub const core_keys = @import("core/keys.zig");
@@ -77,4 +80,7 @@ test {
     _ = core_task_misc;
     _ = core_navigate;
     _ = core_support;
+    _ = notify;
+    _ = notify_feishu;
+    _ = feishu_ws;
 }

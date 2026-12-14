@@ -71,6 +71,16 @@ pub const TeamProfile = struct {
     quick_weight: u16 = 0,
     enemy_class: i32 = -1,
     need: TeamNeed = .auto,
+    /// 是否已在当前会话内核对过国服「战斗菜单」加速选项（技能确认关/宝具匀速关/缩短消失开）。
+    battle_settings_ok: bool = false,
+    /// 本场助战是否检测到剧情固定 NPC/客将从者（供全任务触发限编安全策略）。
+    forced_npc: bool = false,
+    /// 编队确认页识别到的己方从者宝具等级（1..5，0=未读到）与主动技能等级（1..10，0=未知）。
+    servant_np_lvs: [6]u8 = .{ 0, 0, 0, 0, 0, 0 },
+    servant_skill_lvs: [6][3]u8 = @splat(.{ 0, 0, 0 }),
+    /// 已选好友助战的宝具等级与满级技能数（供战斗估算宝具倍率与技能效果）。
+    support_np_lv: u8 = 0,
+    support_skills_ten: u8 = 0,
 };
 
 pub const TeamFn = *const fn (*anyopaque, *const TeamProfile) void;
@@ -94,6 +104,7 @@ pub const Deps = struct {
     initial_team: TeamProfile = .{},
     on_team_fn: TeamFn = noopTeam,
     on_team_ptr: *anyopaque = undefined,
+    perf: ?*PerfCounters = null,
     /// 采样节拍下限（识别太密没意义，也浪费电），0 时用默认 300ms。
     interval_ms: u64 = 0,
 };
@@ -108,12 +119,47 @@ pub const MatchHit = struct {
     y: i32 = 0,
 };
 
+pub const PerfSnapshot = struct {
+    refresh_count: u32 = 0,
+    refresh_ns: u64 = 0,
+    ocr_count: u32 = 0,
+    ocr_ns: u64 = 0,
+    tap_count: u32 = 0,
+};
+
+pub const PerfCounters = struct {
+    refresh_count: std.atomic.Value(u32) = .init(0),
+    refresh_ns: std.atomic.Value(u64) = .init(0),
+    ocr_count: std.atomic.Value(u32) = .init(0),
+    ocr_ns: std.atomic.Value(u64) = .init(0),
+    tap_count: std.atomic.Value(u32) = .init(0),
+
+    pub fn take(self: *PerfCounters) PerfSnapshot {
+        return .{
+            .refresh_count = self.refresh_count.swap(0, .monotonic),
+            .refresh_ns = self.refresh_ns.swap(0, .monotonic),
+            .ocr_count = self.ocr_count.swap(0, .monotonic),
+            .ocr_ns = self.ocr_ns.swap(0, .monotonic),
+            .tap_count = self.tap_count.swap(0, .monotonic),
+        };
+    }
+};
+
 pub const Context = struct {
     deps: Deps,
     frame_img: ?vision.RgbaImage = null,
     /// 裁剪 OpenCV shim 的按帧匹配器（refresh 后重建；缺失时识别 fail-closed）。
     ocv: ?*opencv_shim.Matcher = null,
     team_cache: TeamProfile = .{},
+
+    pub fn monoMs(self: *const Context) i64 {
+        return @intCast(@divTrunc(nowNs(self.deps.io), 1_000_000));
+    }
+
+    pub fn takePerf(self: *const Context) PerfSnapshot {
+        if (self.deps.perf) |p| return p.take();
+        return .{};
+    }
 
     pub fn init(deps: Deps) Context {
         var d = deps;
@@ -165,6 +211,7 @@ pub const Context = struct {
     /// 抓取新一帧、归一化到 1280x720 后设为当前帧（并回调引擎刷新预览）。
     /// 返回值指向 Context 内部帧，下一次 Refresh 后失效。
     pub fn refresh(self: *Context) device.CallError!*const vision.RgbaImage {
+        const t0 = nowNs(self.deps.io);
         const dev = self.deps.device orelse return error.DeviceUnavailable;
         var raw = try dev.screenshot(self.deps.allocator);
         var raw_owned = true;
@@ -188,6 +235,11 @@ pub const Context = struct {
         self.frame_img = fitted;
         self.deps.on_frame_fn(self.deps.on_frame_ptr, &self.frame_img.?);
         self.rebuildOcv();
+        const dt: u64 = @intCast(@max(0, nowNs(self.deps.io) - t0));
+        if (self.deps.perf) |p| {
+            _ = p.refresh_count.fetchAdd(1, .monotonic);
+            _ = p.refresh_ns.fetchAdd(dt, .monotonic);
+        }
         return &self.frame_img.?;
     }
 
@@ -195,6 +247,7 @@ pub const Context = struct {
 
     pub fn tap(self: *const Context, x: f64, y: f64) device.CallError!void {
         const dev = self.deps.device orelse return error.DeviceUnavailable;
+        if (self.deps.perf) |p| _ = p.tap_count.fetchAdd(1, .monotonic);
         return dev.tap(x, y);
     }
 
@@ -325,6 +378,14 @@ pub const Context = struct {
     pub fn ocrInt(self: *const Context, r: vision.Rect) CtxError!i64 {
         const img = self.frame() orelse return error.NoFrame;
         const o = self.deps.ocr orelse return error.OcrUnavailable;
+        const t0 = nowNs(self.deps.io);
+        defer {
+            const dt: u64 = @intCast(@max(0, nowNs(self.deps.io) - t0));
+            if (self.deps.perf) |p| {
+                _ = p.ocr_count.fetchAdd(1, .monotonic);
+                _ = p.ocr_ns.fetchAdd(dt, .monotonic);
+            }
+        }
         return o.int(self.deps.allocator, img, r) catch |e| return @errorCast(e);
     }
 
@@ -332,6 +393,14 @@ pub const Context = struct {
     pub fn ocrText(self: *const Context, r: vision.Rect) CtxError![]u8 {
         const img = self.frame() orelse return error.NoFrame;
         const o = self.deps.ocr orelse return error.OcrUnavailable;
+        const t0 = nowNs(self.deps.io);
+        defer {
+            const dt: u64 = @intCast(@max(0, nowNs(self.deps.io) - t0));
+            if (self.deps.perf) |p| {
+                _ = p.ocr_count.fetchAdd(1, .monotonic);
+                _ = p.ocr_ns.fetchAdd(dt, .monotonic);
+            }
+        }
         const res = o.text(self.deps.allocator, img, r) catch |e| return @errorCast(e);
         return @constCast(res.text);
     }

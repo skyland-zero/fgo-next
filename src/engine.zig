@@ -30,6 +30,8 @@ const task_daily = @import("core/task_daily.zig");
 const task_login = @import("core/task_login.zig");
 const task_story = @import("core/task_story.zig");
 const navigate = @import("core/navigate.zig");
+const interlude_strategy = @import("core/interlude_strategy.zig");
+const notify_mod = @import("notify.zig");
 
 /// SSE 环形缓冲中的一条事件（data 由 engine 持有）。
 pub const StoredEvent = struct {
@@ -69,6 +71,7 @@ pub const Engine = struct {
     frame_seq: u64 = 0,
     latest_jpeg: []u8 = &.{},
     jpeg_quality: i32 = 70,
+    last_task_frame_ms: std.atomic.Value(i64) = .init(0),
     last_error: []const u8 = "",
 
     /// 任务线程（当前仅 preview）。
@@ -110,6 +113,10 @@ pub const Engine = struct {
     ocr_ort: ?*ort_mod.OrtOcr = null,
     /// 最近一次任务/编队感知到的己方编队画像（供续跑与跨关助战智能直选）。
     last_team: core_context.TeamProfile = .{},
+    perf_counters: core_context.PerfCounters = .{},
+
+    /// 通知中枢（由 main 注入；通知与命令层共享 Engine，但通知线程不跑任务）。
+    notify_hub: ?*notify_mod.Hub = null,
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io, adb_path: []const u8, templates_dir: []const u8) Engine {
         var templates = templates_mod.TemplateStore.init(allocator, io, templates_dir);
@@ -187,6 +194,7 @@ pub const Engine = struct {
         const dev: ?device.Device = self.device_obj;
         const init_team = self.last_team;
         self.mutex.unlock(self.io);
+        self.perf_counters = .{};
         return core_context.Context.init(.{
             .allocator = self.allocator,
             .io = self.io,
@@ -201,6 +209,7 @@ pub const Engine = struct {
             .initial_team = init_team,
             .on_team_fn = teamAdapter,
             .on_team_ptr = self,
+            .perf = &self.perf_counters,
         });
     }
 
@@ -211,6 +220,11 @@ pub const Engine = struct {
 
     fn frameAdapter(ptr: *anyopaque, img: *const vision_mod.RgbaImage) void {
         const eng: *Engine = @ptrCast(@alignCast(ptr));
+        // 高频任务轮询（70~90ms）时对同步 JPEG 编码做 180ms 节流（~5.5fps > 前端 ~4fps），避免拖慢战斗主循环。
+        const now_ms: i64 = @intCast(@divTrunc(std.Io.Timestamp.now(eng.io, .awake).toNanoseconds(), 1_000_000));
+        const prev_ms = eng.last_task_frame_ms.load(.monotonic);
+        if (prev_ms > 0 and now_ms - prev_ms < 180) return;
+        eng.last_task_frame_ms.store(now_ms, .monotonic);
         eng.storeTaskFrame(img);
     }
 
@@ -345,6 +359,12 @@ pub const Engine = struct {
         w.writeAll("\"}") catch return;
         const data = aw.toOwnedSlice() catch return;
 
+        // 通知投递在持锁之前，避免通知中枢回调 Engine 时死锁。
+        if (std.mem.eql(u8, level, "error")) self.notifyEvent(.failure, message);
+        if (std.mem.indexOf(u8, message, "AP") != null or std.mem.indexOf(u8, message, "体力") != null) {
+            self.notifyEvent(.ap, message);
+        }
+
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         self.appendEventLocked("log", data);
@@ -364,6 +384,18 @@ pub const Engine = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         self.appendEventLocked("status", data);
+    }
+
+    /// 把任务事件投递给通知中枢（空指针=未配置，零开销）。
+    fn notifyEvent(self: *Engine, kind: notify_mod.EventKind, text: []const u8) void {
+        const hub = self.notify_hub orelse return;
+        var buf: [32]u8 = undefined;
+        hub.publish(.{
+            .kind = kind,
+            .title = if (self.task_name.len > 0) self.task_name else "fgo-next",
+            .text = text,
+            .time = self.nowRfc(&buf),
+        });
     }
 
     /// 取 id 大于 cursor 的最早一条事件副本；无则 null。
@@ -394,6 +426,16 @@ pub const Engine = struct {
     /// POST /api/admin/reload：清空模板缓存并重数目录，返回文件数。
     pub fn reloadTemplates(self: *Engine) !usize {
         return self.templates.reload();
+    }
+
+    /// 校验并重载特殊关卡攻略库 JSON（支持自定义路径或自动探测 tables/quest_strategies.json）。
+    pub fn reloadStrategies(self: *Engine, custom_path: []const u8) !usize {
+        var loaded = try interlude_strategy.loadBest(self.allocator, self.io, custom_path, self.templates.dir);
+        defer loaded.deinit();
+        var buf: [256]u8 = undefined;
+        const msg = std.fmt.bufPrint(&buf, "关卡攻略 JSON 重载校验通过: {d} 条 ({s})", .{ loaded.rules.len, loaded.source_path }) catch "关卡攻略 JSON 重载校验通过";
+        self.publishLog("info", msg);
+        return loaded.rules.len;
     }
 
     /// 把底层设备错误翻译成给用户看的原因（友好化 unauthorized/offline 等）。
@@ -645,6 +687,8 @@ pub const Engine = struct {
         self.connected = true;
         self.stage = "已连接";
         self.frame_seq += 1;
+        // 切换设备/账号后重置战斗菜单校验标记，确保新设备首战自动核对加速配置。
+        self.last_team.battle_settings_ok = false;
         committed = true;
         self.mutex.unlock(self.io);
 
@@ -712,6 +756,7 @@ pub const Engine = struct {
         if (std.fmt.allocPrint(self.allocator, "开始任务 {s}", .{def.def.name})) |m| {
             defer self.allocator.free(m);
             self.publishLog("info", m);
+            self.notifyEvent(.start, m);
         } else |_| {}
 
         // farm/interlude/story 字符串选项转入引擎持有（任务线程异步，调用方缓冲不得悬垂）。
@@ -729,6 +774,7 @@ pub const Engine = struct {
             farm_opts.support_template = self.replaceOwned(&self.farm_support_template, farm.support_template);
             farm_opts.plan_file = self.replaceOwned(&self.farm_plan, farm.plan_file);
             farm_opts.preset = self.replaceOwned(&self.farm_preset, farm.preset);
+            farm_opts.config = self.replaceOwned(&self.task_config, farm.config);
             farm_opts.battle_profile = self.replaceOwned(&self.farm_battle_profile, if (farm.battle_profile.len > 0) farm.battle_profile else "fast");
         } else if (std.mem.eql(u8, def.def.id, "map-nav")) {
             // 地图导航目标：chapter/quest 两条字符串都要活到任务线程结束。
@@ -849,6 +895,10 @@ pub const Engine = struct {
         eng.turn = turn_count;
         eng.mutex.unlock(eng.io);
         eng.publishStatus();
+        if (std.fmt.allocPrint(eng.allocator, "{s} · 第 {d} 回合", .{ stage, turn_count })) |m| {
+            defer eng.allocator.free(m);
+            eng.notifyEvent(.progress, m);
+        } else |_| {}
     }
 
     /// farm 任务体：构造 Context 后进 task_farm 主循环（Phase 3 切片 4）。
@@ -1046,6 +1096,7 @@ pub const Engine = struct {
         if (std.fmt.allocPrint(self.allocator, "任务 {s} 结束", .{name})) |m| {
             defer self.allocator.free(m);
             self.publishLog("info", m);
+            self.notifyEvent(.stop, m);
         } else |_| {}
         self.publishStatus();
     }

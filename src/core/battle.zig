@@ -9,6 +9,9 @@ const turn = @import("turn.zig");
 const keys = @import("keys.zig");
 const plan_mod = @import("plan.zig");
 const card = @import("card.zig");
+const vision = @import("../vision.zig");
+const il_mod = @import("detect_interlude.zig");
+const interlude_strategy = @import("interlude_strategy.zig");
 
 pub const Strategy = enum { classic, smart, plan };
 pub const BattleProfile = card.BattleProfile;
@@ -16,9 +19,45 @@ pub const BattleProfile = card.BattleProfile;
 pub const Options = struct {
     /// 单场回合上限（源统一默认 40）：超过即停并报告（fail-closed）。
     max_turns: i64 = 40,
-    poll_ms: u64 = 90,
+    poll_ms: u64 = 65,
     profile: BattleProfile = .fast,
+    skip_story: bool = true,
+    directive: interlude_strategy.BattleDirective = .{},
 };
+
+/// 识别驱动推进战前/战中剧情对白（复用 detect_interlude 只读原语）。
+pub fn stepStoryDialogue(ctx: *context.Context, blocked_tries: *usize) bool {
+    if (il_mod.hasConfirmYes(ctx)) {
+        blocked_tries.* = 0;
+        keys.tapCenter(ctx, il_mod.confirm_yes);
+        _ = ctx.sleepMs(350);
+        return true;
+    }
+    if (!il_mod.hasSkip(ctx)) return false;
+    const disabled = il_mod.isSkipDisabled(ctx);
+    if (disabled or blocked_tries.* >= 3) {
+        if (il_mod.findStoryChoiceRect(ctx)) |choice_rect| {
+            ctx.log("info", "检测到剧情强制选项，点击首项推进");
+            keys.tapCenter(ctx, choice_rect);
+            blocked_tries.* = 0;
+            _ = ctx.sleepMs(750);
+            return true;
+        }
+        if (il_mod.hasStoryContinueMark(ctx) or (disabled and il_mod.hasDialogueBoxText(ctx))) {
+            ctx.log("info", "跳过置灰等待对白，点击对话区展开");
+            keys.tapCenter(ctx, il_mod.story_dialogue_box);
+            blocked_tries.* = 0;
+            _ = ctx.sleepMs(650);
+            return true;
+        }
+        if (disabled) return false;
+    }
+    ctx.log("info", "战斗流程中检测到剧情对白，点击「跳过」");
+    blocked_tries.* += 1;
+    keys.tapCenter(ctx, il_mod.skip);
+    _ = ctx.sleepMs(280);
+    return true;
+}
 
 pub const Result = struct {
     won: bool = false,
@@ -37,12 +76,15 @@ pub const Battle = struct {
     opts: Options = .{},
 
     pub fn init(ctx: *context.Context, mode: Strategy, cfg: turn.ClassicConfig, opts: Options) Battle {
+        const eff_profile: BattleProfile = if (opts.directive.force_safe) .safe else opts.profile;
         var c = turn.ClassicTurn.init(ctx, cfg);
-        c.profile = opts.profile;
+        c.profile = eff_profile;
         var s = turn.Turn.init(ctx);
-        s.profile = opts.profile;
+        s.profile = eff_profile;
+        s.directive = opts.directive;
         var resolved_opts = opts;
-        if (opts.profile == .safe and opts.poll_ms == 90) resolved_opts.poll_ms = 160;
+        resolved_opts.profile = eff_profile;
+        if (eff_profile == .safe and opts.poll_ms == 65) resolved_opts.poll_ms = 160;
         return .{
             .detect = detect_mod.Detect.init(ctx),
             .classic = c,
@@ -71,13 +113,51 @@ pub const Battle = struct {
         const ctx = self.detect.ctx;
         var result = Result{};
         var poll_ticks: usize = 0;
+        var card_stall_ticks: usize = 0;
+        var card_recover_tries: usize = 0;
+        var unknown_ticks: usize = 0;
+        var story_blocked_tries: usize = 0;
+        var wait_start_ms = ctx.monoMs();
+        var wait_polls: usize = 0;
+        const battle_start_ms = wait_start_ms;
+        _ = ctx.takePerf();
+        var total_refresh: u64 = 0;
+        var total_refresh_ns: u64 = 0;
+        var total_ocr: u64 = 0;
+        var total_ocr_ns: u64 = 0;
+        var total_tap: u64 = 0;
         ctx.log("info", "战斗开始");
         while (!ctx.isCancelled()) : (poll_ticks += 1) {
+            wait_polls += 1;
             _ = ctx.refresh() catch {
                 _ = ctx.sleepMs(self.opts.poll_ms);
                 continue;
             };
             if (self.detect.isTurnBegin()) {
+                if (result.turns > 0) {
+                    const p = ctx.takePerf();
+                    total_refresh += p.refresh_count;
+                    total_refresh_ns += p.refresh_ns;
+                    total_ocr += p.ocr_count;
+                    total_ocr_ns += p.ocr_ns;
+                    total_tap += p.tap_count;
+                    ctx.logf(
+                        "debug",
+                        "[perf] T{d}动画等={d}ms(轮询={d}) | 抓帧={d}/{d}ms ocr={d}/{d}ms",
+                        .{ result.turns, ctx.monoMs() - wait_start_ms, wait_polls, p.refresh_count, @divTrunc(p.refresh_ns, 1_000_000), p.ocr_count, @divTrunc(p.ocr_ns, 1_000_000) },
+                    );
+                } else {
+                    const p0 = ctx.takePerf();
+                    total_refresh += p0.refresh_count;
+                    total_refresh_ns += p0.refresh_ns;
+                    total_ocr += p0.ocr_count;
+                    total_ocr_ns += p0.ocr_ns;
+                    total_tap += p0.tap_count;
+                }
+                card_stall_ticks = 0;
+                card_recover_tries = 0;
+                unknown_ticks = 0;
+                story_blocked_tries = 0;
                 result.turns += 1;
                 if (result.turns > self.opts.max_turns) {
                     ctx.logf("error", "超过单场回合上限 {d}，停机", .{self.opts.max_turns});
@@ -90,7 +170,22 @@ pub const Battle = struct {
                     .smart => self.smart.runTurn(result.turns),
                     .plan => if (self.plan_turn) |*pt| pt.runTurn(result.turns) else self.smart.runTurn(result.turns),
                 }
+                const pt = ctx.takePerf();
+                total_refresh += pt.refresh_count;
+                total_refresh_ns += pt.refresh_ns;
+                total_ocr += pt.ocr_count;
+                total_ocr_ns += pt.ocr_ns;
+                total_tap += pt.tap_count;
+                ctx.logf(
+                    "debug",
+                    "[perf] T{d}资源 抓帧={d}/{d}ms ocr={d}/{d}ms 点击={d}",
+                    .{ result.turns, pt.refresh_count, pt.refresh_ns / 1_000_000, pt.ocr_count, pt.ocr_ns / 1_000_000, pt.tap_count },
+                );
+                wait_start_ms = ctx.monoMs();
+                wait_polls = 0;
             } else if (self.detect.isSpecialDropSuspended()) {
+                card_stall_ticks = 0;
+                unknown_ticks = 0;
                 ctx.log("warn", "特殊掉落挂起（羁绊礼装弹窗），发送 ESC");
                 keys.tapCenter(ctx, keys.escRect());
                 _ = ctx.sleepMs(250);
@@ -99,16 +194,66 @@ pub const Battle = struct {
                 result.rainbow = true;
                 ctx.log("warn", "检测到彩箱掉落");
             } else if (self.detect.isBattleFinished() or (poll_ticks % 12 == 0 and self.detect.isBattleResult())) {
-                ctx.log("info", "战斗胜利");
+                const pw = ctx.takePerf();
+                total_refresh += pw.refresh_count;
+                total_refresh_ns += pw.refresh_ns;
+                total_ocr += pw.ocr_count;
+                total_ocr_ns += pw.ocr_ns;
+                total_tap += pw.tap_count;
+                const tot_ms = ctx.monoMs() - battle_start_ms;
+                ctx.logf(
+                    "info",
+                    "战斗胜利 [总={d}ms 回合={d} | 抓帧={d}/{d}ms ocr={d}/{d}ms 点击={d}]",
+                    .{ tot_ms, result.turns, total_refresh, @divTrunc(total_refresh_ns, 1_000_000), total_ocr, @divTrunc(total_ocr_ns, 1_000_000), total_tap },
+                );
                 result.won = true;
                 return result;
             } else if (self.detect.isBattleDefeated()) {
                 ctx.log("warn", "战斗败北");
                 result.won = false;
                 return result;
-            } else if (self.opts.profile == .fast) {
-                if (self.detect.findScreenAdvanceHint()) |hp| {
-                    keys.tapCenter(ctx, .{ .x = hp.x, .y = hp.y, .w = 1, .h = 1 });
+            } else if (self.detect.areCommandCardsVisible()) {
+                unknown_ticks = 0;
+                story_blocked_tries = 0;
+                card_stall_ticks += 1;
+                if (card_stall_ticks >= 14) {
+                    if (card_recover_tries >= 4) {
+                        ctx.log("error", "选卡恢复失败，停机保留现场");
+                        result.won = false;
+                        return result;
+                    }
+                    ctx.log("warn", "检测到选卡界面停滞（可能宝具封印或漏点），自动补选普通指令卡");
+                    turn.recoverCardSelection(ctx, &self.detect, self.opts.profile, card_recover_tries);
+                    card_recover_tries += 1;
+                    card_stall_ticks = 0;
+                }
+            } else {
+                card_stall_ticks = 0;
+                unknown_ticks += 1;
+                if (unknown_ticks >= 8) {
+                    if (self.detect.findSkillModalClose()) |xp| {
+                        ctx.log("warn", "战斗中检测到详情/弹窗遮罩，点击右上角关闭");
+                        const n = vision.toNormalized(xp.x, xp.y);
+                        ctx.tap(n.x, n.y) catch {};
+                        unknown_ticks = 0;
+                        _ = ctx.sleepMs(200);
+                        continue;
+                    }
+                    if (self.opts.skip_story and unknown_ticks >= 14 and unknown_ticks % 6 == 0) {
+                        const story_cue = il_mod.hasConfirmYes(ctx) or
+                            il_mod.hasText(ctx, il_mod.skip_search, "跳") or
+                            il_mod.hasText(ctx, il_mod.skip_search, "过");
+                        if (story_cue and stepStoryDialogue(ctx, &story_blocked_tries)) {
+                            unknown_ticks = 0;
+                            continue;
+                        }
+                    }
+                }
+                if (self.opts.profile == .fast) {
+                    if (self.detect.findScreenAdvanceHint()) |hp| {
+                        unknown_ticks = 0;
+                        keys.tapCenter(ctx, .{ .x = hp.x, .y = hp.y, .w = 1, .h = 1 });
+                    }
                 }
             }
             // 未知界面只等待不盲点（仅在正模板命中推进提示时点击）。
@@ -120,7 +265,7 @@ pub const Battle = struct {
 };
 
 test "Strategy 枚举序稳定" {
-    try std.testing.expectEqual(@as(u8, 0), @intFromEnum(Strategy.classic));
-    try std.testing.expectEqual(@as(u8, 1), @intFromEnum(Strategy.smart));
-    try std.testing.expectEqual(@as(u8, 2), @intFromEnum(Strategy.plan));
+    try std.testing.expectEqual(@as(u8, 0), @backingInt(Strategy.classic));
+    try std.testing.expectEqual(@as(u8, 1), @backingInt(Strategy.smart));
+    try std.testing.expectEqual(@as(u8, 2), @backingInt(Strategy.plan));
 }

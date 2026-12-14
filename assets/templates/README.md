@@ -108,11 +108,11 @@ AGPL-3.0）`assets/resource/cn/image/`，已按旧工程先例登记：
 用于「强化从者 / 技能升级 / 被动升级」三任务：导航标志、自动填充、强化/确认/
 完成/素材不足按钮、技能与追加技能界面识别。阈值 CCOEFF 0.8→SQDIFF 约 0.14。
 
-从者头像模板 `servant_face/f_*.png`（2572 张）与图鉴 `servant_list.json`
-同样源自 **MaaFgo**（AGPL-3.0）：本仓库只内嵌格式转换后的
-`tables/servantlist.tsv`（见 `dev/gen_servantlist.ps1`），头像模板通过
-`-templates-fallback ../fgo-go/assets/templates` 复用旧工程已登记的资源，
-不复制二进制；打包阶段需按许可证要求一并分发。
+从者头像模板 `servant_face/f_*.png`（2572 张，158×158）与图鉴 `servant_list.json`
+同样源自 **MaaFgo**（AGPL-3.0）：本仓库内嵌格式转换后的
+`tables/servantlist.tsv`（见 `dev/gen_servantlist.ps1`）；头像模板已从旧工程
+`../fgo-go/assets/templates/servant_face/` 逐字节复制进主目录（与 MaaFgo 一致），
+不再依赖 `-templates-fallback` 即可自足运行；打包阶段需按许可证要求一并分发。
 
 其余模板仍在旧工程 `../fgo-go/assets/templates`（FGO-py 派生，AGPL-3.0，旧工程已登记）。
 
@@ -127,6 +127,7 @@ AGPL-3.0）`assets/resource/cn/image/`，已按旧工程先例登记：
 | `class/` | 48 个职阶模板（`0-0.png` 等） | 旧 Go 工程 `../fgo-go/assets/templates/class/`（FGO-py 派生） | AGPL-3.0；必须放主目录，因 `TemplateStore.names()` 不扫 fallback，否则从者身份识别失败导致技能/宝具全跳过 |
 | `class125/`、`class75/` | 各 48 张（`0-0.png` 等） | 由 `class/` 经 OpenCV 5.1.0 `cv::resize(INTER_CUBIC)` 预生成 | AGPL-3.0 派生；运行时直接加载，避免自写插值器与 FGO-py `cv2.resize` 口径不一致（实测 1.25 倍职阶匹配分数会从 ~0.19 恶化到 ~0.85） |
 | `servant/` | 435–477 号从者的 `portrait.png` / `card.png` | FGO-py `fgoImage/servant/<id>/`（AGPL-3.0） | 场上身份识别用 63px portrait 切片、指令卡归属用 47px card 切片；旧 Go fallback 只到 434，新从者缺失会被判 0 而跳过技能/宝具，故补入主目录 |
+| `servant/` | 478–487 号从者的 `portrait.png` / `card.png` | 茹西教王的理想鄉 Kazemai（AGPL-3.0，FGO-py 同款图像源）；参数对拍反推后自生成 | 上游 FGO-py 元数据含这些从者但模板只到 477，故按同款裁剪参数从 Kazemai Face/Commands 图补齐；脚本 `dev/gen_servant_templates.zig`（只补缺漏），来源见 `SOURCES.md` |
 | 根目录 | `listbar.png`、`dropitem.png` | 旧 Go 工程（`dropitem` 取自 `cn/` 区服覆盖） | AGPL-3.0 |
 | `settle/` | `result_title.png`、`tap_hint.png`、`loot_title.png`、`next_step.png`、`dialog_close.png`、`continue_title.png`、`continue_close.png` | MuMu 国服实机截图裁剪（战斗结果/牵绊/战利品/连续对话框） | 自采，无第三方来源 |
 | `battle/跳过文字.png` | 剧情页右上「跳过」按钮（仅保留白字 alpha 蒙版） | MuMu 国服实机截图裁剪 | 自采，无第三方来源；OCR 对该白字小按钮实测只出 "BI"，故用模板兜底 |

@@ -278,6 +278,12 @@ export const MOCK_TASKS: MockTaskMeta[] = [
         type: "number",
         default: "0",
       },
+      {
+        key: "config",
+        label: "攻略库JSON(空=热加载)",
+        type: "text",
+        default: "",
+      },
     ],
   },
   {
@@ -290,6 +296,19 @@ export const MOCK_TASKS: MockTaskMeta[] = [
     phase: "Phase 4",
     options: [
       { key: "max_battles", label: "最多战斗场数", type: "number", default: "10" },
+      {
+        key: "battle_profile",
+        label: "战斗风格",
+        type: "select",
+        default: "fast",
+        choices: ["fast", "safe"],
+      },
+      {
+        key: "config",
+        label: "攻略库JSON(空=热加载)",
+        type: "text",
+        default: "",
+      },
     ],
   },
   {
@@ -313,6 +332,12 @@ export const MOCK_TASKS: MockTaskMeta[] = [
         type: "select",
         default: "fast",
         choices: ["fast", "safe"],
+      },
+      {
+        key: "config",
+        label: "攻略库JSON(空=热加载)",
+        type: "text",
+        default: "",
       },
     ],
   },

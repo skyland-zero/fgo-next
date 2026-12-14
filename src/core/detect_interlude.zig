@@ -48,9 +48,15 @@ pub const restriction_close = Rect{ .x = 590, .y = 570, .w = 110, .h = 45 };
 /// 「自动编成执行确认」弹窗（关掉编制限制后出现），点「自动编成」按钮。
 pub const auto_formation_title = Rect{ .x = 500, .y = 70, .w = 290, .h = 50 };
 pub const auto_formation_button = Rect{ .x = 830, .y = 575, .w = 190, .h = 45 };
+/// 剧情「跳过」置灰等待强制选项展开时，点对白框中心推进一句（对标 MaaFgo `[420,570,340,85]`）。
+pub const story_dialogue_box = Rect{ .x = 420, .y = 570, .w = 340, .h = 85 };
 /// 通关奖励/解锁结算「请点击游戏界面」横幅与顶部标题（「任务完成 获得报酬」/「从者强化」等）。
 pub const tap_hint = Rect{ .x = 350, .y = 580, .w = 580, .h = 120 };
+/// 底部收紧文字带（宝具/技能强化亮背景横幅避开上方立绘边缘干扰，2026-12-14 实机校准）。
+pub const tap_hint_low = Rect{ .x = 440, .y = 635, .w = 400, .h = 85 };
 pub const reward_title = Rect{ .x = 120, .y = 45, .w = 1040, .h = 140 };
+pub const power_up_title = Rect{ .x = 540, .y = 95, .w = 600, .h = 120 };
+pub const power_up_subtitle = Rect{ .x = 520, .y = 210, .w = 620, .h = 55 };
 
 const row_ocr_dx: i32 = 765;
 const row_ocr_w: i32 = 335;
@@ -80,6 +86,12 @@ pub const Judgment = struct {
     uncertain: bool = false,
     locked: bool = false,
     completed: bool = false,
+    title_buf: [128]u8 = @splat(0),
+    title_len: usize = 0,
+
+    pub fn title(self: *const Judgment) []const u8 {
+        return self.title_buf[0..self.title_len];
+    }
 };
 
 pub const Signature = struct {
@@ -147,13 +159,14 @@ fn textOf(ctx: *const context.Context, roi: Rect) ?[]u8 {
 }
 
 /// rec-only OCR 会把整行 144px 压扁成空串（实测）；分 4 条 36px 窄带识别后拼接，
-/// 恢复「前往故事 / 任务进行进度 / AP0 / 锁定文案」等分类证据。
-fn rowText(ctx: *const context.Context, c: Candidate) ?[]u8 {
+/// 恢复「前往故事 / 任务进行进度 / AP0 / 锁定文案」等分类证据，同时带回首带关卡标题供跳过记录。
+fn rowText(ctx: *const context.Context, c: Candidate, title_buf: *[128]u8, title_len: *usize) ?[]u8 {
     const alloc = ctx.deps.allocator;
     var out = std.Io.Writer.Allocating.init(alloc);
     errdefer out.deinit();
     const w = &out.writer;
     const band: i32 = 36;
+    title_len.* = 0;
     var i: usize = 0;
     while (i < 4) : (i += 1) {
         const y = c.row.y + 16 + @as(i32, @intCast(i)) * band;
@@ -162,6 +175,14 @@ fn rowText(ctx: *const context.Context, c: Candidate) ?[]u8 {
         if (h < 12) break;
         const t = textOf(ctx, .{ .x = row_ocr_dx, .y = y, .w = row_ocr_w, .h = h }) orelse continue;
         defer alloc.free(t);
+        if (i == 0) {
+            if (compact(alloc, t)) |comp| {
+                defer alloc.free(comp);
+                const n = @min(comp.len, title_buf.len);
+                @memcpy(title_buf[0..n], comp[0..n]);
+                title_len.* = n;
+            } else |_| {}
+        }
         w.writeAll(t) catch return null;
     }
     return out.toOwnedSlice() catch null;
@@ -472,10 +493,21 @@ pub fn greenRowTops(alloc: std.mem.Allocator, img: *const vision.RgbaImage) ![]i
     return out.toOwnedSlice(alloc);
 }
 
+/// 单行标题紧框：放在主标题中心带 (row.y + 4, h = 34)，避开下方 "Interlude" 行导致 rec-only 吞字。
+pub fn rowTitleBox(c: Candidate) Rect {
+    return .{
+        .x = @max(0, row_ocr_dx - 15),
+        .y = c.row.y + 4,
+        .w = row_ocr_w + 25,
+        .h = @min(34, @max(12, c.row.h - 4)),
+    };
+}
+
 /// 行 OCR 分类（源 `scan_entries` 的判定式逐字平移，无 bbox 时用整行文本）。
 pub fn classify(ctx: *const context.Context, c: Candidate, map_mode: bool) Judgment {
     const alloc = ctx.deps.allocator;
-    const raw = rowText(ctx, c) orelse return .{ .uncertain = true };
+    var j = Judgment{};
+    const raw = rowText(ctx, c, &j.title_buf, &j.title_len) orelse return .{ .uncertain = true };
     defer alloc.free(raw);
     const text = compact(alloc, raw) catch return .{ .uncertain = true };
     defer alloc.free(text);
@@ -498,9 +530,15 @@ pub fn classify(ctx: *const context.Context, c: Candidate, map_mode: bool) Judgm
     const dark = c.brightness < min_brightness;
 
     // 地图背景棕色候选既无任务标记也无锁定说明时忽略（不计 uncertain）。
-    if (map_mode and dark and !task_evidence) return .{};
-    if (dark and !task_evidence) return .{ .uncertain = true };
-    if (dark or locked_text) return .{ .locked = true };
+    if (map_mode and dark and !task_evidence) return j;
+    if (dark and !task_evidence) {
+        j.uncertain = true;
+        return j;
+    }
+    if (dark or locked_text) {
+        j.locked = true;
+        return j;
+    }
 
     var completed = isCompletedText(text);
     if (map_mode) {
@@ -508,11 +546,30 @@ pub fn classify(ctx: *const context.Context, c: Candidate, map_mode: bool) Judgm
         const clear_roi = Rect{ .x = row.x, .y = c.row.y + 100, .w = 200, .h = @min(75, @max(1, 720 - c.row.y - 100)) };
         if (ctx.match("free_quest/clear", clear_roi, 0.1).found) completed = true;
     }
-    if (completed) return .{ .completed = true };
+    if (completed) {
+        j.completed = true;
+        return j;
+    }
 
     const accepted = if (map_mode) (interlude_evidence and ap) else (stage or (ap and (interlude or progress)));
-    if (!accepted) return .{ .uncertain = true };
-    return .{ .accepted = if (map_mode or !stage) .battle else .story };
+    if (!accepted) {
+        j.uncertain = true;
+        return j;
+    }
+    j.accepted = if (map_mode or !stage) .battle else .story;
+    // 仅对最终可接条目补扫紧框单行标题，避免对锁定/已完成行增加额外 OCR 开销。
+    if (textOf(ctx, rowTitleBox(c))) |title_raw| {
+        defer alloc.free(title_raw);
+        if (compact(alloc, title_raw)) |comp| {
+            defer alloc.free(comp);
+            if (comp.len >= 4) {
+                const n = @min(comp.len, j.title_buf.len);
+                @memcpy(j.title_buf[0..n], comp[0..n]);
+                j.title_len = n;
+            }
+        } else |_| {}
+    }
+    return j;
 }
 
 // ---- 界面判定 ----
@@ -669,15 +726,120 @@ pub fn hasConfirmYes(ctx: *const context.Context) bool {
     return ctx.match("battle/是", confirm_yes, 0.08).found;
 }
 
+/// 右上「跳过」文字与箭头置灰禁用（实测可用白字 luma>200，置灰 max<=140），
+/// FGO 在强制剧情选项前/展开中会锁死「跳过」直至推进对话并选中选项。
+pub fn isSkipDisabled(ctx: *const context.Context) bool {
+    const img = ctx.frame() orelse return false;
+    const x1 = @min(@as(i32, @intCast(img.width)), 1248);
+    const y1 = @min(@as(i32, @intCast(img.height)), 52);
+    var bright: usize = 0;
+    var y: i32 = 26;
+    while (y < y1) : (y += 2) {
+        var x: i32 = 1162;
+        while (x < x1) : (x += 2) {
+            const p = pixel(img, x, y);
+            const l = (@as(u32, p[0]) + @as(u32, p[1]) + @as(u32, p[2])) / 3;
+            if (l >= 195) bright += 1;
+        }
+    }
+    return bright <= 5;
+}
+
+/// 右下角剧情继续菱形标记 `◇`（实测待点击时 `{1195,640,60,60}` 亮像素约 198，选项展开后为 0）。
+pub fn hasStoryContinueMark(ctx: *const context.Context) bool {
+    const img = ctx.frame() orelse return false;
+    const x1 = @min(@as(i32, @intCast(img.width)), 1255);
+    const y1 = @min(@as(i32, @intCast(img.height)), 700);
+    var bright: usize = 0;
+    var y: i32 = 640;
+    while (y < y1) : (y += 2) {
+        var x: i32 = 1195;
+        while (x < x1) : (x += 2) {
+            const p = pixel(img, x, y);
+            const l = (@as(u32, p[0]) + @as(u32, p[1]) + @as(u32, p[2])) / 3;
+            if (l >= 220) bright += 1;
+        }
+    }
+    return bright >= 15;
+}
+
+pub fn hasDialogueBoxText(ctx: *const context.Context) bool {
+    const txt = textOf(ctx, .{ .x = 80, .y = 520, .w = 960, .h = 170 }) orelse return false;
+    defer ctx.deps.allocator.free(txt);
+    return std.mem.trim(u8, txt, " \t\r\n").len >= 2;
+}
+
+fn isChoiceBorderRow(img: *const vision.RgbaImage, y: i32) bool {
+    if (y < 0 or y >= @as(i32, @intCast(img.height))) return false;
+    const x1 = @min(@as(i32, @intCast(img.width)), 1030);
+    var hits: usize = 0;
+    var tot: usize = 0;
+    var x: i32 = 250;
+    while (x < x1) : (x += 8) {
+        const p = pixel(img, x, y);
+        if (p[2] > 130 and @as(i32, p[2]) - @as(i32, p[0]) > 35) hits += 1;
+        tot += 1;
+    }
+    return tot > 0 and hits * 10 >= tot * 6;
+}
+
+fn isChoiceDarkRow(img: *const vision.RgbaImage, y: i32) bool {
+    if (y < 0 or y >= @as(i32, @intCast(img.height))) return false;
+    const x1 = @min(@as(i32, @intCast(img.width)), 1030);
+    var dark: usize = 0;
+    var tot: usize = 0;
+    var x: i32 = 250;
+    while (x < x1) : (x += 8) {
+        const p = pixel(img, x, y);
+        const l = (@as(u32, p[0]) + @as(u32, p[1]) + @as(u32, p[2])) / 3;
+        if (l < 45) dark += 1;
+        tot += 1;
+    }
+    return tot > 0 and dark * 10 >= tot * 5;
+}
+
+/// 扫描展开的剧情强制选项条（上下蓝色斜边 + 内部暗底 + OCR 有文字），返回首条中心可点矩形。
+pub fn findStoryChoiceRect(ctx: *const context.Context) ?Rect {
+    const img = ctx.frame() orelse return null;
+    var y_top: i32 = 100;
+    while (y_top <= 420) : (y_top += 2) {
+        if (!isChoiceBorderRow(img, y_top)) continue;
+        var y_bot: i32 = y_top + 54;
+        const max_bot = @min(@as(i32, 495), y_top + 135);
+        var found_bot: ?i32 = null;
+        while (y_bot <= max_bot) : (y_bot += 2) {
+            if (isChoiceBorderRow(img, y_bot)) {
+                found_bot = y_bot;
+                break;
+            }
+        }
+        const bot = found_bot orelse continue;
+        // 核验内部暗底，排除非选项蓝条干扰。
+        const mid = @divTrunc(y_top + bot, 2);
+        if (!isChoiceDarkRow(img, y_top + 12) or !isChoiceDarkRow(img, mid) or !isChoiceDarkRow(img, bot - 12)) continue;
+        const text_roi = Rect{ .x = 180, .y = y_top, .w = 920, .h = bot - y_top };
+        const txt = textOf(ctx, text_roi) orelse continue;
+        defer ctx.deps.allocator.free(txt);
+        if (std.mem.trim(u8, txt, " \t\r\n").len >= 2) {
+            return .{ .x = 240, .y = y_top + 6, .w = 800, .h = bot - y_top - 12 };
+        }
+    }
+    return null;
+}
+
 pub fn hasReturnToList(ctx: *const context.Context) bool {
     return hasAnyText(ctx, return_list, &.{ "前往幕间物语", "前往幕" });
 }
 
-/// 奖励/强化/解锁全屏横幅底部「请点击游戏界面」（模板 + OCR + 标题双证据）。
+/// 奖励/强化/解锁全屏横幅底部「请点击游戏界面」（模板 + 收紧 OCR + 标题/副标题双证据）。
 pub fn hasTapHint(ctx: *const context.Context) bool {
     if (ctx.match("settle/tap_hint", tap_hint, 0.10).found) return true;
-    if (hasAnyText(ctx, tap_hint, &.{ "请点击游戏界面", "点击游戏界面", "点击屏幕", "点击继续" })) return true;
-    return hasAnyText(ctx, reward_title, &.{ "获得报酬", "任务完成", "从者强化", "宝具强化", "技能强化" }) and
+    const needles = [_][]const u8{ "请点击游戏界面", "点击游戏界面", "点击屏幕", "点击继续" };
+    if (hasAnyText(ctx, tap_hint_low, &needles)) return true;
+    if (hasAnyText(ctx, tap_hint, &needles)) return true;
+    return (hasAnyText(ctx, reward_title, &.{ "获得报酬", "任务完成", "从者强化", "宝具强化", "技能强化" }) or
+        hasAnyText(ctx, power_up_title, &.{ "宝具获得强化", "技能获得强化", "宝具强化", "技能强化", "从者强化" }) or
+        hasAnyText(ctx, power_up_subtitle, &.{ "POWER UP", "RANK UP" })) and
         !isInterludeList(ctx) and !hasBack(ctx);
 }
 

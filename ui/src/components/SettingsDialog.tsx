@@ -8,6 +8,7 @@ import {
   settingsOpen,
   type ColorSchemePref,
 } from "../store";
+import { NotifySettings } from "./NotifySettings";
 import {
   ActionButton,
   CardPanel,
@@ -108,6 +109,9 @@ export function SettingsDialog() {
             />
           </View>
         </CardPanel>
+
+        {/* 飞书通知（可插拔渠道） */}
+        <NotifySettings />
 
         {/* 本地缓存管理 */}
         <View class="flex-row items-center justify-between pt-2 border-t border-border">

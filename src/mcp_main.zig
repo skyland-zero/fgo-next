@@ -71,5 +71,11 @@ pub fn main(init: std.process.Init) !void {
         };
     }
 
-    try mcp.run(&eng, io, alloc, screenshot_dir);
+    var hub = fgo.notify.Hub.init(alloc, io, &eng);
+    hub.registerBuilder("feishu", fgo.notify_feishu.buildChannel);
+    hub.start();
+    defer hub.deinit();
+    eng.notify_hub = &hub;
+
+    try mcp.run(&eng, io, alloc, screenshot_dir, &hub);
 }

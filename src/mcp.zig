@@ -12,6 +12,7 @@ const fgo = @import("fgo_next");
 const Engine = fgo.engine.Engine;
 const vision = fgo.vision;
 const task_farm = fgo.core_task_farm;
+const notify_mod = fgo.notify;
 
 const protocol_version = "2024-11-05";
 const server_name = "fgo-next";
@@ -39,6 +40,8 @@ const tool_defs = [_]ToolDef{
         .schema = "{\"type\":\"object\",\"properties\":{\"task_id\":{\"type\":\"string\",\"description\":\"任务 id，见 list_tasks\"},\"interval_ms\":{\"type\":\"integer\",\"default\":800},\"times\":{\"type\":\"integer\"},\"quest\":{\"type\":\"string\"},\"strategy\":{\"type\":\"string\"},\"battle_profile\":{\"type\":\"string\",\"enum\":[\"fast\",\"safe\"],\"default\":\"fast\"},\"preset\":{\"type\":\"string\"},\"steps\":{\"type\":\"string\"},\"config\":{\"type\":\"string\"},\"paid_story\":{\"type\":\"boolean\",\"description\":\"每日 1 石（有偿），默认 false\"},\"battle_times\":{\"type\":\"integer\"},\"timeout_ms\":{\"type\":\"integer\"},\"output\":{\"type\":\"string\"},\"pkg\":{\"type\":\"string\"}},\"required\":[\"task_id\"]}",
     },
     .{ .name = "stop_task", .description = "停止当前任务", .schema = "{\"type\":\"object\",\"properties\":{}}" },
+    .{ .name = "notify_status", .description = "通知渠道状态：已配置渠道、连接状态与最近错误", .schema = "{\"type\":\"object\",\"properties\":{}}" },
+    .{ .name = "notify_test", .description = "向所有已启用通知渠道发一条测试消息", .schema = "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}}}" },
     .{
         .name = "screenshot",
         .description = "抓一帧存到截图目录，返回路径与帧序号；inline=true 时同时返回 image 内容供直接看图",
@@ -67,7 +70,8 @@ const tool_defs = [_]ToolDef{
         .schema = "{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"x\":{\"type\":\"integer\",\"default\":0},\"y\":{\"type\":\"integer\",\"default\":0},\"w\":{\"type\":\"integer\",\"default\":1280},\"h\":{\"type\":\"integer\",\"default\":720},\"threshold\":{\"type\":\"number\",\"default\":0.05},\"timeout_ms\":{\"type\":\"integer\",\"default\":10000},\"interval_ms\":{\"type\":\"integer\",\"default\":300}},\"required\":[\"name\"]}",
     },
     .{ .name = "events", .description = "读取引擎事件环（log/status/frame），用于观察任务日志", .schema = "{\"type\":\"object\",\"properties\":{\"after_id\":{\"type\":\"integer\",\"default\":0},\"limit\":{\"type\":\"integer\",\"default\":50}}}" },
-    .{ .name = "reload_templates", .description = "热重载模板目录，返回加载数量", .schema = "{\"type\":\"object\",\"properties\":{}}" },
+    .{ .name = "reload_templates", .description = "热重载模板目录与攻略校验，返回加载数量", .schema = "{\"type\":\"object\",\"properties\":{}}" },
+    .{ .name = "reload_strategies", .description = "校验并热重载关卡攻略 JSON，返回规则数量", .schema = "{\"type\":\"object\",\"properties\":{\"config\":{\"type\":\"string\",\"description\":\"可选攻略 JSON 路径，空则自动读取 tables/quest_strategies.json\"}}}" },
     .{ .name = "publish_log", .description = "向事件环写一条日志，用于给调试会话打标记", .schema = "{\"type\":\"object\",\"properties\":{\"level\":{\"type\":\"string\",\"default\":\"info\"},\"message\":{\"type\":\"string\"}},\"required\":[\"message\"]}" },
 };
 
@@ -147,6 +151,7 @@ const Server = struct {
     alloc: std.mem.Allocator,
     io: std.Io,
     screenshot_dir: []const u8,
+    notify: ?*notify_mod.Hub = null,
 
     fn textResult(self: *Server, a: std.mem.Allocator, text: []const u8, is_error: bool) !Value {
         var content: Arr = .init(a);
@@ -202,6 +207,18 @@ const Server = struct {
             try putString(&r, a, "device", snap.device);
             try r.put(a, "connected", .{ .bool = snap.connected });
             return self.okValue(a, .{ .object = r });
+        }
+        if (std.mem.eql(u8, name, "notify_status")) {
+            const hub = self.notify orelse return self.textResult(a, "通知中枢未初始化", true);
+            const data = try hub.statusJson(self.alloc);
+            defer self.alloc.free(data);
+            return self.ok(a, data);
+        }
+        if (std.mem.eql(u8, name, "notify_test")) {
+            const hub = self.notify orelse return self.textResult(a, "通知中枢未初始化", true);
+            const text = getStr(args, "text") orelse "fgo-mcp 飞书通知测试";
+            hub.sendTest(text);
+            return self.textResult(a, "测试消息已入队（用 notify_status 看最近错误）", false);
         }
         if (std.mem.eql(u8, name, "status")) {
             const data = try self.eng.statusJson(self.alloc);
@@ -278,8 +295,19 @@ const Server = struct {
         }
         if (std.mem.eql(u8, name, "reload_templates")) {
             const n = self.eng.reloadTemplates() catch return self.failText(a, "模板重载失败");
+            const sn = self.eng.reloadStrategies("") catch return self.failText(a, "关卡攻略 JSON 校验失败");
             var r: Obj = .empty;
             try putInt(&r, a, "count", @intCast(n));
+            try putInt(&r, a, "interlude_strategies", @intCast(sn));
+            try putInt(&r, a, "quest_strategies", @intCast(sn));
+            return self.okValue(a, .{ .object = r });
+        }
+        if (std.mem.eql(u8, name, "reload_strategies")) {
+            const custom = getStr(args, "config") orelse "";
+            const sn = self.eng.reloadStrategies(custom) catch return self.failText(a, "关卡攻略 JSON 校验失败");
+            var r: Obj = .empty;
+            try putInt(&r, a, "interlude_strategies", @intCast(sn));
+            try putInt(&r, a, "quest_strategies", @intCast(sn));
             return self.okValue(a, .{ .object = r });
         }
         if (std.mem.eql(u8, name, "publish_log")) {
@@ -627,12 +655,13 @@ const Server = struct {
     }
 };
 
-pub fn run(eng: *Engine, io: std.Io, alloc: std.mem.Allocator, screenshot_dir: []const u8) !void {
+pub fn run(eng: *Engine, io: std.Io, alloc: std.mem.Allocator, screenshot_dir: []const u8, notify: ?*notify_mod.Hub) !void {
     var server = Server{
         .eng = eng,
         .alloc = alloc,
         .io = io,
         .screenshot_dir = screenshot_dir,
+        .notify = notify,
     };
     try server.run();
 }

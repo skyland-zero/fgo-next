@@ -11,7 +11,14 @@ import {
   type MockScene,
   type MockTaskMeta,
 } from "./mockData";
-import type { DeviceInfo, Status } from "./types";
+import { fetchNotifyConfig } from "./api";
+import type {
+  DeviceInfo,
+  NotifyConfig,
+  NotifyRegisterBegin,
+  NotifyStatus,
+  Status,
+} from "./types";
 
 export interface LogEntry {
   id: number;
@@ -29,6 +36,7 @@ const LOG_LIMIT = 300;
 const STORAGE_OPTS_KEY = "fgo_next_mock_task_opts_v1";
 const STORAGE_PREFS_KEY = "fgo_next_ui_prefs_v8";
 const STORAGE_PROFILE_KEY = "fgo_next_account_profile_v1";
+const STORAGE_NOTIFY_KEY = "fgo_next_notify_draft_v1";
 
 function nowTimeStr(): string {
   const d = new Date();
@@ -170,6 +178,86 @@ export const settingsOpen = signal<boolean>(false);
 export const devicePopoverOpen = signal<boolean>(false);
 export const compactTab = signal<"config" | "monitor">("config");
 export const taskProgressRatio = signal<number | null>(null);
+
+// ---------------------------------------------------------------------------
+// 通知渠道（后端为准；UI 只暂存待写入的 Secret，保存成功后清除）
+// ---------------------------------------------------------------------------
+
+export const notifyConfig = signal<NotifyConfig>({ version: 1, channels: [] });
+export const notifyStatus = signal<NotifyStatus>({
+  configured: false,
+  channels: [],
+  last_error: "",
+});
+export const notifyRegistration = signal<NotifyRegisterBegin | null>(null);
+export const notifyBusy = signal<boolean>(false);
+export const notifyMessage = signal<string>("");
+
+const DEFAULT_NOTIFY_EVENTS = ["start", "stop", "error", "ap", "progress"];
+
+export function blankNotifyConfig(cfg: NotifyConfig): NotifyConfig {
+  return {
+    version: cfg.version || 1,
+    channels: cfg.channels.map((c) => ({
+      ...c,
+      app_secret: "",
+      webhook_secret: "",
+      has_app_secret: Boolean(c.has_app_secret),
+      has_webhook_secret: Boolean(c.has_webhook_secret),
+    })),
+  };
+}
+
+export function setNotifyChannels(channels: NotifyConfig["channels"]): void {
+  notifyConfig.set({ version: 1, channels });
+  // 草稿只存非敏感字段；Secret 永不落入 localStorage。
+  void safeStorageSet(STORAGE_NOTIFY_KEY, JSON.stringify(blankNotifyConfig(notifyConfig())));
+}
+
+export async function hydrateNotify(): Promise<void> {
+  try {
+    const cfg = await fetchNotifyConfig(backendBaseUrl(), backendToken());
+    notifyConfig.set(cfg);
+  } catch {
+    const raw = await safeStorageGet(STORAGE_NOTIFY_KEY);
+    if (raw) {
+      try {
+        const cfg = JSON.parse(raw) as NotifyConfig;
+        if (cfg && Array.isArray(cfg.channels)) notifyConfig.set(blankNotifyConfig(cfg));
+      } catch {
+        // 损坏草稿忽略。
+      }
+    }
+  }
+  if (notifyConfig().channels.length === 0) {
+    notifyConfig.set({
+      version: 1,
+      channels: [
+        {
+          id: "feishu-main",
+          kind: "feishu",
+          enabled: true,
+          mode: "app",
+          app_id: "",
+          app_secret: "",
+          domain: "feishu",
+          receive_id_type: "open_id",
+          receive_id: "",
+          webhook_url: "",
+          webhook_secret: "",
+          allowed_users: [],
+          realtime: true,
+          notify_events: [...DEFAULT_NOTIFY_EVENTS],
+          progress_cooldown_s: 60,
+          has_app_secret: false,
+          has_webhook_secret: false,
+          status: "",
+          last_error: "",
+        },
+      ],
+    });
+  }
+}
 
 export const currentTask = computed<MockTaskMeta>(
   () => tasks().find((t) => t.id === selectedTaskId()) ?? tasks()[0],

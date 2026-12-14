@@ -25,6 +25,14 @@ pub const screenshot_route = "/api/screenshot";
 pub const events_route = "/api/events";
 pub const reload_route = "/api/admin/reload";
 
+// 通知面（可插拔渠道：飞书为第一个实现，后续可加钉钉/Telegram 等）。
+pub const notify_config_route = "/api/notify/config";
+pub const notify_status_route = "/api/notify/status";
+pub const notify_test_route = "/api/notify/test";
+pub const notify_register_begin_route = "/api/notify/register/begin";
+pub const notify_register_poll_route = "/api/notify/register/poll";
+pub const notify_register_cancel_route = "/api/notify/register/cancel";
+
 pub const Status = struct {
     connected: bool = false,
     device: []const u8 = "",
@@ -68,6 +76,58 @@ pub const TaskDef = struct {
     options: []const OptionDef = &.{},
     /// 分组（基础流程/战斗相关/日常行为/其他），附加字段，空=未分组。
     group: []const u8 = "",
+};
+
+/// 通知渠道配置（kind 决定渠道实现，mode 仅 feishu 使用：app / webhook）。
+/// 只增字段不改语义；Secret 在 GET 响应里置空并用 has_* 标记"已保存，留空不修改"。
+pub const NotifyChannelConfig = struct {
+    id: []const u8 = "",
+    kind: []const u8 = "feishu",
+    enabled: bool = true,
+    mode: []const u8 = "app",
+    app_id: []const u8 = "",
+    app_secret: []const u8 = "",
+    domain: []const u8 = "feishu",
+    receive_id_type: []const u8 = "open_id",
+    receive_id: []const u8 = "",
+    webhook_url: []const u8 = "",
+    webhook_secret: []const u8 = "",
+    allowed_users: []const []const u8 = &.{},
+    realtime: bool = true,
+    notify_events: []const []const u8 = &.{ "start", "stop", "error", "ap", "progress" },
+    progress_cooldown_s: i64 = 60,
+    /// 响应附带（保存时忽略）。
+    has_app_secret: bool = false,
+    has_webhook_secret: bool = false,
+    status: []const u8 = "idle",
+    last_error: []const u8 = "",
+};
+
+pub const NotifyConfig = struct {
+    version: u32 = 1,
+    channels: []const NotifyChannelConfig = &.{},
+};
+
+pub const NotifyStatus = struct {
+    configured: bool = false,
+    channels: []const NotifyChannelConfig = &.{},
+    last_error: []const u8 = "",
+};
+
+pub const NotifyRegisterBegin = struct {
+    session: []const u8 = "",
+    url: []const u8 = "",
+    user_code: []const u8 = "",
+    expires_in: i64 = 600,
+    interval_s: i64 = 5,
+};
+
+pub const NotifyRegisterPoll = struct {
+    state: []const u8 = "pending", // pending | success | denied | expired | error
+    app_id: []const u8 = "",
+    app_secret: []const u8 = "",
+    open_id: []const u8 = "",
+    message: []const u8 = "",
 };
 
 pub const Event = struct {

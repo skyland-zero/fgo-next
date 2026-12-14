@@ -2,12 +2,23 @@
 
 遵循 `AGENTS.md` 许可证红线，记录本目录外部引入模板的来源与许可证：
 
+- `battle/menu_btn.png`:
+  从本仓库实机 MuMu 国服战斗画面截图自采裁剪（`(1162, 174, 60, 50)`「战斗菜单」入口按钮），无第三方资产版权负担。
 - `battle/speed_1.png`, `battle/speed_2.png`, `battle/dialog_skill_use.png`:
   来自 `fgo-davinci-workshop` (`servers/cn/templates/battle/{button_battle_speed_1,button_battle_speed_2,dialog_skill_use}.png`，按 `2/3` 从 `1920×1080` 缩放至 `1280×720`)，许可证 **MIT**。
 - `class/`, `class75/`, `class95/`, `class125/`:
   来自 `FGO-py` (`fgoImage/class/` 共 51 个职阶图标，含 `10-3/13-3/14-3`，并分别以 `0.75` / `0.95` / `1.25` 缩放用于 6 敌小标 / 3 敌大标 / 我方底部职阶识别)，许可证 **AGPL-3.0**。
 - `servant/<id>/` (40 个新增从者目录，`#426` 起，含 `#444` Ｕ－奥尔加玛丽等):
   来自 `FGO-py` (`fgoImage/servant/`)，补全 `../fgo-go/assets/templates/servant/` 之后的从者 `portrait.png` 与 `card.png`，许可证 **AGPL-3.0**。
+- `servant_face/f_*.png`（2572 张，158×158 战斗/助战/编队头像）:
+  来自 **MaaFgo**（AGPL-3.0）`assets/resource/base/image/servant_face/`，经旧工程 `../fgo-go/assets/templates/servant_face/` 已登记的资源**逐字节复制**进主目录（与 MaaFgo 2572 张完全一致）。
+  此前主目录无此目录、仅靠 `-templates-fallback` 复用 fallback；现改为自足，打包分发需保留 AGPL-3.0 声明。
+- `servant/478/`–`servant/487/`（10 个从者目录）：
+  图像来自 **茹西教王的理想鄉**（`kazemai.github.io/fgo-vz`，FGO-py 同款图像源，按其 AGPL-3.0 登记）的 Face（128×128）与 Servants/Commands（256×256）图，
+  按 FGO-py 同款裁剪参数自行拼接：`portrait.png` 取 `Asset/JP/Faces/f_<id>{0,1,2}.png` 各裁 81×63 @ (21,12) 竖叠，
+  `card.png` 取 `Asset/JP/Servants/Commands/<id>/card_servant_{1,2,3}.png` 各裁 98×47 @ (77,62) 竖叠。
+  裁剪参数由已有 435/450/465/477 模板与 Kazemai 原图逐像素对拍反推，复现脚本 `dev/gen_servant_templates.zig`（只补缺漏、不覆盖已有）。
+  上游 FGO-py 元数据含 478–487 但 `fgoImage/servant/` 只到 477（Kazemai 页面注明「新Servant的圖片尚無法取得」），故本项目自行补齐。
 - 根目录基础识别模板 (`attack.png`, `battlebegin.png`, `battlecontinue.png`, `arts.png`, `quick.png`, `buster.png`, `cardsealed*.png`, `charge0..2.png`, `critical0..9.png`, `cross.png`, `weak.png`, `resist.png`, `stage1..3.png`, `menu.png`, `skillerror.png`, `rainbow.png`, `apempty.png`, `addfriend.png`, `nofriend.png`, `choosefriend*.png`, `support.png`, `teamindex.png`, `networkerror.png`, `close.png`) 与 `cn/*.png`:
   来自旧工程 `../fgo-go/assets/templates/` 及 `FGO-py` (`fgoImage/cn/storysummon.png`)，许可证 **AGPL-3.0**（与旧工程先例一致，使 `assets/templates` 战斗与基础 UI 可脱离 fallback 自足运行）。
 - `tables/skillmeta.tsv`:

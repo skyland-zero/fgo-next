@@ -403,6 +403,36 @@ data: {"kind":"frame","seq":77,"time":"…"}
   - 编队画像与防抖：`detect.zig` 移除 `readFormationSlots` 对未切分竖排多阶图集 `servant/{id}/portrait` 的误匹配，编队页仅采集职阶/助战位/五卡色分布；`support.zig` `cacheFormation` 在同队同非助战职阶未变时沿用战斗首回合已验证从者 ID；`turn.zig` 将 `isServantDead` 二次确认等待由 `90ms` 放宽至 `220ms`。
   - 验证证据：Zig 0.17.1 `zig build`（临时 prefix `scratch/zig-out`）通过；MuMu `mumu:0` 实机 `interlude`（`MaxChallenges=3`）从战后好友申请页自动点击 `[结束]` 脱困，编队感知稳定为 `主色=红(B) 推荐助战=红卡拐`，依次完成战斗（`444,314,429` 3T 选「娄希」）→ 剧情跳过 → 回顶进战斗（`444,314,316` 3T 选「奥伯龙」）→ 跨章进入「七丘之城·高卢」完成第 3 场战斗（`444,314,316` 5T），最终输出 `幕间结束（完成 3 个，战斗 3 场）`，退出码 `0`。按纪律未跑 `zig build test`。
 
+- ✅ 战斗从者模板补齐 478–487（2026-12-14）：
+  - 对比：`tables/servantdata.tsv` 含 475 个从者（id 至 487），但 `assets/templates/servant/`（40）+ 旧工程 fallback（425）只到 477，478–487 共 10 个从者缺战斗识别模板；FGO-py 上游 v21.1.1 的 `fgoImage/servant/` 同样只到 477（Kazemai 注明新从者图片无法取得）。Mooncell wiki 确认 478–487 均为实装从者（478 莉莉丝、479 Kingprotea·Alter、480 小野小町、481 哈贝特洛特等）。
+  - 补齐：从 Kazemai 的 Face 128×128 / Commands 256×256 图按 FGO-py 同款裁剪参数（portrait 81×63 @ (21,12)、card 98×47 @ (77,62)，由 435/450/465/477 现有模板逐像素对拍反推）生成 10 组 `portrait.png`(81×189)/`card.png`(98×141)；来源登记入 `assets/templates/SOURCES.md`，复现脚本 `dev/gen_servant_templates.zig`（Zig 实现抓取+解码+裁剪+编码，只补缺漏不覆盖已有，与 ffmpeg 版逐像素对拍 SSD=0）。
+  - 验证证据：`zig build` 通过；10 组模板尺寸核对为 81×189 / 98×141，视觉抽查 #478/#487 与对应从者灵基/卡面一致。按单元测试纪律未跑 `zig build test`。未做项：真机校准（MuMu 闲置时按 MCP 流程量 478–487 匹配分数），上游若补发官方模板需复核替换。
+
+- ✅ 战斗识别模板补齐（2026-12-14，续）：
+  - `servant_face/f_*.png`（2572 张，158×158）从旧工程 fallback 逐字节复制进主目录 `assets/templates/servant_face/`，与 MaaFgo 原目录逐文件核对一致（含 478–487 各 4 张 face）；此前主目录无此目录、仅靠 fallback，现自足运行。来源 AGPL-3.0 登记见 `assets/templates/SOURCES.md`。
+  - 核对未缺项：`class/`+`class75/95/125/` 各 51 张与 FGO-py 一致；`cn/charasealed.png`、`cn/hougusealed.png`、`cn/still.png` 等封印/静止判定模板已在区服覆盖层就绪。此二类未改动。
+- ✅ 战斗性能优化、战斗设置自检与幕间长测（2026-12-14）：
+  - `战斗菜单` 会话级自检与 `2x` 倍速强制（`assets/templates/battle/menu_btn.png`、`src/engine.zig`/`src/core/support.zig`/`src/core/detect.zig`/`src/core/turn.zig`）：会话首次进战斗核对标题与选项文字后校正 `技能使用确认=关`、`宝具动画匀速=关`、`缩短敌人消失时间=开`，`connect()` 或检测到 `1x` 时复位。
+  - 战斗 `[perf]` 统计与无损调优（`src/core/{context,battle,turn,detect,task_farm}.zig`）：新增抓帧/OCR/点击分段日志；`isServantDead` 阈值 `0.035→0.08` 减少特效误重抓，实测常规回合感知降至 `23–58ms (4帧)`、零技能决策回合 `996–1176ms`。
+  - 幕间链路与结算/剧情修复（`src/core/{detect_interlude,task_interlude,task_farm}.zig`）：补齐 `wait_boot` 抗黑屏过渡、`settle/next_step` 放宽至 `0.18`+`"下一步"` OCR+`idle_ticks=22`、`isInSettle` 残局直接结算、`.story→.battle` 切入助战、助战后 `编制限制`/`自动编成` 关闭及 45s 入场超时、置灰 `跳过` 自动点对话推进与蓝框 OCR 选项点选。
+  - 真机验证（`mumu:0`，按单元测试纪律未跑 `zig build test`）：多轮累计通关 `27` 场幕间战斗；当前在齐格鲁德幕间第 3 节强制 NPC（`87/223/125` 无后排）战败后 fail-closed 停机于 `是否要撤退？`，3 划令咒与圣晶石均未消耗。
+- ✅ 幕间战败自动撤退与跳过（2026-12-14）：
+  - `src/core/detect_interlude.zig`：`Judgment` 新增 `title_buf` / `title_len` / `title()`，在既有 `rowText` / `classify` 扫描中零额外 OCR 开销记录本关标题。
+  - `src/core/task_interlude.zig`：战败界面 `defeatedRects` 点击撤退确认（`enhance/confirm_btn` / OCR `决定`）→ `enhance/close_btn` / OCR `关闭` 返回列表，并把本关标题记入 `failed_titles[16]` 去重跳过表，后续自动推进下一条未通关 AP0 幕间（`ReleaseFast` 编译与 `zig fmt --check` 通过；未新开真机战斗）。
+- ✅ 幕间标题与多职阶集火修复 + 幕间攻略策略库上线（2026-12-14）：
+  - 标题跳关与多职阶集火（`src/core/{detect_interlude,task_interlude,turn}.zig`）：修复 `rowTitleBox` 裁切含 `Interlude` 英文副标题导致 OCR 短空、放宽 `hasTriCharOverlap` 去重并补充点前目标重选 `bestSingleNpTarget`/`chooseTacticalTarget`，实机已验证 `阎魔帐的秘密` 正确跳过与 `第二、或是第三届阿耳戈船英雄船员募集大会` 2T 速通。
+  - 幕间攻略数据库与机制执行（`src/core/interlude_strategy.zig`、`src/core/{battle,turn,task_farm,task_interlude}.zig`）：按 Mooncell/国服攻略收录 27 条高翻车率特殊机制关与限编/强制 NPC 规则（`adds_first` / `focus_boss_first` / `rush_break` / `stall_survive` / `multi_class_sweep`），并加入单/双骑前排自适应 `.safe`、1/1 首领战 `prefers_np_recharge`、`allow_support_np`、敌方危充能加权及 100% 满血无限战续 `immortal_mask` 自动切靶规避。
+  - 全模式特殊关卡攻略 JSON 化与热更新（`tables/quest_strategies.json`、`src/core/{interlude_strategy,support,turn,task_interlude,task_farm,task_story,context,tasks}.zig`、`src/{engine,http_server,mcp}.zig`、`build.zig`、`ui/src/{api.ts,mockData.ts}`）：内置 52 条涵盖幕间物语、强化任务、灵基解放、进阶关卡与主线（1.6–1.终局 / 1.5部 / 2.1–2.7 / 奏章I–IV）特殊机制攻略（含 `avoid_aoe_when_adds` 防误杀小怪与 `.safe` 无限战续自动切靶），内嵌 `@embedFile("builtin_quest_strategies")` 兜底并支持磁盘按内容变化自动热加载；`support` 固定 NPC/客将标记同步穿透 `interlude`/`story-push`/`free-quest`/`farm`。
+
+- ✅ 飞书通知 + 可插拔渠道中枢（2026-12-14）：
+  - `src/notify.zig` 抽出通用 Hub + ChannelVTable + 队列/重试/节流 + 配置持久化，多渠道路由（配置多个类型全部推送、单渠道失败只记 last_error）。
+  - `src/notify_feishu.zig` 实现飞书 App/Webhook 双模式出站、扫码一键创建（RFC8628 设备码 begin/poll，自动回填凭证并把扫码人加入白名单）、`tenant_access_token` 缓存与签名。
+  - `src/feishu_ws.zig` 实现长连接：`/callback/ws/endpoint` bootstrap → WebSocket（vendored `karlseguin/websocket.zig`，MIT，已为 Zig 0.17.1 打 `netRead` 补丁）→ pbbp2 protobuf 帧编解码/分片/ACK → `状态/任务列表/开始/停止/日志摘要/帮助/bind` 七命令，open_id 白名单 fail-closed，3 秒 ACK、异步派发。
+  - REST：`GET|POST /api/notify/config`、`GET /api/notify/status`、`POST /api/notify/test`、`register/begin|poll|cancel`；`fgo-mcp` 加 `notify_status` / `notify_test`。DTO 同步 `ui/src/types.ts`。
+  - UI：`NotifySettings.tsx`（渠道列表、二维码扫码、测试、状态徽标），内嵌 MIT `qrcode-generator` 前端出码；`zig build` / `nsh check` / `nsh build` 通过，REST 冒烟通过（含 webhook 失败降级、刷新后配置脱敏）。
+  - 真机验证（2026-12-14）：飞书扫码创建成功（App ID 已回填、扫码人 open_id 自动进白名单），长连接状态 `connected`，测试通知入队无错误；修复 bootstrap 需 PascalCase `AppID/AppSecret` 且不带 Bearer、poll 的 HTTP400 `authorization_pending` 需收 body、vendored WS 在 Windows 握手跳过 `writeTimeout`。
+  - 未做：飞书客户端实际收到测试消息与 `/status` 双向命令的肉眼确认；其它渠道类型（接口已预留）。
+
 ## 5. 编译与资源纪律
 
 - 依赖预算：除 `third_party/` 的单头文件外零外部依赖；新增任何库先过

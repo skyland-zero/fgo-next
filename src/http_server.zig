@@ -10,10 +10,13 @@ const api = @import("api.zig");
 const engine_mod = @import("engine.zig");
 const sse = @import("sse.zig");
 const task_farm = @import("core/task_farm.zig");
+const notify_mod = @import("notify.zig");
+const notify_feishu = @import("notify_feishu.zig");
 
 pub const Config = struct {
     engine: *engine_mod.Engine,
     token: []const u8 = "",
+    notify: ?*notify_mod.Hub = null,
 };
 
 pub const ConnectionContext = struct {
@@ -157,6 +160,75 @@ fn tokenOk(req: *std.http.Server.Request, token: []const u8) bool {
     return false;
 }
 
+/// 把 DTO 序列化成一行 JSON 响应体（调用方 free）。
+fn dtoJson(alloc: std.mem.Allocator, value: anytype) ![]u8 {
+    const text = try std.json.Stringify.valueAlloc(alloc, value, .{});
+    defer alloc.free(text);
+    return std.fmt.allocPrint(alloc, "{s}\n", .{text});
+}
+
+/// 扫码成功后把新应用凭证写进飞书渠道配置：默认私聊扫码人，并加入白名单。
+fn applyRegisteredApp(hub: *notify_mod.Hub, alloc: std.mem.Allocator, r: api.NotifyRegisterPoll) !void {
+    const view = try hub.configViewJson(alloc);
+    defer alloc.free(view);
+    var parsed = try std.json.parseFromSlice(api.NotifyConfig, alloc, view, .{
+        .ignore_unknown_fields = true,
+        .allocate = .alloc_always,
+    });
+    defer parsed.deinit();
+
+    var channels = std.ArrayList(api.NotifyChannelConfig).empty;
+    defer channels.deinit(alloc);
+    try channels.appendSlice(alloc, parsed.value.channels);
+    var idx: ?usize = null;
+    for (channels.items, 0..) |c, i| {
+        if (std.mem.eql(u8, c.kind, "feishu")) {
+            idx = i;
+            break;
+        }
+    }
+    if (idx == null) {
+        try channels.append(alloc, .{
+            .id = "feishu-main",
+            .kind = "feishu",
+            .enabled = true,
+            .mode = "app",
+            .domain = "feishu",
+            .receive_id_type = "open_id",
+            .realtime = true,
+        });
+        idx = channels.items.len - 1;
+    }
+    const c = &channels.items[idx.?];
+    c.enabled = true;
+    c.mode = "app";
+    c.domain = "feishu";
+    c.app_id = r.app_id;
+    c.app_secret = r.app_secret;
+    c.receive_id_type = "open_id";
+    c.receive_id = r.open_id;
+    c.realtime = true;
+    if (r.open_id.len > 0) {
+        var exists = false;
+        for (c.allowed_users) |u| {
+            if (std.mem.eql(u8, u, r.open_id)) {
+                exists = true;
+                break;
+            }
+        }
+        if (!exists) {
+            var users = std.ArrayList([]const u8).empty;
+            try users.appendSlice(alloc, c.allowed_users);
+            try users.append(alloc, r.open_id);
+            c.allowed_users = users.items;
+        }
+    }
+    parsed.value.channels = channels.items;
+    const body = try std.json.Stringify.valueAlloc(alloc, parsed.value, .{});
+    defer alloc.free(body);
+    try hub.setConfigJson(alloc, body);
+}
+
 /// 每连接线程入口，处理完即关闭连接并释放上下文。
 pub fn handleConnection(ctx: *ConnectionContext) void {
     const alloc = std.heap.page_allocator;
@@ -260,7 +332,11 @@ pub fn handleConnection(ctx: *ConnectionContext) void {
             respondError(&req, alloc, .internal_server_error, "模板重载失败");
             return;
         };
-        const resp = std.fmt.allocPrint(alloc, "{{\"ok\":true,\"templates\":true,\"count\":{d}}}\n", .{n}) catch {
+        const sn = ctx.cfg.engine.reloadStrategies("") catch {
+            respondError(&req, alloc, .bad_request, "关卡攻略 JSON 校验失败");
+            return;
+        };
+        const resp = std.fmt.allocPrint(alloc, "{{\"ok\":true,\"templates\":true,\"count\":{d},\"interlude_strategies\":{d},\"quest_strategies\":{d}}}\n", .{ n, sn, sn }) catch {
             jsonResponse(&req, .ok, "{\"ok\":true,\"templates\":true}\n");
             return;
         };
@@ -404,6 +480,97 @@ pub fn handleConnection(ctx: *ConnectionContext) void {
             return;
         };
         jsonResponse(&req, .ok, "{\"ok\":true}\n");
+    } else if (ctx.cfg.notify) |hub| {
+        // ---------------- 通知面（可插拔渠道） ----------------
+        if (method == .GET and std.mem.eql(u8, path, api.notify_config_route)) {
+            const body = hub.configViewJson(alloc) catch {
+                respondError(&req, alloc, .internal_server_error, "通知配置读取失败");
+                return;
+            };
+            defer alloc.free(body);
+            jsonResponse(&req, .ok, body);
+        } else if (method == .POST and std.mem.eql(u8, path, api.notify_config_route)) {
+            const body = readRequestBody(&req, alloc) catch {
+                respondError(&req, alloc, .bad_request, "请求体读取失败");
+                return;
+            };
+            defer alloc.free(body);
+            hub.setConfigJson(alloc, body) catch {
+                respondError(&req, alloc, .bad_request, "通知配置无效");
+                return;
+            };
+            jsonResponse(&req, .ok, "{\"ok\":true}\n");
+        } else if (method == .GET and std.mem.eql(u8, path, api.notify_status_route)) {
+            const body = hub.statusJson(alloc) catch {
+                respondError(&req, alloc, .internal_server_error, "通知状态读取失败");
+                return;
+            };
+            defer alloc.free(body);
+            jsonResponse(&req, .ok, body);
+        } else if (method == .POST and std.mem.eql(u8, path, api.notify_test_route)) {
+            const body = readRequestBody(&req, alloc) catch "";
+            defer if (body.len > 0) alloc.free(body);
+            const text = extractStringField(alloc, body, "text") catch alloc.dupe(u8, "") catch "";
+            defer if (text.len > 0) alloc.free(text);
+            hub.sendTest(if (text.len > 0) text else "飞书通知连通测试");
+            jsonResponse(&req, .ok, "{\"ok\":true}\n");
+        } else if (method == .POST and std.mem.eql(u8, path, api.notify_register_begin_route)) {
+            const r = notify_feishu.registerBegin(alloc, ctx.cfg.engine.io) catch |err| {
+                var ebuf: [192]u8 = undefined;
+                const emsg = std.fmt.bufPrint(&ebuf, "生成二维码失败: {s}", .{@errorName(err)}) catch "生成二维码失败";
+                respondError(&req, alloc, .internal_server_error, emsg);
+                return;
+            };
+            const body = dtoJson(alloc, r) catch {
+                respondError(&req, alloc, .internal_server_error, "响应生成失败");
+                return;
+            };
+            defer alloc.free(body);
+            jsonResponse(&req, .ok, body);
+        } else if (method == .POST and std.mem.eql(u8, path, api.notify_register_poll_route)) {
+            const body = readRequestBody(&req, alloc) catch {
+                respondError(&req, alloc, .bad_request, "请求体读取失败");
+                return;
+            };
+            defer alloc.free(body);
+            const session = extractStringField(alloc, body, "session") catch alloc.dupe(u8, "") catch "";
+            defer if (session.len > 0) alloc.free(session);
+            const r = notify_feishu.registerPoll(alloc, ctx.cfg.engine.io, session) catch {
+                respondError(&req, alloc, .internal_server_error, "轮询失败");
+                return;
+            };
+            if (std.mem.eql(u8, r.state, "success")) {
+                applyRegisteredApp(hub, alloc, r) catch {
+                    respondError(&req, alloc, .internal_server_error, "凭证已取得但保存配置失败");
+                    return;
+                };
+            }
+            var masked = r;
+            masked.app_secret = "";
+            const out = dtoJson(alloc, masked) catch {
+                respondError(&req, alloc, .internal_server_error, "响应生成失败");
+                return;
+            };
+            defer alloc.free(out);
+            jsonResponse(&req, .ok, out);
+        } else if (method == .POST and std.mem.eql(u8, path, api.notify_register_cancel_route)) {
+            const body = readRequestBody(&req, alloc) catch "";
+            defer if (body.len > 0) alloc.free(body);
+            const session = extractStringField(alloc, body, "session") catch alloc.dupe(u8, "") catch "";
+            defer if (session.len > 0) alloc.free(session);
+            notify_feishu.registerCancel(ctx.cfg.engine.io, session);
+            jsonResponse(&req, .ok, "{\"ok\":true}\n");
+        } else if (std.mem.eql(u8, path, api.notify_config_route) or
+            std.mem.eql(u8, path, api.notify_status_route) or
+            std.mem.eql(u8, path, api.notify_test_route) or
+            std.mem.eql(u8, path, api.notify_register_begin_route) or
+            std.mem.eql(u8, path, api.notify_register_poll_route) or
+            std.mem.eql(u8, path, api.notify_register_cancel_route))
+        {
+            jsonResponse(&req, .method_not_allowed, errorBody(alloc, "method not allowed"));
+        } else {
+            jsonResponse(&req, .not_found, errorBody(alloc, "not found"));
+        }
     } else if (std.mem.eql(u8, path, api.version_route) or
         std.mem.eql(u8, path, api.status_route) or
         std.mem.eql(u8, path, api.devices_route) or

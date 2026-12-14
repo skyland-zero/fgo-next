@@ -34,6 +34,9 @@ pub const Detect = struct {
     ctx: *context.Context,
     /// 敌方阵型：0=横排 3 敌（CN 默认），2=两行 6 敌（FGO-py enemyGird 语义，1 从未启用）。
     enemy_grid: u8 = 0,
+    /// setupEnemyGrid() 在 3 敌排布预检到第 0 槽职阶时的单次复用缓存，避免 getEnemyClass(0) 重扫。
+    prefetched_enemy0_cls: ?i32 = null,
+    prefetched_enemy0_valid: bool = false,
     // 死亡监视基线（portrait 区域降采样补丁 + 助战标记），setupServantDead 时建立。
     watch_ready: [3]bool = .{ false, false, false },
     watch_patch: [3][watch_sample_bytes]u8 = std.mem.zeroes([3][watch_sample_bytes]u8),
@@ -116,8 +119,8 @@ pub const Detect = struct {
         return m.match(tmpl, region).score;
     }
 
-    /// 区域内多模板择优（FGO-py _select：argmin 且 < threshold 才算命中）。
-    fn selectBest(self: *const Detect, img: *const vision.RgbaImage, names: []const []const u8, region: Rect, threshold: f64) ?usize {
+    /// 区域内多模板择优（支持 early_stop 极低分早停；<=0 时扫描全部模板）。
+    fn selectBestEarly(self: *const Detect, img: *const vision.RgbaImage, names: []const []const u8, region: Rect, threshold: f64, early_stop: f64) ?usize {
         var best_idx: ?usize = null;
         var best: f64 = std.math.inf(f64);
         for (names, 0..) |n, i| {
@@ -125,10 +128,23 @@ pub const Detect = struct {
             if (s < best) {
                 best = s;
                 best_idx = i;
+                if (early_stop > 0 and best < early_stop) break;
             }
         }
         if (best_idx == null or best >= threshold) return null;
         return best_idx;
+    }
+
+    /// 区域内多模板择优（FGO-py _select：argmin 且 < threshold 才算命中）。
+    fn selectBest(self: *const Detect, img: *const vision.RgbaImage, names: []const []const u8, region: Rect, threshold: f64) ?usize {
+        return self.selectBestEarly(img, names, region, threshold, 0);
+    }
+
+    fn anyMatch(self: *const Detect, img: *const vision.RgbaImage, names: []const []const u8, region: Rect, threshold: f64) bool {
+        for (names) |n| {
+            if (self.score(img, n, region) < threshold) return true;
+        }
+        return false;
     }
 
     fn has(self: *const Detect, name: []const u8, region: Rect, threshold: f64) bool {
@@ -154,34 +170,40 @@ pub const Detect = struct {
         };
     }
 
-    /// 矩形平均亮度（仅 RGB 三通道均值，与源 numpy.mean(BGR) 同义；isTerminal/isHouguReady 用）。
+    /// 矩形平均亮度（直接原图遍历，零分配；仅 RGB 三通道均值）。
     fn meanBrightness(self: *const Detect, region: Rect) f64 {
         const img = self.frame() orelse return 0;
-        const sub = vision.crop(self.ctx.deps.allocator, img, region) catch return 0;
-        defer self.ctx.deps.allocator.free(sub.pix);
-        if (sub.pix.len == 0) return 0;
+        const x0: i32 = @max(0, region.x);
+        const y0: i32 = @max(0, region.y);
+        const x1: i32 = @min(@as(i32, @intCast(img.width)), region.x + region.w);
+        const y1: i32 = @min(@as(i32, @intCast(img.height)), region.y + region.h);
+        if (x0 >= x1 or y0 >= y1) return 0;
         var sum: u64 = 0;
-        var i: usize = 0;
-        while (i + 2 < sub.pix.len) : (i += 4) {
-            sum += @as(u64, sub.pix[i]) + @as(u64, sub.pix[i + 1]) + @as(u64, sub.pix[i + 2]);
+        var y = y0;
+        while (y < y1) : (y += 1) {
+            const row_base = @as(usize, @intCast(y)) * img.width;
+            var x = x0;
+            while (x < x1) : (x += 1) {
+                const i = (row_base + @as(usize, @intCast(x))) * 4;
+                sum += @as(u64, img.pix[i]) + @as(u64, img.pix[i + 1]) + @as(u64, img.pix[i + 2]);
+            }
         }
-        const count: f64 = @floatFromInt(sub.pix.len / 4 * 3);
-        return @as(f64, @floatFromInt(sum)) / count;
+        const pixels = @as(usize, @intCast(x1 - x0)) * @as(usize, @intCast(y1 - y0));
+        return @as(f64, @floatFromInt(sum)) / @as(f64, @floatFromInt(pixels * 3));
     }
 
     // ---- 界面判定（FGO-py 同名函数逐项平移） ----
 
-    /// 五张手卡是否已入场可点（至少第 1/3/5 卡位任两位能识别出卡色）。
+    /// 五张手卡是否已入场可点（至少第 1/3/5 卡位任两位能识别出卡色；早决策 + 早停）。
     pub fn areCommandCardsVisible(self: *const Detect) bool {
         const img = self.frame() orelse return false;
+        const colors = [_][]const u8{ "arts", "quick", "buster" };
         var hits: usize = 0;
-        inline for (.{ 0, 2, 4 }) |i| {
-            const x = 80 + 257 * @as(i32, @intCast(i));
-            if (self.selectBest(img, &.{ "arts", "quick", "buster" }, rr(x, 537, x + 51, 581), 0.2) != null) {
-                hits += 1;
-            }
-        }
-        return hits >= 2;
+        if (self.anyMatch(img, &colors, rr(80, 537, 80 + 51, 581), 0.2)) hits += 1;
+        if (self.anyMatch(img, &colors, rr(80 + 257 * 2, 537, 80 + 257 * 2 + 51, 581), 0.2)) hits += 1;
+        if (hits >= 2) return true;
+        if (hits == 0) return false;
+        return self.anyMatch(img, &colors, rr(80 + 257 * 4, 537, 80 + 257 * 4 + 51, 581), 0.2);
     }
 
     /// 选卡界面的 1x 战斗倍速图标检测（MIT 模板自 davinci 1920→1280 缩放）；若已在 2x 返回 null。
@@ -191,29 +213,97 @@ pub const Detect = struct {
         return self.find("battle/speed_1", roi, 0.14);
     }
 
+    /// 战斗回合开始右上角「战斗菜单」入口按钮中心点。
+    pub fn findBattleMenuBtn(self: *const Detect) ?HitPoint {
+        return self.find("battle/menu_btn", rr(1130, 150, 1255, 250), 0.12);
+    }
+
+    /// 检测「战斗菜单」弹窗是否已打开，确认标题含「战斗/菜单/Battle」后返回右上角叉号中心点。
+    pub fn findBattleMenuClose(self: *const Detect) ?HitPoint {
+        const xp = self.find("cross", rr(1120, 70, 1240, 170), 0.08) orelse return null;
+        const title = self.ctx.ocrText(rr(510, 100, 770, 175)) catch return null;
+        defer self.ctx.deps.allocator.free(title);
+        if (std.mem.indexOf(u8, title, "战斗") != null or
+            std.mem.indexOf(u8, title, "菜单") != null or
+            std.mem.indexOf(u8, title, "桑单") != null or
+            std.mem.indexOf(u8, title, "Battle") != null)
+        {
+            return xp;
+        }
+        return null;
+    }
+
+    /// 判定「战斗菜单」内开关圆钮是否为「开」：蓝底高饱和高亮态（实测开=68% 蓝像素，关=0%）或 OCR 含「开」。
+    pub fn isBattleToggleOn(self: *const Detect, btn_rect: Rect) bool {
+        const img = self.frame() orelse return false;
+        const x0: i32 = @max(0, btn_rect.x);
+        const y0: i32 = @max(0, btn_rect.y);
+        const x1: i32 = @min(@as(i32, @intCast(img.width)), btn_rect.x + btn_rect.w);
+        const y1: i32 = @min(@as(i32, @intCast(img.height)), btn_rect.y + btn_rect.h);
+        if (x0 >= x1 or y0 >= y1) return false;
+        var blue_hits: usize = 0;
+        var samples: usize = 0;
+        var y = y0;
+        while (y < y1) : (y += 2) {
+            const row_base = @as(usize, @intCast(y)) * img.width;
+            var x = x0;
+            while (x < x1) : (x += 2) {
+                const i = (row_base + @as(usize, @intCast(x))) * 4;
+                const r = img.pix[i];
+                const b = img.pix[i + 2];
+                if (b >= 150 and @as(i32, b) - @as(i32, r) >= 45) blue_hits += 1;
+                samples += 1;
+            }
+        }
+        if (samples > 0 and blue_hits * 8 >= samples) return true;
+        const txt = self.ctx.ocrText(btn_rect) catch "";
+        defer if (txt.len > 0) self.ctx.deps.allocator.free(txt);
+        return std.mem.indexOf(u8, txt, "开") != null;
+    }
+
     pub const SkillConfirmState = enum { none, confirm, already_used };
     pub const SkillConfirmResult = struct {
         state: SkillConfirmState = .none,
         confirm_pt: ?HitPoint = null,
         close_pt: ?HitPoint = null,
+        cannot_act: bool = false,
     };
 
-    /// 检测国服「技能使用」二次确认弹窗（仅当弹窗标题命中时才根据确认按钮亮度与模板派生点击点）。
+    /// 检测国服「技能使用」二次确认弹窗（模板优先，缺失时由 cross + 标题 OCR 兜底；禁用态同时判「无法行动」）。
     pub fn checkSkillConfirmDialog(self: *const Detect) SkillConfirmResult {
-        const dlg = self.find("battle/dialog_skill_use", rr(515, 138, 740, 222), 0.14) orelse return .{};
-        // SKILL_USE_CONFIRM_REGION (0.566, 0.565, 0.039, 0.044) -> 1280x720 = (724, 407, 50, 32)
-        const luma = self.meanBrightness(rr(724, 407, 774, 439));
+        const cross_pt = self.find("cross", rr(1040, 130, 1160, 230), 0.08);
+        var dlg_pt = self.find("battle/dialog_skill_use", rr(515, 138, 740, 222), 0.14);
+        if (dlg_pt == null and cross_pt != null) {
+            const title = self.ctx.ocrText(rr(535, 155, 745, 205)) catch "";
+            defer if (title.len > 0) self.ctx.deps.allocator.free(title);
+            if (std.mem.indexOf(u8, title, "技能使用") != null or std.mem.indexOf(u8, title, "使用技能") != null) {
+                dlg_pt = .{ .x = 640, .y = 178 };
+            }
+        }
+        const dlg = dlg_pt orelse return .{};
+        // 「决定」按钮底色：亮白启用态 > 180，灰暗禁用态（「无法行动」等）<= 180。
+        const luma = self.meanBrightness(rr(735, 435, 785, 475));
         if (luma > 180.0) {
             return .{
                 .state = .confirm,
-                .confirm_pt = .{ .x = dlg.x + 205, .y = dlg.y + 238 },
+                .confirm_pt = .{ .x = dlg.x + 240, .y = dlg.y + 275 },
             };
         }
-        const close_pt = self.find("close", rr(1040, 130, 1160, 230), 0.15) orelse
-            HitPoint{ .x = dlg.x + 468, .y = dlg.y - 3 };
+        const close_pt = cross_pt orelse
+            self.find("cross", rr(1040, 130, 1160, 230), 0.12) orelse
+            self.find("close", rr(1040, 130, 1160, 230), 0.15) orelse
+            HitPoint{ .x = 1109, .y = 180 };
+        var cannot_act = false;
+        // rec-only 只按单行缩放识别：聚焦两行徽标「无法\n行动」的上半行「无法」区域提升命中率。
+        const icon_txt = self.ctx.ocrText(rr(168, 332, 290, 384)) catch "";
+        defer if (icon_txt.len > 0) self.ctx.deps.allocator.free(icon_txt);
+        if (std.mem.indexOf(u8, icon_txt, "无法") != null) {
+            cannot_act = true;
+        }
         return .{
             .state = .already_used,
             .close_pt = close_pt,
+            .cannot_act = cannot_act,
         };
     }
 
@@ -234,6 +324,10 @@ pub const Detect = struct {
             return self.selectClass(.s75, rr(x, y, x + 63, y + 48));
         }
         if (pos >= 3) return null;
+        if (pos == 0 and self.prefetched_enemy0_valid) {
+            self.prefetched_enemy0_valid = false;
+            return self.prefetched_enemy0_cls;
+        }
         const x = 5 + 250 * @as(i32, @intCast(pos));
         return self.selectClass(.s95, rr(x, 2, x + 92, 76));
     }
@@ -311,9 +405,13 @@ pub const Detect = struct {
     pub fn isSkillCastFailed(self: *const Detect) bool {
         return self.hasDefault("skillerror", rr(504, 528, 776, 597));
     }
+    /// 查找技能弹窗或从者详情浮层的右上角关闭叉号（cross 命中返回中心点）。
+    pub fn findSkillModalClose(self: *const Detect) ?HitPoint {
+        return self.find("cross", rr(1070, 45, 1105, 79), 0.08) orelse
+            self.find("cross", rr(1093, 164, 1126, 196), 0.08);
+    }
     pub fn isSkillNone(self: *const Detect) bool {
-        return self.hasDefault("cross", rr(1070, 45, 1105, 79)) or
-            self.hasDefault("cross", rr(1093, 164, 1126, 196));
+        return self.findSkillModalClose() != null;
     }
     pub fn isTerminal(self: *const Detect) bool {
         return self.meanBrightness(rr(111, 571, 162, 610)) < 100;
@@ -359,6 +457,8 @@ pub const Detect = struct {
         quick: u8 = 0,
         arts: u8 = 0,
         buster: u8 = 0,
+        np_lv: u8 = 0,
+        skill_lvs: [3]u8 = .{ 0, 0, 0 },
     };
 
     fn isSupportPill(self: *const Detect, img: *const vision.RgbaImage, x_base: i32) bool {
@@ -427,17 +527,102 @@ pub const Detect = struct {
         return counts;
     }
 
-    /// 读取「队伍确认」界面 6 个编队卡位（职阶/助战位/五卡色分布）。
+    fn parseFormationSkillsWithTail(txt: []const u8) struct { skills: [3]u8, tail: []const u8 } {
+        var slash_cnt: usize = 0;
+        for (txt) |c| {
+            if (c == '/') slash_cnt += 1;
+        }
+        // 附加技能栏为 5 项（-/-/-/-/10 等，>=3 个斜杠）且首项常为 '-'；主动一技能必为 1..10。
+        if (slash_cnt >= 3) return .{ .skills = .{ 0, 0, 0 }, .tail = &.{} };
+
+        var out = [3]u8{ 0, 0, 0 };
+        var slot: usize = 0;
+        var i: usize = 0;
+        while (i < txt.len) : (i += 1) {
+            const c = txt[i];
+            if ((c >= '0' and c <= '9') or c == '-' or c == '_') break;
+        }
+        while (i < txt.len and slot < 3) {
+            const c = txt[i];
+            if (c >= '0' and c <= '9') {
+                var val: u32 = 0;
+                while (i < txt.len and txt[i] >= '0' and txt[i] <= '9') : (i += 1) {
+                    val = val * 10 + (txt[i] - '0');
+                }
+                if (val >= 1 and val <= 10) {
+                    out[slot] = @intCast(val);
+                    slot += 1;
+                } else if (slot == 0) {
+                    return .{ .skills = .{ 0, 0, 0 }, .tail = &.{} };
+                }
+                continue;
+            }
+            if (c == '-' or c == '_') {
+                if (slot == 0) return .{ .skills = .{ 0, 0, 0 }, .tail = &.{} };
+                out[slot] = 0;
+                slot += 1;
+            }
+            i += 1;
+        }
+        if (out[0] == 0 or slot < 3) return .{ .skills = .{ 0, 0, 0 }, .tail = &.{} };
+        return .{ .skills = out, .tail = txt[i..] };
+    }
+
+    fn parseFormationNpDigit(txt: []const u8) u8 {
+        var last: u8 = 0;
+        for (txt) |c| {
+            if (c >= '1' and c <= '5') last = c - '0';
+        }
+        return last;
+    }
+
+    fn readFormationSlotStats(self: *const Detect, x_base: i32) struct { np_lv: u8, skills: [3]u8 } {
+        var out_np: u8 = 0;
+        var out_sk = [3]u8{ 0, 0, 0 };
+        if (self.ctx.deps.ocr == null) return .{ .np_lv = 0, .skills = out_sk };
+        const alloc = self.ctx.deps.allocator;
+        // 整行裁剪可兼容「1/1/1 +5」宝具左移与「10/10/10 +3」，单次 OCR 同步取技能+宝具。
+        if (self.ctx.ocrText(rr(44 + x_base, 403, 215 + x_base, 438))) |full_txt| {
+            defer alloc.free(full_txt);
+            const res = parseFormationSkillsWithTail(full_txt);
+            out_sk = res.skills;
+            if (out_sk[0] >= 1) out_np = parseFormationNpDigit(res.tail);
+        } else |_| {}
+        if (out_sk[0] == 0) {
+            if (self.ctx.ocrText(rr(44 + x_base, 403, 170 + x_base, 438))) |sk_txt| {
+                defer alloc.free(sk_txt);
+                const res = parseFormationSkillsWithTail(sk_txt);
+                out_sk = res.skills;
+                if (out_sk[0] >= 1) out_np = parseFormationNpDigit(res.tail);
+            } else |_| {}
+        }
+        if (out_sk[0] >= 1 and out_np == 0) {
+            if (self.ctx.ocrText(rr(185 + x_base, 403, 216 + x_base, 438))) |np_tight| {
+                defer alloc.free(np_tight);
+                out_np = parseFormationNpDigit(np_tight);
+            } else |_| {}
+        }
+        return .{ .np_lv = out_np, .skills = out_sk };
+    }
+
+    /// 读取「队伍确认」界面 6 个编队卡位（职阶/助战位/五卡色分布/技能等级/宝具等级）。
     /// 不在此匹配从者 portrait，避免将 81x189/252 竖排战斗图误匹配为整卡立绘；精确 ID 留待战斗首回合更新并缓存。
     pub fn readFormationSlots(self: *Detect, rows: []const tables.ServantRow) [6]FormationSlot {
         _ = rows;
         var out: [6]FormationSlot = @splat(.{});
         const img = self.frame() orelse return out;
+        var has_own = false;
+        var any_stats = false;
         for (0..6) |i| {
             const x_base = 200 * @as(i32, @intCast(i)) + (if (i > 2) @as(i32, 15) else 0);
             const cls = self.selectClass(.s100, rr(30 + x_base, 133, 115 + x_base, 203)) orelse continue;
             const counts = readFormationCardCounts(img, x_base);
             const sup = self.isSupportPill(img, x_base);
+            const stats = self.readFormationSlotStats(x_base);
+            if (!sup) {
+                has_own = true;
+                if (stats.skills[0] >= 1) any_stats = true;
+            }
             out[i] = .{
                 .class_id = cls,
                 .servant_id = 0,
@@ -445,7 +630,21 @@ pub const Detect = struct {
                 .quick = counts[0],
                 .arts = counts[1],
                 .buster = counts[2],
+                .np_lv = stats.np_lv,
+                .skill_lvs = stats.skills,
             };
+        }
+        // 技能栏每约 2 秒在「主动+宝具」与「附加技能」之间切换；若恰好落在附加技能相，等一拍重抓。
+        if (has_own and !any_stats and self.ctx.deps.ocr != null and self.ctx.sleepMs(1250)) {
+            if (self.ctx.refresh()) |_| {
+                for (0..6) |i| {
+                    if (out[i].class_id < 0 or out[i].is_support) continue;
+                    const x_base = 200 * @as(i32, @intCast(i)) + (if (i > 2) @as(i32, 15) else 0);
+                    const stats = self.readFormationSlotStats(x_base);
+                    if (stats.skills[0] >= 1) out[i].skill_lvs = stats.skills;
+                    if (stats.np_lv >= 1) out[i].np_lv = stats.np_lv;
+                }
+            } else |_| {}
         }
         return out;
     }
@@ -494,7 +693,7 @@ pub const Detect = struct {
         const img = self.frame() orelse return out;
         for (&out, 0..) |*v, i| {
             const x = 80 + 257 * @as(i32, @intCast(i));
-            if (self.selectBest(img, &.{ "arts", "quick", "buster" }, rr(x, 537, x + 51, 581), 0.2)) |idx| {
+            if (self.selectBestEarly(img, &.{ "arts", "quick", "buster" }, rr(x, 537, x + 51, 581), 0.2, 0.035)) |idx| {
                 v.* = @intCast(idx);
             }
         }
@@ -508,7 +707,7 @@ pub const Detect = struct {
         const names = [_][]const u8{ "critical1", "critical2", "critical3", "critical4", "critical5", "critical6", "critical7", "critical8", "critical9", "critical0" };
         for (&out, 0..) |*v, i| {
             const x = 76 + 257 * @as(i32, @intCast(i));
-            if (self.selectBest(img, &names, rr(x, 350, x + 37, 405), 0.06)) |idx| {
+            if (self.selectBestEarly(img, &names, rr(x, 350, x + 37, 405), 0.06, 0.012)) |idx| {
                 v.* = @intCast(idx + 1);
             }
         }
@@ -524,7 +723,7 @@ pub const Detect = struct {
                 rr(180 + 257 * @as(i32, @intCast(i)), 318, 180 + 257 * @as(i32, @intCast(i)) + 46, 417)
             else
                 rr(-695 + 232 * @as(i32, @intCast(i)), 54, -649 + 232 * @as(i32, @intCast(i)), 117);
-            if (self.selectBest(img, &.{ "weak", "resist" }, region, 0.2)) |idx| {
+            if (self.selectBestEarly(img, &.{ "weak", "resist" }, region, 0.2, 0.035)) |idx| {
                 v.* = @intCast(idx + 1); // weak→1, resist→2
             }
         }
@@ -585,15 +784,22 @@ pub const Detect = struct {
         return result;
     }
 
-    /// 宝具可释放判定（源：封印模板缺席 + 充能条亮度 > 55；单帧版，见注记）。
+    /// 宝具可释放判定（先查充能条亮度 > 55，再查封印模板 + 国服 OCR「封印」兜底）。
     pub fn isHouguReady(self: *const Detect) [3]bool {
         var out = [_]bool{ false, false, false };
         for (&out, 0..) |*v, i| {
-            const x = 313 + 231 * @as(i32, @intCast(i));
-            const sealed = self.has("hougusealed", rr(x, 172, x + 202, 258), 0.52) or
-                self.has("charasealed", rr(x, 172, x + 202, 258), 0.52);
             const bx = 144 + 319 * @as(i32, @intCast(i));
-            v.* = !sealed and self.meanBrightness(rr(bx, 679, bx + 12, 684)) > 55;
+            if (self.meanBrightness(rr(bx, 679, bx + 12, 684)) <= 55) continue;
+            const x = 313 + 231 * @as(i32, @intCast(i));
+            const roi = rr(x, 172, x + 202, 258);
+            var sealed = self.has("hougusealed", roi, 0.52) or
+                self.has("charasealed", roi, 0.52);
+            if (!sealed) {
+                const txt = self.ctx.ocrText(roi) catch "";
+                defer if (txt.len > 0) self.ctx.deps.allocator.free(txt);
+                if (std.mem.indexOf(u8, txt, "封印") != null) sealed = true;
+            }
+            v.* = !sealed;
         }
         return out;
     }
@@ -606,21 +812,27 @@ pub const Detect = struct {
         const img = self.frame() orelse return 0;
         const alloc = self.ctx.deps.allocator;
         const band = rr(306, 320, 973, 547);
-        var sub = vision.crop(alloc, img, band) catch return 0;
-        defer sub.deinit(alloc);
-        const w: usize = sub.width;
-        const h: usize = sub.height;
+        const x0: i32 = @max(0, band.x);
+        const y0: i32 = @max(0, band.y);
+        const x1: i32 = @min(@as(i32, @intCast(img.width)), band.x + band.w);
+        const y1: i32 = @min(@as(i32, @intCast(img.height)), band.y + band.h);
+        if (x0 >= x1 or y0 >= y1) return 0;
+        const w: usize = @intCast(x1 - x0);
+        const ux0: usize = @intCast(x0);
+        const uy0: usize = @intCast(y0);
+        const h: usize = @intCast(y1 - y0);
         var col_any = alloc.alloc(bool, w) catch return 0;
         defer alloc.free(col_any);
         @memset(col_any, false);
-        var y: usize = 0;
-        while (y < h) : (y += 1) {
-            var x: usize = 0;
-            while (x < w) : (x += 1) {
-                if (col_any[x]) continue;
-                const i = (y * w + x) * 4;
-                const m = @max(sub.pix[i], @max(sub.pix[i + 1], sub.pix[i + 2]));
-                if (m > 67) col_any[x] = true;
+        var ry: usize = 0;
+        while (ry < h) : (ry += 1) {
+            const row_base = (uy0 + ry) * img.width + ux0;
+            var rx: usize = 0;
+            while (rx < w) : (rx += 1) {
+                if (col_any[rx]) continue;
+                const i = (row_base + rx) * 4;
+                const m = @max(img.pix[i], @max(img.pix[i + 1], img.pix[i + 2]));
+                if (m > 67) col_any[rx] = true;
             }
         }
         var groups: usize = 0;
@@ -640,7 +852,7 @@ pub const Detect = struct {
                 gap += 1;
                 if (gap >= 66) {
                     if (groups < out_centers.len) {
-                        out_centers[groups] = band.x + @as(i32, @intCast((group_start + group_end) / 2));
+                        out_centers[groups] = x0 + @as(i32, @intCast((group_start + group_end) / 2));
                     }
                     groups += 1;
                     in_group = false;
@@ -648,7 +860,7 @@ pub const Detect = struct {
             }
         }
         if (in_group and groups < out_centers.len) {
-            out_centers[groups] = band.x + @as(i32, @intCast((group_start + group_end) / 2));
+            out_centers[groups] = x0 + @as(i32, @intCast((group_start + group_end) / 2));
             groups += 1;
         }
         return groups;
@@ -703,7 +915,9 @@ pub const Detect = struct {
         return std.fmt.parseInt(i32, name[0..dash], 10) catch null;
     }
 
-    fn selectClassWithThreshold(self: *Detect, scale: ClassScale, region: Rect, threshold: f64) ?i32 {
+    const ClassScore = struct { cls: ?i32, score: f64 };
+
+    fn selectClassScore(self: *Detect, scale: ClassScale, region: Rect, threshold: f64) ClassScore {
         const cache: *?[]ClassTmpl = switch (scale) {
             .s75 => &self.class_75,
             .s95 => &self.class_95,
@@ -713,9 +927,9 @@ pub const Detect = struct {
         if (cache.* == null) {
             cache.* = self.classCache(scale);
         }
-        const list = cache.* orelse return null;
-        _ = self.frame() orelse return null;
-        const m = self.ctx.ocv orelse return null;
+        const list = cache.* orelse return .{ .cls = null, .score = std.math.inf(f64) };
+        _ = self.frame() orelse return .{ .cls = null, .score = std.math.inf(f64) };
+        const m = self.ctx.ocv orelse return .{ .cls = null, .score = std.math.inf(f64) };
         var best_idx: ?usize = null;
         var best: f64 = std.math.inf(f64);
         for (list, 0..) |ct, i| {
@@ -723,6 +937,8 @@ pub const Detect = struct {
             if (s < best) {
                 best = s;
                 best_idx = i;
+                // 真实职阶匹配常在 0.013~0.035，相邻误类 >=0.14；命中极低分提前结束扫描。
+                if (best < 0.035 and threshold <= 0.25) break;
             }
         }
         if (best_idx) |idx| {
@@ -730,8 +946,12 @@ pub const Detect = struct {
         } else {
             self.ctx.logf("debug", "职阶匹配 x={d} 无模板", .{region.x});
         }
-        if (best_idx == null or best >= threshold) return null;
-        return classIdOf(list[best_idx.?].name);
+        if (best_idx == null or best >= threshold) return .{ .cls = null, .score = best };
+        return .{ .cls = classIdOf(list[best_idx.?].name), .score = best };
+    }
+
+    fn selectClassWithThreshold(self: *Detect, scale: ClassScale, region: Rect, threshold: f64) ?i32 {
+        return self.selectClassScore(scale, region, threshold).cls;
     }
 
     /// 职阶判定（缩放档 75 / 95 / 100 / 125；无命中返回 null）。
@@ -739,8 +959,18 @@ pub const Detect = struct {
         return self.selectClassWithThreshold(scale, region, 0.18);
     }
 
-    /// 阵型判定：三敌横排顶栏出现职阶图标 → 6 敌两行（grid=2），否则 grid=0。
+    /// 阵型判定：先测与 6 敌区几何完全无重叠的 3 敌第 0 槽 (5..97, 2..76)；
+    /// 高置信命中 (<0.05) 直判 grid=0，未命中的 3 敌也会把 slot0 结果缓存，消除 getEnemyClass(0) 二次扫描。
     pub fn setupEnemyGrid(self: *Detect) u8 {
+        self.prefetched_enemy0_valid = false;
+        self.prefetched_enemy0_cls = null;
+        const r0 = self.selectClassScore(.s95, rr(5, 2, 97, 76), 0.18);
+        if (r0.cls != null and r0.score < 0.05) {
+            self.enemy_grid = 0;
+            self.prefetched_enemy0_cls = r0.cls;
+            self.prefetched_enemy0_valid = true;
+            return self.enemy_grid;
+        }
         for (0..3) |i| {
             const x = 110 + 200 * @as(i32, @intCast(i));
             if (self.selectClass(.s75, rr(x, 1, x + 63, 48)) != null) {
@@ -749,24 +979,53 @@ pub const Detect = struct {
             }
         }
         self.enemy_grid = 0;
+        self.prefetched_enemy0_cls = r0.cls;
+        self.prefetched_enemy0_valid = true;
         return self.enemy_grid;
     }
 
-    /// 敌方 HP（pos 0..5；grid0 仅前 3 位有效，其余记 0；OCR 失败记 0）。
+    fn hasBrightHpInk(self: *const Detect, region: Rect) bool {
+        const img = self.frame() orelse return false;
+        const x0: i32 = @max(0, region.x);
+        const y0: i32 = @max(0, region.y);
+        const x1: i32 = @min(@as(i32, @intCast(img.width)), region.x + region.w);
+        const y1: i32 = @min(@as(i32, @intCast(img.height)), region.y + region.h);
+        if (x0 >= x1 or y0 >= y1) return false;
+        var hits: usize = 0;
+        var y = y0;
+        while (y < y1) : (y += 2) {
+            var x = x0;
+            while (x < x1) : (x += 2) {
+                const idx = (@as(usize, @intCast(y)) * img.width + @as(usize, @intCast(x))) * 4;
+                if (img.pix[idx] >= 170 and img.pix[idx + 1] >= 170 and img.pix[idx + 2] >= 170) {
+                    hits += 1;
+                    if (hits >= 4) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /// 敌方 HP（pos 0..5；grid0 仅前 3 位有效，其余记 0；无亮字像素提前跳过 OCR）。
     pub fn getEnemyHp(self: *const Detect, pos: usize) i64 {
-        if (self.enemy_grid == 2) {
+        const roi = if (self.enemy_grid == 2) blk: {
+            if (pos >= 6) return 0;
             const x: i32 = 190 + @as(i32, @intCast(pos % 3)) * 200 - @as(i32, @intCast(pos / 3)) * 100;
             const y: i32 = 28 + @as(i32, @intCast(pos / 3)) * 99;
-            return self.ocrIntOr(rr(x, y, x + 97, y + 25), 0);
-        }
-        if (pos > 2) return 0;
-        const x: i32 = 100 + 250 * @as(i32, @intCast(pos));
-        return self.ocrIntOr(rr(x, 40, x + 122, 65), 0);
+            break :blk rr(x, y, x + 97, y + 25);
+        } else blk: {
+            if (pos > 2) return 0;
+            const x: i32 = 100 + 250 * @as(i32, @intCast(pos));
+            break :blk rr(x, 40, x + 122, 65);
+        };
+        if (!self.hasBrightHpInk(roi)) return 0;
+        return self.ocrIntOr(roi, 0);
     }
 
     pub fn getEnemyHpAll(self: *const Detect) [6]i64 {
         var out: [6]i64 = @splat(0);
-        for (&out, 0..) |*v, i| v.* = self.getEnemyHp(i);
+        const n: usize = if (self.enemy_grid == 2) 6 else 3;
+        for (0..n) |i| out[i] = self.getEnemyHp(i);
         return out;
     }
 
@@ -895,8 +1154,10 @@ pub const Detect = struct {
                     if (sc < best) {
                         best = sc;
                         best_slot = @intCast(s);
+                        if (best < 0.06) break;
                     }
                 }
+                if (best < 0.06) break;
             }
             if (best >= 0.30) {
                 unknown_mask[i] = true;
@@ -972,18 +1233,39 @@ pub const Detect = struct {
 
     /// 场上第 pos 位从者身份：职阶过滤候选后，用 portrait 切片做 argmin；
     /// 最佳分数 >= 0.35 视为不可信并返回 0（旧 Go servants 同源阈值）。
-    pub fn getFieldServantId(self: *Detect, pos: usize, rows: []const tables.ServantRow) i32 {
-        const cls = self.getFieldServantClassRank(pos) orelse return 0;
+    pub fn getFieldServantIdWithClass(self: *Detect, pos: usize, cls: i32, rows: []const tables.ServantRow) i32 {
         _ = self.frame() orelse return 0;
         const m = self.ctx.ocv orelse return 0;
         const x = 120 + 318 * @as(i32, @intCast(pos));
         const region = rr(x, 421, x + 87, 490);
-        var cand_buf: [600]i32 = undefined;
-        const n = tables.classServantIds(rows, cls, &cand_buf);
         var best_id: i32 = 0;
         var best: f64 = std.math.inf(f64);
+        var hint_id: i32 = 0;
+        if (pos < 6 and self.ctx.team_cache.valid and self.ctx.team_cache.servant_classes[pos] == cls) {
+            hint_id = self.ctx.team_cache.servant_ids[pos];
+        }
+        if (hint_id != 0) {
+            const chunks = self.servantChunks(hint_id, "portrait", 63);
+            for (chunks) |*tmpl| {
+                if (tmpl.width > @as(u32, @intCast(region.w)) or
+                    tmpl.height > @as(u32, @intCast(region.h))) continue;
+                const s = m.match(tmpl, region).score;
+                if (s < best) {
+                    best = s;
+                    best_id = hint_id;
+                    if (best < 0.045) break;
+                }
+            }
+            if (best < 0.045) {
+                self.ctx.logf("debug", "从者身份(缓存命中) slot={d} cls={d} id={d} score={d:.3}", .{ pos, cls, best_id, best });
+                return best_id;
+            }
+        }
+        var cand_buf: [600]i32 = undefined;
+        const n = tables.classServantIds(rows, cls, &cand_buf);
         var i: usize = 0;
         while (i < n) : (i += 1) {
+            if (cand_buf[i] == hint_id) continue;
             const chunks = self.servantChunks(cand_buf[i], "portrait", 63);
             for (chunks) |*tmpl| {
                 if (tmpl.width > @as(u32, @intCast(region.w)) or
@@ -992,8 +1274,10 @@ pub const Detect = struct {
                 if (s < best) {
                     best = s;
                     best_id = cand_buf[i];
+                    if (best < 0.045) break;
                 }
             }
+            if (best < 0.045) break;
         }
         if (best >= 0.35) {
             self.ctx.logf("debug", "从者身份不可信 slot={d} cls={d} best={d} score={d:.3}", .{ pos, cls, best_id, best });
@@ -1001,6 +1285,11 @@ pub const Detect = struct {
         }
         self.ctx.logf("debug", "从者身份 slot={d} cls={d} id={d} score={d:.3}", .{ pos, cls, best_id, best });
         return best_id;
+    }
+
+    pub fn getFieldServantId(self: *Detect, pos: usize, rows: []const tables.ServantRow) i32 {
+        const cls = self.getFieldServantClassRank(pos) orelse return 0;
+        return self.getFieldServantIdWithClass(pos, cls, rows);
     }
 
     // ---- 死亡/abandon 监视（头像指纹 + 助战标记变化） ----
@@ -1065,14 +1354,15 @@ pub const Detect = struct {
         for (0..3) |i| self.updateServantWatch(i, friend[i]);
     }
 
-    /// 第 pos 位是否已阵亡（头像区域 SQDIFF_NORMED > 0.035 或助战标记变化）。
+    /// 第 pos 位是否已阵亡（头像区域 SQDIFF_NORMED > 0.08 或助战标记变化）。
     /// 对标 FGO-py `_asyncImageChange((130+318*i, 426, 197+318*i, 494), threshold=.02)`，
-    /// 容忍回合过渡/buff 粒子微噪，避免精确像素哈希每波误判。
+    /// 真实阵亡/换人头像差异通常 >=0.20；提高到 0.08 以免 buff 光效/粒子闪光在续战回合误触，
+    /// 省去每次约 245ms 的阵亡复核等待与额外抓帧。
     pub fn isServantDead(self: *Detect, pos: usize, friend_now: bool) bool {
         if (pos >= 3 or !self.watch_ready[pos]) return false;
         if (friend_now != self.watch_friend[pos]) return true;
         const curr = self.samplePortrait(pos) orelse return false;
-        return portraitSqdiffNormed(&self.watch_patch[pos], &curr) > 0.035;
+        return portraitSqdiffNormed(&self.watch_patch[pos], &curr) > 0.08;
     }
 
     // ---- 测试辅助：供 turn 的贴图场景复用（同文件测试）

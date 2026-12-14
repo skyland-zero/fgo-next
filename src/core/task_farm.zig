@@ -18,12 +18,15 @@ const vision = @import("../vision.zig");
 const plan_mod = @import("plan.zig");
 const presets_mod = @import("presets.zig");
 const support_mod = @import("support.zig");
+const interlude_strategy = @import("interlude_strategy.zig");
 
 pub const FarmOptions = struct {
     times: i64 = 1, // 0=无限（直到取消/AP 空无苹果）
     max_turn: i64 = 40,
     settle_ms: i64 = 60000,
     quest: []const u8 = "",
+    /// 剧情/自由/强化任务自动带入或手工指定的关卡标题（用于匹配特殊攻略，不触发路径导航告警）。
+    quest_title: []const u8 = "",
     /// 地图导航任务复用：章节/篇章路径（如 "1-0"）或地点（"1-0-0"）。
     chapter: []const u8 = "",
     team: i64 = 0,
@@ -130,26 +133,25 @@ pub fn settleBattle(ctx: *context.Context) void {
             saw_settle = true;
             idle_ticks = 0;
             if (tapTmpl(ctx, "settle/continue_close", .{ .x = 250, .y = 530, .w = 350, .h = 120 }, 0.15)) {
-                _ = ctx.sleepMs(220);
+                _ = ctx.sleepMs(160);
                 continue;
             }
         }
-        // 2) 战后「是否向提供支援的玩家发送好友申请？」→ 点左侧「结束」跳过申请。
-        if (hasOcr(ctx, .{ .x = 340, .y = 190, .w = 600, .h = 75 }, "好友") or
-            hasOcr(ctx, .{ .x = 775, .y = 570, .w = 345, .h = 95 }, "申请好友"))
-        {
-            const friend_btn = vision.Rect{ .x = 160, .y = 570, .w = 345, .h = 95 };
-            if (tapTmpl(ctx, "addfriend", friend_btn, 0.08)) {
+        // 2) 战后「是否向提供支援的玩家发送好友申请？」→ 先用 <0.5ms addfriend 模板初筛，再 OCR 确认后点左侧「结束」。
+        const friend_btn = vision.Rect{ .x = 160, .y = 570, .w = 345, .h = 95 };
+        const add_hit = ctx.match("addfriend", friend_btn, 0.12);
+        if (add_hit.found or ticks % 8 == 7) {
+            if (hasOcr(ctx, .{ .x = 340, .y = 190, .w = 600, .h = 75 }, "好友") or
+                hasOcr(ctx, .{ .x = 775, .y = 570, .w = 345, .h = 95 }, "申请好友"))
+            {
                 saw_settle = true;
                 idle_ticks = 0;
-                _ = ctx.sleepMs(220);
-                continue;
-            }
-            if (hasOcr(ctx, friend_btn, "结束") or hasOcr(ctx, friend_btn, "结")) {
-                saw_settle = true;
-                idle_ticks = 0;
-                keys.tapCenter(ctx, friend_btn);
-                _ = ctx.sleepMs(220);
+                if (add_hit.found) {
+                    keys.tapCenter(ctx, .{ .x = add_hit.x, .y = add_hit.y, .w = 1, .h = 1 });
+                } else {
+                    keys.tapCenter(ctx, friend_btn);
+                }
+                _ = ctx.sleepMs(160);
                 continue;
             }
         }
@@ -157,22 +159,29 @@ pub fn settleBattle(ctx: *context.Context) void {
         if (tapTmpl(ctx, "settle/dialog_close", .{ .x = 450, .y = 500, .w = 400, .h = 150 }, 0.15)) {
             saw_settle = true;
             idle_ticks = 0;
-            _ = ctx.sleepMs(160);
+            _ = ctx.sleepMs(130);
             continue;
         }
         // 4) 「请点击游戏界面」→ 点提示中心推进。
         if (tapTmpl(ctx, "settle/tap_hint", .{ .x = 350, .y = 580, .w = 580, .h = 120 }, 0.15)) {
             saw_settle = true;
             idle_ticks = 0;
-            _ = ctx.sleepMs(150);
+            _ = ctx.sleepMs(120);
             continue;
         }
         // 5) 「获得的战利品」→ 点右下「下一步」。
+        //    实测 next_step 模板左上含暗色边框（动态图 score~0.143 紧贴 0.15），放宽至 0.18 并附 OCR 兜底。
         if (ctx.match("settle/loot_title", .{ .x = 0, .y = 20, .w = 900, .h = 100 }, 0.15).found) {
             saw_settle = true;
             idle_ticks = 0;
-            if (tapTmpl(ctx, "settle/next_step", .{ .x = 950, .y = 580, .w = 300, .h = 120 }, 0.15)) {
-                _ = ctx.sleepMs(180);
+            const next_roi = vision.Rect{ .x = 950, .y = 580, .w = 300, .h = 120 };
+            if (tapTmpl(ctx, "settle/next_step", next_roi, 0.18)) {
+                _ = ctx.sleepMs(140);
+                continue;
+            }
+            if (hasOcr(ctx, .{ .x = 980, .y = 600, .w = 260, .h = 90 }, "下一步")) {
+                keys.tapCenter(ctx, .{ .x = 980, .y = 600, .w = 260, .h = 90 });
+                _ = ctx.sleepMs(140);
                 continue;
             }
         }
@@ -181,9 +190,10 @@ pub fn settleBattle(ctx: *context.Context) void {
             idle_ticks = 0;
         } else if (saw_settle) {
             idle_ticks += 1;
-            if (idle_ticks >= 14) break;
+            // 「战斗结果 -> 获得的战利品」等界面切换黑屏/淡入约 1.0-1.3s，22 轮(~1.6s)防止切屏中途早退。
+            if (idle_ticks >= 22) break;
         }
-        _ = ctx.sleepMs(90);
+        _ = ctx.sleepMs(70);
     }
 }
 
@@ -286,8 +296,35 @@ pub fn fightOnce(
     profile: battle_mod.BattleProfile,
     progress: Progress,
 ) FightResult {
+    return fightOnceWithDirective(ctx, mode, cfg, plan, max_turn, profile, .{}, progress);
+}
+
+pub fn fightOnceWithDirective(
+    ctx: *context.Context,
+    mode: battle_mod.Strategy,
+    cfg: turn.ClassicConfig,
+    plan: *const plan_mod.Plan,
+    max_turn: i64,
+    profile: battle_mod.BattleProfile,
+    directive: interlude_strategy.BattleDirective,
+    progress: Progress,
+) FightResult {
+    return fightOnceFull(ctx, mode, cfg, plan, max_turn, profile, directive, true, progress);
+}
+
+pub fn fightOnceFull(
+    ctx: *context.Context,
+    mode: battle_mod.Strategy,
+    cfg: turn.ClassicConfig,
+    plan: *const plan_mod.Plan,
+    max_turn: i64,
+    profile: battle_mod.BattleProfile,
+    directive: interlude_strategy.BattleDirective,
+    skip_story: bool,
+    progress: Progress,
+) FightResult {
     progress.set(progress.ptr, "战斗中", 0);
-    var battle = battle_mod.Battle.init(ctx, mode, cfg, .{ .max_turns = max_turn, .profile = profile });
+    var battle = battle_mod.Battle.init(ctx, mode, cfg, .{ .max_turns = max_turn, .profile = profile, .skip_story = skip_story, .directive = directive });
     if (mode == .plan) battle.setPlan(plan);
     const result = battle.run();
     battle.deinit();
@@ -351,7 +388,12 @@ pub fn run(ctx: *context.Context, opts_in: FarmOptions, progress: Progress) void
     if (std.mem.eql(u8, opts.strategy, "classic") and opts.skills_json.len > 0) {
         cfg = turn.parseClassicConfig(alloc, opts.skills_json);
     }
-    if (opts.quest.len > 0) ctx.log("warn", "关卡导航(quest)未接线，按当前界面路径进本（导航见 Phase 4）");
+    var strategies: ?interlude_strategy.Loaded = null;
+    defer if (strategies) |*s| s.deinit();
+    interlude_strategy.refreshCtx(&strategies, ctx, opts.config);
+    if (opts.quest.len > 0 and opts.quest_title.len == 0 and std.ascii.isDigit(opts.quest[0])) {
+        ctx.log("warn", "关卡导航(quest)未接线，按当前界面路径进本（导航见 Phase 4）");
+    }
     if (opts.auto_formation) ctx.log("warn", "自动编队未接线，跳过（见 Phase 4）");
     // 助战筛选配置：servant_id/template（礼装与技能等级筛选待模板资产齐备后扩展）。
     var support_cfg = support_mod.parseConfig(alloc, opts.support_json) catch support_mod.Config{};
@@ -370,6 +412,10 @@ pub fn run(ctx: *context.Context, opts_in: FarmOptions, progress: Progress) void
     outer: while (!ctx.isCancelled()) {
         // ---- 进本阶段：走到「可开战」为止 ----
         var entered = false;
+        var saw_support = false;
+        var saw_formation = false;
+        var already_in_battle = false;
+        ctx.team_cache.forced_npc = false;
         while (!ctx.isCancelled()) {
             if (!refreshOrLog(ctx)) {
                 _ = ctx.sleepMs(120);
@@ -395,8 +441,10 @@ pub fn run(ctx: *context.Context, opts_in: FarmOptions, progress: Progress) void
                     break :outer;
                 }
                 ctx.log("info", "已在助战选择，直接选助战");
+                saw_support = true;
                 if (!support_mod.choose(ctx, &detect, &support_cfg, opts.settle_ms)) break :outer;
                 if (!waitFormation(ctx, &detect, opts.settle_ms)) break :outer;
+                saw_formation = true;
                 _ = refreshOrLog(ctx);
                 support_mod.cacheFormation(ctx, &detect);
                 if (detect.find("battlebegin", vision.Rect{ .x = 1070, .y = 632, .w = 200, .h = 78 }, 0.05)) |p| {
@@ -429,8 +477,10 @@ pub fn run(ctx: *context.Context, opts_in: FarmOptions, progress: Progress) void
                     ctx.log("info", "AP 不足且无苹果，停止刷本");
                     break :outer;
                 }
+                saw_support = true;
                 if (!support_mod.choose(ctx, &detect, &support_cfg, opts.settle_ms)) break :outer;
                 if (!waitFormation(ctx, &detect, opts.settle_ms)) break :outer;
+                saw_formation = true;
                 if (opts.team > 0) {
                     const cur = detect.getTeamIndex() orelse -1;
                     if (cur + 1 != opts.team) {
@@ -464,7 +514,24 @@ pub fn run(ctx: *context.Context, opts_in: FarmOptions, progress: Progress) void
                     break :outer;
                 }
                 if (!support_mod.choose(ctx, &detect, &support_cfg, opts.settle_ms)) break :outer;
+                saw_support = true;
                 _ = ctx.sleepMs(800);
+                entered = true;
+                break;
+            } else if (detect.isBattleFormation()) {
+                if (opts.times > 0 and battles_done >= opts.times) {
+                    ctx.log("info", "刷本完成（次数达成）");
+                    break :outer;
+                }
+                saw_formation = true;
+                support_mod.cacheFormation(ctx, &detect);
+                if (detect.find("battlebegin", vision.Rect{ .x = 1070, .y = 632, .w = 200, .h = 78 }, 0.05)) |p| {
+                    const n = vision.toNormalized(p.x, p.y);
+                    ctx.tap(n.x, n.y) catch {};
+                } else {
+                    keys.tapCenter(ctx, keys.attackRect());
+                }
+                _ = ctx.sleepMs(400);
                 entered = true;
                 break;
             } else if (detect.isSkillCastFailed()) {
@@ -472,6 +539,7 @@ pub fn run(ctx: *context.Context, opts_in: FarmOptions, progress: Progress) void
                 ctx.log("warn", "体力罐不足，停止刷本");
                 break :outer;
             } else if (detect.isTurnBegin()) {
+                already_in_battle = true;
                 entered = true;
                 break;
             } else if (detect.isAddFriend()) {
@@ -486,10 +554,25 @@ pub fn run(ctx: *context.Context, opts_in: FarmOptions, progress: Progress) void
         }
         if (!entered) break;
 
-        // ---- 单场战斗（战斗体抽到 fightOnce，行为不变） ----
+        // ---- 单场战斗（按当前关卡标题/限编NPC 自动匹配攻略或回落默认策略） ----
+        interlude_strategy.refreshCtx(&strategies, ctx, opts.config);
+        const title_primary = if (opts.quest_title.len > 0) opts.quest_title else opts.quest;
+        const title_secondary = if (opts.chapter.len > 0) opts.chapter else opts.quest;
+        const is_forced_npc = ctx.team_cache.forced_npc or (!already_in_battle and saw_formation and !saw_support);
+        const rule = if (strategies) |*s| s.matchQuest(title_primary, title_secondary) else null;
+        const directive = interlude_strategy.directiveFor(rule, is_forced_npc);
+        if (directive.guide_name.len > 0) {
+            ctx.logf("info", "套用关卡攻略[{s}/{s}]: {s} (npc={})", .{
+                directive.guide_category,
+                @tagName(directive.target_mode),
+                directive.guide_name,
+                is_forced_npc,
+            });
+        }
+        const eff_profile = if (directive.force_safe) battle_mod.BattleProfile.safe else battleProfile(opts.battle_profile);
         battles_done += 1;
         ctx.logf("info", "第 {d} 场战斗", .{battles_done});
-        const result = fightOnce(ctx, mode, cfg, &plan, opts.max_turn, battleProfile(opts.battle_profile), progress);
+        const result = fightOnceFull(ctx, mode, cfg, &plan, opts.max_turn, eff_profile, directive, opts.skip_story, progress);
         if (result.exceeded) {
             ctx.log("error", "单场回合数超限，停止刷本");
             break;
