@@ -206,11 +206,23 @@ pub const Detect = struct {
         return self.anyMatch(img, &colors, rr(80 + 257 * 4, 537, 80 + 257 * 4 + 51, 581), 0.2);
     }
 
-    /// 选卡界面的 1x 战斗倍速图标检测（MIT 模板自 davinci 1920→1280 缩放）；若已在 2x 返回 null。
+    /// 战斗速度图标区域：只框右上角三角图标，避开下方「战斗速度」文字。
+    /// 实测双三角模板对文字误匹配 ~0.09，原大 ROI(1080,18,1185,92) 在 1x 状态也会误判成 2x；
+    /// 单三角是双三角的子集，单三角模板在 1x/2x 都能命中 ~0.012，不能用来判状态。
+    fn battleSpeedIconRoi() Rect {
+        return rr(1108, 38, 1165, 72);
+    }
+
+    /// 选卡界面战斗速度是否已为 2x（双三角图标）。
+    /// 实测图标 ROI 分数：2x≈0.13、1x≈0.30，取中间阈值 0.22 区分。
+    pub fn isBattleSpeed2x(self: *const Detect) bool {
+        return self.has("battle/speed_2", battleSpeedIconRoi(), 0.22);
+    }
+
+    /// 选卡界面的 1x 战斗倍速图标位置（单三角）；已在 2x 或无法确认时返回 null（fail-closed）。
     pub fn findBattleSpeed1x(self: *const Detect) ?HitPoint {
-        const roi = rr(1080, 18, 1185, 92);
-        if (self.has("battle/speed_2", roi, 0.14)) return null;
-        return self.find("battle/speed_1", roi, 0.14);
+        if (self.isBattleSpeed2x()) return null;
+        return self.find("battle/speed_1", rr(1080, 18, 1185, 92), 0.14);
     }
 
     /// 战斗回合开始右上角「战斗菜单」入口按钮中心点。

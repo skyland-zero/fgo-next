@@ -25,6 +25,25 @@ pub const TargetMode = enum {
     stall_survive,
 };
 
+/// 波次级指令覆盖：同一关卡标题下不同波次机制不同（如阎魔帐 2/3 与 3/3）时使用。
+/// 未指定的字段保持主指令值；stage 为 1 基波次号。
+pub const StageOverride = struct {
+    stage: i64 = 0,
+    target_mode: TargetMode = .auto,
+    force_safe: ?bool = null,
+    prefer_arts_charge: ?bool = null,
+    no_wave_hold: ?bool = null,
+    allow_support_np: ?bool = null,
+    detect_immortal_boss: ?bool = null,
+    focus_danger_np: ?bool = null,
+    avoid_aoe_when_adds: ?bool = null,
+    focus_immortal_for_guts: ?bool = null,
+    prefer_same_color_chain: ?bool = null,
+    protect_support: ?bool = null,
+    max_skills_per_turn: ?u8 = null,
+    hold_np_turns: ?u8 = null,
+};
+
 pub const BattleDirective = struct {
     target_mode: TargetMode = .auto,
     force_safe: bool = false,
@@ -34,6 +53,18 @@ pub const BattleDirective = struct {
     detect_immortal_boss: bool = false,
     focus_danger_np: bool = false,
     avoid_aoe_when_adds: bool = false,
+    /// 优先打疑似无限战续目标直到触发战续（帕里斯幕间：触发敌方战续即通关）。
+    focus_immortal_for_guts: bool = false,
+    /// 选卡优先同色三连携（邪龙小姐测验：同色连携逐色解除耐性）。
+    prefer_same_color_chain: bool = false,
+    /// 治疗/防御技能优先给助战 NPC（特拉洛克：保护尼莫）。
+    protect_support: bool = false,
+    /// 每回合最多主动施放的技能数（0=不限）。用于「同回合≤2技能」类机制关。
+    max_skills_per_turn: u8 = 0,
+    /// 前 N 个全场回合不使用宝具（0=不限）。用于「前几回合宝具耐性极高」类机制关。
+    hold_np_turns: u8 = 0,
+    /// 按波次覆盖指令（同一标题下不同波机制不同）。
+    stage_overrides: []const StageOverride = &.{},
     guide_category: []const u8 = "",
     guide_name: []const u8 = "",
 };
@@ -50,6 +81,29 @@ pub const QuestRule = struct {
     detect_immortal_boss: bool = false,
     focus_danger_np: bool = false,
     avoid_aoe_when_adds: bool = false,
+    focus_immortal_for_guts: bool = false,
+    prefer_same_color_chain: bool = false,
+    protect_support: bool = false,
+    max_skills_per_turn: u8 = 0,
+    hold_np_turns: u8 = 0,
+    stage_overrides: []const StageOverride = &.{},
+};
+
+const JsonStageOverride = struct {
+    stage: i64 = 0,
+    target_mode: []const u8 = "auto",
+    force_safe: ?bool = null,
+    prefer_arts_charge: ?bool = null,
+    no_wave_hold: ?bool = null,
+    allow_support_np: ?bool = null,
+    detect_immortal_boss: ?bool = null,
+    focus_danger_np: ?bool = null,
+    avoid_aoe_when_adds: ?bool = null,
+    focus_immortal_for_guts: ?bool = null,
+    prefer_same_color_chain: ?bool = null,
+    protect_support: ?bool = null,
+    max_skills_per_turn: ?u8 = null,
+    hold_np_turns: ?u8 = null,
 };
 
 const JsonRule = struct {
@@ -64,6 +118,12 @@ const JsonRule = struct {
     detect_immortal_boss: bool = false,
     focus_danger_np: bool = false,
     avoid_aoe_when_adds: bool = false,
+    focus_immortal_for_guts: bool = false,
+    prefer_same_color_chain: bool = false,
+    protect_support: bool = false,
+    max_skills_per_turn: u8 = 0,
+    hold_np_turns: u8 = 0,
+    stage_overrides: []const JsonStageOverride = &.{},
 };
 
 const JsonConfig = struct {
@@ -86,12 +146,30 @@ pub const Loaded = struct {
         self.* = undefined;
     }
 
-    /// 根据关卡标题或章节/地图标题匹配攻略规则（两者皆可命中，优先主标题匹配）。
+    /// 根据关卡标题或章节/地图标题匹配攻略规则。
+    /// 先按 secondary（具体地图/节标题）找最长命中 key，再按 primary（列表/章节标题）找最长命中 key：
+    /// 这样「妖精骑士」这类短泛 key 不会遮蔽「妖精骑士兰斯洛特」等具体规则，
+    /// 同时多波关卡的具体波次标题（如阎魔帐 3/3「鬼之腕」）能优先于泛列表标题命中。
     pub fn matchQuest(self: *const Loaded, primary_title: []const u8, secondary_title: []const u8) ?QuestRule {
+        var best: ?QuestRule = null;
+        var best_len: usize = 0;
         for (self.rules) |r| {
-            if (containsAny(secondary_title, r.keys) or containsAny(primary_title, r.keys)) return r;
+            const l = longestKeyLen(secondary_title, r.keys);
+            if (l > best_len) {
+                best_len = l;
+                best = r;
+            }
         }
-        return null;
+        if (best != null) return best;
+        best_len = 0;
+        for (self.rules) |r| {
+            const l = longestKeyLen(primary_title, r.keys);
+            if (l > best_len) {
+                best_len = l;
+                best = r;
+            }
+        }
+        return best;
     }
 };
 
@@ -136,6 +214,25 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8, source_path: []cons
             }
         }
         if (!has_valid_key) return error.InvalidStrategyConfig;
+        const overrides = try aa.alloc(StageOverride, jr.stage_overrides.len);
+        for (jr.stage_overrides, 0..) |jo, k| {
+            overrides[k] = .{
+                .stage = jo.stage,
+                .target_mode = try parseTargetMode(jo.target_mode),
+                .force_safe = jo.force_safe,
+                .prefer_arts_charge = jo.prefer_arts_charge,
+                .no_wave_hold = jo.no_wave_hold,
+                .allow_support_np = jo.allow_support_np,
+                .detect_immortal_boss = jo.detect_immortal_boss,
+                .focus_danger_np = jo.focus_danger_np,
+                .avoid_aoe_when_adds = jo.avoid_aoe_when_adds,
+                .focus_immortal_for_guts = jo.focus_immortal_for_guts,
+                .prefer_same_color_chain = jo.prefer_same_color_chain,
+                .protect_support = jo.protect_support,
+                .max_skills_per_turn = jo.max_skills_per_turn,
+                .hold_np_turns = jo.hold_np_turns,
+            };
+        }
         out[i] = .{
             .category = if (jr.category.len > 0) jr.category else "general",
             .keys = jr.keys,
@@ -148,6 +245,12 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8, source_path: []cons
             .detect_immortal_boss = jr.detect_immortal_boss,
             .focus_danger_np = jr.focus_danger_np,
             .avoid_aoe_when_adds = jr.avoid_aoe_when_adds,
+            .focus_immortal_for_guts = jr.focus_immortal_for_guts,
+            .prefer_same_color_chain = jr.prefer_same_color_chain,
+            .protect_support = jr.protect_support,
+            .max_skills_per_turn = jr.max_skills_per_turn,
+            .hold_np_turns = jr.hold_np_turns,
+            .stage_overrides = overrides,
         };
     }
 
@@ -307,12 +410,14 @@ pub fn refreshCtx(current: *?Loaded, ctx: *context.Context, custom_path: []const
     }
 }
 
-fn containsAny(haystack: []const u8, keys: []const []const u8) bool {
-    if (haystack.len == 0) return false;
+/// 返回 haystack 命中的最长 key 长度；0 表示未命中。长 key 更具体，优先于短泛 key。
+fn longestKeyLen(haystack: []const u8, keys: []const []const u8) usize {
+    if (haystack.len == 0) return 0;
+    var best: usize = 0;
     for (keys) |k| {
-        if (k.len > 0 and std.mem.indexOf(u8, haystack, k) != null) return true;
+        if (k.len > best and std.mem.indexOf(u8, haystack, k) != null) best = k.len;
     }
-    return false;
+    return best;
 }
 
 /// 综合「已匹配攻略 + 是否检测到限编/剧情固定NPC」产出战斗指令。
@@ -327,6 +432,12 @@ pub fn directiveFor(rule: ?QuestRule, is_forced_npc: bool) BattleDirective {
             .detect_immortal_boss = r.detect_immortal_boss or is_forced_npc,
             .focus_danger_np = r.focus_danger_np or is_forced_npc,
             .avoid_aoe_when_adds = r.avoid_aoe_when_adds,
+            .focus_immortal_for_guts = r.focus_immortal_for_guts,
+            .prefer_same_color_chain = r.prefer_same_color_chain,
+            .protect_support = r.protect_support,
+            .max_skills_per_turn = r.max_skills_per_turn,
+            .hold_np_turns = r.hold_np_turns,
+            .stage_overrides = r.stage_overrides,
             .guide_category = r.category,
             .guide_name = r.name,
         };

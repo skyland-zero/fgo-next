@@ -324,6 +324,9 @@ pub fn fightOnceFull(
     progress: Progress,
 ) FightResult {
     progress.set(progress.ptr, "战斗中", 0);
+    if (mode != .smart and directive.guide_name.len > 0) {
+        ctx.logf("warn", "战斗策略 {s} 不消费攻略指令（仅 force_safe 经 profile 生效），攻略[{s}] 未实际套用", .{ @tagName(mode), directive.guide_name });
+    }
     var battle = battle_mod.Battle.init(ctx, mode, cfg, .{ .max_turns = max_turn, .profile = profile, .skip_story = skip_story, .directive = directive });
     if (mode == .plan) battle.setPlan(plan);
     const result = battle.run();

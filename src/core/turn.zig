@@ -184,20 +184,24 @@ fn ensureBattleSettingsOptimal(ctx: *context.Context, detect: *detect_mod.Detect
     ctx.updateTeamProfile(ctx.team_cache);
 }
 
-/// 选卡界面检查并确保 2x 战斗倍速；若检出 1x 则切换为 2x 并触发下一回合复查「战斗菜单」。
+/// 选卡界面检查并确保 2x 战斗倍速。
+/// 关键：只有确认看到 1x 单三角才点一次；认不出就不点（fail-closed）。
+/// 切换动画落定后只读回校验，绝不再补点第二次——旧逻辑的「复查到 1x 就再点」
+/// 会把本来 2x 的状态反向切回 1x（单三角模板在 2x 的双三角图标上也会命中）。
 fn ensureBattleSpeed2x(ctx: *context.Context, detect: *detect_mod.Detect, speed_checked: *bool) void {
     if (speed_checked.*) return;
     speed_checked.* = true;
-    const sp = detect.findBattleSpeed1x() orelse return;
+    if (detect.isBattleSpeed2x()) return; // 本来就是 2x：不动
+    const sp = detect.findBattleSpeed1x() orelse return; // 没确认 1x：不猜、不点
     tapPoint(ctx, sp);
-    ctx.log("info", "检测到 1x 战斗倍速，切换为 2x 并标记复查战斗设置");
-    _ = ctx.sleepMs(90);
+    ctx.log("info", "检测到 1x 战斗倍速，切换为 2x");
+    _ = ctx.sleepMs(400); // 等图标切换动画落定
     refreshOrLog(ctx);
-    if (detect.findBattleSpeed1x()) |sp2| {
-        tapPoint(ctx, sp2);
-        _ = ctx.sleepMs(90);
-        refreshOrLog(ctx);
+    if (!detect.isBattleSpeed2x()) {
+        ctx.log("warn", "倍速切换后仍未确认 2x，本回合不再补点（避免把 2x 反向切回 1x）");
+        return;
     }
+    ctx.log("info", "倍速已确认为 2x，标记下一回合复查战斗设置");
     if (ctx.team_cache.battle_settings_ok) {
         ctx.team_cache.battle_settings_ok = false;
         ctx.updateTeamProfile(ctx.team_cache);
@@ -1080,6 +1084,10 @@ pub const Turn = struct {
     countdown_s: [3][3]i32 = .{ .{ 0, 0, 0 }, .{ 0, 0, 0 }, .{ 0, 0, 0 } },
     main_carry: usize = 0,
     speed_checked: bool = false,
+    /// 全场回合数（runTurn 的 turn_no），不随波次重置；用于「前 N 回合」类机制。
+    total_turn: i64 = 0,
+    /// 已套用波次覆盖的 stage（0=未套用），避免每回合重复打日志。
+    override_applied_stage: i64 = 0,
     directive: interlude_strategy.BattleDirective = .{},
     prev_enemy_hp: [6]i64 = @splat(0),
     immortal_mask: [6]bool = @splat(false),
@@ -1110,6 +1118,8 @@ pub const Turn = struct {
         multi_kill: bool = false,
         prefers_np_recharge: bool = false,
         first_buster: bool = false,
+        /// 同色三连携优先（邪龙小姐测验逐色解除耐性）。
+        prefer_same_color_chain: bool = false,
         servant_atk: [3]i32 = .{ 10000, 10000, 10000 },
     };
 
@@ -1157,6 +1167,31 @@ pub const Turn = struct {
         return self.servant_id[pos] != 0 or self.servant_class[pos] >= 0;
     }
 
+    /// 按当前波次应用指令覆盖（同一标题下不同波机制不同，如阎魔帐 2/3 与 3/3）。
+    fn applyStageDirective(self: *Turn) void {
+        for (self.directive.stage_overrides) |o| {
+            if (o.stage != self.stage or self.override_applied_stage == o.stage) continue;
+            self.directive.target_mode = o.target_mode;
+            if (o.force_safe) |v| self.directive.force_safe = v;
+            if (o.prefer_arts_charge) |v| self.directive.prefer_arts_charge = v;
+            if (o.no_wave_hold) |v| self.directive.no_wave_hold = v;
+            if (o.allow_support_np) |v| self.directive.allow_support_np = v;
+            if (o.detect_immortal_boss) |v| self.directive.detect_immortal_boss = v;
+            if (o.focus_danger_np) |v| self.directive.focus_danger_np = v;
+            if (o.avoid_aoe_when_adds) |v| self.directive.avoid_aoe_when_adds = v;
+            if (o.focus_immortal_for_guts) |v| self.directive.focus_immortal_for_guts = v;
+            if (o.prefer_same_color_chain) |v| self.directive.prefer_same_color_chain = v;
+            if (o.protect_support) |v| self.directive.protect_support = v;
+            if (o.max_skills_per_turn) |v| self.directive.max_skills_per_turn = v;
+            if (o.hold_np_turns) |v| self.directive.hold_np_turns = v;
+            self.override_applied_stage = o.stage;
+            self.detect.ctx.logf("info", "波次 {d} 套用攻略波次覆盖: {s} / {s}", .{
+                self.stage, @tagName(self.directive.target_mode), self.directive.guide_name,
+            });
+            break;
+        }
+    }
+
     pub fn runTurn(self: *Turn, turn_no: i64) void {
         const ctx = self.detect.ctx;
         const t_turn0 = ctx.monoMs();
@@ -1181,6 +1216,8 @@ pub const Turn = struct {
         }
         if (stage_new >= 0) self.stage = stage_new;
         self.stage_turn = 1 + self.stage_turn;
+        self.total_turn = turn_no;
+        self.applyStageDirective();
         if (turn_no == 1) {
             var friend = [_]bool{ false, false, false };
             for (&friend, 0..) |*f, i| f.* = self.detect.isServantFriend(i);
@@ -1478,7 +1515,10 @@ pub const Turn = struct {
             for (row) |*v| v.* = @max(0, v.* - 1);
         }
         var cast_count: usize = 0;
+        const skill_cap: usize = self.directive.max_skills_per_turn;
         while (!self.detect.ctx.isCancelled()) {
+            // 机制关：同回合技能数上限（如卡玛佐兹 ≥3 技能会给敌即死），到顶即停手。
+            if (skill_cap > 0 and cast_count >= skill_cap) break;
             var best_pos: usize = 0;
             var best_skill: usize = 0;
             var best_dec: ?SkillDecision = null;
@@ -1638,8 +1678,11 @@ pub const Turn = struct {
                 var min_hp: i64 = 999999;
                 var min_pos: usize = pos;
                 for (0..3) |j| {
-                    if (self.slotActive(j) and st.hp[j] < min_hp) {
-                        min_hp = st.hp[j];
+                    if (!self.slotActive(j)) continue;
+                    // 护尼莫：助战/NPC 位视为更低血，治疗优先指向它
+                    const key_hp = st.hp[j] - (if (self.directive.protect_support and self.detect.isServantFriend(j)) @as(i64, 6000) else 0);
+                    if (key_hp < min_hp) {
+                        min_hp = key_hp;
                         min_pos = j;
                     }
                 }
@@ -1655,7 +1698,8 @@ pub const Turn = struct {
             if (smeta.has(tables.SkillTag.survive)) {
                 self.ensureServantHp(st);
                 self.ensureEnemyNpFull(st);
-                const low_hp = st.hp[pos] < (if (self.directive.force_safe) @as(i64, 5800) else if (self.profile == .fast) @as(i64, 3000) else 4200);
+                const protect_bonus: i64 = if (self.directive.protect_support and self.detect.isServantFriend(pos)) 4000 else 0;
+                const low_hp = st.hp[pos] < ((if (self.directive.force_safe) @as(i64, 5800) else if (self.profile == .fast) @as(i64, 3000) else 4200) + protect_bonus);
                 const urgent = st.enemy_np_full and (self.profile == .safe or (st.is_final_wave and st.enemy_hp_max >= 60000));
                 const stall_rotate = self.directive.target_mode == .stall_survive and (self.stage_turn >= 2 or st.enemy_alive >= 1) and st.hp[pos] < 9500;
                 if (low_hp or urgent or stall_rotate) {
@@ -1939,6 +1983,8 @@ pub const Turn = struct {
             score += term * resist8[p] * atk_w * @as(f64, @floatFromInt(@intFromBool(!sealed5[p])));
         }
         if (code == 3) score += 2.2;
+        // 同色三连携优先（邪龙小姐测验类逐色解除耐性机制）。
+        if (eval_ctx.prefer_same_color_chain and code >= 0 and code <= 2) score += 3.5;
 
         var same_group = true;
         for (picks[1..]) |p| {
@@ -2036,7 +2082,7 @@ pub const Turn = struct {
 
     fn bestTargetSlot(self: *const Turn, hp: [6]i64, st_carrier: ?usize, danger: [6]u8) usize {
         const max_slots: usize = if (self.detect.enemy_grid == 2) 6 else 3;
-        const skip_immortal = self.hasNonImmortalAlive(hp);
+        const skip_immortal = self.hasNonImmortalAlive(hp) and !self.directive.focus_immortal_for_guts;
         const max_hp = @max(@as(i64, 1), maxAliveHp(hp));
         if (st_carrier) |sc_pos| {
             if (self.directive.target_mode != .adds_first and self.directive.target_mode != .focus_boss_first) {
@@ -2061,11 +2107,17 @@ pub const Turn = struct {
             const avg_adv = if (team_n > 0) team_adv / @as(f64, @floatFromInt(team_n)) else 1.0;
             const hp_ratio = @as(f64, @floatFromInt(hp[e])) / @as(f64, @floatFromInt(max_hp));
             const danger_bonus: f64 = if (danger[e] >= 2) 42.0 else if (danger[e] == 1) 16.0 else 0.0;
-            const sc: f64 = switch (self.directive.target_mode) {
+            var sc: f64 = switch (self.directive.target_mode) {
                 .adds_first => (1.0 - hp_ratio) * 60.0 + carry_adv * 16.0 + danger_bonus * 0.4,
                 .focus_boss_first => hp_ratio * 55.0 + carry_adv * 22.0 + danger_bonus * 0.5,
+                // 多职阶混编：严选主C克制、打高血目标，弱化收残，避免 AoE 均摊。
+                .multi_class_sweep => 88.0 * carry_adv + 10.0 * avg_adv + hp_ratio * 20.0 + danger_bonus * 0.9,
+                // 限时破条：集中高血本体 + 主C克制，不收残血小怪。
+                .rush_break => 46.0 * carry_adv + hp_ratio * 42.0 + danger_bonus * 0.7,
                 else => 35.0 * carry_adv + 12.0 * avg_adv + 24.0 * (1.0 - hp_ratio) + danger_bonus,
             };
+            // 帕里斯类关卡：通关条件是触发敌方战续，优先打疑似无限战续目标直到触发。
+            if (self.directive.focus_immortal_for_guts and self.immortal_mask[e]) sc += 120.0;
             if (sc > best_sc) {
                 best_sc = sc;
                 best_tgt = e;
@@ -2147,7 +2199,11 @@ pub const Turn = struct {
         var support_n: usize = 0;
         var area_n: usize = 0;
         var targeted_n: usize = 0;
+        // 机制关：前 N 个全场回合不交宝具（如盖提亚前 3 回合宝具耐性极高），不随波次重置。
+        const np_hold = self.directive.hold_np_turns > 0 and
+            self.total_turn <= @as(i64, self.directive.hold_np_turns);
         for (0..3) |j| {
+            if (np_hold) break;
             if (!ready[j] or !self.slotActive(j)) continue;
             if (self.servant_id[j] == 0) {
                 // 未知新从者已满 NP：在末波或非低血波按 AoE 保守出牌
@@ -2344,6 +2400,7 @@ pub const Turn = struct {
                 .multi_kill = multi_kill,
                 .prefers_np_recharge = (self.directive.prefer_arts_charge or (!is_final) or (hp_readable and max_hp >= 75000)) and self.anyDpsStillCharging(&ready),
                 .first_buster = self.profile == .fast and multi_kill,
+                .prefer_same_color_chain = self.directive.prefer_same_color_chain,
                 .servant_atk = .{ self.atkOf(0), self.atkOf(1), self.atkOf(2) },
             };
 
