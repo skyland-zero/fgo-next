@@ -131,40 +131,85 @@ const Runner = struct {
     /// 清四类奖励/详情弹窗（MaaFgo `interrupt` 的 fgo-next 简化：OCR 证据驱动）。
     fn clearDialogs(self: *Runner) bool {
         var tries: usize = 0;
+        var saw_story_action = false;
+        var fade_waits: usize = 0;
         // 序章剧情可能有数行；每行要「跳过」+「是」两次，5 次不够（实测启动即停机）。
         while (tries < 36 and !self.ctx.isCancelled()) : (tries += 1) {
             if (!self.refresh()) return false;
             // 「是否跳过该段剧情？」确认框弹出后，右上角「跳过」仍可见；
             // 必须先确认「是」，否则会反复点跳过空转（实测卡死）。
             if (il.hasConfirmYes(self.ctx)) {
+                saw_story_action = true;
+                fade_waits = 0;
                 keys.tapCenter(self.ctx, il.confirm_yes);
-                self.sleep(500);
+                self.sleep(480);
                 continue;
             }
             if (il.hasFormationRestrictionPopup(self.ctx)) {
+                fade_waits = 0;
                 keys.tapCenter(self.ctx, il.restriction_close);
                 self.sleep(220);
                 continue;
             }
             if (self.opts.auto_handle_restrictions and il.hasAutoFormationConfirm(self.ctx)) {
+                fade_waits = 0;
                 keys.tapCenter(self.ctx, il.auto_formation_button);
-                self.sleep(700);
+                self.sleep(650);
                 continue;
             }
             if (self.opts.skip_story and !self.detect.isMainInterface() and il.hasSkip(self.ctx)) {
+                saw_story_action = true;
+                fade_waits = 0;
                 keys.tapCenter(self.ctx, il.skip);
                 self.sleep(320); // 跳过框紧随其后弹出，无需盲等 4000ms
                 continue;
             }
-            if (il.hasAnyText(self.ctx, il.popup_close, &.{ "关闭", "返回", "继续" })) {
-                keys.tapCenter(self.ctx, il.popup_close);
-                self.sleep(220);
+            if (il.hasTapHint(self.ctx)) {
+                saw_story_action = true;
+                fade_waits = 0;
+                keys.tapCenter(self.ctx, il.tap_hint);
+                self.sleep(280);
                 continue;
             }
-            if (il.hasAnyText(self.ctx, il.center_close, &.{ "关闭", "返回", "继续" })) {
-                keys.tapCenter(self.ctx, il.center_close);
-                self.sleep(220);
+            if (il.hasAnyText(self.ctx, il.popup_close, &.{ "关闭", "返回", "继续", "退出" })) {
+                fade_waits = 0;
+                keys.tapCenter(self.ctx, il.popup_close);
+                self.sleep(260);
                 continue;
+            }
+            if (il.hasAnyText(self.ctx, il.center_close, &.{ "关闭", "返回", "继续", "退出" })) {
+                fade_waits = 0;
+                keys.tapCenter(self.ctx, il.center_close);
+                self.sleep(260);
+                continue;
+            }
+            if (il.hasAnyText(self.ctx, il.popup_left_close, &.{ "关闭", "返回", "取消", "不确认" })) {
+                fade_waits = 0;
+                keys.tapCenter(self.ctx, il.popup_left_close);
+                self.sleep(260);
+                continue;
+            }
+            if ((il.hasAnyText(self.ctx, il.friend_req_title, &.{ "好友", "申请" }) or
+                il.hasText(self.ctx, il.friend_req_accept, "申请好友")) and
+                (self.ctx.match("addfriend", il.friend_req_decline, 0.08).found or
+                    il.hasAnyText(self.ctx, il.friend_req_decline, &.{ "结束", "结" })))
+            {
+                fade_waits = 0;
+                keys.tapCenter(self.ctx, il.friend_req_decline);
+                self.sleep(260);
+                continue;
+            }
+            if (saw_story_action and fade_waits < 3 and
+                !il.isInterludeList(self.ctx) and !il.isOnMap(self.ctx, &self.detect) and
+                !il.isGatePage(self.ctx) and !self.detect.isMainInterface() and !il.hasBack(self.ctx) and
+                !self.detect.isChooseFriend() and !self.detect.isBattleFormation() and
+                !self.detect.isTurnBegin() and !self.detect.isBattleResult())
+            {
+                if (il.isFadeScreen(self.ctx) or fade_waits == 0) {
+                    fade_waits += 1;
+                    self.sleep(260);
+                    continue;
+                }
             }
             break;
         }
@@ -231,9 +276,8 @@ const Runner = struct {
             for (candidates, 0..) |c, ci| {
                 const j = il.classify(ctx, c, map_mode);
                 if (pages == 0 and ci < 5) ctx.logf("info", "候选{d}: y={d} bright={d} warm={d} acc={d} unc={d} lock={d} done={d}", .{
-                    ci, c.row.y, c.brightness, c.warm_ratio,
-                    @intFromBool(j.accepted != null), @intFromBool(j.uncertain),
-                    @intFromBool(j.locked), @intFromBool(j.completed),
+                    ci,                               c.row.y,                   c.brightness,           c.warm_ratio,
+                    @intFromBool(j.accepted != null), @intFromBool(j.uncertain), @intFromBool(j.locked), @intFromBool(j.completed),
                 });
                 if (j.uncertain) {
                     uncertain_count += 1;
@@ -351,7 +395,7 @@ const Runner = struct {
         const start = nowMs(ctx);
         while (!ctx.isCancelled()) {
             if (self.refresh() and self.detect.isBattleFormation()) return true;
-            self.sleep(250);
+            self.sleep(90);
             if (expired(ctx, self.opts.settle_ms, start)) {
                 ctx.log("error", "等待编队界面超时，停机");
                 return false;
@@ -365,23 +409,34 @@ const Runner = struct {
         const ctx = self.ctx;
         if (!self.refresh()) return false;
         if (!self.detect.isTurnBegin()) {
-            // 尚未开战：AP → 助战 → 编队 → 开始按钮（识别中心点击）。
-            if (self.detect.isApEmpty() and !task_farm.eatApple(ctx, &self.apples_left, self.opts.apple_kind)) {
-                ctx.log("info", "AP 不足且无苹果，停机");
-                return false;
-            }
-            if (self.detect.isChooseFriend()) {
-                if (!support_mod.choose(ctx, &self.detect, &self.support_cfg, self.opts.settle_ms)) return false;
-            }
-            if (!self.waitFormation()) return false;
-            if (!self.refresh()) return false;
-            if (!self.detect.isTurnBegin()) {
+            // 尚未开战：AP → 助战 → 编队 → 开始按钮（若「该支援角色不存在」退回助战，最多自动重选 2 轮）。
+            var friend_round: usize = 0;
+            while (friend_round < 2 and !ctx.isCancelled()) : (friend_round += 1) {
+                if (!self.refresh()) return false;
+                if (self.detect.isTurnBegin()) break;
+                if (self.detect.isApEmpty() and !task_farm.eatApple(ctx, &self.apples_left, self.opts.apple_kind)) {
+                    ctx.log("info", "AP 不足且无苹果，停机");
+                    return false;
+                }
+                if (self.detect.isChooseFriend()) {
+                    if (!support_mod.choose(ctx, &self.detect, &self.support_cfg, self.opts.settle_ms)) return false;
+                }
+                if (!self.waitFormation()) return false;
+                if (!self.refresh()) return false;
+                support_mod.cacheFormation(ctx, &self.detect);
+                if (self.detect.isTurnBegin()) break;
                 // 自动编队/弹窗过场中第一次点击可能被吞：有界重试，每轮重新截图+模板命中中心。
                 const start_rect = vision.Rect{ .x = 1070, .y = 632, .w = 200, .h = 78 };
                 var tries: usize = 0;
+                var kicked_back = false;
                 while (tries < 16 and !ctx.isCancelled()) : (tries += 1) {
                     if (!self.refresh()) return false;
                     if (self.detect.isTurnBegin()) break;
+                    if (self.detect.isChooseFriend()) {
+                        ctx.log("warn", "助战变更退回助战列表，重新选择助战");
+                        kicked_back = true;
+                        break;
+                    }
                     // 战斗条目也可能先播一段序章剧情：跳过至战斗/编队界面再继续等开战按钮。
                     if (il.hasSkip(ctx)) {
                         if (!self.skipDialogue(true)) return false;
@@ -389,20 +444,27 @@ const Runner = struct {
                     }
                     if (il.hasConfirmYes(ctx)) {
                         keys.tapCenter(ctx, il.confirm_yes);
+                        self.sleep(320);
+                        continue;
+                    }
+                    if (il.hasAnyText(ctx, il.popup_close, &.{ "退出", "关闭", "返回" })) {
+                        keys.tapCenter(ctx, il.popup_close);
                         self.sleep(600);
                         continue;
                     }
                     if (self.tapMatch("battlebegin", start_rect, 0.05)) {
-                        self.sleep(1500);
+                        self.sleep(450);
                         if (!self.refresh()) return false;
                         if (self.detect.isTurnBegin()) break;
                     }
-                    self.sleep(700);
+                    self.sleep(250);
                 }
-                if (!self.detect.isTurnBegin()) {
-                    ctx.log("error", "多次点击开始战斗后仍未进本，停机保留现场");
-                    return false;
-                }
+                if (kicked_back) continue;
+                break;
+            }
+            if (!self.detect.isTurnBegin()) {
+                ctx.log("error", "多次点击开始战斗后仍未进本，停机保留现场");
+                return false;
             }
         }
         const result = task_farm.fightOnce(ctx, self.mode, self.cfg, &self.plan, self.opts.max_turn, task_farm.battleProfile(self.opts.battle_profile), self.progress);
@@ -413,46 +475,93 @@ const Runner = struct {
         if (!result.won) {
             ctx.log("warn", "本场败北，停机保留现场");
             keys.tapCenter(ctx, keys.defeatedRects()[0]);
-            self.sleep(500);
+            self.sleep(300);
             return false;
         }
         self.progress.set(self.progress.ptr, "结算中", result.turns);
-        // 吞「羁绊上升 / 幕间物语开放 / 从者资料更新 / 追加语音」四弹窗（FGO-py 10 空格）。
-        for (0..10) |_| {
+        // 先走识别驱动标准结算，再快进剩余「羁绊提升 / 幕间开放 / 圣晶石奖励」弹窗。
+        task_farm.settleBattle(ctx);
+        for (0..6) |_| {
             if (ctx.isCancelled()) break;
+            if (!self.refresh()) break;
+            if (il.isInterludeList(ctx) or il.isOnMap(ctx, &self.detect) or il.hasSkip(ctx) or il.hasReturnToList(ctx) or il.findBack(ctx).found) break;
+            if (il.hasTapHint(ctx)) {
+                keys.tapCenter(ctx, il.tap_hint);
+                self.sleep(220);
+                continue;
+            }
             keys.tapCenter(ctx, keys.attackRect());
-            self.sleep(400);
+            self.sleep(180);
         }
         return true;
     }
 
-    /// 跳过纯剧情：OCR「跳过/SKIP」命中框点击 + 「是」确认 + 4s 切换等待。
+    /// 跳过纯剧情：OCR「跳过/SKIP」命中框点击 + 「是」确认。
     /// `exit_on_battle` 为真（战斗前序章）时，进入回合/助战/编队/结算界面即视为跳过完成。
     fn skipDialogue(self: *Runner, exit_on_battle: bool) bool {
         const ctx = self.ctx;
         var tries: usize = 0;
         var idle: usize = 0;
-        while (tries < 120 and idle < 45 and !ctx.isCancelled()) : (tries += 1) {
+        while (tries < 240 and idle < 100 and !ctx.isCancelled()) : (tries += 1) {
             if (!self.refresh()) return false;
-            if (il.isInterludeList(ctx) or il.isOnMap(ctx, &self.detect)) return true;
-            if (exit_on_battle and (self.detect.isTurnBegin() or self.detect.isBattleFormation() or
-                self.detect.isChooseFriend() or self.detect.isBattleResult())) return true;
+            if (exit_on_battle) {
+                if (self.detect.isTurnBegin() or self.detect.isBattleFormation() or
+                    self.detect.isChooseFriend() or self.detect.isBattleFinished()) return true;
+                if (tries % 4 == 0 and self.detect.isBattleResult()) return true;
+            }
             // 确认框弹出后右上角「跳过」仍可见；必须先点「是」，
             // 否则会无限点「跳过」空转（与 clearDialogs 同序）。
             if (il.hasConfirmYes(ctx)) {
                 idle = 0;
                 keys.tapCenter(ctx, il.confirm_yes);
-                self.sleep(600);
+                self.sleep(420);
                 continue;
             }
             if (il.hasSkip(ctx)) {
                 idle = 0;
                 keys.tapCenter(ctx, il.skip);
-                self.sleep(4000);
+                self.sleep(300);
                 continue;
             }
+            if (tries % 2 == 0 and (il.isInterludeList(ctx) or il.isOnMap(ctx, &self.detect))) return true;
+            if (tries % 3 == 0) {
+                if (il.hasTapHint(ctx)) {
+                    idle = 0;
+                    keys.tapCenter(ctx, il.tap_hint);
+                    self.sleep(260);
+                    continue;
+                }
+                if (il.hasAnyText(ctx, il.popup_close, &.{ "关闭", "返回", "继续", "退出" })) {
+                    idle = 0;
+                    keys.tapCenter(ctx, il.popup_close);
+                    self.sleep(320);
+                    continue;
+                }
+                if (il.hasAnyText(ctx, il.center_close, &.{ "关闭", "返回", "继续", "退出" })) {
+                    idle = 0;
+                    keys.tapCenter(ctx, il.center_close);
+                    self.sleep(320);
+                    continue;
+                }
+                if (il.hasAnyText(ctx, il.popup_left_close, &.{ "关闭", "返回", "取消", "不确认" })) {
+                    idle = 0;
+                    keys.tapCenter(ctx, il.popup_left_close);
+                    self.sleep(320);
+                    continue;
+                }
+                if ((il.hasAnyText(ctx, il.friend_req_title, &.{ "好友", "申请" }) or
+                    il.hasText(ctx, il.friend_req_accept, "申请好友")) and
+                    (ctx.match("addfriend", il.friend_req_decline, 0.08).found or
+                        il.hasAnyText(ctx, il.friend_req_decline, &.{ "结束", "结" })))
+                {
+                    idle = 0;
+                    keys.tapCenter(ctx, il.friend_req_decline);
+                    self.sleep(320);
+                    continue;
+                }
+            }
             idle += 1;
-            self.sleep(400);
+            self.sleep(200);
         }
         ctx.log("error", "剧情跳过超时，停机");
         return false;
@@ -494,15 +603,21 @@ const Runner = struct {
             self.sleep(1200);
         }
         var tries: usize = 0;
-        while (tries < 12 and !ctx.isCancelled()) : (tries += 1) {
+        while (tries < 20 and !ctx.isCancelled()) : (tries += 1) {
+            if (!self.clearDialogs()) return false;
             if (!self.refresh()) return false;
             if (il.isInterludeList(ctx) or il.isOnMap(ctx, &self.detect)) return true;
+            if (il.hasReturnToList(ctx)) {
+                keys.tapCenter(ctx, il.return_list);
+                self.sleep(800);
+                continue;
+            }
             const b = il.findBack(ctx);
             if (b.found) {
                 const n = vision.toNormalized(b.x, b.y);
                 ctx.tap(n.x, n.y) catch {};
             }
-            self.sleep(600);
+            self.sleep(450);
         }
         if (self.reentered_at == self.completed) {
             ctx.log("error", "结算后重进列表仍失败，停机保留现场");
@@ -516,8 +631,11 @@ const Runner = struct {
     fn reenterFromHome(self: *Runner) bool {
         const ctx = self.ctx;
         var backs: usize = 0;
+        var unknown_ticks: usize = 0;
+        var loading_waits: usize = 0;
         var on_gate = false;
-        while (backs < 12 and !ctx.isCancelled()) : (backs += 1) {
+        while (backs < 24 and !ctx.isCancelled()) : (backs += 1) {
+            if (!self.clearDialogs()) return false;
             if (!self.refresh()) return false;
             if (il.isInterludeList(ctx) or il.isOnMap(ctx, &self.detect)) return true;
             if (il.isGatePage(ctx)) {
@@ -525,21 +643,33 @@ const Runner = struct {
                 break;
             }
             const b = il.findBack(ctx);
-            if (!b.found and self.detect.isMainInterface()) break;
+            if (!b.found and (self.detect.isMainInterface() or il.hasGateTab(ctx))) break;
             if (!b.found and il.hasText(ctx, il.terminal_btn, "管理室")) {
+                unknown_ticks = 0;
                 keys.tapCenter(ctx, il.terminal_btn);
                 self.sleep(800);
                 continue;
             }
             if (!b.found) {
+                if (loading_waits < 24 and il.isLoading(ctx)) {
+                    loading_waits += 1;
+                    self.sleep(500);
+                    continue;
+                }
+                if (unknown_ticks < 16) {
+                    unknown_ticks += 1;
+                    self.sleep(450);
+                    continue;
+                }
                 ctx.log("error", "未知界面且无后退按钮，停机保留现场");
                 return false;
             }
+            unknown_ticks = 0;
             const n = vision.toNormalized(b.x, b.y);
             ctx.tap(n.x, n.y) catch {};
             self.sleep(600);
         }
-        if (backs >= 12) {
+        if (backs >= 24) {
             ctx.log("error", "回主界面次数超限，停机");
             return false;
         }

@@ -79,6 +79,12 @@ pub const FarmOptions = struct {
     bond_fill_max_fills: i64 = 5,
 };
 
+fn hasOcr(ctx: *const context.Context, roi: vision.Rect, needle: []const u8) bool {
+    const txt = ctx.ocrText(roi) catch return false;
+    defer ctx.deps.allocator.free(txt);
+    return std.mem.indexOf(u8, txt, needle) != null;
+}
+
 fn tapTmpl(ctx: *context.Context, name: []const u8, roi: vision.Rect, threshold: f64) bool {
     const hit = ctx.match(name, roi, threshold);
     if (!hit.found) return false;
@@ -97,11 +103,17 @@ pub fn isSettling(ctx: *const context.Context) bool {
     for (items) |it| {
         if (ctx.match(it.name, it.roi, 0.15).found) return true;
     }
+    if (ctx.match("addfriend", .{ .x = 160, .y = 570, .w = 345, .h = 95 }, 0.08).found and
+        (hasOcr(ctx, .{ .x = 340, .y = 190, .w = 600, .h = 75 }, "好友") or
+            hasOcr(ctx, .{ .x = 775, .y = 570, .w = 345, .h = 95 }, "申请好友")))
+    {
+        return true;
+    }
     return false;
 }
 
 /// 胜利结算：模板识别逐屏推进（请点击游戏界面 → 战利品「下一步」→
-/// 详情弹窗「关闭」→ 连续出击对话框「关闭」），回到地图/主界面后交回主循环。
+/// 详情弹窗「关闭」→ 连续出击对话框「关闭」→ 非好友支援「结束」），回到地图/主界面后交回主循环。
 /// 模板均从国服截图裁剪，来源见 PLAN.md；不写死裸坐标点击。
 pub fn settleBattle(ctx: *context.Context) void {
     var ticks: usize = 0;
@@ -122,21 +134,40 @@ pub fn settleBattle(ctx: *context.Context) void {
                 continue;
             }
         }
-        // 2) 战利品详情弹窗 → 点弹窗「关闭」。
+        // 2) 战后「是否向提供支援的玩家发送好友申请？」→ 点左侧「结束」跳过申请。
+        if (hasOcr(ctx, .{ .x = 340, .y = 190, .w = 600, .h = 75 }, "好友") or
+            hasOcr(ctx, .{ .x = 775, .y = 570, .w = 345, .h = 95 }, "申请好友"))
+        {
+            const friend_btn = vision.Rect{ .x = 160, .y = 570, .w = 345, .h = 95 };
+            if (tapTmpl(ctx, "addfriend", friend_btn, 0.08)) {
+                saw_settle = true;
+                idle_ticks = 0;
+                _ = ctx.sleepMs(220);
+                continue;
+            }
+            if (hasOcr(ctx, friend_btn, "结束") or hasOcr(ctx, friend_btn, "结")) {
+                saw_settle = true;
+                idle_ticks = 0;
+                keys.tapCenter(ctx, friend_btn);
+                _ = ctx.sleepMs(220);
+                continue;
+            }
+        }
+        // 3) 战利品详情弹窗 → 点弹窗「关闭」。
         if (tapTmpl(ctx, "settle/dialog_close", .{ .x = 450, .y = 500, .w = 400, .h = 150 }, 0.15)) {
             saw_settle = true;
             idle_ticks = 0;
             _ = ctx.sleepMs(160);
             continue;
         }
-        // 3) 「请点击游戏界面」→ 点提示中心推进。
+        // 4) 「请点击游戏界面」→ 点提示中心推进。
         if (tapTmpl(ctx, "settle/tap_hint", .{ .x = 350, .y = 580, .w = 580, .h = 120 }, 0.15)) {
             saw_settle = true;
             idle_ticks = 0;
             _ = ctx.sleepMs(150);
             continue;
         }
-        // 4) 「获得的战利品」→ 点右下「下一步」。
+        // 5) 「获得的战利品」→ 点右下「下一步」。
         if (ctx.match("settle/loot_title", .{ .x = 0, .y = 20, .w = 900, .h = 100 }, 0.15).found) {
             saw_settle = true;
             idle_ticks = 0;
@@ -150,7 +181,7 @@ pub fn settleBattle(ctx: *context.Context) void {
             idle_ticks = 0;
         } else if (saw_settle) {
             idle_ticks += 1;
-            if (idle_ticks >= 10) break;
+            if (idle_ticks >= 14) break;
         }
         _ = ctx.sleepMs(90);
     }
@@ -367,6 +398,7 @@ pub fn run(ctx: *context.Context, opts_in: FarmOptions, progress: Progress) void
                 if (!support_mod.choose(ctx, &detect, &support_cfg, opts.settle_ms)) break :outer;
                 if (!waitFormation(ctx, &detect, opts.settle_ms)) break :outer;
                 _ = refreshOrLog(ctx);
+                support_mod.cacheFormation(ctx, &detect);
                 if (detect.find("battlebegin", vision.Rect{ .x = 1070, .y = 632, .w = 200, .h = 78 }, 0.05)) |p| {
                     const n = vision.toNormalized(p.x, p.y);
                     ctx.tap(n.x, n.y) catch {};
@@ -408,6 +440,7 @@ pub fn run(ctx: *context.Context, opts_in: FarmOptions, progress: Progress) void
                 }
                 // 编队开始：模板命中中心点击（battlebegin 即开始战斗按钮），无命中回落空格键位。
                 _ = refreshOrLog(ctx);
+                support_mod.cacheFormation(ctx, &detect);
                 if (detect.find("battlebegin", vision.Rect{ .x = 1070, .y = 632, .w = 200, .h = 78 }, 0.05)) |p| {
                     const n = vision.toNormalized(p.x, p.y);
                     ctx.tap(n.x, n.y) catch {};

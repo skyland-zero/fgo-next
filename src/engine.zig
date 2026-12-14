@@ -108,6 +108,8 @@ pub const Engine = struct {
     /// OCR 实现：initOcr 成功后指向 OrtOcr，否则 ocr() 返回 ocr_null 降级门面。
     ocr_null: ocr_mod.NullOcr = .{},
     ocr_ort: ?*ort_mod.OrtOcr = null,
+    /// 最近一次任务/编队感知到的己方编队画像（供续跑与跨关助战智能直选）。
+    last_team: core_context.TeamProfile = .{},
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io, adb_path: []const u8, templates_dir: []const u8) Engine {
         var templates = templates_mod.TemplateStore.init(allocator, io, templates_dir);
@@ -127,6 +129,7 @@ pub const Engine = struct {
 
     /// 释放引擎持有的设备与字符串（进程级单例可不调，测试须调）。
     pub fn deinit(self: *Engine) void {
+        self.stopTask();
         if (self.adb_device) |d| d.deinit();
         if (self.mumu_device) |d| d.deinit();
         if (self.device.len > 0) self.allocator.free(self.device);
@@ -180,11 +183,10 @@ pub const Engine = struct {
     /// 为一次任务执行构造 Context（设备/模板/OCR/日志/帧回调/取消令牌全注入）。
     /// 调用方（任务线程）负责 deinit；未连设备时 device 为 null（动作返回 DeviceUnavailable）。
     pub fn createContext(self: *Engine) core_context.Context {
-        const dev: ?device.Device = blk: {
-            self.mutex.lockUncancelable(self.io);
-            defer self.mutex.unlock(self.io);
-            break :blk self.device_obj;
-        };
+        self.mutex.lockUncancelable(self.io);
+        const dev: ?device.Device = self.device_obj;
+        const init_team = self.last_team;
+        self.mutex.unlock(self.io);
         return core_context.Context.init(.{
             .allocator = self.allocator,
             .io = self.io,
@@ -196,6 +198,9 @@ pub const Engine = struct {
             .log_ptr = self,
             .on_frame_fn = frameAdapter,
             .on_frame_ptr = self,
+            .initial_team = init_team,
+            .on_team_fn = teamAdapter,
+            .on_team_ptr = self,
         });
     }
 
@@ -207,6 +212,13 @@ pub const Engine = struct {
     fn frameAdapter(ptr: *anyopaque, img: *const vision_mod.RgbaImage) void {
         const eng: *Engine = @ptrCast(@alignCast(ptr));
         eng.storeTaskFrame(img);
+    }
+
+    fn teamAdapter(ptr: *anyopaque, profile: *const core_context.TeamProfile) void {
+        const eng: *Engine = @ptrCast(@alignCast(ptr));
+        eng.mutex.lockUncancelable(eng.io);
+        defer eng.mutex.unlock(eng.io);
+        eng.last_team = profile.*;
     }
 
     /// 任务帧回写：编码 JPEG → 刷帧缓存 → 发 frame 事件（Context 帧回调与 preview 共用）。
@@ -813,7 +825,9 @@ pub const Engine = struct {
         const th = blk: {
             self.mutex.lockUncancelable(self.io);
             defer self.mutex.unlock(self.io);
-            break :blk self.task_thread;
+            const t = self.task_thread;
+            self.task_thread = null;
+            break :blk t;
         };
         if (th) |t| t.join();
     }

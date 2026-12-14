@@ -47,8 +47,37 @@ pub const LogFn = *const fn (*anyopaque, []const u8, []const u8) void;
 /// 每帧回调：引擎注入（编码预览帧、刷新缓存、发 frame 事件）。
 pub const FrameFn = *const fn (*anyopaque, *const vision.RgbaImage) void;
 
+pub const TeamNeed = enum(u8) {
+    auto = 0,
+    buster_support = 1,
+    arts_support = 2,
+    quick_support = 3,
+    dps = 4,
+};
+
+/// 跨界面/跨局共享的编队画像（由队伍确认页或战斗首回合感知写入，供智能助战直选）。
+pub const TeamProfile = struct {
+    valid: bool = false,
+    from_battle: bool = false,
+    team_index: i32 = -1,
+    primary_color: i8 = -1, // 0=Q, 1=A, 2=B, -1=未知
+    servant_ids: [6]i32 = .{ 0, 0, 0, 0, 0, 0 },
+    servant_classes: [6]i32 = .{ -1, -1, -1, -1, -1, -1 },
+    support_slot: i8 = -1,
+    dps_count: u8 = 0,
+    meta_support_count: u8 = 0,
+    buster_weight: u16 = 0,
+    arts_weight: u16 = 0,
+    quick_weight: u16 = 0,
+    enemy_class: i32 = -1,
+    need: TeamNeed = .auto,
+};
+
+pub const TeamFn = *const fn (*anyopaque, *const TeamProfile) void;
+
 fn noopLog(_: *anyopaque, _: []const u8, _: []const u8) void {}
 fn noopFrame(_: *anyopaque, _: *const vision.RgbaImage) void {}
+fn noopTeam(_: *anyopaque, _: *const TeamProfile) void {}
 
 /// 构造 Context 需要的依赖（设备/模板/OCR 可缺，缺失走与旧版一致的错误语义）。
 pub const Deps = struct {
@@ -62,6 +91,9 @@ pub const Deps = struct {
     log_ptr: *anyopaque = undefined,
     on_frame_fn: FrameFn = noopFrame,
     on_frame_ptr: *anyopaque = undefined,
+    initial_team: TeamProfile = .{},
+    on_team_fn: TeamFn = noopTeam,
+    on_team_ptr: *anyopaque = undefined,
     /// 采样节拍下限（识别太密没意义，也浪费电），0 时用默认 300ms。
     interval_ms: u64 = 0,
 };
@@ -81,11 +113,17 @@ pub const Context = struct {
     frame_img: ?vision.RgbaImage = null,
     /// 裁剪 OpenCV shim 的按帧匹配器（refresh 后重建；缺失时识别 fail-closed）。
     ocv: ?*opencv_shim.Matcher = null,
+    team_cache: TeamProfile = .{},
 
     pub fn init(deps: Deps) Context {
         var d = deps;
         if (d.interval_ms == 0) d.interval_ms = 300;
-        return .{ .deps = d };
+        return .{ .deps = d, .team_cache = d.initial_team };
+    }
+
+    pub fn updateTeamProfile(self: *Context, profile: TeamProfile) void {
+        self.team_cache = profile;
+        self.deps.on_team_fn(self.deps.on_team_ptr, &self.team_cache);
     }
 
     pub fn deinit(self: *Context) void {

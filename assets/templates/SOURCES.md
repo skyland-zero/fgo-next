@@ -12,3 +12,5 @@
   来自旧工程 `../fgo-go/assets/templates/` 及 `FGO-py` (`fgoImage/cn/storysummon.png`)，许可证 **AGPL-3.0**（与旧工程先例一致，使 `assets/templates` 战斗与基础 UI 可脱离 fallback 自足运行）。
 - `tables/skillmeta.tsv`:
   由 `dev/gen_skillmeta.ps1` 从 `MaaFgo` (`agent/battle_editor/data/catalog.json`, **AGPL-3.0**) 提取数值与效果位掩码生成。
+- `support/ref.png`:
+  来自旧工程 `../fgo-go/assets/templates/support/ref.png`（「助战编队确认」按钮参照模板，用于助战条目定位），许可证 **AGPL-3.0**。

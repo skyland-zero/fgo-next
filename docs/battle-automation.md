@@ -175,3 +175,6 @@ $$\text{carry\_score}_i = \frac{\max(1000, \text{ATK}_i)}{10000} \times \text{ad
    - **完整 Wave 1→3 3T 对拍校准**：对多波杂兵与绿卡/蓝卡连发回收做更多关卡实测，细调 `estAoeNpDmg` 与 `1T` Buff 留手血线阈值；
    - **换人礼装与多核接力**：当前 `Turn` 主要处理前排 3 人技能，后续可将御主技能（Order Change 换人、加攻、充能）纳入 `Turn` 自动编排；
    - **跨副本故事/战斗切换**：`farm` 任务假定关卡无预战剧情；含剧情的关卡（幕间/主线）应使用 `interlude` / `story-push`，或在需要时为 `farm` 增加可选的剧情跳过开关。
+3. **编队感知智能助战选人（`support.zig` + `detect.zig`）**：
+   - 未显式配置 `servant_id` / `template` 时，优先读取 `Engine` / `Context` 跨关共享的 `TeamProfile`（由「队伍确认」`readFormationSlots` 的 `class` 100% 图标与五卡色彩票配比，以及战斗首回合精确身份识别共同维护）；
+   - 若首次运行尚未缓存编队且列表存在玩家助战，支持单次预览「队伍确认」读取主色与已上阵拐体系（`红/蓝/绿卡拐` 或无打手时选 `主攻手`）后再点「返回」精准切换助战职阶页签（`Assassin / EX / Caster / Berserker` 等），按目标体系权重 + 宝具等级 + 满破练度 + `10/10/10` 技能 + 敌职阶克制打分直选最优助战。

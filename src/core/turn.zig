@@ -15,6 +15,7 @@ const card = @import("card.zig");
 const tables = @import("../tables.zig");
 const vision = @import("../vision.zig");
 const plan_mod = @import("plan.zig");
+const support_mod = @import("support.zig");
 
 // ---- 通用动作小工具 ----
 
@@ -619,8 +620,8 @@ fn scoreAndTapCards(ctx: *context.Context, detect: *detect_mod.Detect, profile: 
     var inputs: [5]card.CardScoreInput = undefined;
     for (&inputs, 0..) |*inp, i| {
         inp.* = .{
-            .color = @enumFromInt(colors[i]),
-            .resist = @enumFromInt(resists[i]),
+            .color = @fromBackingInt(@intCast(colors[i])),
+            .resist = @fromBackingInt(@intCast(resists[i])),
             .crit_stars = crits[i],
             .sealed = sealed[i],
             .group = groups[i],
@@ -960,7 +961,7 @@ pub const Turn = struct {
             for (0..3) |i| {
                 const friend_now = self.detect.isServantFriend(i);
                 if (self.slotActive(i) and self.detect.isServantDead(i, friend_now)) {
-                    _ = ctx.sleepMs(90);
+                    _ = ctx.sleepMs(220);
                     refreshOrLog(ctx);
                     const friend_chk = self.detect.isServantFriend(i);
                     if (self.detect.isServantDead(i, friend_chk)) {
@@ -979,6 +980,11 @@ pub const Turn = struct {
             for (0..max_slots) |i| {
                 self.enemy_class[i] = self.detect.getEnemyClass(i) orelse -1;
             }
+        }
+        if (turn_no == 1) {
+            var friend_b = [_]bool{ false, false, false };
+            for (&friend_b, 0..) |*f, i| f.* = self.detect.isServantFriend(i);
+            support_mod.updateFromBattle(ctx, self.rows, self.meta_rows, self.servant_id, self.servant_class, friend_b, self.enemy_class[0]);
         }
         self.enemy_hp = self.detect.getEnemyHpAll();
         var st = self.captureTurnState();
@@ -1093,7 +1099,8 @@ pub const Turn = struct {
             const atk_f = @as(f64, @floatFromInt(@max(1000, self.atkOf(i)))) / 10000.0;
             const adv = self.bestAdvantageForServant(i, st);
             const np_t = self.npTypeOf(i);
-            const role_fit: f64 = switch (np_t) {
+            const is_meta_sup = self.servant_id[i] != 0 and support_mod.isMetaSupportId(self.servant_id[i], self.rows, self.meta_rows);
+            const role_fit: f64 = if (is_meta_sup) @as(f64, 0.45) else switch (np_t) {
                 2 => 0.35,
                 0 => if (st.enemy_alive <= 1 or (st.enemy_hp_max >= 55000 and st.is_final_wave)) 1.35 else 0.95,
                 else => if (st.enemy_alive >= 2) 1.35 else 1.05,
@@ -1733,7 +1740,7 @@ pub const Turn = struct {
         // 光炮门控 + 防多余动画溢杀（残血收尾直接平砍省宝具动画）
         const final_easy_kill = is_final and hp_readable and
             ((alive == 1 and max_hp <= (if (self.profile == .fast) @as(i64, 12000) else 5000)) or
-            (alive <= 2 and sum_hp <= (if (self.profile == .fast) @as(i64, 15000) else 6000)));
+                (alive <= 2 and sum_hp <= (if (self.profile == .fast) @as(i64, 15000) else 6000)));
         const area_sum_thresh: i64 = if (self.profile == .fast) 10000 else 14000;
         const area_solo_thresh: i64 = if (self.profile == .fast) 24000 else 28000;
         const keep_area = (!final_easy_kill) and (is_final or !hp_readable or (alive >= 2 and sum_hp > area_sum_thresh) or (alive == 1 and max_hp > area_solo_thresh));

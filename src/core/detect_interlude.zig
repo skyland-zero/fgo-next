@@ -24,6 +24,12 @@ pub const back = Rect{ .x = 0, .y = 0, .w = 230, .h = 100 };
 pub const terminal_btn = Rect{ .x = 10, .y = 12, .w = 165, .h = 58 };
 pub const restriction = Rect{ .x = 360, .y = 55, .w = 620, .h = 110 };
 pub const popup_close = Rect{ .x = 490, .y = 520, .w = 300, .h = 120 };
+/// 双按钮弹窗左侧「关闭」按钮（如「从者资料更新！」「羁绊解锁」的 [关闭] | [确认简介]）。
+pub const popup_left_close = Rect{ .x = 290, .y = 515, .w = 290, .h = 100 };
+/// 战后「是否向提供支援的玩家发送好友申请？」标题第二行、右侧「申请好友」与左侧「结束」拒绝按钮（2026-12-14 实机校准）。
+pub const friend_req_title = Rect{ .x = 340, .y = 190, .w = 600, .h = 75 };
+pub const friend_req_decline = Rect{ .x = 160, .y = 570, .w = 345, .h = 95 };
+pub const friend_req_accept = Rect{ .x = 775, .y = 570, .w = 345, .h = 95 };
 /// 奖励/活动弹窗底部居中「关闭」按钮（实测 OCR 位于 y=580..650）。
 pub const center_close = Rect{ .x = 540, .y = 580, .w = 200, .h = 70 };
 pub const auto_formation = Rect{ .x = 260, .y = 640, .w = 85, .h = 75 };
@@ -42,6 +48,9 @@ pub const restriction_close = Rect{ .x = 590, .y = 570, .w = 110, .h = 45 };
 /// 「自动编成执行确认」弹窗（关掉编制限制后出现），点「自动编成」按钮。
 pub const auto_formation_title = Rect{ .x = 500, .y = 70, .w = 290, .h = 50 };
 pub const auto_formation_button = Rect{ .x = 830, .y = 575, .w = 190, .h = 45 };
+/// 通关奖励/解锁结算「请点击游戏界面」横幅与顶部标题（「任务完成 获得报酬」/「从者强化」等）。
+pub const tap_hint = Rect{ .x = 350, .y = 580, .w = 580, .h = 120 };
+pub const reward_title = Rect{ .x = 120, .y = 45, .w = 1040, .h = 140 };
 
 const row_ocr_dx: i32 = 765;
 const row_ocr_w: i32 = 335;
@@ -105,8 +114,7 @@ pub fn swipeStepEnds(roi: Rect, to_bottom: bool) SwipeEnds {
     const x = roi.x + roi.w - 254;
     const mid = roi.y + @divTrunc(roi.h, 2);
     const span: i32 = 90;
-    return if (to_bottom) .{ .x = x, .y_from = mid - span, .y_to = mid + span }
-    else .{ .x = x, .y_from = mid + span, .y_to = mid - span };
+    return if (to_bottom) .{ .x = x, .y_from = mid - span, .y_to = mid + span } else .{ .x = x, .y_from = mid + span, .y_to = mid - span };
 }
 
 /// 条目点击点由行矩形派生（源 x950 = row.x+326；远离任务/奖励/底部菜单）。
@@ -625,9 +633,32 @@ pub fn hasSkip(ctx: *const context.Context) bool {
     if (!hasSkipContrast(img, hit.x, hit.y)) return false;
     if (hasBack(ctx)) return false;
     const non_story = [_][]const u8{
-        "交换", "Shop", "道具", "助战", "选择", "编队", "编制", "队伍", "确认",
-        "出击", "迦勒底", "幕间", "特异点", "冬木", "菜单", "结果", "返回", "关闭",
-        "召唤", "强化", "活动", "商店", "礼物", "第", "亚种", "A.D.",
+        "交换",
+        "Shop",
+        "道具",
+        "助战",
+        "选择",
+        "编队",
+        "编制",
+        "队伍",
+        "确认",
+        "出击",
+        "迦勒底",
+        "幕间",
+        "特异点",
+        "冬木",
+        "菜单",
+        "结果",
+        "返回",
+        "关闭",
+        "召唤",
+        "强化",
+        "活动",
+        "商店",
+        "礼物",
+        "第",
+        "亚种",
+        "A.D.",
     };
     if (hasAnyText(ctx, skip_search, &non_story)) return false;
     if (hasAnyText(ctx, title_wide, &non_story)) return false;
@@ -640,6 +671,26 @@ pub fn hasConfirmYes(ctx: *const context.Context) bool {
 
 pub fn hasReturnToList(ctx: *const context.Context) bool {
     return hasAnyText(ctx, return_list, &.{ "前往幕间物语", "前往幕" });
+}
+
+/// 奖励/强化/解锁全屏横幅底部「请点击游戏界面」（模板 + OCR + 标题双证据）。
+pub fn hasTapHint(ctx: *const context.Context) bool {
+    if (ctx.match("settle/tap_hint", tap_hint, 0.10).found) return true;
+    if (hasAnyText(ctx, tap_hint, &.{ "请点击游戏界面", "点击游戏界面", "点击屏幕", "点击继续" })) return true;
+    return hasAnyText(ctx, reward_title, &.{ "获得报酬", "任务完成", "从者强化", "宝具强化", "技能强化" }) and
+        !isInterludeList(ctx) and !hasBack(ctx);
+}
+
+/// 黑/白过场过渡帧（确认跳过后短暂淡入淡出）。
+pub fn isFadeScreen(ctx: *const context.Context) bool {
+    const img = ctx.frame() orelse return false;
+    const mean = rectMeanLuma(img, 80, 80, 1200, 640, 16, 16);
+    return mean < 14.0 or mean > 246.0;
+}
+
+/// 过场右下角「加载中..」（断网/助战失效退出回主界面过场期间需等读条完毕再点请点击游戏界面）。
+pub fn isLoading(ctx: *const context.Context) bool {
+    return hasAnyText(ctx, .{ .x = 890, .y = 635, .w = 240, .h = 65 }, &.{ "加载中", "LOADING" });
 }
 
 // ---- 列表位移签名（same_list：标题色带 y 坐标 + 灰度均值双证据） ----

@@ -38,9 +38,10 @@ pub const Detect = struct {
     watch_ready: [3]bool = .{ false, false, false },
     watch_patch: [3][watch_sample_bytes]u8 = std.mem.zeroes([3][watch_sample_bytes]u8),
     watch_friend: [3]bool = .{ false, false, false },
-    // 职阶模板缩放缓存（75% 6敌小标 / 95% 3敌大标 / 125% 我方底部职阶）。
+    // 职阶模板缩放缓存（75% 6敌小标 / 95% 3敌大标 / 100% 编队卡 / 125% 我方底部职阶）。
     class_75: ?[]ClassTmpl = null,
     class_95: ?[]ClassTmpl = null,
+    class_100: ?[]ClassTmpl = null,
     class_125: ?[]ClassTmpl = null,
     // 充能图标小图缓存（77% 缩放，6 敌阵型用；源 CHARGE{i}_SMALL）。
     charge_small: ?[3]vision.Template = null,
@@ -56,6 +57,7 @@ pub const Detect = struct {
     pub fn deinit(self: *Detect) void {
         if (self.class_75) |list| freeClassList(self.ctx.deps.allocator, list);
         if (self.class_95) |list| freeClassList(self.ctx.deps.allocator, list);
+        if (self.class_100) |list| freeClassList(self.ctx.deps.allocator, list);
         if (self.class_125) |list| freeClassList(self.ctx.deps.allocator, list);
         if (self.charge_small) |*arr| {
             for (arr) |*t| {
@@ -317,8 +319,12 @@ pub const Detect = struct {
         return self.meanBrightness(rr(111, 571, 162, 610)) < 100;
     }
     pub fn isChooseFriend(self: *const Detect) bool {
-        return self.hasDefault("choosefriend", rr(1189, 190, 1210, 243)) or
-            self.hasDefault("choosefriendex", rr(1189, 190, 1210, 243));
+        if (self.hasDefault("choosefriend", rr(1189, 190, 1210, 243)) or
+            self.hasDefault("choosefriendex", rr(1189, 190, 1210, 243))) return true;
+        if (self.isBattleFormation()) return false;
+        const txt = self.ctx.ocrText(rr(960, 0, 1275, 95)) catch return false;
+        defer self.ctx.deps.allocator.free(txt);
+        return std.mem.indexOf(u8, txt, "助战") != null;
     }
     /// pos=前排位 0..2。
     pub fn isServantFriend(self: *const Detect, pos: usize) bool {
@@ -333,6 +339,115 @@ pub const Detect = struct {
     /// 助战选择界面按模板名找人（全列表区，返回中心点）。
     pub fn findFriend(self: *const Detect, template_name: []const u8) ?HitPoint {
         return self.find(template_name, rr(13, 166, 1233, 720), 0.04);
+    }
+
+    /// 助战列表条目锚点（「助战编队确认」按钮，国服实测 score=0.016/0.004）。
+    pub fn findSupportRef(self: *const Detect, region: Rect) ?HitPoint {
+        if (self.find("support/ref", region, 0.12)) |p| return p;
+        return self.find("support/npcflag", region, 0.06);
+    }
+
+    /// 助战/编队左上角「敌人的职阶倾向」75% 缩放识别（实测 7-3 score=0.185）。
+    pub fn getQuestEnemyClass(self: *Detect) ?i32 {
+        return self.selectClassWithThreshold(.s75, rr(270, 12, 380, 82), 0.24);
+    }
+
+    pub const FormationSlot = struct {
+        class_id: i32 = -1,
+        servant_id: i32 = 0,
+        is_support: bool = false,
+        quick: u8 = 0,
+        arts: u8 = 0,
+        buster: u8 = 0,
+    };
+
+    fn isSupportPill(self: *const Detect, img: *const vision.RgbaImage, x_base: i32) bool {
+        // 先判白色标签底占比（零 OCR 成本），命中再尝试 OCR 确认「助战」。
+        const box = rr(105 + x_base, 204, 195 + x_base, 232);
+        var white: usize = 0;
+        var total: usize = 0;
+        var y = @max(@as(i32, 0), box.y);
+        const y1 = @min(@as(i32, @intCast(img.height)), box.y + box.h);
+        const x0 = @max(@as(i32, 0), box.x);
+        const x1 = @min(@as(i32, @intCast(img.width)), box.x + box.w);
+        while (y < y1) : (y += 2) {
+            var x = x0;
+            while (x < x1) : (x += 2) {
+                const idx = (@as(usize, @intCast(y)) * img.width + @as(usize, @intCast(x))) * 4;
+                if (img.pix[idx] > 210 and img.pix[idx + 1] > 210 and img.pix[idx + 2] > 210) white += 1;
+                total += 1;
+            }
+        }
+        if (total == 0 or white * 100 < total * 32) return false;
+        const text = self.ctx.ocrText(rr(105 + x_base, 200, 200 + x_base, 236)) catch {
+            return white * 100 >= total * 45;
+        };
+        defer self.ctx.deps.allocator.free(text);
+        if (std.mem.indexOf(u8, text, "助战") != null or std.mem.indexOf(u8, text, "助") != null) return true;
+        return white * 100 >= total * 48;
+    }
+
+    fn readFormationCardCounts(img: *const vision.RgbaImage, x_base: i32) [3]u8 {
+        var counts = [3]u8{ 0, 0, 0 }; // Q, A, B
+        for (0..5) |j| {
+            const px = 129 + x_base + 21 * @as(i32, @intCast(j));
+            var rs: u64 = 0;
+            var gs: u64 = 0;
+            var bs: u64 = 0;
+            var n: u64 = 0;
+            var py: i32 = 523;
+            while (py <= 529) : (py += 1) {
+                if (py < 0 or py >= @as(i32, @intCast(img.height))) continue;
+                var dx: i32 = -3;
+                while (dx <= 3) : (dx += 1) {
+                    const cx = px + dx;
+                    if (cx < 0 or cx >= @as(i32, @intCast(img.width))) continue;
+                    const idx = (@as(usize, @intCast(py)) * img.width + @as(usize, @intCast(cx))) * 4;
+                    const r = img.pix[idx];
+                    const g = img.pix[idx + 1];
+                    const b = img.pix[idx + 2];
+                    const mx = @max(r, @max(g, b));
+                    const mn = @min(r, @min(g, b));
+                    if (mx - mn < 25) continue;
+                    rs += r;
+                    gs += g;
+                    bs += b;
+                    n += 1;
+                }
+            }
+            if (n == 0) continue;
+            if (gs >= rs and gs >= bs) {
+                counts[0] += 1;
+            } else if (bs >= rs and bs >= gs) {
+                counts[1] += 1;
+            } else {
+                counts[2] += 1;
+            }
+        }
+        return counts;
+    }
+
+    /// 读取「队伍确认」界面 6 个编队卡位（职阶/助战位/五卡色分布）。
+    /// 不在此匹配从者 portrait，避免将 81x189/252 竖排战斗图误匹配为整卡立绘；精确 ID 留待战斗首回合更新并缓存。
+    pub fn readFormationSlots(self: *Detect, rows: []const tables.ServantRow) [6]FormationSlot {
+        _ = rows;
+        var out: [6]FormationSlot = @splat(.{});
+        const img = self.frame() orelse return out;
+        for (0..6) |i| {
+            const x_base = 200 * @as(i32, @intCast(i)) + (if (i > 2) @as(i32, 15) else 0);
+            const cls = self.selectClass(.s100, rr(30 + x_base, 133, 115 + x_base, 203)) orelse continue;
+            const counts = readFormationCardCounts(img, x_base);
+            const sup = self.isSupportPill(img, x_base);
+            out[i] = .{
+                .class_id = cls,
+                .servant_id = 0,
+                .is_support = sup,
+                .quick = counts[0],
+                .arts = counts[1],
+                .buster = counts[2],
+            };
+        }
+        return out;
     }
     /// 当前队伍页签号（0 起；teamindex 模板左上角 x / 25）。
     pub fn getTeamIndex(self: *const Detect) ?i32 {
@@ -547,9 +662,9 @@ pub const Detect = struct {
 
     // ---- 敌方 ----
 
-    const ClassScale = enum { s75, s95, s125 };
+    const ClassScale = enum { s75, s95, s100, s125 };
 
-    /// 构建缩放职阶模板缓存（75 / 95 / 125）；条目自持 name 副本，
+    /// 构建缩放职阶模板缓存（75 / 95 / 100 / 125）；条目自持 name 副本，
     /// 与 freeClassList 对称释放。
     fn classCache(self: *Detect, scale: ClassScale) ?[]ClassTmpl {
         const alloc = self.ctx.deps.allocator;
@@ -564,6 +679,7 @@ pub const Detect = struct {
         const scaled_dir: []const u8 = switch (scale) {
             .s75 => "class75",
             .s95 => "class95",
+            .s100 => "class",
             .s125 => "class125",
         };
         for (names) |name| {
@@ -587,11 +703,11 @@ pub const Detect = struct {
         return std.fmt.parseInt(i32, name[0..dash], 10) catch null;
     }
 
-    /// 职阶判定（缩放档 75 / 95 / 125；无命中返回 null）。
-    fn selectClass(self: *Detect, scale: ClassScale, region: Rect) ?i32 {
+    fn selectClassWithThreshold(self: *Detect, scale: ClassScale, region: Rect, threshold: f64) ?i32 {
         const cache: *?[]ClassTmpl = switch (scale) {
             .s75 => &self.class_75,
             .s95 => &self.class_95,
+            .s100 => &self.class_100,
             .s125 => &self.class_125,
         };
         if (cache.* == null) {
@@ -614,8 +730,13 @@ pub const Detect = struct {
         } else {
             self.ctx.logf("debug", "职阶匹配 x={d} 无模板", .{region.x});
         }
-        if (best_idx == null or best >= 0.18) return null;
+        if (best_idx == null or best >= threshold) return null;
         return classIdOf(list[best_idx.?].name);
+    }
+
+    /// 职阶判定（缩放档 75 / 95 / 100 / 125；无命中返回 null）。
+    fn selectClass(self: *Detect, scale: ClassScale, region: Rect) ?i32 {
+        return self.selectClassWithThreshold(scale, region, 0.18);
     }
 
     /// 阵型判定：三敌横排顶栏出现职阶图标 → 6 敌两行（grid=2），否则 grid=0。
