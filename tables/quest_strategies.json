@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "note": "FGO 国服特殊关卡攻略策略库（涵盖幕间物语 / 强化任务 / 灵基解放 / 进阶关卡 / 主线第一部·1.5部·第2部·奏章）。支持直接编辑本文件热更新（无需重启，下场战斗自动检测内容变化并切换；或在任务参数 config 中指定自定义攻略 JSON 路径）。",
+  "note": "FGO 国服特殊关卡攻略策略库（涵盖幕间物语 / 强化任务 / 灵基解放 / 进阶关卡 / 主线第一部·1.5部·第2部·奏章）。支持直接编辑本文件热更新（无需重启，下场战斗自动检测内容变化并切换；或在任务参数 config 中指定自定义攻略 JSON 路径）。规则元数据：status=auto/partial/fail_safe、source、notes；波次覆盖与 avoid_buff_skills 见 BattleDirective。",
   "rules": [
     {
       "category": "interlude",
@@ -17,7 +17,10 @@
       "no_wave_hold": true,
       "allow_support_np": true,
       "detect_immortal_boss": true,
-      "focus_danger_np": true
+      "focus_danger_np": true,
+      "status": "auto",
+      "source": "Mooncell",
+      "notes": "红阎魔幕间3/3：只清鬼之左右腕，无视无限战续的茨木童子"
     },
     {
       "category": "interlude",
@@ -41,7 +44,10 @@
           "no_wave_hold": true,
           "detect_immortal_boss": true
         }
-      ]
+      ],
+      "status": "auto",
+      "source": "Mooncell",
+      "notes": "红阎魔幕间2/3：三异职阶各10万血，按克制集火；3/3鬼之腕由 stage_overrides 切换"
     },
     {
       "category": "interlude",
@@ -54,7 +60,10 @@
       "force_safe": true,
       "prefer_arts_charge": true,
       "no_wave_hold": true,
-      "focus_danger_np": true
+      "focus_danger_np": true,
+      "status": "auto",
+      "source": "Mooncell",
+      "notes": "齐格鲁德幕间：3节7回合限期破条"
     },
     {
       "category": "interlude",
@@ -66,7 +75,10 @@
       "name": "伊阿宋幕间：多高危Boss集火速杀",
       "target_mode": "multi_class_sweep",
       "force_safe": true,
-      "focus_danger_np": true
+      "focus_danger_np": true,
+      "status": "partial",
+      "source": "Mooncell",
+      "notes": "伊阿宋幕间：多高危Boss集火速杀"
     },
     {
       "category": "interlude",
@@ -81,7 +93,10 @@
       "target_mode": "auto",
       "force_safe": true,
       "prefer_arts_charge": true,
-      "no_wave_hold": true
+      "no_wave_hold": true,
+      "status": "partial",
+      "source": "Mooncell",
+      "notes": "拉克什米幕间：无御主单挑续航"
     },
     {
       "category": "interlude",
@@ -95,7 +110,10 @@
       "force_safe": true,
       "prefer_arts_charge": true,
       "no_wave_hold": true,
-      "focus_danger_np": true
+      "focus_danger_np": true,
+      "status": "partial",
+      "source": "Mooncell",
+      "notes": "珀西瓦尔幕间：无御主限编稳健防暴击"
     },
     {
       "category": "interlude",
@@ -110,7 +128,10 @@
       "no_wave_hold": true,
       "allow_support_np": false,
       "detect_immortal_boss": false,
-      "focus_danger_np": true
+      "focus_danger_np": true,
+      "status": "auto",
+      "source": "Mooncell",
+      "notes": "弗栗多幕间：玩家侧3次毅力叠NP，4~5回合速杀高文（敌无小怪/无不死）"
     },
     {
       "category": "interlude",
@@ -124,7 +145,10 @@
       "prefer_arts_charge": true,
       "no_wave_hold": true,
       "allow_support_np": true,
-      "focus_danger_np": true
+      "focus_danger_np": true,
+      "status": "partial",
+      "source": "Mooncell",
+      "notes": "虞美人幕间：强编奥特瑙斯/兰陵王耐久控充"
     },
     {
       "category": "interlude",
@@ -137,7 +161,10 @@
       "force_safe": true,
       "prefer_arts_charge": true,
       "no_wave_hold": true,
-      "focus_danger_np": true
+      "focus_danger_np": true,
+      "status": "auto",
+      "source": "Mooncell",
+      "notes": "加雷斯幕间：满充能破条速攻"
     },
     {
       "category": "interlude",
@@ -151,7 +178,10 @@
       "prefer_arts_charge": true,
       "no_wave_hold": true,
       "allow_support_np": true,
-      "detect_immortal_boss": true
+      "detect_immortal_boss": true,
+      "status": "auto",
+      "source": "Mooncell",
+      "notes": "太公望幕间：5回合自动胜，怪异无限战续（玩家编队不可带太公望）"
     },
     {
       "category": "interlude",
@@ -164,7 +194,10 @@
       "force_safe": true,
       "prefer_arts_charge": true,
       "allow_support_np": true,
-      "detect_immortal_boss": true
+      "detect_immortal_boss": true,
+      "status": "auto",
+      "source": "Mooncell",
+      "notes": "兰陵王幕间：无御主战续耐久撑回合"
     },
     {
       "category": "interlude",
@@ -178,7 +211,10 @@
       "force_safe": true,
       "prefer_arts_charge": true,
       "no_wave_hold": true,
-      "focus_danger_np": true
+      "focus_danger_np": true,
+      "status": "auto",
+      "source": "Mooncell",
+      "notes": "恩奇都II幕间：敌方恩奇都首管41万血击破即结束（莫德雷德为限定助战）"
     },
     {
       "category": "interlude",
@@ -191,7 +227,10 @@
       "force_safe": true,
       "prefer_arts_charge": true,
       "no_wave_hold": true,
-      "focus_danger_np": true
+      "focus_danger_np": true,
+      "status": "partial",
+      "source": "Mooncell",
+      "notes": "魔神总司幕间：每回合自充至满，高压充能集火"
     },
     {
       "category": "interlude",
@@ -203,7 +242,10 @@
       "target_mode": "focus_boss_first",
       "force_safe": true,
       "no_wave_hold": true,
-      "focus_danger_np": true
+      "focus_danger_np": true,
+      "status": "partial",
+      "source": "Mooncell",
+      "notes": "幕间强编首领速攻压制"
     },
     {
       "category": "interlude",
@@ -215,7 +257,10 @@
       "force_safe": true,
       "prefer_arts_charge": true,
       "no_wave_hold": true,
-      "focus_danger_np": true
+      "focus_danger_np": true,
+      "status": "auto",
+      "source": "Mooncell",
+      "notes": "奥德修斯幕间：喀耳刻首回合满充能破条"
     },
     {
       "category": "interlude",
@@ -227,7 +272,10 @@
       "target_mode": "auto",
       "force_safe": true,
       "prefer_arts_charge": true,
-      "no_wave_hold": true
+      "no_wave_hold": true,
+      "status": "partial",
+      "source": "Mooncell",
+      "notes": "安娜塔西亚幕间：3节单挑续航"
     },
     {
       "category": "interlude",
@@ -238,7 +286,10 @@
       "target_mode": "auto",
       "force_safe": true,
       "no_wave_hold": true,
-      "focus_danger_np": true
+      "focus_danger_np": true,
+      "status": "partial",
+      "source": "Mooncell",
+      "notes": "秦良玉幕间：高压暴击与异职防翻车"
     },
     {
       "category": "interlude",
@@ -250,7 +301,10 @@
       "target_mode": "focus_boss_first",
       "force_safe": true,
       "no_wave_hold": true,
-      "focus_danger_np": true
+      "focus_danger_np": true,
+      "status": "partial",
+      "source": "Mooncell",
+      "notes": "伊吹童子幕间：优先压制主目标破无敌贯通"
     },
     {
       "category": "interlude",
@@ -262,7 +316,10 @@
       "target_mode": "auto",
       "force_safe": true,
       "prefer_arts_charge": true,
-      "no_wave_hold": true
+      "no_wave_hold": true,
+      "status": "partial",
+      "source": "Mooncell",
+      "notes": "迦摩幕间：强编前排蓝卡充能爆发"
     },
     {
       "category": "interlude",
@@ -273,7 +330,10 @@
       "target_mode": "auto",
       "force_safe": true,
       "no_wave_hold": true,
-      "allow_support_np": true
+      "allow_support_np": true,
+      "status": "partial",
+      "source": "Mooncell",
+      "notes": "曼迪卡尔多幕间：强编前排续航保护"
     },
     {
       "category": "interlude",
@@ -284,7 +344,10 @@
       "target_mode": "auto",
       "force_safe": true,
       "prefer_arts_charge": true,
-      "no_wave_hold": true
+      "no_wave_hold": true,
+      "status": "partial",
+      "source": "Mooncell",
+      "notes": "水少纳言幕间：无御主限编充能续航"
     },
     {
       "category": "interlude",
@@ -295,7 +358,10 @@
       "name": "泳装清少纳言幕间：限编机制安全通关",
       "target_mode": "auto",
       "force_safe": true,
-      "prefer_arts_charge": true
+      "prefer_arts_charge": true,
+      "status": "partial",
+      "source": "Mooncell",
+      "notes": "泳装清少纳言幕间：限编机制安全通关"
     },
     {
       "category": "interlude",
@@ -306,7 +372,10 @@
       "target_mode": "auto",
       "force_safe": true,
       "no_wave_hold": true,
-      "focus_danger_np": true
+      "focus_danger_np": true,
+      "status": "partial",
+      "source": "Mooncell",
+      "notes": "梵高幕间：哥伦布战续与加充能防翻车"
     },
     {
       "category": "interlude",
@@ -317,7 +386,10 @@
       "target_mode": "auto",
       "force_safe": true,
       "prefer_arts_charge": true,
-      "no_wave_hold": true
+      "no_wave_hold": true,
+      "status": "partial",
+      "source": "Mooncell",
+      "notes": "宇津见绘里世幕间：限编机制续航"
     },
     {
       "category": "interlude",
@@ -328,7 +400,10 @@
       "name": "凯妮斯幕间：限编高压机制安全策略",
       "target_mode": "auto",
       "force_safe": true,
-      "prefer_arts_charge": true
+      "prefer_arts_charge": true,
+      "status": "partial",
+      "source": "Mooncell",
+      "notes": "凯妮斯幕间：限编高压机制安全策略"
     },
     {
       "category": "interlude",
@@ -339,7 +414,10 @@
       "name": "太岁幕间：限编高压攻防节奏",
       "target_mode": "auto",
       "force_safe": true,
-      "no_wave_hold": true
+      "no_wave_hold": true,
+      "status": "partial",
+      "source": "Mooncell",
+      "notes": "太岁幕间：限编高压攻防节奏"
     },
     {
       "category": "interlude",
@@ -350,7 +428,10 @@
       "target_mode": "auto",
       "force_safe": true,
       "no_wave_hold": true,
-      "focus_danger_np": true
+      "focus_danger_np": true,
+      "status": "partial",
+      "source": "Mooncell",
+      "notes": "特斯卡特利波卡幕间：限编机制集火"
     },
     {
       "category": "interlude",
@@ -364,7 +445,10 @@
       "no_wave_hold": true,
       "allow_support_np": false,
       "detect_immortal_boss": false,
-      "focus_danger_np": true
+      "focus_danger_np": true,
+      "status": "auto",
+      "source": "Mooncell",
+      "notes": "安哥拉曼纽幕间：击败其壳(卫宫)三段血即结束，99残骸非通关条件"
     },
     {
       "category": "rank_up",
@@ -379,7 +463,10 @@
       "prefer_arts_charge": true,
       "no_wave_hold": true,
       "allow_support_np": true,
-      "focus_danger_np": true
+      "focus_danger_np": true,
+      "status": "partial",
+      "source": "Mooncell",
+      "notes": "安哥拉曼纽强化本：双血条Beast连战全开保命与续航"
     },
     {
       "category": "liberation",
@@ -392,7 +479,10 @@
       "prefer_arts_charge": true,
       "no_wave_hold": true,
       "allow_support_np": true,
-      "focus_danger_np": true
+      "focus_danger_np": true,
+      "status": "partial",
+      "source": "Mooncell",
+      "notes": "灵基解放关卡：多血条睡眠/强解/耐性切换速攻续航"
     },
     {
       "category": "advanced",
@@ -405,7 +495,10 @@
       "force_safe": true,
       "no_wave_hold": true,
       "allow_support_np": true,
-      "detect_immortal_boss": true
+      "detect_immortal_boss": true,
+      "status": "auto",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "进阶·沙盘魔女：龙牙兵在场时美狄亚无视贯通回避，龙牙兵带战续，先清从属"
     },
     {
       "category": "advanced",
@@ -420,7 +513,10 @@
       "allow_support_np": false,
       "detect_immortal_boss": false,
       "focus_danger_np": false,
-      "avoid_aoe_when_adds": false
+      "avoid_aoe_when_adds": false,
+      "status": "partial",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "进阶·小小的王：13只多职阶巴西利斯克+毒/死亡补位，无战续"
     },
     {
       "category": "advanced",
@@ -434,7 +530,10 @@
       "no_wave_hold": true,
       "allow_support_np": true,
       "detect_immortal_boss": true,
-      "focus_danger_np": false
+      "focus_danger_np": false,
+      "status": "auto",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "进阶·五色之鬼：二波击杀瞋恚之饿鬼引出青鬼，先清从属（饿鬼退场给青鬼+20万HP）"
     },
     {
       "category": "advanced",
@@ -449,7 +548,10 @@
       "allow_support_np": false,
       "detect_immortal_boss": false,
       "focus_danger_np": true,
-      "avoid_aoe_when_adds": false
+      "avoid_aoe_when_adds": false,
+      "status": "auto",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "进阶·赫克托耳：15次伤害削减+每回合1次无敌，破防集火（无战续）"
     },
     {
       "category": "main_story",
@@ -466,7 +568,10 @@
       "prefer_arts_charge": true,
       "no_wave_hold": true,
       "allow_support_np": true,
-      "focus_danger_np": true
+      "focus_danger_np": true,
+      "status": "auto",
+      "source": "Mooncell",
+      "notes": "第6特异点·高文：50%全耐性与每回合+2充能防翻车"
     },
     {
       "category": "main_story",
@@ -480,7 +585,10 @@
       "prefer_arts_charge": true,
       "no_wave_hold": true,
       "allow_support_np": true,
-      "focus_danger_np": true
+      "focus_danger_np": true,
+      "status": "auto",
+      "source": "Mooncell",
+      "notes": "第6特异点·狮子王：高压无敌贯通光炮对策"
     },
     {
       "category": "main_story",
@@ -495,7 +603,10 @@
       "prefer_arts_charge": true,
       "no_wave_hold": true,
       "allow_support_np": true,
-      "focus_danger_np": true
+      "focus_danger_np": true,
+      "status": "auto",
+      "source": "Mooncell",
+      "notes": "第7特异点11-1羽蛇神：善属性攻击无效/中庸恶减半，撑5回合自动胜（禁善属性打手）"
     },
     {
       "category": "main_story",
@@ -511,7 +622,10 @@
       "allow_support_np": false,
       "detect_immortal_boss": false,
       "focus_danger_np": false,
-      "avoid_aoe_when_adds": false
+      "avoid_aoe_when_adds": false,
+      "status": "partial",
+      "source": "Mooncell",
+      "notes": "第7特异点12-4羽蛇神：善属性无效/中庸恶减半，高难选项攻击力+100%"
     },
     {
       "category": "main_story",
@@ -528,7 +642,10 @@
       "no_wave_hold": true,
       "allow_support_np": true,
       "detect_immortal_boss": true,
-      "focus_danger_np": true
+      "focus_danger_np": true,
+      "status": "auto",
+      "source": "Mooncell",
+      "notes": "第7特异点提亚马特/戈耳工：魔眼A++等回合结束条件（非战续），多数节点撑回合"
     },
     {
       "category": "main_story",
@@ -543,7 +660,10 @@
       "allow_support_np": true,
       "detect_immortal_boss": true,
       "focus_danger_np": false,
-      "avoid_aoe_when_adds": false
+      "avoid_aoe_when_adds": false,
+      "status": "auto",
+      "source": "Mooncell",
+      "notes": "终章12-1魔神王盖提亚：100万血+弱化无效+毅力(100%HP)，满充能自动结束"
     },
     {
       "category": "main_story",
@@ -559,7 +679,10 @@
       "no_wave_hold": true,
       "allow_support_np": true,
       "focus_danger_np": true,
-      "hold_np_turns": 3
+      "hold_np_turns": 3,
+      "status": "auto",
+      "source": "Mooncell",
+      "notes": "终局人王盖提亚：首回合人理装弹宝威+1000%×3+贯通，前3回合宝具耐性极高须不交宝具"
     },
     {
       "category": "main_story",
@@ -573,7 +696,10 @@
       "no_wave_hold": true,
       "allow_support_np": true,
       "focus_danger_np": true,
-      "detect_immortal_boss": false
+      "detect_immortal_boss": false,
+      "status": "auto",
+      "source": "Mooncell",
+      "notes": "1.5部雅戈泰·梅加洛斯：耗掉3/4次战续(回50%HP)，每3回合目标集中+高伤"
     },
     {
       "category": "main_story",
@@ -594,7 +720,10 @@
       "prefer_arts_charge": true,
       "no_wave_hold": true,
       "allow_support_np": true,
-      "focus_danger_np": true
+      "focus_danger_np": true,
+      "status": "partial",
+      "source": "Mooncell",
+      "notes": "1.5部下总国剑豪决战：禁好友/武藏强制首发/多血条单体，优先助战宝具"
     },
     {
       "category": "main_story",
@@ -609,7 +738,10 @@
       "prefer_arts_charge": true,
       "no_wave_hold": true,
       "allow_support_np": true,
-      "focus_danger_np": true
+      "focus_danger_np": true,
+      "status": "auto",
+      "source": "Mooncell",
+      "notes": "1.5部塞勒姆·阿比盖尔：灭气恐惧+8-4三次满血复活(共杀4次)且NP先强解后伤害，勿用不死跳过"
     },
     {
       "category": "main_story",
@@ -625,7 +757,10 @@
       "prefer_arts_charge": true,
       "no_wave_hold": true,
       "allow_support_np": true,
-      "focus_danger_np": true
+      "focus_danger_np": true,
+      "status": "partial",
+      "source": "Mooncell",
+      "notes": "伊凡雷帝21-1撑4回合自动胜、21-2三血条+强解；米诺陶洛斯仅高血、无破条；始皇帝常规集火"
     },
     {
       "category": "main_story",
@@ -640,7 +775,10 @@
       "allow_support_np": true,
       "detect_immortal_boss": false,
       "focus_danger_np": false,
-      "avoid_aoe_when_adds": false
+      "avoid_aoe_when_adds": false,
+      "status": "partial",
+      "source": "Mooncell 主线关卡配置",
+      "notes": "2.2苏尔特尔：锁NPC齐格鲁德、3血条、break后强化无效/技能封印/精神弱化免疫"
     },
     {
       "category": "main_story",
@@ -656,7 +794,10 @@
       "prefer_arts_charge": true,
       "no_wave_hold": true,
       "allow_support_np": true,
-      "focus_danger_np": true
+      "focus_danger_np": true,
+      "status": "auto",
+      "source": "Mooncell 主线关卡配置",
+      "notes": "弱体无效+30%全耐不可解，break后强解+满充能；空想树/马嘶优先空想树"
     },
     {
       "category": "main_story",
@@ -672,7 +813,10 @@
       "no_wave_hold": true,
       "allow_support_np": true,
       "detect_immortal_boss": true,
-      "focus_danger_np": true
+      "focus_danger_np": true,
+      "status": "auto",
+      "source": "Mooncell 主线关卡配置",
+      "notes": "先清核心部件再压本体"
     },
     {
       "category": "main_story",
@@ -686,7 +830,10 @@
       "prefer_arts_charge": true,
       "no_wave_hold": true,
       "allow_support_np": true,
-      "focus_danger_np": true
+      "focus_danger_np": true,
+      "status": "auto",
+      "source": "Mooncell 主线关卡配置",
+      "notes": "强制凯妮斯助战，高回复限时爆破"
     },
     {
       "category": "main_story",
@@ -701,7 +848,10 @@
       "prefer_arts_charge": true,
       "no_wave_hold": true,
       "allow_support_np": true,
-      "focus_danger_np": true
+      "focus_danger_np": true,
+      "status": "auto",
+      "source": "Mooncell 主线关卡配置",
+      "notes": "开局魅惑/NP-100%/即死耐性↓，break1技能封印+强解"
     },
     {
       "category": "main_story",
@@ -713,13 +863,17 @@
       "force_safe": true,
       "no_wave_hold": true,
       "allow_support_np": true,
-      "focus_danger_np": true
+      "focus_danger_np": true,
+      "status": "auto",
+      "source": "Mooncell 主线关卡配置",
+      "notes": "宝具高概率即死+道满之咒3回合100%即死，弱解/即死无效，勿叠debuff"
     },
     {
       "category": "main_story",
       "keys": [
         "凯尔努诺斯",
-        "诅咒之手"
+        "诅咒之手",
+        "科尔努诺斯"
       ],
       "name": "2.6凯尔努诺斯：速攻破咒层(开局7层)，普攻解层+弱体解除/对肃正防御，break1技能封印",
       "target_mode": "focus_boss_first",
@@ -727,25 +881,26 @@
       "prefer_arts_charge": true,
       "no_wave_hold": true,
       "allow_support_np": true,
-      "focus_danger_np": true
+      "focus_danger_np": true,
+      "status": "auto",
+      "source": "Mooncell Lostbelt No.6 关卡配置",
+      "notes": "2.6 凯尔努诺斯/科尔努诺斯：开局7层咒层，普攻解层+弱体解除/对肃正防御，break1技能封印"
     },
     {
       "category": "main_story",
       "keys": [
-        "妖精骑士",
-        "美露莘",
-        "芭班·希",
-        "伍德沃斯",
-        "女王摩根",
-        "伏提庚"
+        "妖精骑士"
       ],
-      "name": "2.6妖精国强敌：摩根break2后攻击强解+每回合charge2需速破；美露莘每回合满charge+禁令咒",
+      "name": "2.6 妖精骑士通用兜底：具体关键战见专条",
       "target_mode": "rush_break",
       "force_safe": true,
       "prefer_arts_charge": true,
       "no_wave_hold": true,
       "allow_support_np": true,
-      "focus_danger_np": true
+      "focus_danger_np": true,
+      "status": "partial",
+      "source": "Mooncell Lostbelt No.6 关卡配置",
+      "notes": "原「妖精骑士/美露莘/芭班·希/伍德沃斯/女王摩根/伏提庚」合并规则拆分后的兜底；具体战由更长 key 优先命中"
     },
     {
       "category": "main_story",
@@ -759,7 +914,10 @@
       "no_wave_hold": true,
       "allow_support_np": false,
       "focus_danger_np": true,
-      "max_skills_per_turn": 2
+      "max_skills_per_turn": 2,
+      "status": "auto",
+      "source": "Mooncell Lostbelt No.7 关卡配置",
+      "notes": "宝具耐性约50%，优先暴击；同回合≤2技能，先强解行动不能无效再眩晕"
     },
     {
       "category": "main_story",
@@ -775,7 +933,10 @@
       "allow_support_np": false,
       "detect_immortal_boss": false,
       "focus_danger_np": false,
-      "avoid_aoe_when_adds": false
+      "avoid_aoe_when_adds": false,
+      "status": "partial",
+      "source": "Mooncell Lostbelt No.7 关卡配置",
+      "notes": "2.7 ORT总力战：从者用过不可再用/DATA LOST，低战力放21节、高战力留22节；单场集火，具体22-7/22-8见专条"
     },
     {
       "category": "main_story",
@@ -792,7 +953,10 @@
       "no_wave_hold": true,
       "allow_support_np": true,
       "focus_danger_np": true,
-      "protect_support": true
+      "protect_support": true,
+      "status": "auto",
+      "source": "Mooncell Lostbelt No.7 关卡配置",
+      "notes": "每回合全体非浮游眩晕，治疗/防御优先护NPC尼莫；每回合回3万"
     },
     {
       "category": "main_story",
@@ -806,7 +970,10 @@
       "no_wave_hold": true,
       "allow_support_np": true,
       "avoid_aoe_when_adds": false,
-      "focus_danger_np": true
+      "focus_danger_np": true,
+      "status": "partial",
+      "source": "Mooncell",
+      "notes": "固定NPC+10回合限时，选项改难度；杀小怪罚则不适用于此"
     },
     {
       "category": "advanced",
@@ -822,12 +989,17 @@
       "detect_immortal_boss": false,
       "focus_danger_np": false,
       "avoid_aoe_when_adds": false,
-      "prefer_same_color_chain": true
+      "prefer_same_color_chain": true,
+      "status": "partial",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "进阶·邪龙小姐测验：单敌90%全攻击耐性，优先Q/A/B同色三连携逐色解除（具体耐性颜色需识别，未实现）"
     },
     {
       "category": "advanced",
       "keys": [
-        "战斗训练程序"
+        "战斗训练程序",
+        "战斗训练程序 总集篇",
+        "战斗训练程序总集篇"
       ],
       "name": "进阶·战斗训练程序总集篇：开场90%特殊耐性，宝具命中才换职阶并-15%耐性，先全体宝具剥耐性",
       "target_mode": "multi_class_sweep",
@@ -837,7 +1009,10 @@
       "allow_support_np": false,
       "detect_immortal_boss": false,
       "focus_danger_np": false,
-      "avoid_aoe_when_adds": false
+      "avoid_aoe_when_adds": false,
+      "status": "partial",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "进阶·战斗训练程序总集篇：开场90%特殊耐性，宝具命中才换职阶并-15%耐性，先全体宝具剥耐性"
     },
     {
       "category": "advanced",
@@ -852,7 +1027,10 @@
       "allow_support_np": false,
       "detect_immortal_boss": false,
       "focus_danger_np": false,
-      "avoid_aoe_when_adds": false
+      "avoid_aoe_when_adds": false,
+      "status": "partial",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "进阶·赐予那灵魂安息：稳健机制战（无明确战续证据）"
     },
     {
       "category": "advanced",
@@ -867,12 +1045,16 @@
       "allow_support_np": false,
       "detect_immortal_boss": false,
       "focus_danger_np": false,
-      "avoid_aoe_when_adds": false
+      "avoid_aoe_when_adds": false,
+      "status": "partial",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "进阶·八大蛇王：各带增益、灼伤可无效化，无战续"
     },
     {
       "category": "advanced",
       "keys": [
-        "谜之末日装置破坏指令"
+        "谜之末日装置破坏指令",
+        "谜之末日装置"
       ],
       "name": "进阶·末日装置：1次回避/宝具耐性+击杀色耐性+7回合限时，无战续",
       "target_mode": "rush_break",
@@ -882,7 +1064,10 @@
       "allow_support_np": false,
       "detect_immortal_boss": false,
       "focus_danger_np": false,
-      "avoid_aoe_when_adds": false
+      "avoid_aoe_when_adds": false,
+      "status": "auto",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "进阶·末日装置：1次回避/宝具耐性+击杀色耐性+7回合限时，无战续"
     },
     {
       "category": "main_story",
@@ -897,10 +1082,13 @@
       "prefer_arts_charge": true,
       "no_wave_hold": true,
       "allow_support_np": true,
-      "focus_danger_np": true
+      "focus_danger_np": true,
+      "status": "auto",
+      "source": "Mooncell",
+      "notes": "奏章III：锁助战；13节break永续对肃正防御需岸波白野宝具解除，17节形态变化需BB宇宙skill2强解"
     },
     {
-      "category": "interlude",
+      "category": "advanced",
       "keys": [
         "为爱而生的少女",
         "清姬"
@@ -913,10 +1101,13 @@
       "allow_support_np": false,
       "detect_immortal_boss": false,
       "focus_danger_np": false,
-      "avoid_aoe_when_adds": true
+      "avoid_aoe_when_adds": true,
+      "status": "partial",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "第10弹·清姬：637k HP+30次1次无敌，3女性在场NP-50%；御主技能会触发强解/满充/宝具耐性，避免连续用礼装技能"
     },
     {
-      "category": "interlude",
+      "category": "advanced",
       "keys": [
         "无敌之力与神之智慧"
       ],
@@ -928,7 +1119,10 @@
       "allow_support_np": false,
       "detect_immortal_boss": false,
       "focus_danger_np": false,
-      "avoid_aoe_when_adds": false
+      "avoid_aoe_when_adds": false,
+      "status": "auto",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "第17弹·齐格鲁德：三血条，每次break补4~6次无敌，无技能封印/行动不能时每回合重挂4次无敌，需多段/贯通速破"
     },
     {
       "category": "interlude",
@@ -945,7 +1139,10 @@
       "allow_support_np": false,
       "detect_immortal_boss": true,
       "focus_danger_np": false,
-      "avoid_aoe_when_adds": false
+      "avoid_aoe_when_adds": false,
+      "status": "auto",
+      "source": "Mooncell",
+      "notes": "莫里亚蒂幕间1/3：魔本404,939HP，3回合后结束，敌无限战续(回复1万不可解)"
     },
     {
       "category": "interlude",
@@ -961,7 +1158,10 @@
       "allow_support_np": false,
       "detect_immortal_boss": false,
       "focus_danger_np": true,
-      "avoid_aoe_when_adds": false
+      "avoid_aoe_when_adds": false,
+      "status": "auto",
+      "source": "Mooncell",
+      "notes": "1号位固定；break后敌方全体眩晕1回合+解1强化，4/4开场防御UP"
     },
     {
       "category": "interlude",
@@ -976,7 +1176,10 @@
       "allow_support_np": false,
       "detect_immortal_boss": false,
       "focus_danger_np": false,
-      "avoid_aoe_when_adds": false
+      "avoid_aoe_when_adds": false,
+      "status": "auto",
+      "source": "Mooncell",
+      "notes": "玩家侧可重叠毅力(全回复)且毅力发动NP+攻UP，勿标敌方不死"
     },
     {
       "category": "interlude",
@@ -992,7 +1195,10 @@
       "detect_immortal_boss": true,
       "focus_danger_np": false,
       "avoid_aoe_when_adds": false,
-      "focus_immortal_for_guts": true
+      "focus_immortal_for_guts": true,
+      "status": "auto",
+      "source": "Mooncell",
+      "notes": "通关条件是触发敌方战续，优先打疑似无限战续目标直到触发"
     },
     {
       "category": "liberation",
@@ -1007,7 +1213,10 @@
       "allow_support_np": false,
       "detect_immortal_boss": false,
       "focus_danger_np": false,
-      "avoid_aoe_when_adds": true
+      "avoid_aoe_when_adds": true,
+      "status": "auto",
+      "source": "Mooncell",
+      "notes": "侍从无限战续+被眩晕越多boss耐性越高，只打boss"
     },
     {
       "category": "main_story",
@@ -1022,7 +1231,10 @@
       "allow_support_np": true,
       "detect_immortal_boss": false,
       "focus_danger_np": false,
-      "avoid_aoe_when_adds": false
+      "avoid_aoe_when_adds": false,
+      "status": "auto",
+      "source": "Mooncell",
+      "notes": "终局11节所罗门：频繁回避，需必中/无敌贯通骑阶助战"
     },
     {
       "category": "main_story",
@@ -1037,7 +1249,10 @@
       "allow_support_np": false,
       "detect_immortal_boss": false,
       "focus_danger_np": false,
-      "avoid_aoe_when_adds": false
+      "avoid_aoe_when_adds": false,
+      "status": "auto",
+      "source": "Mooncell 主线关卡配置",
+      "notes": "2.5.2高扬斯卡娅/队长：人科特攻、首发达无敌贯通、break强解"
     },
     {
       "category": "main_story",
@@ -1054,7 +1269,10 @@
       "allow_support_np": false,
       "detect_immortal_boss": false,
       "focus_danger_np": true,
-      "avoid_aoe_when_adds": false
+      "avoid_aoe_when_adds": false,
+      "status": "auto",
+      "source": "Mooncell 主线关卡配置",
+      "notes": "2.5.1多血条+break无敌/回避+击破后即死率大增"
     },
     {
       "category": "main_story",
@@ -1070,12 +1288,16 @@
       "allow_support_np": false,
       "detect_immortal_boss": false,
       "focus_danger_np": false,
-      "avoid_aoe_when_adds": false
+      "avoid_aoe_when_adds": false,
+      "status": "auto",
+      "source": "Mooncell 主线关卡配置",
+      "notes": "2.5.2塔罗斯每回合回3000+5万战续，break后灼伤不可解；先塔罗斯"
     },
     {
       "category": "main_story",
       "keys": [
-        "妖精骑士兰斯洛特"
+        "妖精骑士兰斯洛特",
+        "美露莘"
       ],
       "name": "2.6妖精骑士兰斯洛特：每回合charge MAX+宝具威力UP，break1必中/break2无敌",
       "target_mode": "focus_boss_first",
@@ -1085,7 +1307,10 @@
       "allow_support_np": false,
       "detect_immortal_boss": false,
       "focus_danger_np": true,
-      "avoid_aoe_when_adds": false
+      "avoid_aoe_when_adds": false,
+      "status": "auto",
+      "source": "Mooncell Lostbelt No.6 关卡配置",
+      "notes": "每回合满充能+每回合+10格，break1必中/break2无敌；无御主强编，优先破条"
     },
     {
       "category": "main_story",
@@ -1102,7 +1327,929 @@
       "allow_support_np": false,
       "detect_immortal_boss": false,
       "focus_danger_np": false,
-      "avoid_aoe_when_adds": true
+      "avoid_aoe_when_adds": true,
+      "status": "auto",
+      "source": "Mooncell 主线关卡配置",
+      "notes": "奏章II放宝具即结束；卡利不死则玛丽无限复活"
+    },
+    {
+      "category": "advanced",
+      "keys": [
+        "战斗训练程序 三骑士篇",
+        "战斗训练程序三骑士篇"
+      ],
+      "name": "进阶·三骑士篇：训练程序职阶相性变更，克制伤害3倍/被克6倍",
+      "target_mode": "multi_class_sweep",
+      "force_safe": true,
+      "prefer_arts_charge": false,
+      "no_wave_hold": true,
+      "status": "partial",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "按克制集火并优先击杀残血；克制识别依赖选卡启发式"
+    },
+    {
+      "category": "advanced",
+      "keys": [
+        "骨骨强健"
+      ],
+      "name": "进阶·骨骨强健：三狂各带Q/A/B骨折耐性下降，叠层后易伤",
+      "target_mode": "multi_class_sweep",
+      "force_safe": true,
+      "prefer_arts_charge": false,
+      "no_wave_hold": true,
+      "prefer_same_color_chain": true,
+      "status": "partial",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "同色连携可叠对应骨折耐性下降；具体色卡分配未识别"
+    },
+    {
+      "category": "advanced",
+      "keys": [
+        "战斗训练程序 四骑士篇",
+        "战斗训练程序四骑士篇"
+      ],
+      "name": "进阶·四骑士篇：杀/术/骑相性变更，Assassin? 变狂阶时改写相性",
+      "target_mode": "multi_class_sweep",
+      "force_safe": true,
+      "prefer_arts_charge": false,
+      "no_wave_hold": true,
+      "status": "partial",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "下三骑相性变更且杀阶可变狂；按克制与残血保守选卡"
+    },
+    {
+      "category": "advanced",
+      "keys": [
+        "粉骨碎骨"
+      ],
+      "name": "进阶·粉骨碎骨：击败大流士即胜，不死队死亡解除其全攻击耐性层",
+      "target_mode": "adds_first",
+      "force_safe": true,
+      "prefer_arts_charge": false,
+      "no_wave_hold": true,
+      "focus_danger_np": true,
+      "status": "partial",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "大流士带30层5%全耐性且每回合补满不死队；清从属解层，但需防无限清小怪"
+    },
+    {
+      "category": "advanced",
+      "keys": [
+        "虽然话才说到一半",
+        "虽然话才说一半"
+      ],
+      "name": "进阶·虽然话才说到一半：无限补充飞龙+首回合满充能风暴飞龙",
+      "target_mode": "multi_class_sweep",
+      "force_safe": true,
+      "prefer_arts_charge": false,
+      "no_wave_hold": true,
+      "focus_danger_np": true,
+      "status": "partial",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "敌人被击倒立刻补充，风暴飞龙登场首回合满充能；无特殊胜利条件，稳健清场"
+    },
+    {
+      "category": "advanced",
+      "keys": [
+        "救国的英雄"
+      ],
+      "name": "进阶·救国的英雄：4波，元帅/士兵死亡互相强化",
+      "target_mode": "multi_class_sweep",
+      "force_safe": true,
+      "prefer_arts_charge": false,
+      "no_wave_hold": true,
+      "status": "partial",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "元帅死亡给全军+10万HP/1500伤害/毅力，士兵死亡强化元帅；优先压高危"
+    },
+    {
+      "category": "advanced",
+      "keys": [
+        "CRUSH!!",
+        "CRUSH"
+      ],
+      "name": "进阶·CRUSH!!：emeth 99%特殊耐性，击杀e可-12万HP",
+      "target_mode": "adds_first",
+      "force_safe": true,
+      "prefer_arts_charge": false,
+      "no_wave_hold": true,
+      "focus_danger_np": true,
+      "status": "partial",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "emeth受击4%叠CRUSH招e，e死亡使emeth-12万HP；e满充能放宝具，先清e"
+    },
+    {
+      "category": "advanced",
+      "keys": [
+        "毒药☆天堂",
+        "毒药天堂"
+      ],
+      "name": "进阶·毒药☆天堂：全体毒1000/10T，缩壳怪1回合99%宝具耐性",
+      "target_mode": "multi_class_sweep",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "status": "partial",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "每波6只毒寄居蟹，死亡解我方1个毒；缩壳怪需等1回合再交宝具"
+    },
+    {
+      "category": "advanced",
+      "keys": [
+        "疯狂的夜晚"
+      ],
+      "name": "进阶·疯狂的夜晚：击败兰斯洛特即胜，小怪被投掷造成封印/眩晕",
+      "target_mode": "focus_boss_first",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "focus_danger_np": true,
+      "status": "auto",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "小怪每回合补充，兰斯洛特会即死小怪并投掷施加宝具/技能封印或眩晕；集火本体"
+    },
+    {
+      "category": "advanced",
+      "keys": [
+        "正在写作中"
+      ],
+      "name": "进阶·正在写作中：安徒生无敌+90%防，需清红舞鞋/人鱼公主解除",
+      "target_mode": "adds_first",
+      "force_safe": true,
+      "prefer_arts_charge": false,
+      "no_wave_hold": true,
+      "status": "partial",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "红舞鞋登场解无敌，人鱼公主登场解除防御/眩晕与宝具封印；先清从属再打安徒生"
+    },
+    {
+      "category": "advanced",
+      "keys": [
+        "机关人偶阵型"
+      ],
+      "name": "进阶·机关人偶阵型：6只杀阶人偶，装置降攻防/演奏加攻/报时给充能眩晕",
+      "target_mode": "multi_class_sweep",
+      "force_safe": true,
+      "prefer_arts_charge": false,
+      "no_wave_hold": true,
+      "status": "partial",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "装置人偶每3回合降攻防，演奏人偶2倍数回合加护卫攻，报时人偶给充能/眩晕；优先高危"
+    },
+    {
+      "category": "advanced",
+      "keys": [
+        "神秘干眼"
+      ],
+      "name": "进阶·神秘干眼：50%特殊耐性+10层魔术泪液，晴天攻击解层、雨天转水边",
+      "target_mode": "focus_boss_first",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "status": "partial",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "泪液每层+5%耐性；晴天普攻解1/宝具解2，雨天停手蓄NP；天气未识别"
+    },
+    {
+      "category": "advanced",
+      "keys": [
+        "斯卡哈队长的特别指导",
+        "斯卡哈队长的特別指导"
+      ],
+      "name": "进阶·斯卡哈队长的特别指导：99%耐性+3次10万毅力，第3次行动后宝具窗口",
+      "target_mode": "focus_boss_first",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "hold_np_turns": 3,
+      "status": "auto",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "前3回合按Q/A/B顺序减特训并增伤；第3次行动后2回合宝具耐性-75%，前3回合留宝具后在窗口爆发"
+    },
+    {
+      "category": "advanced",
+      "keys": [
+        "鸟类恐慌"
+      ],
+      "name": "进阶·鸟类恐慌：绯红勇者20层生命，杀鸡解层但会招更多鸡",
+      "target_mode": "adds_first",
+      "force_safe": true,
+      "prefer_arts_charge": false,
+      "no_wave_hold": true,
+      "status": "partial",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "勇者自带1次3万毅力；初始鸡与召唤鸡死亡各解1层生命并招4只鸡，3回合后鸡被激怒一次解5层"
+    },
+    {
+      "category": "advanced",
+      "keys": [
+        "法规之城"
+      ],
+      "name": "进阶·法规之城：强化禁止令+每3n回合有强化即全体强解/攻降50%/束缚",
+      "target_mode": "focus_boss_first",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "avoid_buff_skills": true,
+      "status": "partial",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "每3n回合若敌我存在强化则触发违规惩罚；开启 avoid_buff_skills 避免主动增益，优先击杀坏父"
+    },
+    {
+      "category": "advanced",
+      "keys": [
+        "禁忌的魔导书"
+      ],
+      "name": "进阶·禁忌的魔导书：蓝胡子12次2500减伤+每回合充能1，击杀后书每回合回1万/满充能",
+      "target_mode": "focus_boss_first",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "focus_danger_np": true,
+      "status": "auto",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "蓝胡子死亡后召唤螺湮城教本，书每回合回血1万且满充能；先压蓝胡子再迅速清书"
+    },
+    {
+      "category": "advanced",
+      "keys": [
+        "战斗训练程序 额外职阶篇Ⅰ",
+        "战斗训练程序 额外职阶篇I",
+        "战斗训练程序 额外职阶篇 1"
+      ],
+      "name": "进阶·额外职阶篇Ⅰ：他/降/披相性变更，击杀分别加充能/降暴/宝具封印",
+      "target_mode": "multi_class_sweep",
+      "force_safe": true,
+      "prefer_arts_charge": false,
+      "no_wave_hold": true,
+      "status": "partial",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "他阶死亡给全队每回合+1充能，降阶降暴，披阶封宝具3回合；按克制顺序击杀"
+    },
+    {
+      "category": "advanced",
+      "keys": [
+        "丧尸危机"
+      ],
+      "name": "进阶·丧尸危机：6阶段，感染≥7即死并解毅力，医疗组可解感染",
+      "target_mode": "multi_class_sweep",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "status": "partial",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "感染每回合-300HP，≥7触发紧急退去(强解毅力+即死)；医疗组可解1个感染，感染计数未识别"
+    },
+    {
+      "category": "advanced",
+      "keys": [
+        "铮铮骨气"
+      ],
+      "name": "进阶·铮铮骨气：茨木151万+双臂提供25%防/暴击耐性，手臂再生",
+      "target_mode": "focus_boss_first",
+      "force_safe": true,
+      "prefer_arts_charge": false,
+      "no_wave_hold": true,
+      "focus_danger_np": true,
+      "status": "partial",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "双臂在场各给25%防与暴击耐性；手臂死亡三回合后可再生，双臂皆死茨木每回合+5充能；保守集火本体"
+    },
+    {
+      "category": "advanced",
+      "keys": [
+        "狼游戏"
+      ],
+      "name": "进阶·狼游戏：随机6恶狼混在善狼中，需身份推理",
+      "target_mode": "auto",
+      "force_safe": true,
+      "prefer_arts_charge": false,
+      "no_wave_hold": true,
+      "status": "fail_safe",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "恶狼随机配置且需根据红光/提示推理，误杀善狼会失败；自动不保证推理，仅保守"
+    },
+    {
+      "category": "advanced",
+      "keys": [
+        "Chivalry"
+      ],
+      "name": "进阶·Chivalry：6骑士每回合随机阵型给两职阶80%耐性并满充能",
+      "target_mode": "multi_class_sweep",
+      "force_safe": true,
+      "prefer_arts_charge": false,
+      "no_wave_hold": true,
+      "status": "partial",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "击杀3名后敌方宝具威力+30%；阵型耐性未识别，按克制与残血保守选卡"
+    },
+    {
+      "category": "advanced",
+      "keys": [
+        "爱林的守护者"
+      ],
+      "name": "进阶·爱林的守护者：芬恩每回合回1万×5、最大HP+10万、50%宝具耐性+魅惑",
+      "target_mode": "focus_boss_first",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "focus_danger_np": true,
+      "status": "auto",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "芬恩毒无效、Arts性能/耐性+30%，每回合回血5次；集火速攻并防魅惑"
+    },
+    {
+      "category": "advanced",
+      "keys": [
+        "吾渴望并控诉"
+      ],
+      "name": "进阶·吾渴望并控诉：3波恶魔，契约恶魔强化崇拜者并即死队友",
+      "target_mode": "multi_class_sweep",
+      "force_safe": true,
+      "prefer_arts_charge": false,
+      "no_wave_hold": true,
+      "focus_danger_np": true,
+      "status": "partial",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "崇拜者开场召唤恶魔并退场；契约恶魔给崇拜者攻/耐性/弱化无效，3回合即死崇拜者并强化自身；优先清契约恶魔"
+    },
+    {
+      "category": "advanced",
+      "keys": [
+        "半人马娶亲"
+      ],
+      "name": "进阶·半人马娶亲：无魅惑时90%特殊耐性+500%即死耐性，女性被特攻",
+      "target_mode": "multi_class_sweep",
+      "force_safe": true,
+      "prefer_arts_charge": false,
+      "no_wave_hold": true,
+      "status": "fail_safe",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "需魅惑破90%耐性与即死耐性；女性/性别不明触发敌方强化，魅惑链未自动"
+    },
+    {
+      "category": "advanced",
+      "keys": [
+        "天地天空大旋转",
+        "天地天空大回転"
+      ],
+      "name": "进阶·天地天空大旋转：弗格斯2血条，每次宝具后地形循环",
+      "target_mode": "rush_break",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "focus_danger_np": true,
+      "status": "partial",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "地形循环：干枯大地NP-30%、水底强化无效、火碎弹灼伤、天之福音宝具封印/回血、平静大地无效果；地形未识别"
+    },
+    {
+      "category": "advanced",
+      "keys": [
+        "迦勒底式战术教学"
+      ],
+      "name": "进阶·迦勒底式战术教学：教官/魔鬼教官每回合随机90%耐性两种色卡",
+      "target_mode": "multi_class_sweep",
+      "force_safe": true,
+      "prefer_arts_charge": false,
+      "no_wave_hold": true,
+      "status": "partial",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "不同教官分别耐性两种色卡，魔鬼教官每回合随机；按克制与残血保守选卡，避免被高耐性卡拖回合"
+    },
+    {
+      "category": "advanced",
+      "keys": [
+        "战斗训练程序 额外职阶篇Ⅱ",
+        "战斗训练程序 额外职阶篇II",
+        "战斗训练程序 额外职阶篇 2"
+      ],
+      "name": "进阶·额外职阶篇Ⅱ：裁/仇/月相性变更，BBbreak1强解+满充能",
+      "target_mode": "multi_class_sweep",
+      "force_safe": true,
+      "prefer_arts_charge": false,
+      "no_wave_hold": true,
+      "status": "partial",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "仇阶死亡给全队回避3次，裁阶死亡给最大HP+50%；BBbreak1强解+NP-100%+无敌贯通，优先破条"
+    },
+    {
+      "category": "advanced",
+      "keys": [
+        "诅咒之宅"
+      ],
+      "name": "进阶·诅咒之宅：6杀阶亡灵，死亡给全队诅咒；每回合随机单体无敌",
+      "target_mode": "multi_class_sweep",
+      "force_safe": true,
+      "prefer_arts_charge": false,
+      "no_wave_hold": true,
+      "status": "partial",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "带无敌目标受击会触发额外降攻/降防/眩晕/咒厄并叠诅咒；随机无敌未识别，稳健清场"
+    },
+    {
+      "category": "advanced",
+      "keys": [
+        "森林女王，奋力制定战术",
+        "森林女王"
+      ],
+      "name": "进阶·森林女王，奋力制定战术：先清三队护卫(前卫给45%宝具耐性)再打女王",
+      "target_mode": "adds_first",
+      "force_safe": true,
+      "prefer_arts_charge": false,
+      "no_wave_hold": true,
+      "status": "auto",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "前卫在场给全体45%宝具耐性，中卫普攻拆强化，后卫高暴击；清完护卫后女王登场每回合+1充能并叠攻"
+    },
+    {
+      "category": "advanced",
+      "keys": [
+        "以武制天下"
+      ],
+      "name": "进阶·以武制天下：第六天魔王13次1万减伤；break1给2次10%毅力+强解+灼伤",
+      "target_mode": "rush_break",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "focus_danger_np": true,
+      "status": "auto",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "每回合+1充能、受击叠暴击率；break1强解+灼伤+2次毅力，速破血条防宝具"
+    },
+    {
+      "category": "advanced",
+      "keys": [
+        "被创造者之梦"
+      ],
+      "name": "进阶·被创造者之梦：人工生命体即死队友叠攻/耐性/2次毅力",
+      "target_mode": "focus_boss_first",
+      "force_safe": true,
+      "prefer_arts_charge": false,
+      "no_wave_hold": true,
+      "status": "partial",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "每即死2名队友回1万并叠攻/耐性/2次毅力；每回合召唤亡灵，集火本体"
+    },
+    {
+      "category": "advanced",
+      "keys": [
+        "沙滩上的炙热一刻"
+      ],
+      "name": "进阶·沙滩上的炙热一刻：亲卫队给梅芙45%宝具/暴击耐性并在受宝具时给自己毅力",
+      "target_mode": "adds_first",
+      "force_safe": true,
+      "prefer_arts_charge": false,
+      "no_wave_hold": true,
+      "status": "auto",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "先清两名亲卫队再打梅芙；梅芙开局魅惑+精神耐性下降，库丘林在场会触发额外眩晕/满充"
+    },
+    {
+      "category": "advanced",
+      "keys": [
+        "不可满足的欲望"
+      ],
+      "name": "进阶·不可满足的欲望：奇美拉捕食队友叠buff并进化",
+      "target_mode": "focus_boss_first",
+      "force_safe": true,
+      "prefer_arts_charge": false,
+      "no_wave_hold": true,
+      "focus_danger_np": true,
+      "status": "auto",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "奇美拉每回合捕食队友获得增益并解空腹，空腹≤7变白、0变超级奇美拉；速杀本体阻止饱腹进化"
+    },
+    {
+      "category": "advanced",
+      "keys": [
+        "书籍的故事 迦勒底版",
+        "书籍的故事"
+      ],
+      "name": "进阶·书籍的故事 迦勒底版：黄金冠军500%耐性+100万减伤，每本咒书死亡-10万HP",
+      "target_mode": "adds_first",
+      "force_safe": true,
+      "prefer_arts_charge": false,
+      "no_wave_hold": true,
+      "status": "auto",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "三色咒书分别耐物理/Arts/Quick并有高额色卡耐性；每死一本冠军-10万HP，先清书再打本体"
+    },
+    {
+      "category": "advanced",
+      "keys": [
+        "死牙之兽"
+      ],
+      "name": "进阶·死牙之兽：鏖杀狂王3条血+4层宝具耐性(宝具命中解除)",
+      "target_mode": "rush_break",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "focus_danger_np": true,
+      "status": "auto",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "宝具命中解1层宝具耐性；break1每回合+2充能+暴击耐性，break2满充能+攻防+宝具后自充，速破"
+    },
+    {
+      "category": "advanced",
+      "keys": [
+        "与无聊精灵们的嬉戏"
+      ],
+      "name": "进阶·与无聊精灵们的嬉戏：需按Q/A/B计数避免坏计数/极坏计数",
+      "target_mode": "auto",
+      "force_safe": true,
+      "prefer_arts_charge": false,
+      "no_wave_hold": true,
+      "status": "fail_safe",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "刷好计数(9次)消日常，坏计数3次或宝具极坏会强化敌方；隐藏计数未识别，仅保守"
+    },
+    {
+      "category": "advanced",
+      "keys": [
+        "蒸汽式究极解析装置"
+      ],
+      "name": "进阶·蒸汽式究极解析装置：蒸汽科学家191万；锅炉/冷却手交替给解析与灼伤",
+      "target_mode": "focus_boss_first",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "focus_danger_np": true,
+      "status": "partial",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "每回合解析叠充能/随机增益，9解析后回满+无敌贯通；锅炉手降攻防/灼伤，冷却手回血；手部机制未识别"
+    },
+    {
+      "category": "advanced",
+      "keys": [
+        "欢迎来到龙沙龙",
+        "龙沙龙"
+      ],
+      "name": "进阶·欢迎来到龙沙龙：需控制VIP龙「照顾」层数决定break后强度/奖励",
+      "target_mode": "auto",
+      "force_safe": true,
+      "prefer_arts_charge": false,
+      "no_wave_hold": true,
+      "status": "fail_safe",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "攻击/受击/普攻叠照顾，10/15/25/30层触发回血/解除/拒绝离店毅力；精确计数未识别"
+    },
+    {
+      "category": "advanced",
+      "keys": [
+        "向暴风雨咆哮"
+      ],
+      "name": "进阶·向暴风雨咆哮：击杀身披暴风雨的狮子即胜并使狂犬撤退",
+      "target_mode": "focus_boss_first",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "focus_danger_np": true,
+      "status": "auto",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "无阳光时狂犬会退场并召唤狮子；狮子登场后场景锁定暴雨，击杀狮子后全部狂犬撤退"
+    },
+    {
+      "category": "advanced",
+      "keys": [
+        "闪耀的王冠"
+      ],
+      "name": "进阶·闪耀的王冠：阿周那每回合轮换75%色卡/宝具或暴击耐性",
+      "target_mode": "focus_boss_first",
+      "force_safe": true,
+      "prefer_arts_charge": false,
+      "no_wave_hold": true,
+      "status": "fail_safe",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "每回合随机耐性Q/A/B与宝具/暴击，并按受击色卡自强化；轮换耐性未识别，仅保守"
+    },
+    {
+      "category": "advanced",
+      "keys": [
+        "灵魂暴食者"
+      ],
+      "name": "进阶·灵魂暴食者：无每回合回血时敌方吸收HP且对宝具/暴击高耐性",
+      "target_mode": "focus_boss_first",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "status": "partial",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "boss首次行动前给强化无效3次并拆3个强化；对无回血目标宝具/暴击90%耐性；回血状态未识别"
+    },
+    {
+      "category": "advanced",
+      "keys": [
+        "应避讳的实验"
+      ],
+      "name": "进阶·应避讳的实验：6受检体各1~3次毅力，触发后变形+3回合强制即死",
+      "target_mode": "multi_class_sweep",
+      "force_safe": true,
+      "prefer_arts_charge": false,
+      "no_wave_hold": true,
+      "focus_danger_np": true,
+      "status": "partial",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "受检体α/β毅力触发后变形并叠攻/防/充能，3回合后强制即死；每回合防弹给未变形者目标集中，需AOE与续航"
+    },
+    {
+      "category": "advanced",
+      "keys": [
+        "赫拉的荣耀"
+      ],
+      "name": "进阶·赫拉的荣耀：赫拉克勒斯11次满血毅力+受击叠色卡耐性，第13回合撤退",
+      "target_mode": "stall_survive",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "detect_immortal_boss": true,
+      "status": "partial",
+      "source": "Mooncell 迦勒底之门/进阶关卡",
+      "notes": "每回合解锁新技能(第12回合满充能+无敌贯通)，第13回合撤退；以撑回合为主，避免交空资源"
+    },
+    {
+      "category": "main_story",
+      "keys": [
+        "鲜花战争"
+      ],
+      "name": "2.7 15-6 鲜花战争·山之心脏特斯卡特利波卡：2血条，每回合3次无敌+攻UP，首条击破即结束",
+      "target_mode": "rush_break",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "focus_danger_np": true,
+      "status": "partial",
+      "source": "Mooncell Lostbelt No.7 关卡配置",
+      "notes": "每回合结束刷新3次无敌+攻UP20%；首条击破后奥尔加玛丽结束战斗，需多段/宝具破条"
+    },
+    {
+      "category": "main_story",
+      "keys": [
+        "宇宙树"
+      ],
+      "name": "2.7 19-2/19-3 宇宙树：烟雾镜多血条，每回合3次无敌，break充能/召小怪",
+      "target_mode": "rush_break",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "focus_danger_np": true,
+      "avoid_aoe_when_adds": true,
+      "status": "partial",
+      "source": "Mooncell Lostbelt No.7 关卡配置",
+      "notes": "每回合3次无敌+充能+1；19-2第3条击破结束，19-3第4条后进天地支配；小怪死亡给boss break毅力，避免无谓AOE清怪"
+    },
+    {
+      "category": "main_story",
+      "keys": [
+        "第五太阳"
+      ],
+      "name": "2.7 23节第五太阳：特斯卡特利波卡4血条+复活，复活后仅宝具可攻击",
+      "target_mode": "rush_break",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "focus_danger_np": true,
+      "status": "partial",
+      "source": "Mooncell Lostbelt No.7 关卡配置",
+      "notes": "break1必中/break2无敌贯通/break3普攻90%耐性；首次退场复活并令我方仅可宝具攻击，需保留NP"
+    },
+    {
+      "category": "main_story",
+      "keys": [
+        "伊斯卡利"
+      ],
+      "name": "2.7 19-1 伊斯卡利：第二血条起手，break2结束，受击回满+宝具锁NP",
+      "target_mode": "rush_break",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "focus_danger_np": true,
+      "status": "auto",
+      "source": "Mooncell Lostbelt No.7 关卡配置",
+      "notes": "限定玛修首发2骑；break2即结束；受击回复100%HP(2回合)，宝具命中降50%受击NP率"
+    },
+    {
+      "category": "main_story",
+      "keys": [
+        "天使的遗物"
+      ],
+      "name": "2.7 19-4 天使的遗物：6只3血条，每回合3动，戴比特阶段强化+第6回合满充能",
+      "target_mode": "multi_class_sweep",
+      "force_safe": true,
+      "prefer_arts_charge": false,
+      "no_wave_hold": true,
+      "focus_danger_np": true,
+      "status": "partial",
+      "source": "Mooncell Lostbelt No.7 关卡配置",
+      "notes": "敌方数量等于出击数且多动；第1~5回合逐回合加无视防御/暴击/攻/宝威/无敌贯通，第6回合满充能+强解；速清并留保命"
+    },
+    {
+      "category": "main_story",
+      "keys": [
+        "ORT·希巴尔巴",
+        "ORT・希巴尔巴",
+        "ORT希巴尔巴",
+        "希巴尔巴"
+      ],
+      "name": "2.7 22-8 ORT·希巴尔巴：7血条，多动/强制即死/多阶段耐性",
+      "target_mode": "rush_break",
+      "force_safe": true,
+      "prefer_arts_charge": false,
+      "no_wave_hold": true,
+      "focus_danger_np": true,
+      "status": "partial",
+      "source": "Mooncell Lostbelt No.7 关卡配置",
+      "notes": "每回合4动；break追加Arts封印/无敌贯通/睡眠/强化解除；第6槽暴击强制即死，保留多骑"
+    },
+    {
+      "category": "main_story",
+      "keys": [
+        "人形ORT",
+        "人形 ORT",
+        "ORT 22-7"
+      ],
+      "name": "2.7 22-7 人形ORT：300万单条，非ORT击杀触发50%毅力，宇宙线压缩最大HP",
+      "target_mode": "rush_break",
+      "force_safe": true,
+      "prefer_arts_charge": false,
+      "no_wave_hold": true,
+      "focus_danger_np": true,
+      "status": "partial",
+      "source": "Mooncell Lostbelt No.7 关卡配置",
+      "notes": "每回合多动并吸强化；非ORT效果击杀会50%毅力+公转银线，需二次爆发；第2~4回合NPC宝具支援"
+    },
+    {
+      "category": "main_story",
+      "keys": [
+        "空想树海决战",
+        "侵略型飞行生命体ORT"
+      ],
+      "name": "2.7 空想树海决战/飞行ORT：7血条，第5回合解析强制解除强化并封印",
+      "target_mode": "rush_break",
+      "force_safe": true,
+      "prefer_arts_charge": false,
+      "no_wave_hold": true,
+      "focus_danger_np": true,
+      "status": "partial",
+      "source": "Mooncell Lostbelt No.7 关卡配置",
+      "notes": "7槽每槽120万(末两槽更高)；每槽追加耐性，第5回合解析强制解除强化+强化无效/技能封印；不可续关且DATA LOST跨场限制"
+    },
+    {
+      "category": "main_story",
+      "keys": [
+        "烟雾镜"
+      ],
+      "name": "2.7 烟雾镜通用：每回合结束3次无敌+攻UP，break后追加机制",
+      "target_mode": "rush_break",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "focus_danger_np": true,
+      "status": "partial",
+      "source": "Mooncell Lostbelt No.7 关卡配置",
+      "notes": "通用兜底；具体节次以鲜花战争/宇宙树/第五太阳专条优先命中"
+    },
+    {
+      "category": "main_story",
+      "keys": [
+        "巴格斯特",
+        "妖精骑士高文",
+        "散热大公"
+      ],
+      "name": "2.6 24-1 巴格斯特：70%全耐性+首管不攻击，清女王军骑士即结束",
+      "target_mode": "adds_first",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "status": "partial",
+      "source": "Mooncell Lostbelt No.6 关卡配置",
+      "notes": "首管带70%全耐性且不攻击；break后转狂阶并攻击；场上无女王军骑士时结束战斗，优先清骑士"
+    },
+    {
+      "category": "main_story",
+      "keys": [
+        "魔犬巴格斯特",
+        "兽之灾厄BARGHEST",
+        "兽之灾厄 BARGHEST"
+      ],
+      "name": "2.6 29-5 魔犬巴格斯特：3血条，魔力吞噬降50%属性，break强解+降即死耐性",
+      "target_mode": "rush_break",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "focus_danger_np": true,
+      "status": "partial",
+      "source": "Mooncell Lostbelt No.6 关卡配置",
+      "notes": "开局魔力吞噬降全队50%HP/攻/防并宝具封印；玛修在场可免疫；break1强解+弱化/即死耐性下降"
+    },
+    {
+      "category": "main_story",
+      "keys": [
+        "女王摩根",
+        "摩根"
+      ],
+      "name": "2.6 24-4/24-6 女王摩根：3血条，break2攻击强解+每回合充能2/10",
+      "target_mode": "rush_break",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "focus_danger_np": true,
+      "status": "auto",
+      "source": "Mooncell Lostbelt No.6 关卡配置",
+      "notes": "break1暴击+降攻/星；break2每回合充能+2(24-6为+10)、攻击强解、无敌贯通+10万毅力，速破"
+    },
+    {
+      "category": "main_story",
+      "keys": [
+        "伏提庚",
+        "奈落之虫",
+        "奥伯龙"
+      ],
+      "name": "2.6 30-3 奈落之虫·奥伯龙：3血条，break1弱化特攻，break2满充能+无敌贯通+无视防御",
+      "target_mode": "rush_break",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "focus_danger_np": true,
+      "status": "auto",
+      "source": "Mooncell Lostbelt No.6 关卡配置",
+      "notes": "5倍数回合睡眠+充能+1；break1攻击附带强化解除与弱化特攻；break2立即满充能+宝威增幅；优先速破"
+    },
+    {
+      "category": "main_story",
+      "keys": [
+        "祭神科尔努诺斯"
+      ],
+      "name": "2.6 29-8 祭神科尔努诺斯：4血条，咒层提供耐性/攻击，受击解层回血",
+      "target_mode": "focus_boss_first",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "focus_danger_np": true,
+      "status": "partial",
+      "source": "Mooncell Lostbelt No.6 关卡配置",
+      "notes": "咒层≥8触发吸收/爆发；break2/3追加咒层与NP减；受击每次解1层但回血1万，需持续压制"
+    },
+    {
+      "category": "main_story",
+      "keys": [
+        "阿尔比恩的龙骸"
+      ],
+      "name": "2.6 29-2 阿尔比恩的龙骸：4血条，充能宝具扣Storm Border 25%耐久",
+      "target_mode": "rush_break",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "focus_danger_np": true,
+      "status": "fail_safe",
+      "source": "Mooncell Lostbelt No.6 关卡配置",
+      "notes": "龙气叠攻/宝威/减伤；宝具命中Storm Border扣25%耐久，耐久未识别，保守速攻"
+    },
+    {
+      "category": "main_story",
+      "keys": [
+        "兽之灾厄"
+      ],
+      "name": "2.6 29-4 兽之灾厄：3血条，魔力吞噬降50%属性，玛修退场即败",
+      "target_mode": "focus_boss_first",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "focus_danger_np": true,
+      "protect_support": true,
+      "status": "partial",
+      "source": "Mooncell Lostbelt No.6 关卡配置",
+      "notes": "开局魔力吞噬降全队50%属性并宝具封印，玛修在场免疫且退场即败；break1强解+降即死耐性；优先护玛修并速破"
+    },
+    {
+      "category": "main_story",
+      "keys": [
+        "芭班·希"
+      ],
+      "name": "2.6 芭班·希：从宽泛妖精骑士规则拆出的保守集火",
+      "target_mode": "focus_boss_first",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "focus_danger_np": true,
+      "status": "partial",
+      "source": "Mooncell Lostbelt No.6 关卡配置",
+      "notes": "保留原合并规则的保守集火；具体节次机制待补"
+    },
+    {
+      "category": "main_story",
+      "keys": [
+        "伍德沃斯"
+      ],
+      "name": "2.6 伍德沃斯：从宽泛妖精骑士规则拆出的保守集火",
+      "target_mode": "focus_boss_first",
+      "force_safe": true,
+      "prefer_arts_charge": true,
+      "no_wave_hold": true,
+      "focus_danger_np": true,
+      "status": "partial",
+      "source": "Mooncell Lostbelt No.6 关卡配置",
+      "notes": "保留原合并规则的保守集火；具体节次机制待补"
     }
   ]
 }

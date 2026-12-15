@@ -73,6 +73,9 @@ const tool_defs = [_]ToolDef{
     .{ .name = "events", .description = "读取引擎事件环（log/status/frame），用于观察任务日志", .schema = "{\"type\":\"object\",\"properties\":{\"after_id\":{\"type\":\"integer\",\"default\":0},\"limit\":{\"type\":\"integer\",\"default\":50}}}" },
     .{ .name = "reload_templates", .description = "热重载模板目录与攻略校验，返回加载数量", .schema = "{\"type\":\"object\",\"properties\":{}}" },
     .{ .name = "reload_strategies", .description = "校验并热重载关卡攻略 JSON，返回规则数量", .schema = "{\"type\":\"object\",\"properties\":{\"config\":{\"type\":\"string\",\"description\":\"可选攻略 JSON 路径，空则自动读取 tables/quest_strategies.json\"}}}" },
+    .{ .name = "strategy_match", .description = "按关卡标题查询命中的攻略规则（只读，不启动任务）；返回规则/状态/来源/备注", .schema = "{\"type\":\"object\",\"properties\":{\"primary\":{\"type\":\"string\",\"description\":\"列表/关卡主标题\"},\"secondary\":{\"type\":\"string\",\"description\":\"章节/地图/副标题，可选\"},\"config\":{\"type\":\"string\",\"description\":\"可选攻略 JSON 路径\"}},\"required\":[\"primary\"]}" },
+    .{ .name = "mystic_code_probe", .description = "在当前帧（建议编队确认页）探测自动识别的御主礼装：返回 id/name/score；用于实机校准", .schema = "{\"type\":\"object\",\"properties\":{}}" },
+    .{ .name = "master_skill_probe", .description = "探测当前帧御主技能菜单是否展开及 3 个技能 CD 数字（需先打开菜单）；只读", .schema = "{\"type\":\"object\",\"properties\":{}}" },
     .{ .name = "publish_log", .description = "向事件环写一条日志，用于给调试会话打标记", .schema = "{\"type\":\"object\",\"properties\":{\"level\":{\"type\":\"string\",\"default\":\"info\"},\"message\":{\"type\":\"string\"}},\"required\":[\"message\"]}" },
 };
 
@@ -330,6 +333,41 @@ const Server = struct {
             try putInt(&r, a, "quest_strategies", @intCast(sn));
             return self.okValue(a, .{ .object = r });
         }
+        if (std.mem.eql(u8, name, "strategy_match")) {
+            const primary = getStr(args, "primary") orelse return self.missing(a, "primary");
+            const secondary = getStr(args, "secondary") orelse "";
+            const custom = getStr(args, "config") orelse "";
+            var loaded = fgo.core_interlude_strategy.loadBest(self.eng.allocator, self.eng.io, custom, self.eng.templates.dir) catch |err| {
+                var msg_buf: [256]u8 = undefined;
+                const msg = std.fmt.bufPrint(&msg_buf, "关卡攻略库读取/解析失败: {s}", .{@errorName(err)}) catch "关卡攻略库读取/解析失败";
+                return self.failText(a, msg);
+            };
+            defer loaded.deinit();
+            const rule_opt = loaded.matchQuest(primary, secondary);
+            var r: Obj = .empty;
+            try putString(&r, a, "primary", primary);
+            try putString(&r, a, "secondary", secondary);
+            try putString(&r, a, "source_file", loaded.source_path);
+            try putInt(&r, a, "rule_count", @intCast(loaded.rules.len));
+            if (rule_opt) |rule| {
+                r.put(a, "matched", .{ .bool = true }) catch {};
+                try putString(&r, a, "name", rule.name);
+                try putString(&r, a, "category", rule.category);
+                try putString(&r, a, "target_mode", @tagName(rule.target_mode));
+                try putString(&r, a, "status", if (rule.status.len > 0) rule.status else "auto");
+                try putString(&r, a, "source", rule.source);
+                try putString(&r, a, "notes", rule.notes);
+                var karr: Arr = .init(a);
+                for (rule.keys) |k| {
+                    karr.append(.{ .string = k }) catch {};
+                }
+                r.put(a, "keys", .{ .array = karr }) catch {};
+            } else {
+                r.put(a, "matched", .{ .bool = false }) catch {};
+                try putString(&r, a, "reason", "no_key_matched");
+            }
+            return self.okValue(a, .{ .object = r });
+        }
         if (std.mem.eql(u8, name, "publish_log")) {
             const message = getStr(args, "message") orelse return self.missing(a, "message");
             const level = getStr(args, "level") orelse "info";
@@ -378,6 +416,42 @@ const Server = struct {
         // 以下工具需要设备帧：统一构造一个 Context（复用引擎的设备/模板/OCR）。
         var ctx = self.eng.createContext();
         defer ctx.deinit();
+        if (std.mem.eql(u8, name, "mystic_code_probe")) {
+            _ = ctx.refresh() catch return self.failEngine(a, "取帧失败");
+            var detect = fgo.core_detect.Detect.init(&ctx);
+            defer detect.deinit();
+            var r: Obj = .empty;
+            if (fgo.core_mystic_code.detectEquipped(&ctx, &detect)) |eq| {
+                try r.put(a, "found", .{ .bool = true });
+                try putInt(&r, a, "id", eq.id);
+                try r.put(a, "score", numberValue(f64, eq.score));
+            } else {
+                try r.put(a, "found", .{ .bool = false });
+            }
+            return self.okValue(a, .{ .object = r });
+        }
+        if (std.mem.eql(u8, name, "master_skill_probe")) {
+            _ = ctx.refresh() catch return self.failEngine(a, "取帧失败");
+            var r: Obj = .empty;
+            if (fgo.core_mystic_code.masterMenuScore(&ctx)) |score| {
+                try r.put(a, "menu_score", numberValue(f64, score));
+            }
+            if (fgo.core_mystic_code.detectMasterMenuOpen(&ctx)) |open| {
+                try r.put(a, "menu_open", .{ .bool = open });
+            } else {
+                try r.put(a, "menu_open", .{ .null = {} });
+            }
+            var cds: Arr = .init(a);
+            for (0..3) |idx| {
+                if (fgo.core_mystic_code.isMasterSkillOnCooldown(&ctx, idx)) |is_cd| {
+                    try cds.append(.{ .bool = is_cd });
+                } else {
+                    try cds.append(.{ .null = {} });
+                }
+            }
+            try r.put(a, "cooldown", .{ .array = cds });
+            return self.okValue(a, .{ .object = r });
+        }
 
         if (std.mem.eql(u8, name, "tap")) {
             const x = getFloat(args, "x", std.math.nan(f64));

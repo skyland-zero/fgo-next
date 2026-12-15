@@ -54,8 +54,10 @@ pub fn servantSkillRect(pos: usize, skill: usize) Rect {
 }
 /// 御主技能按钮矩形（源 Q/W/E/R 点 (1200,317)(907,317)(995,317)(1084,317)；idx 0=Q 1=W 2=E 3=R）。
 pub fn masterSkillRect(idx: usize) Rect {
-    const xs = [_]i32{ 1200, 907, 995, 1084 };
-    return around(xs[@min(3, idx)], 317, 44, 44);
+    const xs = [_]i32{ 1190, 907, 995, 1084 };
+    const ys = [_]i32{ 315, 317, 317, 317 };
+    const i = @min(3, idx);
+    return around(xs[i], ys[i], 44, 44);
 }
 /// 换人对话框槽位矩形（源 T/Y/U/I/O/P 点 (140/340/540/740/940/1140,360)）。
 pub fn orderSlotRect(i: usize) Rect {

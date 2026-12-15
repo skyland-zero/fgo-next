@@ -17,6 +17,10 @@ const vision = @import("../vision.zig");
 const plan_mod = @import("plan.zig");
 const support_mod = @import("support.zig");
 const interlude_strategy = @import("interlude_strategy.zig");
+const battle_belief = @import("battle_belief.zig");
+const battle_planner = @import("battle_planner.zig");
+const battlemeta = @import("battlemeta.zig");
+const mystic_code = @import("mystic_code.zig");
 
 // ---- 通用动作小工具 ----
 
@@ -1091,7 +1095,18 @@ pub const Turn = struct {
     directive: interlude_strategy.BattleDirective = .{},
     prev_enemy_hp: [6]i64 = @splat(0),
     immortal_mask: [6]bool = @splat(false),
+    immortal_zero_streak: [6]u8 = @splat(0),
     last_target_damage_check: ?usize = null,
+    /// 基础攻略指令（阶段覆盖前）；波次切换时从它恢复，避免覆盖字段跨波次泄漏。
+    base_directive: interlude_strategy.BattleDirective = .{},
+    directive_initialized: bool = false,
+    /// 单/双骑限编自适应：需跨回合保留，不能被波次覆盖重置丢失。
+    limited_adaptive: bool = false,
+    belief: battle_belief.BattleBelief = .{},
+    battle_rows: []battlemeta.ServantBattleMeta = &.{},
+    mc_rows: []battlemeta.MysticCodeMeta = &.{},
+    master_used_turn: [3]i64 = .{ -1, -1, -1 },
+    order_changed: bool = false,
 
     const TurnState = struct {
         np: [3]i64 = .{ 0, 0, 0 },
@@ -1112,6 +1127,8 @@ pub const Turn = struct {
         prio: i32 = 999,
         untargeted_known: bool = false,
         is_control: bool = false,
+        /// 敌方单体技能（target_kind==2）的目标敌位；null 表示不是选敌技能。
+        enemy_target: ?usize = null,
     };
 
     const EvalContext = struct {
@@ -1121,6 +1138,8 @@ pub const Turn = struct {
         /// 同色三连携优先（邪龙小姐测验逐色解除耐性）。
         prefer_same_color_chain: bool = false,
         servant_atk: [3]i32 = .{ 10000, 10000, 10000 },
+        /// 终波/残血低血收尾：提高 Buster/暴击权重。
+        finish_low_hp: bool = false,
     };
 
     pub fn init(ctx: *context.Context) Turn {
@@ -1130,15 +1149,24 @@ pub const Turn = struct {
     pub fn deinit(self: *Turn) void {
         if (self.rows.len > 0) self.detect.ctx.deps.allocator.free(self.rows);
         if (self.meta_rows.len > 0) self.detect.ctx.deps.allocator.free(self.meta_rows);
+        if (self.battle_rows.len > 0) self.detect.ctx.deps.allocator.free(self.battle_rows);
+        if (self.mc_rows.len > 0) self.detect.ctx.deps.allocator.free(self.mc_rows);
         self.detect.deinit();
     }
 
     fn ensureRows(self: *Turn) void {
+        const alloc = self.detect.ctx.deps.allocator;
         if (self.rows.len == 0) {
-            self.rows = tables.loadServantData(self.detect.ctx.deps.allocator) catch &.{};
+            self.rows = tables.loadServantData(alloc) catch &.{};
         }
         if (self.meta_rows.len == 0) {
-            self.meta_rows = tables.loadServantMeta(self.detect.ctx.deps.allocator) catch &.{};
+            self.meta_rows = tables.loadServantMeta(alloc) catch &.{};
+        }
+        if (self.battle_rows.len == 0) {
+            self.battle_rows = battlemeta.loadBattleMeta(alloc) catch &.{};
+        }
+        if (self.mc_rows.len == 0) {
+            self.mc_rows = battlemeta.loadMysticCodes(alloc) catch &.{};
         }
     }
 
@@ -1150,6 +1178,32 @@ pub const Turn = struct {
     fn metaOf(self: *const Turn, pos: usize) ?*const tables.ServantMetaRow {
         if (self.servant_id[pos] == 0) return null;
         return tables.findServantMeta(self.meta_rows, self.servant_id[pos]);
+    }
+
+    fn battleMetaOf(self: *const Turn, pos: usize) ?*const battlemeta.ServantBattleMeta {
+        if (self.servant_id[pos] == 0 or self.battle_rows.len == 0) return null;
+        return battlemeta.findBattleMeta(self.battle_rows, self.servant_id[pos]);
+    }
+
+    fn currentMysticCode(self: *const Turn) ?*const battlemeta.MysticCodeMeta {
+        const mc_id = self.detect.ctx.team_cache.mystic_code_id;
+        if (mc_id <= 0 or self.mc_rows.len == 0) return null;
+        return battlemeta.findMysticCode(self.mc_rows, mc_id);
+    }
+
+    /// 把逻辑槽位（0..2）映射为当前实际可点击的友方目标列下标。
+    /// 前排减员/单双骑时目标列只包含存活/在场槽位，不能直接用槽位号当列号。
+    fn allyTargetColumn(self: *const Turn, slot: usize) usize {
+        const active = [3]bool{ self.slotActive(0), self.slotActive(1), self.slotActive(2) };
+        return battle_planner.targetColumnForActive(active, slot);
+    }
+
+    fn activeFrontCount(self: *const Turn) usize {
+        var n: usize = 0;
+        for (0..3) |i| {
+            if (self.slotActive(i)) n += 1;
+        }
+        return n;
     }
 
     fn npTypeOf(self: *const Turn, pos: usize) u8 {
@@ -1168,9 +1222,22 @@ pub const Turn = struct {
     }
 
     /// 按当前波次应用指令覆盖（同一标题下不同波机制不同，如阎魔帐 2/3 与 3/3）。
+    /// 每次从基础指令恢复再套用覆盖，禁止覆盖字段跨波次累计污染。
     fn applyStageDirective(self: *Turn) void {
+        if (!self.directive_initialized) {
+            self.base_directive = self.directive;
+            self.directive_initialized = true;
+        }
+        self.directive = self.base_directive;
+        if (self.limited_adaptive) {
+            self.directive.force_safe = true;
+            self.directive.prefer_arts_charge = true;
+            self.directive.no_wave_hold = true;
+            self.directive.focus_danger_np = true;
+        }
+        var applied = false;
         for (self.directive.stage_overrides) |o| {
-            if (o.stage != self.stage or self.override_applied_stage == o.stage) continue;
+            if (o.stage != self.stage) continue;
             self.directive.target_mode = o.target_mode;
             if (o.force_safe) |v| self.directive.force_safe = v;
             if (o.prefer_arts_charge) |v| self.directive.prefer_arts_charge = v;
@@ -1184,11 +1251,26 @@ pub const Turn = struct {
             if (o.protect_support) |v| self.directive.protect_support = v;
             if (o.max_skills_per_turn) |v| self.directive.max_skills_per_turn = v;
             if (o.hold_np_turns) |v| self.directive.hold_np_turns = v;
-            self.override_applied_stage = o.stage;
-            self.detect.ctx.logf("info", "波次 {d} 套用攻略波次覆盖: {s} / {s}", .{
-                self.stage, @tagName(self.directive.target_mode), self.directive.guide_name,
-            });
+            if (o.avoid_buff_skills) |v| self.directive.avoid_buff_skills = v;
+            applied = true;
             break;
+        }
+        if (self.limited_adaptive) {
+            // 限编自适应优先级高于普通关卡基础值（覆盖项显式关闭时仍尊重覆盖）
+            if (!applied) {
+                self.directive.force_safe = true;
+                self.directive.prefer_arts_charge = true;
+                self.directive.no_wave_hold = true;
+                self.directive.focus_danger_np = true;
+            }
+        }
+        if (self.override_applied_stage != self.stage) {
+            self.override_applied_stage = self.stage;
+            if (applied) {
+                self.detect.ctx.logf("info", "波次 {d} 套用攻略波次覆盖: {s} / {s}", .{
+                    self.stage, @tagName(self.directive.target_mode), self.directive.guide_name,
+                });
+            }
         }
     }
 
@@ -1212,11 +1294,13 @@ pub const Turn = struct {
             self.stage_turn = 0;
             self.prev_enemy_hp = @splat(0);
             self.immortal_mask = @splat(false);
+            self.immortal_zero_streak = @splat(0);
             self.last_target_damage_check = null;
         }
         if (stage_new >= 0) self.stage = stage_new;
         self.stage_turn = 1 + self.stage_turn;
         self.total_turn = turn_no;
+        if (turn_no == 1) self.belief.resetStage(self.stage);
         self.applyStageDirective();
         if (turn_no == 1) {
             var friend = [_]bool{ false, false, false };
@@ -1263,6 +1347,11 @@ pub const Turn = struct {
             }
             if (active_front > 0 and active_front < 3 and !self.directive.force_safe) {
                 self.profile = .safe;
+                self.limited_adaptive = true;
+                self.base_directive.force_safe = true;
+                self.base_directive.prefer_arts_charge = true;
+                self.base_directive.no_wave_hold = true;
+                self.base_directive.focus_danger_np = true;
                 self.directive.force_safe = true;
                 self.directive.prefer_arts_charge = true;
                 self.directive.no_wave_hold = true;
@@ -1272,13 +1361,18 @@ pub const Turn = struct {
             }
         }
         self.enemy_hp = self.detect.getEnemyHpAll();
-        if ((self.directive.detect_immortal_boss or self.profile == .safe) and self.stage_turn > 1) {
+        // 无限战续启发式：仅显式规则启用；连续 2 回合对同一目标攻击后 HP 未下降才标记，
+        // 排除 Break 后新血条满血造成的单次 cur_hp >= prev_hp 误判。HP 一下降立即清除。
+        if (self.directive.detect_immortal_boss and self.stage_turn > 1) {
             if (self.last_target_damage_check) |prev_tgt| {
                 const prev_hp = self.prev_enemy_hp[prev_tgt];
                 const cur_hp = self.enemy_hp[prev_tgt];
-                if (prev_hp > 0 and cur_hp >= prev_hp and countAlive(self.enemy_hp) >= 2 and !self.immortal_mask[prev_tgt]) {
+                const obs = battle_planner.observeImmortal(prev_hp, cur_hp, countAlive(self.enemy_hp) >= 2, self.immortal_zero_streak[prev_tgt]);
+                self.immortal_zero_streak[prev_tgt] = obs.streak;
+                if (obs.clear) self.immortal_mask[prev_tgt] = false;
+                if (obs.mark and !self.immortal_mask[prev_tgt]) {
                     self.immortal_mask[prev_tgt] = true;
-                    ctx.logf("info", "目标 {d} 疑似满血无限战续(HP {d}->{d})，优先清理其余目标", .{ prev_tgt + 1, prev_hp, cur_hp });
+                    ctx.logf("info", "目标 {d} 连续 {d} 回合受击 HP 未下降({d}->{d})，判定疑似无限战续，优先清理其余目标", .{ prev_tgt + 1, obs.streak, prev_hp, cur_hp });
                 }
             }
         }
@@ -1290,9 +1384,13 @@ pub const Turn = struct {
             "回合 {d} 波次 {d}/{d}(T{d}) [{s}] 从者 {},{},{} 主C=位{d} 敌HP={d}",
             .{ turn_no, self.stage, self.stage_total, self.stage_turn, @tagName(self.profile), self.servant_id[0], self.servant_id[1], self.servant_id[2], self.main_carry + 1, st.enemy_hp_sum },
         );
+        var trace_buf: [160]u8 = undefined;
+        ctx.log("debug", self.belief.formatSummary(&trace_buf, self.main_carry, turn_no));
         ensureBattleSettingsOptimal(ctx, &self.detect);
         const t_skill0 = ctx.monoMs();
         const skills_cast = self.dispatchSkill(&st);
+        const master_cast = self.dispatchMasterSkills(&st, turn_no);
+        _ = master_cast;
         const t_skill1 = ctx.monoMs();
         self.chooseTacticalTarget(&st, skills_cast > 0);
         var card_tries: usize = 0;
@@ -1329,12 +1427,17 @@ pub const Turn = struct {
     }
 
     fn effectiveChargeAmt(self: *const Turn, pos: usize, skill: usize, base_np: i32) i32 {
-        if (base_np <= 0) return base_np;
+        var amount = base_np;
+        if (self.battleMetaOf(pos)) |bm| {
+            const bp = bm.skills[skill].charge_np;
+            if (bp > 0) amount = bp;
+        }
+        if (amount <= 0) return 0;
         const lv = self.servant_skill_lv[pos][skill];
         if (lv >= 1 and lv < 10) {
-            return @divTrunc(base_np * (@as(i32, lv) + 8), 18);
+            return @divTrunc(amount * (@as(i32, lv) + 8), 18);
         }
-        return base_np;
+        return amount;
     }
 
     fn syncServantStatsFromTeam(self: *Turn, friend: *const [3]bool) void {
@@ -1537,7 +1640,18 @@ pub const Turn = struct {
             }
             const chosen = best_dec orelse break;
             cast_count += 1;
+            self.detect.ctx.logf("debug", "决策trace: 从者{}技能{} target_slot={} prio={} enemy_tgt={}", .{
+                best_pos + 1, best_skill + 1, chosen.target_slot + 1, chosen.prio, chosen.enemy_target != null,
+            });
             self.castServantSkillFast(best_pos, best_skill, chosen.target_slot, chosen.untargeted_known);
+            {
+                const bm = self.battleMetaOf(best_pos);
+                const tags: u32 = if (bm) |b| b.skills[best_skill].tags else 0;
+                const offense_buff = (tags & 0x0F) != 0;
+                const dur: u8 = if (bm) |b| b.skills[best_skill].turns else 0;
+                const rec_target: usize = if (bm) |b| (if (b.skills[best_skill].target_kind == 1) chosen.target_slot else best_pos) else chosen.target_slot;
+                self.belief.recordCast(self.total_turn, best_pos, best_skill, rec_target, offense_buff, dur);
+            }
             var has_more_ready = false;
             for (0..3) |p| {
                 if (!self.slotActive(p)) continue;
@@ -1561,6 +1675,288 @@ pub const Turn = struct {
             self.updateTeamPlan(st);
         }
         return cast_count;
+    }
+
+    fn minAllyHpSlot(self: *const Turn, st: *const TurnState) struct { slot: usize, hp: i64 } {
+        var best_slot: usize = self.main_carry;
+        var best_hp: i64 = 999999;
+        for (0..3) |j| {
+            if (!self.slotActive(j)) continue;
+            if (st.hp[j] < best_hp) {
+                best_hp = st.hp[j];
+                best_slot = j;
+            }
+        }
+        return .{ .slot = best_slot, .hp = best_hp };
+    }
+
+    fn openMasterMenu(self: *Turn) bool {
+        const ctx = self.detect.ctx;
+        // 点击主界面御主技能按钮展开菜单，再用 CN 高亮模板确认展开态（实测展开约 0.005，
+        // 收起战斗界面约 0.235，非战斗界面约 0.64，阈值 0.15 可区分）。
+        keys.tapCenter(ctx, keys.masterSkillRect(0));
+        _ = ctx.sleepMs(if (self.profile == .fast) 180 else 280);
+        refreshOrLog(ctx);
+        if (mystic_code.detectMasterMenuOpen(ctx)) |open| return open;
+        return false;
+    }
+
+    fn orderChangeCandidate(self: *const Turn, st: *const TurnState) ?struct { front: usize, back: usize } {
+        const mc = self.currentMysticCode() orelse return null;
+        if (!mc.order_change or self.order_changed) return null;
+        const tc = &self.detect.ctx.team_cache;
+        if (!tc.valid) return null;
+        var front_worst: usize = 0;
+        var front_worst_score: f64 = 1e9;
+        var back_best: ?usize = null;
+        var back_best_score: f64 = -1.0;
+        for (0..3) |i| {
+            if (!self.slotActive(i)) continue;
+            const atk_f = @as(f64, @floatFromInt(@max(1000, self.atkOf(i)))) / 10000.0;
+            const adv = self.bestAdvantageForServant(i, st);
+            const role: f64 = switch (self.npTypeOf(i)) {
+                2 => 0.45,
+                0 => 1.25,
+                else => 1.1,
+            };
+            const sc = atk_f * adv * role * @as(f64, @floatFromInt(self.servant_np_lv[i]));
+            if (sc < front_worst_score) {
+                front_worst_score = sc;
+                front_worst = i;
+            }
+        }
+        for (3..6) |k| {
+            const sid = tc.servant_ids[k];
+            if (sid == 0) continue;
+            const m = tables.findServantMeta(self.meta_rows, sid) orelse continue;
+            if (m.np_type == 2) continue; // 只换入输出位
+            var adv: f64 = 1.0;
+            const cls = tc.servant_classes[k];
+            if (cls >= 0) {
+                const max_slots: usize = if (self.detect.enemy_grid == 2) 6 else 3;
+                var sum: f64 = 0;
+                var cnt: usize = 0;
+                for (0..max_slots) |e| {
+                    const ec = self.enemy_class[e];
+                    if (ec < 0 or (st.hp_readable and self.enemy_hp[e] <= 0)) continue;
+                    sum += detect_mod.Detect.classAdvantage(cls, ec);
+                    cnt += 1;
+                }
+                if (cnt > 0) adv = sum / @as(f64, @floatFromInt(cnt));
+            }
+            const atk_f2 = @as(f64, @floatFromInt(@max(1000, m.atk))) / 10000.0;
+            const role2: f64 = if (m.np_type == 0) 1.25 else 1.1;
+            const np_lv: f64 = @floatFromInt(@max(1, tc.servant_np_lvs[k]));
+            const sc2 = atk_f2 * adv * role2 * np_lv;
+            if (sc2 > back_best_score) {
+                back_best_score = sc2;
+                back_best = k;
+            }
+        }
+        const bk = back_best orelse return null;
+        // 只有后排输出显著强于前排最弱位才换，避免无意义消耗换人服。
+        if (back_best_score < front_worst_score * 1.15) return null;
+        return .{ .front = front_worst, .back = bk };
+    }
+
+    fn performOrderChange(self: *Turn, front_slot: usize, back_slot: usize) bool {
+        const ctx = self.detect.ctx;
+        const tc = &ctx.team_cache;
+        ctx.logf("info", "Order Change：前排位{d} -> 后排位{d}（换人服技能3）", .{ front_slot + 1, back_slot + 1 });
+        keys.tapCenter(ctx, keys.masterSkillRect(3));
+        _ = ctx.sleepMs(if (self.profile == .fast) 220 else 320);
+        refreshOrLog(ctx);
+        keys.tapCenter(ctx, keys.orderSlotRect(front_slot));
+        _ = ctx.sleepMs(180);
+        keys.tapCenter(ctx, keys.orderSlotRect(back_slot));
+        _ = ctx.sleepMs(180);
+        keys.tapCenter(ctx, keys.orderConfirmRect());
+        _ = ctx.sleepMs(if (self.profile == .fast) 1400 else 1900);
+        refreshOrLog(ctx);
+        accelerateSkillAnim(ctx, self.profile);
+        waitTurnBeginFast(ctx, &self.detect, self.profile);
+        refreshOrLog(ctx);
+        // 交换本地缓存并重新识别前排位；即使识别失败也把交换后的预期槽位写入缓存。
+        std.mem.swap(i32, &tc.servant_ids[front_slot], &tc.servant_ids[back_slot]);
+        std.mem.swap(i32, &tc.servant_classes[front_slot], &tc.servant_classes[back_slot]);
+        std.mem.swap(u8, &tc.servant_np_lvs[front_slot], &tc.servant_np_lvs[back_slot]);
+        std.mem.swap([3]u8, &tc.servant_skill_lvs[front_slot], &tc.servant_skill_lvs[back_slot]);
+        self.servant_id[front_slot] = tc.servant_ids[front_slot];
+        self.servant_class[front_slot] = tc.servant_classes[front_slot];
+        self.servant_np_lv[front_slot] = @max(1, tc.servant_np_lvs[front_slot]);
+        self.servant_skill_lv[front_slot] = tc.servant_skill_lvs[front_slot];
+        self.countdown_s[front_slot] = .{ 0, 0, 0 };
+        self.detect.updateServantWatch(front_slot, self.detect.isServantFriend(front_slot));
+        self.order_changed = true;
+        ctx.logf("info", "Order Change 完成，前排位{d} 预计从者 {d}", .{ front_slot + 1, self.servant_id[front_slot] });
+        return true;
+    }
+
+    /// 御主技能与自动换人（Smart 模式）。返回本回合御主侧动作次数。
+    fn dispatchMasterSkills(self: *Turn, st: *TurnState, turn_no: i64) usize {
+        _ = turn_no;
+        const mc = self.currentMysticCode() orelse return 0;
+        if (self.belief.castsOnTurn(self.total_turn) >= 24) return 0;
+        if (!self.openMasterMenu()) return 0;
+
+        // 读取 3 个御主技能 CD/可用状态
+        var ready = [_]bool{ false, false, false };
+        for (0..3) |idx| {
+            if (mystic_code.isMasterSkillOnCooldown(self.detect.ctx, idx)) |is_cd| {
+                ready[idx] = !is_cd;
+            }
+        }
+        var did_any = false;
+
+        // 1) 自动 Order Change（换人服技能3）
+        if (mc.order_change and ready[2] and !self.order_changed) {
+            if (self.orderChangeCandidate(st)) |cand| {
+                if (self.performOrderChange(cand.front, cand.back)) {
+                    ready[2] = false;
+                    did_any = true;
+                    st.* = self.captureTurnState();
+                    self.updateTeamPlan(st);
+                    return 1;
+                }
+            }
+        }
+
+        // 2) 普通御主技能择一施放
+        const cap: usize = self.directive.max_skills_per_turn;
+        if (cap > 0 and self.belief.castsOnTurn(self.total_turn) >= cap) {
+            if (!did_any) keys.tapCenter(self.detect.ctx, keys.masterSkillRect(0));
+            return 0;
+        }
+        const final_sweep_easy = st.is_final_wave and st.hp_readable and
+            (((self.profile == .fast) and st.enemy_hp_sum <= 15000 and st.enemy_hp_max <= 10000) or
+                (self.profile == .safe and st.enemy_hp_sum <= 6000 and st.enemy_hp_max <= 5000));
+        const enemy_easy = (!st.is_final_wave) and st.hp_readable and st.enemy_hp_sum <= (if (self.profile == .fast) @as(i64, 28000) else 18000) and st.enemy_hp_max <= (if (self.profile == .fast) @as(i64, 18000) else 12000);
+
+        var best_idx: ?usize = null;
+        var best_prio: i32 = 999;
+        var best_target: usize = self.main_carry;
+        var best_offense = false;
+        var best_turns: u8 = 0;
+
+        for (0..3) |idx| {
+            if (!ready[idx]) continue;
+            if (self.master_used_turn[idx] == self.total_turn) continue;
+            if (mc.order_change and idx == 2) continue; // 换人技不按普通增益处理
+            const sm = mc.skills[idx];
+            const tags = sm.tags;
+            if (self.directive.avoid_buff_skills and (tags & 0x0F) != 0) continue;
+
+            var prio: i32 = 999;
+            var target: usize = self.main_carry;
+            var offense = false;
+            // 治疗
+            if ((tags & 256) != 0) {
+                self.ensureServantHp(st);
+                const mh = self.minAllyHpSlot(st);
+                const thresh: i64 = if (self.directive.force_safe) 7500 else if (self.profile == .fast) 2800 else 6600;
+                if (mh.hp < thresh) {
+                    prio = 55;
+                    target = mh.slot;
+                }
+            }
+            // 生存/回避类
+            if ((tags & 128) != 0) {
+                self.ensureServantHp(st);
+                self.ensureEnemyNpFull(st);
+                const mh = self.minAllyHpSlot(st);
+                const low: i64 = if (self.directive.force_safe) 5800 else if (self.profile == .fast) 3000 else 4200;
+                if (st.enemy_np_full or mh.hp < low) {
+                    if (50 < prio) {
+                        prio = 50;
+                        target = mh.slot;
+                    }
+                }
+            }
+            // 充能
+            if ((tags & 16) != 0 and sm.charge_np > 0 and !final_sweep_easy) {
+                const amount = self.effectiveChargeAmtForMc(sm.charge_np);
+                if (self.pickAllyForBattery(9, amount, st, false)) |tgt| {
+                    if (10 < prio) {
+                        prio = 10;
+                        target = tgt;
+                    }
+                }
+            }
+            // 增伤
+            if ((tags & 0x0F) != 0) {
+                if (!(final_sweep_easy or (self.profile == .fast and enemy_easy))) {
+                    if (20 < prio) {
+                        prio = if ((tags & 2048) != 0) 30 else 20;
+                        target = if (sm.target_kind == 1) self.main_carry else self.main_carry;
+                        offense = true;
+                    }
+                }
+            }
+            // 解弱
+            if ((tags & 16384) != 0 and !final_sweep_easy and (st.is_final_wave or self.profile == .safe)) {
+                if (35 < prio) {
+                    prio = 35;
+                    target = self.main_carry;
+                }
+            }
+            // NP 回收/产星辅助
+            if ((tags & (32 | 64)) != 0 and !enemy_easy and !final_sweep_easy and (st.is_final_wave or self.profile == .safe)) {
+                if (36 < prio) {
+                    prio = 36;
+                    target = self.main_carry;
+                }
+            }
+            if (prio < best_prio) {
+                best_prio = prio;
+                best_idx = idx;
+                best_target = target;
+                best_offense = offense;
+                best_turns = sm.turns;
+            }
+        }
+
+        const idx = best_idx orelse {
+            if (!did_any) {
+                keys.tapCenter(self.detect.ctx, keys.masterSkillRect(0));
+                _ = self.detect.ctx.sleepMs(80);
+            }
+            return 0;
+        };
+        const ctx = self.detect.ctx;
+        const sm = mc.skills[idx];
+        ctx.logf("info", "御主技能：{s} 技能{d} -> 位{d} (礼装 {d}:{s})", .{ @tagName(self.profile), idx + 1, best_target + 1, mc.id, mc.name });
+        keys.tapCenter(ctx, keys.masterSkillRect(idx + 1));
+        _ = ctx.sleepMs(if (self.profile == .fast) 110 else 200);
+        refreshOrLog(ctx);
+        if (handleSkillModalOrFailure(ctx, &self.detect, self.profile, 9, idx, null)) {
+            return 0;
+        }
+        if (sm.target_kind == 1) {
+            var centers: [16]i32 = undefined;
+            const n = self.detect.getSkillTargetColumns(&centers);
+            if (n > 0) {
+                const col = @min(n - 1, self.allyTargetColumn(best_target));
+                _ = tapSkillTarget(ctx, &self.detect, col);
+                _ = ctx.sleepMs(if (self.profile == .fast) 70 else 150);
+            }
+        } else if (sm.target_kind == 2) {
+            const danger = self.enemyDangerRatings(self.enemy_hp);
+            const desired = self.bestTargetSlot(self.enemy_hp, null, danger);
+            if (self.detect.hasSkillSelectionOverlay()) {
+                tapEnemyRect(ctx, &self.detect, desired);
+                _ = ctx.sleepMs(if (self.profile == .fast) 100 else 180);
+            }
+        }
+        self.master_used_turn[idx] = self.total_turn;
+        self.belief.recordCast(self.total_turn, 7, 20 + idx, best_target, best_offense, best_turns);
+        accelerateSkillAnim(ctx, self.profile);
+        waitTurnBeginFast(ctx, &self.detect, self.profile);
+        return 1;
+    }
+
+    fn effectiveChargeAmtForMc(self: *const Turn, base: i32) i32 {
+        _ = self;
+        return base;
     }
 
     fn pickAllyForBattery(self: *const Turn, caster: usize, charge_amt: i32, st: *const TurnState, allow_full_if_boss: bool) ?usize {
@@ -1670,6 +2066,21 @@ pub const Turn = struct {
 
         const untargeted = smeta.target_kind == 0 or smeta.target_kind == 2;
         const opt_slot: usize = @intCast(std.math.clamp(m.np_color, 0, 2));
+        const extra_tags: u32 = if (self.battleMetaOf(pos)) |bm| bm.skills[skill].tags else 0;
+
+        // 法规之城类：主动增益会触发惩罚，避免使用纯增伤/产星回收类 Buff 技能。
+        if (self.directive.avoid_buff_skills and smeta.has(tables.SkillTag.offense)) return null;
+
+        // 无敌贯通/必中/无视防御：终波或 Boss 波值得提前挂上（如烟雾镜每回合多次无敌）。
+        if (!self.directive.avoid_buff_skills and (extra_tags & (4096 | 8192 | 131072)) != 0 and
+            !final_sweep_easy and (st.is_final_wave or is_boss_wave))
+        {
+            return .{
+                .target_slot = if (smeta.target_kind == 1) self.main_carry else pos,
+                .prio = 28,
+                .untargeted_known = untargeted,
+            };
+        }
 
         // 1. 纯生存 / 治疗类
         if (smeta.isPureDefensiveOrHeal()) {
@@ -1756,6 +2167,7 @@ pub const Turn = struct {
 
         // 4. 增伤/攻防混合类
         if (smeta.has(tables.SkillTag.offense)) {
+            if (self.directive.avoid_buff_skills) return null;
             if (final_sweep_easy) return null;
             const is_1t = smeta.has(tables.SkillTag.short_1t);
             if (is_1t) {
@@ -1785,6 +2197,7 @@ pub const Turn = struct {
 
         // 5. NP 回收率 / 产星辅助类（不无脑点）
         if (smeta.has(tables.SkillTag.np_gain | tables.SkillTag.star)) {
+            if (self.directive.avoid_buff_skills) return null;
             if (enemy_easy) return null;
             if (smeta.target_kind == 1) {
                 if (st.np[self.main_carry] < 100 or is_boss_wave) {
@@ -1914,6 +2327,19 @@ pub const Turn = struct {
         }
     }
 
+    /// 安全关闭未知/未支持的技能选项菜单（避免卡在选择界面）。
+    fn cancelSkillOptionMenu(self: *Turn) void {
+        const ctx = self.detect.ctx;
+        keys.tapCenter(ctx, keys.backRect());
+        _ = ctx.sleepMs(140);
+        refreshOrLog(ctx);
+        if (mystic_code.isSkillOptionMenuOpen(ctx)) {
+            keys.tapCenter(ctx, keys.backRect());
+            _ = ctx.sleepMs(160);
+            refreshOrLog(ctx);
+        }
+    }
+
     fn castServantSkillFast(self: *Turn, pos: usize, skill: usize, target_slot: usize, untargeted_known: bool) void {
         const ctx = self.detect.ctx;
         keys.tapCenter(ctx, keys.servantSkillRect(pos, skill));
@@ -1922,13 +2348,63 @@ pub const Turn = struct {
 
         if (handleSkillModalOrFailure(ctx, &self.detect, self.profile, pos, skill, &self.countdown_s[pos])) return;
 
-        const n_targets = self.detect.getSkillTargetCount();
-        if (n_targets > 0) {
-            const col: usize = if (target_slot < n_targets) target_slot else 0;
-            _ = tapSkillTarget(ctx, &self.detect, col);
-            _ = ctx.sleepMs(if (self.profile == .fast) 60 else 150);
-        } else if (!untargeted_known) {
-            // 仅在未知是否无选人框时留短缓冲防止动画还没进
+        const target_kind: u8 = if (self.battleMetaOf(pos)) |b|
+            b.skills[skill].target_kind
+        else if (self.metaOf(pos)) |m|
+            m.skills[skill].target_kind
+        else
+            0;
+
+        // 多选分支技能：检测到选项菜单先安全取消并跳过本技能（避免误点/卡界面）；
+        // 具体选项自动选择留待模板/偏好接入。
+        if (target_kind == 3 and mystic_code.isSkillOptionMenuOpen(ctx)) {
+            ctx.logf("warn", "从者{}技能{}出现选项菜单，当前安全取消本回合该技能", .{ pos + 1, skill + 1 });
+            self.cancelSkillOptionMenu();
+            self.countdown_s[pos][skill] = 1;
+            waitTurnBeginFast(ctx, &self.detect, self.profile);
+            return;
+        }
+
+        // 敌方单体技能：按战术目标点敌方 HP 栏；若选择覆盖层仍在则再确认一次，不点友方列。
+        if (target_kind == 2) {
+            const danger = self.enemyDangerRatings(self.enemy_hp);
+            const desired = self.bestTargetSlot(self.enemy_hp, null, danger);
+            if (self.detect.hasSkillSelectionOverlay()) {
+                tapEnemyRect(ctx, &self.detect, desired);
+                _ = ctx.sleepMs(if (self.profile == .fast) 110 else 180);
+                refreshOrLog(ctx);
+                if (self.detect.hasSkillSelectionOverlay()) {
+                    tapEnemyRect(ctx, &self.detect, desired);
+                    _ = ctx.sleepMs(if (self.profile == .fast) 90 else 160);
+                    refreshOrLog(ctx);
+                }
+                ctx.logf("debug", "敌方目标技能 {d}-{d} -> 敌位 {d}", .{ pos + 1, skill + 1, desired + 1 });
+            }
+            self.countdown_s[pos][skill] = 1;
+            accelerateSkillAnim(ctx, self.profile);
+            waitTurnBeginFast(ctx, &self.detect, self.profile);
+            return;
+        }
+
+        // 友方单体技能：把逻辑槽位映射为当前实际目标列（前排减员/限编不错位）。
+        if (target_kind == 1) {
+            var centers: [16]i32 = undefined;
+            const n = self.detect.getSkillTargetColumns(&centers);
+            if (n > 0) {
+                const col = @min(n - 1, self.allyTargetColumn(target_slot));
+                _ = tapSkillTarget(ctx, &self.detect, col);
+                _ = ctx.sleepMs(if (self.profile == .fast) 60 else 150);
+                ctx.logf("debug", "友方目标技能 {d}-{d} 槽位{d} -> 目标列{d}/{d}", .{ pos + 1, skill + 1, target_slot + 1, col + 1, n });
+            }
+        } else {
+            const n_targets = self.detect.getSkillTargetCount();
+            if (n_targets > 0) {
+                const col = @min(n_targets - 1, self.allyTargetColumn(target_slot));
+                _ = tapSkillTarget(ctx, &self.detect, col);
+                _ = ctx.sleepMs(if (self.profile == .fast) 60 else 150);
+            } else if (!untargeted_known) {
+                // 仅在未知是否无选人框时留短缓冲防止动画还没进
+            }
         }
         self.countdown_s[pos][skill] = 1;
         accelerateSkillAnim(ctx, self.profile);
@@ -1980,6 +2456,7 @@ pub const Turn = struct {
                 (1.0 + @min(1.0, crit_boost)) +
                 @as(f64, @floatFromInt(@intFromBool(code == 2)));
             if (eval_ctx.first_buster and i == 0 and color8[p] == 2) term += 0.45;
+            if (eval_ctx.finish_low_hp and color8[p] == 2) term += 0.28;
             score += term * resist8[p] * atk_w * @as(f64, @floatFromInt(@intFromBool(!sealed5[p])));
         }
         if (code == 3) score += 2.2;
@@ -2029,6 +2506,10 @@ pub const Turn = struct {
             }
         }
         if (code == 1) score += 3.0;
+        if (eval_ctx.prefers_np_recharge) {
+            const first_np = picks.len > 0 and picks[0] >= 5;
+            score += battle_planner.handNpGain(&color8, picks, first_np) * 0.18;
+        }
         return score;
     }
 
@@ -2156,6 +2637,20 @@ pub const Turn = struct {
         }
     }
 
+    fn npMultiplierPct(self: *const Turn, pos: usize) i32 {
+        const bm = self.battleMetaOf(pos) orelse return 0;
+        const m1 = bm.np_mult1;
+        const m5 = bm.np_mult5;
+        if (m1 <= 0) return 0;
+        const lv = std.math.clamp(self.servant_np_lv[pos], 1, 5);
+        if (lv <= 1 or m5 <= m1) return m1;
+        if (lv >= 5) return m5;
+        // NP2..4 按常规宝具成长曲线插值
+        const ratio: f64 = (npDmgScale(lv) - 1.0) / (npDmgScale(5) - 1.0);
+        return @intFromFloat(@round(@as(f64, @floatFromInt(m1)) +
+            @as(f64, @floatFromInt(m5 - m1)) * std.math.clamp(ratio, 0.0, 1.0)));
+    }
+
     fn estAoeNpDmg(self: *const Turn, pos: usize, conservative: bool) i64 {
         const atk_f = @as(f64, @floatFromInt(@max(6000, self.atkOf(pos)))) / 10000.0;
         var adv_sum: f64 = 0.0;
@@ -2170,18 +2665,40 @@ pub const Turn = struct {
             }
         }
         const avg_adv = if (count > 0) adv_sum / @as(f64, @floatFromInt(count)) else 1.0;
+        const sk_m = skillDmgScale(self.servant_skill_lv[pos]);
+        const mult = self.npMultiplierPct(pos);
+        if (mult > 0) {
+            return battle_planner.estimateNpDamage(
+                self.atkOf(pos),
+                mult,
+                avg_adv,
+                sk_m,
+                self.belief.offenseBuffBonus(pos, self.total_turn),
+                conservative,
+            );
+        }
         const base: f64 = if (conservative) 16000.0 else 22000.0;
         const np_m = npDmgScale(self.servant_np_lv[pos]);
-        const sk_m = skillDmgScale(self.servant_skill_lv[pos]);
         return @intFromFloat(@round(base * avg_adv * atk_f * np_m * sk_m));
     }
 
     fn estSingleNpDmg(self: *const Turn, pos: usize, target_pos: usize, conservative: bool) i64 {
         const atk_f = @as(f64, @floatFromInt(@max(6000, self.atkOf(pos)))) / 10000.0;
         const adv = detect_mod.Detect.classAdvantage(self.servant_class[pos], self.enemy_class[target_pos]);
+        const sk_m = skillDmgScale(self.servant_skill_lv[pos]);
+        const mult = self.npMultiplierPct(pos);
+        if (mult > 0) {
+            return battle_planner.estimateNpDamage(
+                self.atkOf(pos),
+                mult,
+                adv,
+                sk_m,
+                self.belief.offenseBuffBonus(pos, self.total_turn),
+                conservative,
+            );
+        }
         const base: f64 = if (conservative) 34000.0 else 46000.0;
         const np_m = npDmgScale(self.servant_np_lv[pos]);
-        const sk_m = skillDmgScale(self.servant_skill_lv[pos]);
         return @intFromFloat(@round(base * adv * atk_f * np_m * sk_m));
     }
 
@@ -2235,6 +2752,9 @@ pub const Turn = struct {
         const hp_readable = sum_hp > 0;
         const is_final = self.stage_total > 0 and self.stage >= self.stage_total;
         const conservative = self.profile == .safe or is_final;
+        // 多血条/Break 不确定（主线/高难 Boss 规则）：保守保留后续宝具，不用“已击杀”盲目截断。
+        const break_uncertain = self.directive.target_mode == .focus_boss_first or
+            self.directive.target_mode == .rush_break or self.directive.detect_immortal_boss;
 
         // 光炮排序：预估高伤光炮排前面，尽量 1 发清场省动画
         if (area_n > 1) {
@@ -2263,7 +2783,7 @@ pub const Turn = struct {
         var kept_area_n: usize = 0;
         if (keep_area) {
             for (area_buf[0..area_n]) |j| {
-                if (hp_readable and kept_area_n > 0) {
+                if (hp_readable and kept_area_n > 0 and !break_uncertain) {
                     const left_hp = maxAliveHp(sim_hp);
                     if (self.profile == .fast and left_hp <= 4000) break;
                     if (is_final and self.profile == .safe) {
@@ -2322,7 +2842,7 @@ pub const Turn = struct {
         var kept_st_n: usize = 0;
         var sim_tgt = self.target;
         for (targeted_buf[0..targeted_n]) |j| {
-            if (hp_readable and kept_st_n > 0) {
+            if (hp_readable and kept_st_n > 0 and !break_uncertain) {
                 if (!anyAlive(sim_hp)) break;
                 if (sim_hp[sim_tgt] <= 0 or (self.hasNonImmortalAlive(sim_hp) and self.immortal_mask[sim_tgt])) {
                     sim_tgt = self.bestTargetSlot(sim_hp, j, danger);
@@ -2402,6 +2922,7 @@ pub const Turn = struct {
                 .first_buster = self.profile == .fast and multi_kill,
                 .prefer_same_color_chain = self.directive.prefer_same_color_chain,
                 .servant_atk = .{ self.atkOf(0), self.atkOf(1), self.atkOf(2) },
+                .finish_low_hp = is_final and hp_readable and max_hp <= 18000,
             };
 
             var best_score: f64 = -std.math.inf(f64);
@@ -2418,6 +2939,14 @@ pub const Turn = struct {
             }
         }
 
+        var pick_names: [3]u8 = .{ 0, 0, 0 };
+        for (hougu_picks[0..hougu_len], 0..) |p, k| pick_names[k] = '6' + @as(u8, @intCast(p - 5));
+        for (best_picks[0..need], 0..) |idx, k| {
+            if (hougu_len + k < 3) pick_names[hougu_len + k] = '1' + @as(u8, @intCast(idx));
+        }
+        ctx.logf("debug", "决策trace: 选卡 宝具={d} 目标敌位={d} 卡序={s} 规则={s}", .{
+            hougu_len, self.target + 1, pick_names[0..@min(3, hougu_len + need)], self.directive.guide_name,
+        });
         var seq_buf: [3]u8 = undefined;
         var seq_len: usize = 0;
         for (hougu_picks[0..hougu_len]) |p| {

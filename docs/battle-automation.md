@@ -1,5 +1,7 @@
 # 自动化战斗架构与策略逻辑说明
 
+> **2026-12-15 战斗策略 v3 更新**：新增 `src/core/battle_planner.zig`（真实宝具倍率估算/NP 回收/目标列/战续判定纯函数）、`src/core/battle_belief.zig`（施放与增伤持续回合/决策 trace）、`src/core/battlemeta.zig` + `tables/battlemeta.tsv`/`tables/mysticcode.tsv`（结构化技能/宝具/御主礼装元数据）、`src/core/mystic_code.zig`（编队页御主礼装自动识别、御主技能 CD/展开态、选项菜单探测）；`Turn` 已接入敌方目标/选项菜单安全处理、御主技能自动决策、自动 Order Change、Break 安全宝具裁剪与攻略状态日志；攻略库扩至 137 条（覆盖进阶关卡第 1～18 弹与主线 2.6/2.7 关键战，含 `avoid_buff_skills`/`status`/`source`/`notes`）。完整方案与边界见 `docs/battle-strategy-v3-plan.md`、`docs/quest-strategy-coverage.md` 与 `PLAN.md`。
+
 > 本文档记录 `fgo-next` 当前自动化战斗系统的完整链路、识别口径、团队决策与选卡打分规则，方便后续排查阈值、扩展预设或继续优化。所有文件路径与常量均对应当前代码实现（2026-12-13）。
 
 ---

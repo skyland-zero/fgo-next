@@ -25,3 +25,5 @@
 | `servantlist.tsv` | `dev/gen_servantlist.ps1` | MaaFgo `agent/custom/servant_list.json`（AGPL-3.0），构建从者库：图鉴号/名称/职阶/稀有度/头像模板清单；列 `id, collection_no, name, class, rarity, images`（images 为逗号分隔的模板 stem，无 `.png`），排除 2 个无正式图鉴号的内部变体 |
 | `equiplist.tsv` | `dev/gen_equiplist.ps1` | MaaFgo `agent/custom/equip_list.json`（AGPL-3.0），构建礼装库：列 `id, collection_no, name, rarity, images, filter_tag`；1176 条 |
 | `quest_strategies.json` | 手工维护（可热更新） | 特殊关卡攻略策略库（幕间物语 / 强化任务 / 灵基解放 / 进阶关卡 / 主线第一部·1.5部·第2部·奏章）；内嵌兜底且运行时按内容变化自动热加载磁盘文件 |
+| `battlemeta.tsv` | `dev/gen_battlemeta.mjs` | MaaFgo `agent/battle_editor/data/catalog.json`（AGPL-3.0），结构化战斗元数据：从者 ATK / 宝具类型·颜色·倍率·标记 + 3 技能 tags/充能/CD/目标/选项/回合；477 条 |
+| `mysticcode.tsv` | `dev/gen_battlemeta.mjs` | MaaFgo `agent/battle_editor/data/catalog.json` 与 `agent/custom/mystic_code_data.json`（AGPL-3.0），御主礼装 28 套：名称/男女图标/order_change + 3 技能 tags/充能/CD/目标 |

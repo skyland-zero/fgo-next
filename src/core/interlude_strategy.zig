@@ -42,6 +42,8 @@ pub const StageOverride = struct {
     protect_support: ?bool = null,
     max_skills_per_turn: ?u8 = null,
     hold_np_turns: ?u8 = null,
+    /// 关卡惩罚主动增益（如法规之城）时避免使用以增益为主的技能。
+    avoid_buff_skills: ?bool = null,
 };
 
 pub const BattleDirective = struct {
@@ -63,10 +65,15 @@ pub const BattleDirective = struct {
     max_skills_per_turn: u8 = 0,
     /// 前 N 个全场回合不使用宝具（0=不限）。用于「前几回合宝具耐性极高」类机制关。
     hold_np_turns: u8 = 0,
+    /// 关卡惩罚主动增益（如法规之城）时避免使用以增益为主的技能。
+    avoid_buff_skills: bool = false,
     /// 按波次覆盖指令（同一标题下不同波机制不同）。
     stage_overrides: []const StageOverride = &.{},
     guide_category: []const u8 = "",
     guide_name: []const u8 = "",
+    guide_status: []const u8 = "",
+    guide_source: []const u8 = "",
+    guide_notes: []const u8 = "",
 };
 
 pub const QuestRule = struct {
@@ -86,7 +93,12 @@ pub const QuestRule = struct {
     protect_support: bool = false,
     max_skills_per_turn: u8 = 0,
     hold_np_turns: u8 = 0,
+    avoid_buff_skills: bool = false,
     stage_overrides: []const StageOverride = &.{},
+    /// 攻略可靠度分级："auto" / "partial" / "fail_safe" / ""。
+    status: []const u8 = "",
+    source: []const u8 = "",
+    notes: []const u8 = "",
 };
 
 const JsonStageOverride = struct {
@@ -104,6 +116,7 @@ const JsonStageOverride = struct {
     protect_support: ?bool = null,
     max_skills_per_turn: ?u8 = null,
     hold_np_turns: ?u8 = null,
+    avoid_buff_skills: ?bool = null,
 };
 
 const JsonRule = struct {
@@ -123,7 +136,11 @@ const JsonRule = struct {
     protect_support: bool = false,
     max_skills_per_turn: u8 = 0,
     hold_np_turns: u8 = 0,
+    avoid_buff_skills: bool = false,
     stage_overrides: []const JsonStageOverride = &.{},
+    status: []const u8 = "",
+    source: []const u8 = "",
+    notes: []const u8 = "",
 };
 
 const JsonConfig = struct {
@@ -231,6 +248,7 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8, source_path: []cons
                 .protect_support = jo.protect_support,
                 .max_skills_per_turn = jo.max_skills_per_turn,
                 .hold_np_turns = jo.hold_np_turns,
+                .avoid_buff_skills = jo.avoid_buff_skills,
             };
         }
         out[i] = .{
@@ -250,7 +268,11 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8, source_path: []cons
             .protect_support = jr.protect_support,
             .max_skills_per_turn = jr.max_skills_per_turn,
             .hold_np_turns = jr.hold_np_turns,
+            .avoid_buff_skills = jr.avoid_buff_skills,
             .stage_overrides = overrides,
+            .status = jr.status,
+            .source = jr.source,
+            .notes = jr.notes,
         };
     }
 
@@ -437,9 +459,13 @@ pub fn directiveFor(rule: ?QuestRule, is_forced_npc: bool) BattleDirective {
             .protect_support = r.protect_support,
             .max_skills_per_turn = r.max_skills_per_turn,
             .hold_np_turns = r.hold_np_turns,
+            .avoid_buff_skills = r.avoid_buff_skills,
             .stage_overrides = r.stage_overrides,
             .guide_category = r.category,
             .guide_name = r.name,
+            .guide_status = r.status,
+            .guide_source = r.source,
+            .guide_notes = r.notes,
         };
     }
     if (is_forced_npc) {
@@ -454,6 +480,9 @@ pub fn directiveFor(rule: ?QuestRule, is_forced_npc: bool) BattleDirective {
             .avoid_aoe_when_adds = false,
             .guide_category = "npc",
             .guide_name = "限编/强制NPC通用安全策略",
+            .guide_status = "fail_safe",
+            .guide_source = "builtin",
+            .guide_notes = "未命中专项规则时的限编/强制NPC保守兜底",
         };
     }
     return .{};

@@ -47,6 +47,10 @@ pub const core_task_story = @import("core/task_story.zig");
 pub const core_task_misc = @import("core/task_misc.zig");
 pub const core_navigate = @import("core/navigate.zig");
 pub const core_support = @import("core/support.zig");
+pub const core_interlude_strategy = @import("core/interlude_strategy.zig");
+pub const core_battle_planner = @import("core/battle_planner.zig");
+pub const core_battlemeta = @import("core/battlemeta.zig");
+pub const core_mystic_code = @import("core/mystic_code.zig");
 
 test {
     _ = api;
@@ -80,6 +84,10 @@ test {
     _ = core_task_misc;
     _ = core_navigate;
     _ = core_support;
+    _ = core_interlude_strategy;
+    _ = core_battle_planner;
+    _ = core_battlemeta;
+    _ = core_mystic_code;
     _ = notify;
     _ = notify_feishu;
     _ = feishu_ws;

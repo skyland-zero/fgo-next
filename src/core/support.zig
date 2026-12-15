@@ -11,6 +11,7 @@ const context = @import("context.zig");
 const detect_mod = @import("detect.zig");
 const keys = @import("keys.zig");
 const vision = @import("../vision.zig");
+const mystic_code = @import("mystic_code.zig");
 
 pub const Config = struct {
     /// 定向从者 id（>0 时用 servant_face/f_<id> 模板在列表内查找）。
@@ -294,6 +295,7 @@ pub fn cacheFormation(ctx: *context.Context, detect: *detect_mod.Detect) void {
         .forced_npc = ctx.team_cache.forced_npc,
         .support_np_lv = ctx.team_cache.support_np_lv,
         .support_skills_ten = ctx.team_cache.support_skills_ten,
+        .mystic_code_id = ctx.team_cache.mystic_code_id,
     };
     const same_team = keep_battle and prof.team_index == ctx.team_cache.team_index;
     var decks: [6][3]u8 = @splat(.{ 0, 0, 0 });
@@ -317,6 +319,14 @@ pub fn cacheFormation(ctx: *context.Context, detect: *detect_mod.Detect) void {
     }
     prof.from_battle = kept_battle_ids;
     finalizeTeamProfile(&prof, srows, mrows, decks);
+    // 编队确认页自动识别当前御主礼装（左下角图标，AGPL 来源模板）；识别失败不清空同队旧值。
+    if (mystic_code.detectEquipped(ctx, detect)) |mc| {
+        prof.mystic_code_id = mc.id;
+        ctx.logf("info", "御主礼装自动识别：{d} (score={d:.4})", .{ mc.id, mc.score });
+    } else if (!same_team) {
+        prof.mystic_code_id = 0;
+        ctx.log("warn", "御主礼装自动识别失败：本场禁用御主技能（不猜测）");
+    }
     ctx.updateTeamProfile(prof);
     ctx.logf("debug", "编队详情：[0]({d}:{d},{d}/{d}/{d},np{d},{d}/{d}/{d}) [1]({d}:{d},{d}/{d}/{d},np{d},{d}/{d}/{d}) sup={d}", .{
         prof.servant_ids[0], prof.servant_classes[0], decks[0][0], decks[0][1], decks[0][2], prof.servant_np_lvs[0], prof.servant_skill_lvs[0][0], prof.servant_skill_lvs[0][1], prof.servant_skill_lvs[0][2],

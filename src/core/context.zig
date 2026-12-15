@@ -82,6 +82,8 @@ pub const TeamProfile = struct {
     /// 已选好友助战的宝具等级与满级技能数（供战斗估算宝具倍率与技能效果）。
     support_np_lv: u8 = 0,
     support_skills_ten: u8 = 0,
+    /// 编队确认页自动识别到的御主礼装 ID（0=未识别，禁用御主技能）。
+    mystic_code_id: i32 = 0,
 };
 
 pub const TeamFn = *const fn (*anyopaque, *const TeamProfile) void;

@@ -792,6 +792,11 @@ pub const Detect = struct {
         return out;
     }
 
+    /// 当前是否存在技能目标选择覆盖层（右上 cross 提示；友方/敌方选目标界面共用）。
+    pub fn hasSkillSelectionOverlay(self: *const Detect) bool {
+        return self.hasDefault("cross", rr(980, 0, 1280, 300));
+    }
+
     /// 技能选人对话框的目标列中心（全图 x 坐标）：cross 图标在场时数列高亮列组
     /// （膨胀合并间隔 <66 的亮列组），每组中心即一个可选目标的点击 x。
     /// 点击方把中心与对话框纵带中心组合成点（识别驱动，禁写死点位）。

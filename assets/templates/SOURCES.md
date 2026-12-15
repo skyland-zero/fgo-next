@@ -25,3 +25,11 @@
   由 `dev/gen_skillmeta.ps1` 从 `MaaFgo` (`agent/battle_editor/data/catalog.json`, **AGPL-3.0**) 提取数值与效果位掩码生成。
 - `support/ref.png`:
   来自旧工程 `../fgo-go/assets/templates/support/ref.png`（「助战编队确认」按钮参照模板，用于助战条目定位），许可证 **AGPL-3.0**。
+
+- `mystic_codes/`（53 个 PNG，含 `masterequip*.png` 与 `选择界面.png`）:
+  来自 **MaaFgo**（AGPL-3.0）`assets/resource/cn/image/MysticCodes/`，逐字节复制。用于编队确认页左下角御主礼装图标识别（ROI `(10,640,85,80)`，三档缩放约 0.370/0.375/0.380）与御主礼装选择界面标记。打包分发需保留 AGPL-3.0 声明。
+- `battle/digits/0.png`–`9.png`（10 个 PNG）:
+  来自 **MaaFgo**（AGPL-3.0）`assets/resource/cn/image/battle/digits/`，逐字节复制。图标为纯绿 `#00FF00` 背景（无 alpha），匹配时须按 MaaFramework `green_mask` 语义排除纯绿像素；用于战斗御主技能 1..3 的 CD 数字识别。打包分发需保留 AGPL-3.0 声明。
+- `battle/master_skill_open.png`:
+  来自 **MaaFgo**（AGPL-3.0）`assets/resource/cn/image/御主技能开启.png`，逐字节复制。纯绿背景，匹配时排除纯绿像素；用于战斗御主技能菜单展开态（御主技能按钮蓝色高亮轮廓）探测。打包分发需保留 AGPL-3.0 声明。
+

@@ -458,6 +458,13 @@ data: {"kind":"frame","seq":77,"time":"…"}
   - 验证证据：Zig 0.17.1 `zig build`（debug 默认安装）双目标通过；`zig build -Doptimize=ReleaseFast` 通过；shim 由 `build_opencv_shim.ps1` 重编（DLL 5.61 MB，导出 v3）；MuMu 实机只读 fgo-mcp 冒烟：连接 `mumu:0`、`frame_info` 1280x720、`match attack` score=0.00437 命中、`match_any` 一致、OCR 加载 1.17.1 并返回、`perf` 工具输出计数。按单元测试纪律未跑 `zig build test`；未跑会点击/耗 AP 的任务，4 外部 worker × `FGO_OCV_THREADS` 的真机战斗 A/B 与批 OCR 在更多场景下的收益仍需实机校准。
   - 未做：预览 JPEG 编码移出识别线程（现引擎已有 180ms 节流，需测量后再动）；OCR 二值化/亮度预处理（ok-ww `frame_processor`，需回放对拍）；业务层删识别规则未动。
 
+- ✅ 战斗策略 v3 / 关卡攻略 2.0（2026-12-15，按 docs/battle-strategy-v3-plan.md）：
+  - **执行层（M0）**：`Turn` 阵亡槽位→友方目标列映射修正（battle_planner.targetColumnForActive + 单测）；敌方单体技能（target_kind=2）走选择覆盖层探测 + 战术敌位点击；多选分支（target_kind=3）检测选项菜单并安全取消（避免误点/卡死，自动选项选择未实现）；无限战续改为仅显式规则启用 + 连续 2 回合受击 HP 未降才标记、HP 下降清除（单测覆盖 Break 单次满血不误判）；波次覆盖每次从基础指令恢复，不再跨波累积；任务日志输出攻略命中状态/来源/备注或未匹配标题。
+  - **结构化元数据与御主礼装（M1）**：新增 `dev/gen_battlemeta.mjs` 从 MaaFgo catalog 生成 `tables/battlemeta.tsv`（477 从者：ATK、宝具倍率/标记、技能扩展位掩码/充能/CD/目标/选项/回合）与 `tables/mysticcode.tsv`（28 礼装：order_change/图标/技能），新增 `src/core/battlemeta.zig` 解析与测试；`src/core/mystic_code.zig` 用 MaaFgo CN 素材自动识别编队页礼装（实测 id=210 confidence 0.9679、id=130 0.9693）、御主技能 CD 数字与展开态、选项菜单关键词；模板复制到 `assets/templates/mystic_codes/`、`battle/digits/`、`battle/master_skill_open.png` 并在 `SOURCES.md` 登记 AGPL-3.0；`TeamProfile.mystic_code_id` 缓存识别结果。
+  - **Smart 规划器（M2）**：新增 `battle_planner.zig`（宝具伤害估算、NP 回收评分、Break 单条不溢出、目标列/战续纯函数）、`battle_belief.zig`（施放/增伤持续回合记录与摘要）；`Turn` 接入宝具真实倍率估算、Break 不确定时保守保留多宝具、选卡 NP 回收/残血 Buster 加权、决策 trace；新增御主技能自动决策（治疗/生存/充能/增伤/解弱，菜单打开后读 CD 数字，按礼装表施放）与自动 Order Change（换人服技能 3，按前后排输出价值择机交换并更新缓存）；`keys.masterSkillRect(0)` 校准到 CN 实测 (1190,315)；新增只读 MCP 工具 `strategy_match` / `mystic_code_probe` / `master_skill_probe`。
+  - **攻略库（M3）**：`quest_strategies.json` 扩到 137 条（advanced 54 覆盖 Mooncell 第 1～18 弹全部进阶关卡、main_story 48 补 2.7 烟雾镜/ORT、2.6 分 Boss、interlude 32、liberation 2、rank_up 1；原规则补 status/source/notes，修正清姬/齐格鲁德分类并拆分 2.6 宽泛规则）；新增 `avoid_buff_skills`（法规之城等，Turn 跳过纯增伤/回收 Buff）、`status/source/notes/guide_*`；新增 `dev/validate_quest_strategies.mjs`（137 条 0 警告）与 `docs/quest-strategy-coverage.md`。
+  - **测试/构建证据**：Zig 0.17.1 `zig build`、`zig build -Doptimize=ReleaseFast --prefix <临时目录>` 通过；新增 `zig build test-battle` 仅跑战斗相关模块测试（15/15 通过，未跑全量 `zig build test`）；MuMu 0 AP 幕间真实战斗验证：farm 任务从编队页自动识别礼装、进入战斗并完成 4 回合胜利；日志验证阵亡槽位列映射、技能 trace、信念摘要、选卡与结算。未完成/风险：御主技能菜单展开态修复后尚未再跑一场真实战斗复测（此前误用 JP 模板/点击点偏移导致跳过御主技能）；敌方单体选敌与选项菜单真实 UI 未逐项实测；选项菜单当前为安全取消而非自动选项；攻略新规则多数为保守 flags，未逐关真机校准。
+
 
 ## 5. 编译与资源纪律
 

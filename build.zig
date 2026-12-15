@@ -70,6 +70,8 @@ pub fn build(b: *std.Build) void {
     mod.addAnonymousImport("builtin_presets", .{ .root_source_file = b.path("tables/presets.json") });
     mod.addAnonymousImport("builtin_daily", .{ .root_source_file = b.path("tables/daily.json") });
     mod.addAnonymousImport("builtin_quest_strategies", .{ .root_source_file = b.path("tables/quest_strategies.json") });
+    mod.addAnonymousImport("battlemeta_tsv", .{ .root_source_file = b.path("tables/battlemeta.tsv") });
+    mod.addAnonymousImport("mysticcode_tsv", .{ .root_source_file = b.path("tables/mysticcode.tsv") });
 
     const use_self_hosted = (optimize == .debug and no_llvm);
     const exe = b.addExecutable(.{
@@ -138,4 +140,33 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run tests");
     test_step.dependOn(&run_mod_tests.step);
     test_step.dependOn(&run_exe_tests.step);
+
+    // 只跑战斗策略相关模块的测试（不触发全量 zig build test）。
+    const battle_test_mod = b.createModule(.{
+        .root_source_file = b.path("src/battle_tests.zig"),
+        .target = target,
+        .optimize = optimize,
+        .strip = strip,
+    });
+    battle_test_mod.addOptions("build_options", build_options);
+    battle_test_mod.addImport("websocket", ws_mod);
+    battle_test_mod.addAnonymousImport("servantdata_tsv", .{ .root_source_file = b.path("tables/servantdata.tsv") });
+    battle_test_mod.addAnonymousImport("skillmeta_tsv", .{ .root_source_file = b.path("tables/skillmeta.tsv") });
+    battle_test_mod.addAnonymousImport("servantlist_tsv", .{ .root_source_file = b.path("tables/servantlist.tsv") });
+    battle_test_mod.addAnonymousImport("equiplist_tsv", .{ .root_source_file = b.path("tables/equiplist.tsv") });
+    battle_test_mod.addAnonymousImport("places_tsv", .{ .root_source_file = b.path("tables/places.tsv") });
+    battle_test_mod.addAnonymousImport("builtin_presets", .{ .root_source_file = b.path("tables/presets.json") });
+    battle_test_mod.addAnonymousImport("builtin_daily", .{ .root_source_file = b.path("tables/daily.json") });
+    battle_test_mod.addAnonymousImport("builtin_quest_strategies", .{ .root_source_file = b.path("tables/quest_strategies.json") });
+    battle_test_mod.addAnonymousImport("battlemeta_tsv", .{ .root_source_file = b.path("tables/battlemeta.tsv") });
+    battle_test_mod.addAnonymousImport("mysticcode_tsv", .{ .root_source_file = b.path("tables/mysticcode.tsv") });
+    const battle_tests = b.addTest(.{
+        .root_module = battle_test_mod,
+        .use_llvm = if (use_self_hosted) false else null,
+        .use_lld = if (use_self_hosted) false else null,
+    });
+    const run_battle_tests = b.addRunArtifact(battle_tests);
+    run_battle_tests.step.dependOn(&install_stb.step);
+    const battle_test_step = b.step("test-battle", "Run battle strategy related tests only");
+    battle_test_step.dependOn(&run_battle_tests.step);
 }

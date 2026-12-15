@@ -565,11 +565,19 @@ pub fn run(ctx: *context.Context, opts_in: FarmOptions, progress: Progress) void
         const rule = if (strategies) |*s| s.matchQuest(title_primary, title_secondary) else null;
         const directive = interlude_strategy.directiveFor(rule, is_forced_npc);
         if (directive.guide_name.len > 0) {
-            ctx.logf("info", "套用关卡攻略[{s}/{s}]: {s} (npc={})", .{
+            ctx.logf("info", "套用关卡攻略[{s}/{s}/{s}]: {s} (npc={} source={s}{s}{s})", .{
                 directive.guide_category,
                 @tagName(directive.target_mode),
+                if (directive.guide_status.len > 0) directive.guide_status else "auto",
                 directive.guide_name,
                 is_forced_npc,
+                directive.guide_source,
+                if (directive.guide_notes.len > 0) " notes=" else "",
+                directive.guide_notes,
+            });
+        } else {
+            ctx.logf("info", "未匹配到关卡攻略，使用默认策略 (primary='{s}' secondary='{s}' npc={})", .{
+                title_primary, title_secondary, is_forced_npc,
             });
         }
         const eff_profile = if (directive.force_safe) battle_mod.BattleProfile.safe else battleProfile(opts.battle_profile);
