@@ -150,8 +150,8 @@ pub const Battle = struct {
                     total_tap += p.tap_count;
                     ctx.logf(
                         "debug",
-                        "[perf] T{d}动画等={d}ms(轮询={d}) | 抓帧={d}/{d}ms ocr={d}/{d}ms",
-                        .{ result.turns, ctx.monoMs() - wait_start_ms, wait_polls, p.refresh_count, @divTrunc(p.refresh_ns, 1_000_000), p.ocr_count, @divTrunc(p.ocr_ns, 1_000_000) },
+                        "[perf] T{d}动画等={d}ms(轮询={d}) | 抓帧={d}/{d}ms skip={d} match={d}/{d}ms(cache={d}) ocr={d}/{d}ms(cache={d})",
+                        .{ result.turns, ctx.monoMs() - wait_start_ms, wait_polls, p.refresh_count, @divTrunc(p.refresh_ns, 1_000_000), p.frame_skip_count, p.match_count, @divTrunc(p.match_ns, 1_000_000), p.match_cache_hit, p.ocr_count, @divTrunc(p.ocr_ns, 1_000_000), p.ocr_cache_hit },
                     );
                 } else {
                     const p0 = ctx.takePerf();
@@ -186,8 +186,8 @@ pub const Battle = struct {
                 total_tap += pt.tap_count;
                 ctx.logf(
                     "debug",
-                    "[perf] T{d}资源 抓帧={d}/{d}ms ocr={d}/{d}ms 点击={d}",
-                    .{ result.turns, pt.refresh_count, pt.refresh_ns / 1_000_000, pt.ocr_count, pt.ocr_ns / 1_000_000, pt.tap_count },
+                    "[perf] T{d}资源 抓帧={d}/{d}ms skip={d} match={d}/{d}ms(cache={d}) ocr={d}/{d}ms(cache={d}) 点击={d}",
+                    .{ result.turns, pt.refresh_count, pt.refresh_ns / 1_000_000, pt.frame_skip_count, pt.match_count, pt.match_ns / 1_000_000, pt.match_cache_hit, pt.ocr_count, pt.ocr_ns / 1_000_000, pt.ocr_cache_hit, pt.tap_count },
                 );
                 wait_start_ms = ctx.monoMs();
                 wait_polls = 0;
@@ -209,7 +209,8 @@ pub const Battle = struct {
                 total_ocr_ns += pw.ocr_ns;
                 total_tap += pw.tap_count;
                 const tot_ms = ctx.monoMs() - battle_start_ms;
-                ctx.logf(
+                ctx.logf("info", "战斗胜利（回合 {d}，耗时 {d}ms）", .{ result.turns, tot_ms });
+                ctx.techLogf(
                     "info",
                     "战斗胜利 [总={d}ms 回合={d} | 抓帧={d}/{d}ms ocr={d}/{d}ms 点击={d}]",
                     .{ tot_ms, result.turns, total_refresh, @divTrunc(total_refresh_ns, 1_000_000), total_ocr, @divTrunc(total_ocr_ns, 1_000_000), total_tap },
@@ -239,21 +240,25 @@ pub const Battle = struct {
                 card_stall_ticks = 0;
                 unknown_ticks += 1;
                 if (unknown_ticks >= 8) {
-                    if (self.detect.findEnemyStatusClose()) |xp| {
-                        ctx.log("warn", "战斗中检测到敌方状态变化详细弹窗，关闭");
-                        const n = vision.toNormalized(xp.x, xp.y);
-                        ctx.tap(n.x, n.y) catch {};
-                        unknown_ticks = 0;
-                        _ = ctx.sleepMs(200);
-                        continue;
-                    }
-                    if (self.detect.findSkillModalClose()) |xp| {
-                        ctx.log("warn", "战斗中检测到详情/弹窗遮罩，点击右上角关闭");
-                        const n = vision.toNormalized(xp.x, xp.y);
-                        ctx.tap(n.x, n.y) catch {};
-                        unknown_ticks = 0;
-                        _ = ctx.sleepMs(200);
-                        continue;
+                    // 弹窗只会在操作后出现，且不会在演出中一闪而过：先命中 8 tick 时查一次，
+                    // 之后每 16 tick（约 1.5s）复查，避免敌方演出期间每个 tick 都做标题 OCR。
+                    if (unknown_ticks == 8 or unknown_ticks % 16 == 0) {
+                        if (self.detect.findEnemyStatusClose()) |xp| {
+                            ctx.log("warn", "战斗中检测到敌方状态变化详细弹窗，关闭");
+                            const n = vision.toNormalized(xp.x, xp.y);
+                            ctx.tap(n.x, n.y) catch {};
+                            unknown_ticks = 0;
+                            _ = ctx.sleepMs(200);
+                            continue;
+                        }
+                        if (self.detect.findSkillModalClose()) |xp| {
+                            ctx.log("warn", "战斗中检测到详情/弹窗遮罩，点击右上角关闭");
+                            const n = vision.toNormalized(xp.x, xp.y);
+                            ctx.tap(n.x, n.y) catch {};
+                            unknown_ticks = 0;
+                            _ = ctx.sleepMs(200);
+                            continue;
+                        }
                     }
                     if (self.opts.skip_story and unknown_ticks >= 14 and unknown_ticks % 6 == 0) {
                         const story_cue = il_mod.hasConfirmYes(ctx) or

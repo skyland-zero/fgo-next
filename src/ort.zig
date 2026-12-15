@@ -135,7 +135,14 @@ pub const OrtOcr = struct {
         // rec（必需）
         const rec_path = std.fs.path.join(allocator, &.{ ocr_dir, "ch_PP-OCRv4_rec_mobile.onnx" }) catch return error.OutOfMemory;
         defer allocator.free(rec_path);
-        self.rec = self.createSession(rec_path, 0) catch |err| {
+        // 默认 2 线程：OCR 密集窗口实测 CPU 15.4→10.1s，任务墙钟不慢；
+        // 1 线程仅再省 ~0.5s CPU 却让剧情跳过慢 2.5s，0=ORT 默认线程数。
+        var rec_threads: i32 = 2;
+        if (env.getAlloc(allocator, "FGO_OCR_THREADS")) |v| {
+            defer allocator.free(v);
+            rec_threads = std.fmt.parseInt(i32, v, 10) catch 2;
+        }
+        self.rec = self.createSession(rec_path, rec_threads) catch |err| {
             std.debug.print("[warn] ocr: rec 会话创建失败 {s} ({s})\n", .{ rec_path, @errorName(err) });
             return error.OrtUnavailable;
         };

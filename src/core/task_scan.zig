@@ -227,7 +227,7 @@ fn initDb(ctx: *context.Context, catalog: []const tables.ServantListRow) !Db {
         if (found) covered += 1 else missing += 1;
     }
     if (list.items.len == 0) return error.ServantTemplatesUnavailable;
-    ctx.logf("info", "头像特征库就绪：{d} 个变体，图鉴覆盖 {d}，缺图 {d}", .{ list.items.len, covered, missing });
+    ctx.techLogf("info", "头像特征库就绪：{d} 个变体，图鉴覆盖 {d}，缺图 {d}", .{ list.items.len, covered, missing });
     return .{ .alloc = alloc, .variants = try list.toOwnedSlice(alloc), .covered = covered, .missing = missing };
 }
 
@@ -360,7 +360,7 @@ fn initEquipDb(ctx: *context.Context, catalog: []const tables.EquipListRow) !Equ
         if (found) covered += 1 else missing += 1;
     }
     if (list.items.len == 0) return error.EquipTemplatesUnavailable;
-    ctx.logf("info", "礼装特征库就绪：{d} 个变体，图鉴覆盖 {d}，缺图 {d}", .{ list.items.len, covered, missing });
+    ctx.techLogf("info", "礼装特征库就绪：{d} 个变体，图鉴覆盖 {d}，缺图 {d}", .{ list.items.len, covered, missing });
     return .{ .alloc = alloc, .variants = try list.toOwnedSlice(alloc), .covered = covered, .missing = missing };
 }
 

@@ -44,7 +44,7 @@ const FeishuChannel = struct {
     fn accepts(ptr: *anyopaque, msg: *const notify.Message) bool {
         const self: *FeishuChannel = @ptrCast(@alignCast(ptr));
         if (msg.kind == .probe) return true;
-        const c = self.first(std.heap.page_allocator);
+        const c = self.first(std.heap.smp_allocator);
         var matched = false;
         const want: []const u8 = switch (msg.kind) {
             .start => "start",
@@ -192,7 +192,7 @@ fn jsonField(alloc: std.mem.Allocator, text: []const u8, field: []const u8) ![]u
 }
 
 fn jsonInt(text: []const u8, field: []const u8) i64 {
-    var parsed = std.json.parseFromSlice(std.json.Value, std.heap.page_allocator, text, .{}) catch return 0;
+    var parsed = std.json.parseFromSlice(std.json.Value, std.heap.smp_allocator, text, .{}) catch return 0;
     defer parsed.deinit();
     if (parsed.value != .object) return 0;
     const v = parsed.value.object.get(field) orelse return 0;
@@ -483,7 +483,7 @@ pub fn registerCancel(io: std.Io, session: []const u8) void {
     defer pending_mutex.unlock(io);
     const p = pending orelse return;
     if (!std.mem.eql(u8, p.session, session)) return;
-    const alloc = std.heap.page_allocator;
+    const alloc = std.heap.smp_allocator;
     alloc.free(p.session);
     alloc.free(p.device_code);
     alloc.free(p.user_code);

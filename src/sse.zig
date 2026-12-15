@@ -16,8 +16,11 @@ fn flushBoth(body: *std.http.BodyWriter) !void {
     try body.flush();
 }
 
-pub fn handle(eng: *engine_mod.Engine, body: *std.http.BodyWriter, last_event_id: ?u64) !void {
-    const alloc = std.heap.page_allocator;
+pub fn handle(eng: *engine_mod.Engine, body: *std.http.BodyWriter, last_event_id: ?u64, frames_enabled: bool) !void {
+    // SSE 默认只推日志/状态事件；显式 ?frames=1 才订阅实时画面帧。
+    if (frames_enabled) eng.addFrameConsumer();
+    defer if (frames_enabled) eng.removeFrameConsumer();
+    const alloc = std.heap.smp_allocator;
 
     var cursor: u64 = blk: {
         if (last_event_id) |lid| {
@@ -44,6 +47,11 @@ pub fn handle(eng: *engine_mod.Engine, body: *std.http.BodyWriter, last_event_id
         if (eng.waitEventAfter(cursor, alloc, 1000)) |maybe| {
             if (maybe) |ev| {
                 defer alloc.free(ev.data);
+                // 未显式订阅帧的 SSE 客户端只关心日志/状态，跳过 frame 事件避免无谓转发。
+                if (std.mem.eql(u8, ev.event, "frame") and !frames_enabled) {
+                    cursor = ev.id;
+                    continue;
+                }
                 try body.writer.print("id: {d}\nevent: {s}\ndata: {s}\n\n", .{ ev.id, ev.event, ev.data });
                 try flushBoth(body);
                 cursor = ev.id;

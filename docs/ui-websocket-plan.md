@@ -66,6 +66,8 @@ X-Fgo-Token: <后端 token，可空>
 {"v":1,"id":4,"cmd":"stop"}
 {"v":1,"id":5,"cmd":"reload"}
 {"v":1,"id":6,"cmd":"capture"}
+{"v":1,"id":7,"cmd":"set_preview","args":{"enabled":true,"interval_ms":5000}}
+{"v":1,"id":8,"cmd":"set_log","args":{"enabled":true,"limit":200}}
 {"v":1,"type":"resume","last_seq":123}
 ```
 
@@ -74,7 +76,10 @@ X-Fgo-Token: <后端 token，可空>
 - `id` 由客户端自增，服务端原样回传；
 - `start` 的 `opts` 是字符串到字符串的对象，与现有 REST `/api/tasks/start` 的 opts 语义一致；
 - 大配置/大对象仍可走 REST；WS 命令建议控制在 64 KiB 内；
-- `stop` 可随时发送，服务端应尽快处理。
+- `stop` 可随时发送，服务端应尽快处理；
+- `set_preview` 按会话订阅/退订实时画面（默认关闭）：`enabled` 为布尔值，`interval_ms` 可选（默认 5000，范围 500~60000，约 5 秒/帧）。未订阅的会话不接收二进制帧与 frame 事件，也不计入引擎帧消费者计数；断线自动退订。另：`/api/events` 的 SSE 默认不再订阅帧事件，需要时显式带 `?frames=1`。
+- `set_log` 按会话订阅/退订 **UI 日志事件**（默认开启）：`enabled` 为布尔值，`limit` 可选（默认 200，范围 0~500）。关闭后该会话不再收到 `log` 事件（仍可收到 status/frame），开启时 result 的 data 附带 `logs` 数组（最近 limit 条 UI 日志，含 `id/time/level/message`），随后继续实时推送；断线自动失效。UI 隐藏/最小化时发送 `enabled:false`，重新显示时发送 `enabled:true,limit:200` 拉取最新 200 条并按 id 去重合并。
+- **日志通道**：WS/SSE/事件环只包含 UI 通道日志（任务进度、成功/失败、可操作警告），不再包含 debug、`[perf]`、点坐标/识别分数/决策 trace 等技术日志；技术日志（以及全部日志的完整副本）写入日志文件 `logs/fgo-server.log`（默认单文件 10MB，按大小轮转保留 `*.1`~`*.3`，可用 `-log-file` 覆盖；fgo-mcp 默认 `logs/fgo-mcp.log`）。
 
 ### 2.3 二进制帧
 
@@ -90,12 +95,12 @@ byte 9..end  = JPEG 字节
 
 - 用 `Blob([jpeg], {type:"image/jpeg"})` 生成 URL，交给 `<Image src>`；
 - 旧的 Blob URL 及时 `URL.revokeObjectURL`；
-- 按 `frame_seq` 去重；连接建立时服务端补发最新一帧。
+- 按 `frame_seq` 去重；默认连接不推帧，客户端通过 `set_preview` 订阅后按预览间隔（默认 5000ms）接收新帧；`capture` 命令仍可单次抓帧返回二进制帧。
 
 ### 2.4 重连与补发
 
 - 客户端记录最后收到的 `seq`；
-- 重连 `/ws/ui?last_seq=<seq>`，服务端先发 `hello` + `snapshot`，再从事件环补发 `seq` 之后的日志/状态；
+- 重连 `/ws/ui?last_seq=<seq>`，服务端先发 `hello` + `snapshot`，再从事件环补发 `seq` 之后的状态/UI 日志（受会话 `logs_enabled` 控制）；UI 日志历史以 `set_log` 返回的最新 200 条为准；
 - 事件环不足或 `last_seq` 过旧时只发 snapshot + 最新帧，客户端接受状态跳变；
 - 画面不做历史回放，只发最新帧。
 

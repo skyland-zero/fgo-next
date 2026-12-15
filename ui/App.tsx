@@ -9,16 +9,23 @@ import { TaskWorkbench } from "./src/components/TaskWorkbench";
 import { TitleBarBar } from "./src/components/TitleBarBar";
 import {
   activePage,
+  applyLivePreviewWant,
+  applyLogWant,
+  backendMode,
   compactTab,
   hydrateNotify,
   hydratePersistedState,
   initBackendConnection,
   isRunning,
+  livePreviewEnabled,
+  logSubscriptionEnabled,
   monitorWidth,
   sidebarCollapsed,
   sidebarWidth,
   taskProgressRatio,
   updatePanelSizes,
+  windowVisible,
+  wsConnectionState,
 } from "./src/store";
 
 function WorkbenchShell() {
@@ -160,6 +167,28 @@ function WorkbenchShell() {
 function App() {
   void hydratePersistedState().then(() => initBackendConnection());
   void hydrateNotify();
+
+  // 实时画面订阅门控：手动开启 && 窗口可见 && 处于任务页且监控面板已渲染 && WS 已连接。
+  effect(() => {
+    const width = windowSize().width || 740;
+    const stacked = width < 580;
+    const monitorRendered =
+      activePage() === "task" && (!stacked || compactTab() === "monitor");
+    const want =
+      livePreviewEnabled() &&
+      backendMode() === "real" &&
+      wsConnectionState() === "connected" &&
+      windowVisible() &&
+      monitorRendered;
+    applyLivePreviewWant(want);
+    const logWant =
+      logSubscriptionEnabled() &&
+      backendMode() === "real" &&
+      wsConnectionState() === "connected" &&
+      windowVisible() &&
+      monitorRendered;
+    applyLogWant(logWant);
+  });
 
   const windowProgress = () => {
     const r = taskProgressRatio();

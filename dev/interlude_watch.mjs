@@ -8,7 +8,8 @@ const TEMPLATES = 'assets/templates';
 const FALLBACK = '../fgo-go/assets/templates';
 const OCR = '../fgo-go/assets/ocr';
 const SHOTS = 'D:\\Coding\\fgo-next\\debug\\mcp_shots';
-const DEVICE = '127.0.0.1:16384';
+const DEVICE = process.env.FGO_DEVICE || 'mumu:0';
+const FALLBACK_DEVICE = '127.0.0.1:16384';
 const LOG = 'D:\\Coding\\fgo-next\\debug\\interlude_watch.log';
 const STATE = 'D:\\Coding\\fgo-next\\debug\\interlude_watch_state.json';
 const STOP = 'D:\\Coding\\fgo-next\\debug\\STOP_INTERLUDE';
@@ -110,6 +111,21 @@ function tobj(r) {
 }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
+async function connectWatchDevice() {
+  const candidates = [DEVICE, FALLBACK_DEVICE].filter((v, i, a) => v && a.indexOf(v) === i);
+  for (const serial of candidates) {
+    const r = await tool('connect_device', { serial }, 60000);
+    const o = tobj(r);
+    log('[connect] ' + serial + ' ' + ttext(r).slice(0, 400));
+    if (o && (o.connected === true || o.ok === true)) {
+      if (serial !== DEVICE) saveState({ device: serial });
+      return serial;
+    }
+  }
+  log('[connect] 所有候选设备连接失败');
+  return null;
+}
+
 async function main() {
   const arg = (name, d) => {
     const a = process.argv.find(x => x.startsWith('--' + name + '='));
@@ -126,7 +142,7 @@ async function main() {
   log('[init] ' + JSON.stringify(init).slice(0, 300));
   proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} }) + '\n');
 
-  log('[connect] ' + ttext(await tool('connect_device', { serial: DEVICE }, 60000)).slice(0, 400));
+  await connectWatchDevice();
   log('[preflight-shot] ' + ttext(await tool('screenshot', { filename: 'watch_preflight.jpg' }, 60000)).slice(0, 300));
   log('[status-before] ' + JSON.stringify(tobj(await tool('status', {}, 30000))).slice(0, 600));
 

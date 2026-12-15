@@ -57,12 +57,12 @@ fn tapHit(ctx: *context.Context, h: context.MatchHit) void {
 
 fn tapScreen(ctx: *context.Context, p: nav_route.ScreenPoint) void {
     ctx.tap(p.x / 1280.0, p.y / 720.0) catch |err|
-        ctx.logf("warn", "点击失败: {s}", .{@errorName(err)});
+        ctx.techLogf("warn", "点击失败: {s}", .{@errorName(err)});
 }
 
 fn swipeScreen(ctx: *context.Context, from: nav_route.ScreenPoint, to: nav_route.ScreenPoint, ms: i32) void {
     ctx.swipe(from.x / 1280.0, from.y / 720.0, to.x / 1280.0, to.y / 720.0, ms) catch |err|
-        ctx.logf("warn", "滑动失败: {s}", .{@errorName(err)});
+        ctx.techLogf("warn", "滑动失败: {s}", .{@errorName(err)});
 }
 
 fn onMain(ctx: *const context.Context) bool {
@@ -284,7 +284,7 @@ fn doMictlan(ctx: *context.Context, entry: places.Entry) bool {
     const floor: usize = entry.floor;
     const pick_order = [_]usize{ 1, 2, 3, 4, 5, 6, 7, 8, 7 };
     const pick = pick_order[floor];
-    ctx.logf("info", "Mictlan 竖井：先点第 {d} 层，再点第 {d} 层", .{ pick + 1, floor + 1 });
+    ctx.techLogf("info", "Mictlan 竖井：先点第 {d} 层，再点第 {d} 层", .{ pick + 1, floor + 1 });
     keys.tapCenter(ctx, keys.elevatorRect(pick));
     _ = ctx.sleepMs(2000);
     keys.tapCenter(ctx, keys.elevatorRect(floor));
@@ -293,7 +293,7 @@ fn doMictlan(ctx: *context.Context, entry: places.Entry) bool {
         ctx.logf("error", "Mictlan 地点坐标为空，停在第 {d} 层", .{floor + 1});
         return false;
     }
-    ctx.logf("info", "点击 Mictlan 地点 ({d},{d})", .{ entry.x, entry.y });
+    ctx.techLogf("info", "点击 Mictlan 地点 ({d},{d})", .{ entry.x, entry.y });
     tapScreen(ctx, .{ .x = @floatFromInt(entry.x), .y = @floatFromInt(entry.y) });
     _ = ctx.sleepMs(1500);
     return true;
@@ -308,7 +308,7 @@ fn doOrdael(ctx: *context.Context, entry: places.Entry) bool {
         return false;
     }
     _ = ctx.sleepMs(1000);
-    ctx.logf("info", "Ordael 地标 {d}", .{entry.landmark});
+    ctx.techLogf("info", "Ordael 地标 {d}", .{entry.landmark});
     keys.tapCenter(ctx, keys.ordaelLandmarkRect(entry.landmark));
     _ = ctx.sleepMs(1600);
     if (entry.x <= 0 or entry.y <= 0) {
@@ -328,7 +328,7 @@ fn doOrdael(ctx: *context.Context, entry: places.Entry) bool {
             _ = ctx.sleepMs(1000);
         }
     }
-    ctx.logf("info", "点击 Ordael 地点 ({d},{d})", .{ entry.x, entry.y });
+    ctx.techLogf("info", "点击 Ordael 地点 ({d},{d})", .{ entry.x, entry.y });
     tapScreen(ctx, .{ .x = @floatFromInt(entry.x), .y = @floatFromInt(entry.y) });
     _ = ctx.sleepMs(1500);
     return true;
@@ -400,7 +400,7 @@ fn panAndTapSpot(ctx: *context.Context, entry: places.Entry) bool {
         ctx.logf("error", "atlas 相机定位失败（最后分数 {d:.3}），请确认已打开章节地图后重试", .{camera.last_score});
         return false;
     };
-    ctx.logf("info", "atlas 相机定位成功 score={d:.3}（({d:.0},{d:.0})）", .{
+    ctx.techLogf("info", "atlas 相机定位成功 score={d:.3}（({d:.0},{d:.0})）", .{
         first_cam.score, first_cam.x, first_cam.y,
     });
 
@@ -434,7 +434,7 @@ fn panAndTapSpot(ctx: *context.Context, entry: places.Entry) bool {
         );
         switch (action) {
             .tap => |p| {
-                ctx.logf("info", "点击地图地点 ({d:.0},{d:.0})", .{ p.x, p.y });
+                ctx.techLogf("info", "点击地图地点 ({d:.0},{d:.0})", .{ p.x, p.y });
                 // FGO-py Map.__call__ / 旧 Go mapPlace：平移到位后先空格两次
                 // （确认/展开地图），再点地点；两次空格均有 atlas 相机识别证据。
                 keys.tapCenter(ctx, spaceRect());
@@ -521,12 +521,12 @@ fn selectQuestRowAndHandOff(ctx: *context.Context, path: places.Path, row_index:
         }
 
         if (ctx.match(icon, r_quest_free_first, 0.05).found) {
-            ctx.logf("info", "点击关卡列表第 {d} 行", .{row_index + 1});
+            ctx.techLogf("info", "点击关卡列表第 {d} 行", .{row_index + 1});
             keys.tapCenter(ctx, keys.questRowRect(row_index));
             _ = ctx.sleepMs(1400);
             // 若图标仍在首行，说明第一次点击只选中了行；再点一次进入（证据仍是图标）。
             if (refreshOrLog(ctx) and ctx.match(icon, r_quest_free_first, 0.05).found) {
-                ctx.log("info", "关卡行未切换，重试一次");
+                ctx.techLog("info", "关卡行未切换，重试一次");
                 keys.tapCenter(ctx, keys.questRowRect(row_index));
                 _ = ctx.sleepMs(1400);
             }
@@ -781,6 +781,6 @@ pub fn run(ctx: *context.Context, opts: Options) bool {
         return false;
     };
     var buf: [24]u8 = undefined;
-    ctx.logf("info", "数据驱动选关：{s}", .{places.formatPath(path, &buf)});
+    ctx.techLogf("info", "数据驱动选关：{s}", .{places.formatPath(path, &buf)});
     return targetedRun(ctx, path);
 }

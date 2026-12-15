@@ -10,33 +10,64 @@ const stb = @import("stb.zig");
 
 pub const JpegError = error{ OutOfMemory, JpegFailed };
 
-/// 把 RGBA 图编码为 JPEG 字节（质量 1..100），调用方负责 free。
-pub fn encodeJpeg(allocator: std.mem.Allocator, img: *const vision.RgbaImage, quality: i32) JpegError![]u8 {
-    const api = stb.get(allocator) orelse return error.JpegFailed;
-    const npix: usize = @intCast(@as(u64, img.width) * img.height);
-    if (img.pix.len < npix * 4) return error.JpegFailed;
+/// 可复用编码器：持有 RGB 转换缓冲与 JPEG 输出 sink，避免每次编码都分配
+/// 2.7MB RGBA→RGB 临时区与反复扩容输出 ArrayList（预览编码线程常驻使用）。
+pub const Encoder = struct {
+    allocator: std.mem.Allocator,
+    rgb: []u8 = &.{},
+    sink: stb.WriteSink,
 
-    const rgb = allocator.alloc(u8, npix * 3) catch return error.OutOfMemory;
-    defer allocator.free(rgb);
-    for (0..npix) |i| {
-        rgb[i * 3 + 0] = img.pix[i * 4 + 0];
-        rgb[i * 3 + 1] = img.pix[i * 4 + 1];
-        rgb[i * 3 + 2] = img.pix[i * 4 + 2];
+    pub fn init(allocator: std.mem.Allocator) Encoder {
+        return .{ .allocator = allocator, .sink = .{ .allocator = allocator } };
     }
 
-    var sink = stb.WriteSink{ .allocator = allocator };
-    defer sink.deinit();
-    const ok = api.write_jpg_to_func(
-        &stb.writeCallback,
-        @ptrCast(&sink),
-        @intCast(img.width),
-        @intCast(img.height),
-        3,
-        rgb.ptr,
-        quality,
-    );
-    if (ok == 0 or sink.failed) return error.JpegFailed;
-    return sink.buf.toOwnedSlice(allocator) catch return error.OutOfMemory;
+    pub fn deinit(self: *Encoder) void {
+        if (self.rgb.len > 0) self.allocator.free(self.rgb);
+        self.rgb = &.{};
+        self.sink.deinit();
+    }
+
+    /// 把 RGBA 图编码为 JPEG 字节（质量 1..100），返回调用方负责 free 的切片。
+    pub fn encode(self: *Encoder, img: *const vision.RgbaImage, quality: i32) JpegError![]u8 {
+        const api = stb.get(self.allocator) orelse return error.JpegFailed;
+        const npix: usize = @intCast(@as(u64, img.width) * img.height);
+        if (img.pix.len < npix * 4) return error.JpegFailed;
+        const need = npix * 3;
+        if (self.rgb.len != need) {
+            const fresh = self.allocator.alloc(u8, need) catch return error.OutOfMemory;
+            if (self.rgb.len > 0) self.allocator.free(self.rgb);
+            self.rgb = fresh;
+        }
+        const rgb = self.rgb;
+        for (0..npix) |i| {
+            rgb[i * 3 + 0] = img.pix[i * 4 + 0];
+            rgb[i * 3 + 1] = img.pix[i * 4 + 1];
+            rgb[i * 3 + 2] = img.pix[i * 4 + 2];
+        }
+        self.sink.buf.clearRetainingCapacity();
+        self.sink.failed = false;
+        if (self.sink.buf.capacity == 0) {
+            self.sink.buf.ensureTotalCapacity(self.allocator, 64 * 1024) catch {};
+        }
+        const ok = api.write_jpg_to_func(
+            &stb.writeCallback,
+            @ptrCast(&self.sink),
+            @intCast(img.width),
+            @intCast(img.height),
+            3,
+            rgb.ptr,
+            quality,
+        );
+        if (ok == 0 or self.sink.failed) return error.JpegFailed;
+        return self.allocator.dupe(u8, self.sink.buf.items) catch return error.OutOfMemory;
+    }
+};
+
+/// 把 RGBA 图编码为 JPEG 字节（质量 1..100），调用方负责 free。一次性入口。
+pub fn encodeJpeg(allocator: std.mem.Allocator, img: *const vision.RgbaImage, quality: i32) JpegError![]u8 {
+    var enc = Encoder.init(allocator);
+    defer enc.deinit();
+    return enc.encode(img, quality);
 }
 
 test "JPEG 编码产出 SOI/EOI 魔数" {

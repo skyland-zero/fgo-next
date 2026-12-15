@@ -21,25 +21,54 @@ const opencv_shim = @import("../opencv_shim.zig");
 /// 可取消令牌：任务线程在每个等待点检查；引擎 Stop 时置位。
 pub const CancelToken = struct {
     cancelled: std.atomic.Value(bool) = .init(false),
+    /// 保护 cancelled 的置位/复位与条件变量等待，避免 cancel 丢失唤醒。
+    mutex: std.Io.Mutex = .init,
+    cond: std.Io.Condition = .init,
 
-    pub fn cancel(self: *CancelToken) void {
-        self.cancelled.store(true, .monotonic);
+    pub fn cancel(self: *CancelToken, io: std.Io) void {
+        self.mutex.lockUncancelable(io);
+        self.cancelled.store(true, .release);
+        self.cond.broadcast(io);
+        self.mutex.unlock(io);
     }
 
     pub fn isCancelled(self: *const CancelToken) bool {
-        return self.cancelled.load(.monotonic);
+        return self.cancelled.load(.acquire);
     }
 
-    /// 可中断睡眠：ms 毫秒内被 cancel 则提前返回 true。
-    pub fn sleepMs(self: *const CancelToken, io: std.Io, ms: u64) bool {
-        var remaining = ms;
-        while (remaining > 0) {
-            if (self.isCancelled()) return true;
-            const step = @min(remaining, 20);
-            io.sleep(.fromMilliseconds(@intCast(step)), .awake) catch return true;
-            remaining -= step;
+    /// 复位取消位（任务启动前调用；调用时不应有等待者）。
+    pub fn reset(self: *CancelToken, io: std.Io) void {
+        self.mutex.lockUncancelable(io);
+        self.cancelled.store(false, .release);
+        self.mutex.unlock(io);
+    }
+
+    /// 可中断睡眠：一次等满 ms 毫秒（按绝对截止时间），被 cancel 时立即返回 true。
+    pub fn sleepMs(self: *CancelToken, io: std.Io, ms: u64) bool {
+        if (self.isCancelled()) return true;
+        if (ms == 0) return false;
+        const deadline = std.Io.Timestamp.now(io, .awake).toNanoseconds() +
+            @as(i128, @intCast(ms)) * std.time.ns_per_ms;
+        self.mutex.lockUncancelable(io);
+        defer self.mutex.unlock(io);
+        while (!self.isCancelled()) {
+            const remaining_ns = deadline - std.Io.Timestamp.now(io, .awake).toNanoseconds();
+            if (remaining_ns <= 0) return false;
+            const remaining_ms_i128 = @max(
+                @as(i128, 1),
+                @divTrunc(remaining_ns + std.time.ns_per_ms - 1, std.time.ns_per_ms),
+            );
+            const remaining_ms: i64 = @intCast(@min(remaining_ms_i128, @as(i128, std.math.maxInt(i64))));
+            self.cond.waitTimeout(io, &self.mutex, .{ .duration = .{
+                .raw = .fromMilliseconds(remaining_ms),
+                .clock = .awake,
+            } }) catch |err| switch (err) {
+                error.Timeout => {},
+                // Io 层面的取消同样按任务取消处理（与原 io.sleep catch 语义一致）。
+                error.Canceled => return true,
+            };
         }
-        return self.isCancelled();
+        return true;
     }
 };
 
@@ -100,8 +129,12 @@ pub const Deps = struct {
     templates: ?*templates_mod.TemplateStore = null,
     ocr: ?ocr_mod.Ocr = null,
     token: *CancelToken,
+    /// UI 通道日志回调（进度/成功/失败等）；debug 级别由引擎自动转入技术通道。
     log_fn: LogFn = noopLog,
     log_ptr: *anyopaque = undefined,
+    /// 技术/性能日志回调（只落日志文件，不进 UI/事件环）。
+    tech_log_fn: LogFn = noopLog,
+    tech_log_ptr: *anyopaque = undefined,
     on_frame_fn: FrameFn = noopFrame,
     on_frame_ptr: *anyopaque = undefined,
     initial_team: TeamProfile = .{},
@@ -191,6 +224,29 @@ const CachedMatch = struct {
 const CachedOcrText = struct {
     region: vision.Rect = .{},
     text: []u8 = &.{},
+};
+
+/// 跨帧 OCR 备忘录：ROI 像素指纹相同即复用（场景其余部分动画不干扰静态 UI 区域的识别）。
+const OcrMemoEntry = struct {
+    region: vision.Rect = .{},
+    fp: u64 = 0,
+    text: []u8 = &.{},
+};
+
+/// 同帧 ROI 像素指纹缓存项：同帧同区域只算一次指纹，供模板/OCR 备忘录复用。
+const RoiFpEntry = struct {
+    region: vision.Rect,
+    fp: u64,
+};
+
+/// 跨帧模板匹配备忘录：同一模板与 ROI 且 ROI 像素指纹未变时复用分数/坐标。
+const MatchMemoEntry = struct {
+    tmpl: ?*const vision.Template = null,
+    region: vision.Rect = .{},
+    fp: u64 = 0,
+    score: f64 = 2.0,
+    x: i32 = 0,
+    y: i32 = 0,
 };
 
 const RecoCache = struct {
@@ -475,6 +531,17 @@ const ResizedCache = struct {
 pub const Context = struct {
     deps: Deps,
     frame_img: ?vision.RgbaImage = null,
+    /// 复用抓帧缓冲（screenshot_into 目标）与缩放暂存缓冲；与 frame_img 双缓冲交换。
+    capture_buf: ?vision.RgbaImage = null,
+    fit_buf: ?vision.RgbaImage = null,
+    /// 帧序号：每次换帧递增，用于同帧 ROI 指纹缓存失效判定。
+    frame_gen: u64 = 0,
+    /// 同帧 ROI 像素指纹缓存（按 region 复用，换帧失效）。
+    roi_fp_cache: [128]RoiFpEntry = undefined,
+    roi_fp_count: usize = 0,
+    roi_fp_gen: u64 = 0,
+    roi_fp_ptr: usize = 0,
+    roi_fp_len: usize = 0,
     /// 裁剪 OpenCV shim 的按帧匹配器（首次识别时按需建立/更新；缺失时 fail-closed）。
     ocv: ?*opencv_shim.Matcher = null,
     /// 新帧已到但 matcher 的 RGB 缓冲尚未更新（OCR-only/预览不触发整帧转换）。
@@ -491,11 +558,19 @@ pub const Context = struct {
     /// FGO_MATCH_MIN_PIXELS 调整派发门槛。
     match_workers: usize = 2,
     match_min_pixels: u64 = 32768,
-    /// 单次 cv::matchTemplate 的 OpenCV 内部线程数。外部并发开启时可设为 1 避免超订。
-    ocv_threads: i32 = 4,
+    /// 单次 cv::matchTemplate 的 OpenCV 内部线程数。实测 1 与 4 匹配耗时/CPU 持平，
+    /// 但 1 少 OpenCV 线程池 5 个线程（小 ROI 匹配无需内部并行）。
+    ocv_threads: i32 = 1,
     /// 归一化帧的采样哈希：像素未变则复用上一帧与其 matcher/缓存。
     frame_hash: u64 = 0,
     frame_hash_valid: bool = false,
+    /// 跨帧 OCR 备忘录（固定容量，满时淘汰最旧项）。
+    ocr_memo: [48]OcrMemoEntry = undefined,
+    ocr_memo_count: usize = 0,
+    /// 跨帧模板匹配备忘录（环形淘汰；缩放模板被淘汰时整体清空）。
+    match_memo: [128]MatchMemoEntry = undefined,
+    match_memo_count: usize = 0,
+    match_memo_next: usize = 0,
 
     pub fn monoMs(self: *const Context) i64 {
         return @intCast(@divTrunc(nowNs(self.deps.io), 1_000_000));
@@ -522,10 +597,10 @@ pub const Context = struct {
             defer d.allocator.free(v);
             min_pixels = std.fmt.parseInt(u64, v, 10) catch 32768;
         }
-        var ocv_threads: i32 = 4;
+        var ocv_threads: i32 = 1;
         if (env.getAlloc(d.allocator, "FGO_OCV_THREADS")) |v| {
             defer d.allocator.free(v);
-            ocv_threads = std.fmt.parseInt(i32, v, 10) catch 4;
+            ocv_threads = std.fmt.parseInt(i32, v, 10) catch 1;
         }
         return .{
             .deps = d,
@@ -553,7 +628,21 @@ pub const Context = struct {
         }
         self.cache.deinit(self.deps.allocator);
         self.deps.allocator.destroy(self.cache);
-        if (self.frame_img) |*f| f.deinit(self.deps.allocator);
+        var mi: usize = 0;
+        while (mi < self.ocr_memo_count) : (mi += 1) {
+            if (self.ocr_memo[mi].text.len > 0) self.deps.allocator.free(self.ocr_memo[mi].text);
+            self.ocr_memo[mi] = .{};
+        }
+        self.ocr_memo_count = 0;
+        if (self.frame_img) |*f| {
+            if (f.pix.len > 0) self.deps.allocator.free(f.pix);
+        }
+        if (self.capture_buf) |*b| {
+            if (b.pix.len > 0) self.deps.allocator.free(b.pix);
+        }
+        if (self.fit_buf) |*b| {
+            if (b.pix.len > 0) self.deps.allocator.free(b.pix);
+        }
         self.* = undefined;
     }
 
@@ -598,44 +687,58 @@ pub const Context = struct {
 
     /// 抓取新一帧、归一化到 1280x720 后设为当前帧（并回调引擎刷新预览）。
     /// 返回值指向 Context 内部帧，下一次 Refresh 后失效。
+    /// 帧缓冲双缓冲复用：capture_buf（原始采集）/ fit_buf（非标准分辨率缩放暂存）
+    /// 与 frame_img 在换帧时交换，稳态下不再逐帧分配整帧像素缓冲。
     pub fn refresh(self: *Context) device.CallError!*const vision.RgbaImage {
         const t0 = nowNs(self.deps.io);
         const dev = self.deps.device orelse return error.DeviceUnavailable;
-        var raw = try dev.screenshot(self.deps.allocator);
-        var raw_owned = true;
-        defer if (raw_owned) raw.deinit(self.deps.allocator);
-        var fitted: vision.RgbaImage = undefined;
-        if (raw.width == vision.standard_width and raw.height == vision.standard_height) {
-            fitted = raw;
-            raw_owned = false;
-        } else {
-            // 归一化也走 OpenCV，不再回退 vision.fit 的纯 Zig 插值。
-            const api = opencv_shim.load(self.deps.io, self.deps.allocator, null) catch return error.BadFrame;
-            fitted = opencv_shim.resizeRgba(
-                api,
-                self.deps.allocator,
-                &raw,
-                vision.standard_width,
-                vision.standard_height,
-            ) catch return error.BadFrame;
+        const alloc = self.deps.allocator;
+        if (self.capture_buf == null) self.capture_buf = .{ .width = 0, .height = 0, .pix = &.{} };
+        const cap: *vision.RgbaImage = &self.capture_buf.?;
+        if (!(try dev.screenshotInto(alloc, cap))) {
+            const raw = try dev.screenshot(alloc);
+            if (cap.pix.len > 0) alloc.free(cap.pix);
+            cap.* = raw;
         }
-        const h = frameHash(&fitted);
+        var candidate: *vision.RgbaImage = undefined;
+        if (cap.width == vision.standard_width and cap.height == vision.standard_height) {
+            candidate = cap;
+        } else {
+            // 归一化也走 OpenCV，不再回退 vision.fit 的纯 Zig 插值；输出复用 fit_buf。
+            if (self.fit_buf == null) self.fit_buf = .{ .width = 0, .height = 0, .pix = &.{} };
+            const fit = &self.fit_buf.?;
+            const api = opencv_shim.load(self.deps.io, alloc, null) catch return error.BadFrame;
+            opencv_shim.resizeRgbaInto(api, alloc, cap, vision.standard_width, vision.standard_height, fit) catch return error.BadFrame;
+            candidate = fit;
+        }
+        const cand = candidate;
+        const h = frameHash(cand);
         if (self.frame_hash_valid and h == self.frame_hash and self.frame_img != null and
-            self.frame_img.?.width == fitted.width and self.frame_img.?.height == fitted.height and
-            std.mem.eql(u8, self.frame_img.?.pix, fitted.pix))
+            self.frame_img.?.width == cand.width and self.frame_img.?.height == cand.height and
+            std.mem.eql(u8, self.frame_img.?.pix, cand.pix))
         {
             // 采样哈希先筛，整帧 memcmp 确认（避免小改动落在采样间隔外误跳过）。
-            // 像素未变：保留旧帧、matcher 与帧内缓存，只丢弃这次抓到的副本。
-            fitted.deinit(self.deps.allocator);
+            // 像素未变：保留旧帧、matcher 与帧内缓存；候选缓冲留作下次复写。
             if (self.deps.perf) |p| _ = p.frame_skip_count.fetchAdd(1, .monotonic);
+            // 预览调度需要按时间节拍取当前帧（即使画面静止），回调内部先做零成本门控。
+            self.deps.on_frame_fn(self.deps.on_frame_ptr, &self.frame_img.?);
             return &self.frame_img.?;
         }
         self.frame_hash = h;
         self.frame_hash_valid = true;
-        if (self.frame_img) |*old| old.deinit(self.deps.allocator);
-        self.frame_img = fitted;
-        // 换帧：帧内识别缓存立即失效（Maa 的 InferenceCache 同为单帧作用域）。
-        self.cache.clear(self.deps.allocator);
+        // 双缓冲交换：候选帧进 frame_img，旧帧缓冲留作下一次抓帧/缩放暂存。
+        if (self.frame_img) |*old| {
+            const tmp = old.*;
+            old.* = cand.*;
+            cand.* = tmp;
+        } else {
+            self.frame_img = cand.*;
+            cand.* = .{ .width = 0, .height = 0, .pix = &.{} };
+        }
+        self.frame_gen += 1;
+        // 换帧：帧内识别缓存与同帧 ROI 指纹缓存立即失效（Maa InferenceCache 同款语义）。
+        self.cache.clear(alloc);
+        self.clearRoiFpCache();
         self.deps.on_frame_fn(self.deps.on_frame_ptr, &self.frame_img.?);
         // 延迟到首次模板匹配再更新 RGB 缓冲（OCR-only/预览不白做整帧转换）。
         self.ocv_dirty = true;
@@ -645,6 +748,33 @@ pub const Context = struct {
             _ = p.refresh_ns.fetchAdd(dt, .monotonic);
         }
         return &self.frame_img.?;
+    }
+
+    fn clearRoiFpCache(self: *Context) void {
+        self.roi_fp_count = 0;
+    }
+
+    /// 当前帧 ROI 像素指纹（同帧同区域只算一次，换帧/换缓冲自动失效）；
+    /// 供模板匹配与 OCR 跨帧备忘录复用，区域越界返回 null（不缓存）。
+    fn roiFpCached(self: *Context, img: *const vision.RgbaImage, r: vision.Rect) ?u64 {
+        const ptr = @intFromPtr(img.pix.ptr);
+        if (self.roi_fp_gen != self.frame_gen or self.roi_fp_ptr != ptr or self.roi_fp_len != img.pix.len) {
+            self.roi_fp_count = 0;
+            self.roi_fp_gen = self.frame_gen;
+            self.roi_fp_ptr = ptr;
+            self.roi_fp_len = img.pix.len;
+        }
+        var i: usize = 0;
+        while (i < self.roi_fp_count) : (i += 1) {
+            const e = self.roi_fp_cache[i];
+            if (e.region.x == r.x and e.region.y == r.y and e.region.w == r.w and e.region.h == r.h) return e.fp;
+        }
+        const fp = roiFingerprint(img, r) orelse return null;
+        if (self.roi_fp_count < self.roi_fp_cache.len) {
+            self.roi_fp_cache[self.roi_fp_count] = .{ .region = r, .fp = fp };
+            self.roi_fp_count += 1;
+        }
+        return fp;
     }
 
     // ---- 设备动作（坐标为 1280x720 空间下的归一化值 0..1） ----
@@ -684,18 +814,77 @@ pub const Context = struct {
 
     /// 用模板对象取同帧原始匹配（与阈值无关）；cacheable=false 用于临时模板
     /// （指针生命周期只到本次调用，不能进帧缓存）。
+    fn matchMemoFind(self: *const Context, tmpl: *const vision.Template, region: vision.Rect, fp: u64) ?CachedMatch {
+        var i: usize = 0;
+        while (i < self.match_memo_count) : (i += 1) {
+            const e = self.match_memo[i];
+            if (e.tmpl == tmpl and e.fp == fp and e.region.x == region.x and e.region.y == region.y and
+                e.region.w == region.w and e.region.h == region.h)
+            {
+                return .{ .tmpl = tmpl, .region = region, .score = e.score, .x = e.x, .y = e.y };
+            }
+        }
+        return null;
+    }
+
+    fn matchMemoPut(self: *Context, tmpl: *const vision.Template, region: vision.Rect, fp: u64, score: f64, x: i32, y: i32) void {
+        var i: usize = 0;
+        while (i < self.match_memo_count) : (i += 1) {
+            const e = &self.match_memo[i];
+            if (e.tmpl == tmpl and e.region.x == region.x and e.region.y == region.y and
+                e.region.w == region.w and e.region.h == region.h)
+            {
+                e.fp = fp;
+                e.score = score;
+                e.x = x;
+                e.y = y;
+                return;
+            }
+        }
+        const idx = if (self.match_memo_count < self.match_memo.len) blk: {
+            const k = self.match_memo_count;
+            self.match_memo_count += 1;
+            break :blk k;
+        } else blk: {
+            const k = self.match_memo_next;
+            self.match_memo_next = (self.match_memo_next + 1) % self.match_memo.len;
+            break :blk k;
+        };
+        self.match_memo[idx] = .{ .tmpl = tmpl, .region = region, .fp = fp, .score = score, .x = x, .y = y };
+    }
+
+    fn clearMatchMemo(self: *Context) void {
+        self.match_memo_count = 0;
+        self.match_memo_next = 0;
+    }
+
     fn rawTemplate(self: *const Context, tmpl: *const vision.Template, region: vision.Rect, cacheable: bool) CachedMatch {
+        const ctx = @constCast(self);
+        var fp: ?u64 = null;
         if (cacheable) {
             if (self.cache.findMatch(tmpl, region)) |c| {
                 if (self.deps.perf) |p| _ = p.match_cache_hit.fetchAdd(1, .monotonic);
                 return c;
+            }
+            if (self.frame()) |img| {
+                fp = ctx.roiFpCached(img, region);
+                if (fp) |h| {
+                    if (self.matchMemoFind(tmpl, region, h)) |c| {
+                        if (self.deps.perf) |p| _ = p.match_cache_hit.fetchAdd(1, .monotonic);
+                        self.cache.putMatch(tmpl, region, c.score, c.x, c.y);
+                        return c;
+                    }
+                }
             }
         }
         const m = self.ocvReady() orelse return .{ .tmpl = tmpl, .region = region };
         m.prepareTemplate(tmpl);
         const r = m.match(tmpl, region);
         const score = if (std.math.isFinite(r.score)) r.score else 2.0;
-        if (cacheable) self.cache.putMatch(tmpl, region, score, r.x, r.y);
+        if (cacheable) {
+            self.cache.putMatch(tmpl, region, score, r.x, r.y);
+            if (fp) |h| ctx.matchMemoPut(tmpl, region, h, score, r.x, r.y);
+        }
         return .{ .tmpl = tmpl, .region = region, .score = score, .x = r.x, .y = r.y };
     }
 
@@ -1137,8 +1326,11 @@ pub const Context = struct {
         const tmpl = vision.makeTemplate(self.deps.allocator, &small, "") catch return null;
         var evicted = false;
         if (self.resized.put(base, w, h, tmpl, &evicted)) |t| {
-            // 被淘汰的旧缩放模板指针可能仍在帧缓存里；清掉避免地址复用串值。
-            if (evicted) self.cache.clear(self.deps.allocator);
+            // 被淘汰的旧缩放模板指针可能仍在帧缓存/跨帧备忘录里；清掉避免地址复用串值。
+            if (evicted) {
+                self.cache.clear(self.deps.allocator);
+                @constCast(self).clearMatchMemo();
+            }
             return t;
         }
         return null;
@@ -1173,6 +1365,28 @@ pub const Context = struct {
         return ocr_mod.parseDigits(raw_text);
     }
 
+    fn ocrMemoFind(self: *const Context, r: vision.Rect, fp: u64) ?[]const u8 {
+        var i: usize = 0;
+        while (i < self.ocr_memo_count) : (i += 1) {
+            const e = self.ocr_memo[i];
+            if (e.fp == fp and e.region.x == r.x and e.region.y == r.y and
+                e.region.w == r.w and e.region.h == r.h) return e.text;
+        }
+        return null;
+    }
+
+    fn ocrMemoPut(self: *Context, r: vision.Rect, fp: u64, txt: []const u8) void {
+        if (self.ocr_memo_count >= self.ocr_memo.len) {
+            if (self.ocr_memo[0].text.len > 0) self.deps.allocator.free(self.ocr_memo[0].text);
+            var i: usize = 1;
+            while (i < self.ocr_memo.len) : (i += 1) self.ocr_memo[i - 1] = self.ocr_memo[i];
+            self.ocr_memo_count = self.ocr_memo.len - 1;
+        }
+        const dup = self.deps.allocator.dupe(u8, txt) catch return;
+        self.ocr_memo[self.ocr_memo_count] = .{ .region = r, .fp = fp, .text = dup };
+        self.ocr_memo_count += 1;
+    }
+
     /// 返回的文本由调用方用 deps.allocator 释放（帧内缓存命中时返回副本）。
     pub fn ocrText(self: *const Context, r: vision.Rect) CtxError![]u8 {
         if (self.cache.findText(r)) |cached| {
@@ -1180,11 +1394,20 @@ pub const Context = struct {
             return self.deps.allocator.dupe(u8, cached) catch error.OutOfMemory;
         }
         const img = self.frame() orelse return error.NoFrame;
+        const fp = @constCast(self).roiFpCached(img, r);
+        if (fp) |h| {
+            if (self.ocrMemoFind(r, h)) |cached| {
+                if (self.deps.perf) |p| _ = p.ocr_cache_hit.fetchAdd(1, .monotonic);
+                self.cache.putText(self.deps.allocator, r, cached);
+                return self.deps.allocator.dupe(u8, cached) catch error.OutOfMemory;
+            }
+        }
         const o = self.deps.ocr orelse return error.OcrUnavailable;
         const t0 = nowNs(self.deps.io);
         defer self.recordOcr(t0, 1);
         const res = o.text(self.deps.allocator, img, r) catch |e| return @errorCast(e);
         self.cache.putText(self.deps.allocator, r, res.text);
+        if (fp) |h| @constCast(self).ocrMemoPut(r, h, res.text);
         return @constCast(res.text);
     }
 
@@ -1213,16 +1436,33 @@ pub const Context = struct {
         defer miss_rois.deinit(alloc);
         var miss_pos = std.ArrayList(usize).empty;
         defer miss_pos.deinit(alloc);
+        var miss_fps = std.ArrayList(?u64).empty;
+        defer miss_fps.deinit(alloc);
         var hits: u32 = 0;
+        const maybe_img = self.frame();
         for (rois, 0..) |r, i| {
             if (self.cache.findText(r)) |cached| {
                 out[i] = alloc.dupe(u8, cached) catch return error.OutOfMemory;
                 done[i] = true;
                 hits += 1;
-            } else {
-                miss_rois.append(alloc, r) catch return error.OutOfMemory;
-                miss_pos.append(alloc, i) catch return error.OutOfMemory;
+                continue;
             }
+            var fp: ?u64 = null;
+            if (maybe_img) |img| {
+                fp = @constCast(self).roiFpCached(img, r);
+                if (fp) |h| {
+                    if (self.ocrMemoFind(r, h)) |cached| {
+                        self.cache.putText(alloc, r, cached);
+                        out[i] = alloc.dupe(u8, cached) catch return error.OutOfMemory;
+                        done[i] = true;
+                        hits += 1;
+                        continue;
+                    }
+                }
+            }
+            miss_rois.append(alloc, r) catch return error.OutOfMemory;
+            miss_pos.append(alloc, i) catch return error.OutOfMemory;
+            miss_fps.append(alloc, fp) catch return error.OutOfMemory;
         }
         if (hits > 0) {
             if (self.deps.perf) |p| _ = p.ocr_cache_hit.fetchAdd(hits, .monotonic);
@@ -1230,14 +1470,16 @@ pub const Context = struct {
         const miss_n = miss_rois.items.len;
         if (miss_n == 0) return out;
 
-        const img = self.frame() orelse return error.NoFrame;
+        const img = maybe_img orelse return error.NoFrame;
         const o = self.deps.ocr orelse return error.OcrUnavailable;
         const t0 = nowNs(self.deps.io);
         defer self.recordOcr(t0, miss_n);
 
         if (miss_n == 1) {
-            const res = o.text(alloc, img, miss_rois.items[0]) catch |e| return @errorCast(e);
-            self.cache.putText(alloc, miss_rois.items[0], res.text);
+            const r0 = miss_rois.items[0];
+            const res = o.text(alloc, img, r0) catch |e| return @errorCast(e);
+            self.cache.putText(alloc, r0, res.text);
+            if (miss_fps.items[0]) |fp| @constCast(self).ocrMemoPut(r0, fp, res.text);
             out[miss_pos.items[0]] = @constCast(res.text);
             done[miss_pos.items[0]] = true;
             return out;
@@ -1251,6 +1493,7 @@ pub const Context = struct {
         for (results, 0..) |res, k| {
             const r = miss_rois.items[k];
             self.cache.putText(alloc, r, res.text);
+            if (miss_fps.items[k]) |fp| @constCast(self).ocrMemoPut(r, fp, res.text);
             out[miss_pos.items[k]] = @constCast(res.text);
             done[miss_pos.items[k]] = true;
         }
@@ -1282,9 +1525,30 @@ pub const Context = struct {
     }
 
     pub fn logf(self: *const Context, level: []const u8, comptime fmt: []const u8, args: anytype) void {
+        var buf: [512]u8 = undefined;
+        if (std.fmt.bufPrint(&buf, fmt, args)) |msg| {
+            self.log(level, msg);
+            return;
+        } else |_| {}
         const msg = std.fmt.allocPrint(self.deps.allocator, fmt, args) catch return;
         defer self.deps.allocator.free(msg);
         self.log(level, msg);
+    }
+
+    /// 技术通道日志（info/warn/error 里不适合给 UI 的细节走这里，只落日志文件）。
+    pub fn techLog(self: *const Context, level: []const u8, message: []const u8) void {
+        self.deps.tech_log_fn(self.deps.tech_log_ptr, level, message);
+    }
+
+    pub fn techLogf(self: *const Context, level: []const u8, comptime fmt: []const u8, args: anytype) void {
+        var buf: [512]u8 = undefined;
+        if (std.fmt.bufPrint(&buf, fmt, args)) |msg| {
+            self.techLog(level, msg);
+            return;
+        } else |_| {}
+        const msg = std.fmt.allocPrint(self.deps.allocator, fmt, args) catch return;
+        defer self.deps.allocator.free(msg);
+        self.techLog(level, msg);
     }
 
     pub fn isCancelled(self: *const Context) bool {
@@ -1292,7 +1556,7 @@ pub const Context = struct {
     }
 
     pub fn cancel(self: *const Context) void {
-        self.deps.token.cancel();
+        self.deps.token.cancel(self.deps.io);
     }
 
     /// 等待 ms 毫秒；返回 true 表示被取消（提前返回）。
@@ -1351,6 +1615,32 @@ fn frameHash(img: *const vision.RgbaImage) u64 {
     while (i < img.pix.len) : (i += 97) {
         h ^= img.pix[i];
         h = h *% 1099511628211;
+    }
+    return h;
+}
+
+/// ROI 像素指纹（FNV-1a 64，8 字节步进 + 尾部逐字节）：用于跨帧 OCR 备忘录，
+/// 边界不完整返回 null（不做缓存）。
+fn roiFingerprint(img: *const vision.RgbaImage, r: vision.Rect) ?u64 {
+    if (r.w <= 0 or r.h <= 0) return null;
+    const x0: i32 = r.x;
+    const y0: i32 = r.y;
+    const x1: i32 = r.x + r.w;
+    const y1: i32 = r.y + r.h;
+    if (x0 < 0 or y0 < 0 or x1 > @as(i32, @intCast(img.width)) or y1 > @as(i32, @intCast(img.height))) return null;
+    var h: u64 = 14695981039346656037;
+    var y: i32 = y0;
+    while (y < y1) : (y += 1) {
+        const start = (@as(usize, @intCast(y)) * img.width + @as(usize, @intCast(x0))) * 4;
+        const len = @as(usize, @intCast(x1 - x0)) * 4;
+        const row = img.pix[start..][0..len];
+        var i: usize = 0;
+        while (i + 8 <= row.len) : (i += 8) {
+            const v = std.mem.readInt(u64, row[i..][0..8], .little);
+            h = (h ^ v) *% 0x9e3779b97f4a7c15;
+            h ^= h >> 31;
+        }
+        while (i < row.len) : (i += 1) h = (h ^ row[i]) *% 0x100000001b3;
     }
     return h;
 }
@@ -1459,7 +1749,7 @@ test "取消令牌" {
 
     var token: CancelToken = .{};
     try std.testing.expectEqual(false, token.sleepMs(io, 1));
-    token.cancel();
+    token.cancel(io);
     try std.testing.expectEqual(true, token.sleepMs(io, 1000));
 }
 
@@ -1547,7 +1837,7 @@ test "WaitUntil 被取消立即返回" {
     var fake = FakeDevice{ .alloc = alloc, .frame_pix = &.{} };
     defer fake.taps.deinit(alloc);
     var token: CancelToken = .{};
-    token.cancel();
+    token.cancel(std.testing.io);
     var ctx = makeTestContext(alloc, std.testing.io, &fake, &store, &token);
     defer ctx.deinit();
     try std.testing.expectError(error.Cancelled, ctx.waitUntil(@ptrCast(&ctx), condNever, 1000, 10));

@@ -140,7 +140,7 @@ fn encode(w: *std.Io.Writer, f: *const Frame, payload: []const u8) !void {
     try w.writeByte(0x20);
     try writeVarint(w, @bitCast(@as(i64, f.method)));
     for (f.headers[0..f.headers_len]) |h| {
-        var hb = std.Io.Writer.Allocating.init(std.heap.page_allocator);
+        var hb = std.Io.Writer.Allocating.init(std.heap.smp_allocator);
         defer hb.deinit();
         try writeBytesField(&hb.writer, 0x0a, h.key);
         try writeBytesField(&hb.writer, 0x12, h.value);
@@ -303,12 +303,12 @@ fn assemble(s: *Session, chunks: *std.StringHashMap(std.ArrayList(u8)), frame: F
 }
 
 fn ackFrame(client: *websocket.Client, frame: *const Frame) !void {
-    var aw = std.Io.Writer.Allocating.init(std.heap.page_allocator);
+    var aw = std.Io.Writer.Allocating.init(std.heap.smp_allocator);
     defer aw.deinit();
     try encode(&aw.writer, frame, "{\"code\":200,\"headers\":null,\"data\":null}");
     const bytes = aw.writer.buffered();
-    const mutable = try std.heap.page_allocator.dupe(u8, bytes);
-    defer std.heap.page_allocator.free(mutable);
+    const mutable = try std.heap.smp_allocator.dupe(u8, bytes);
+    defer std.heap.smp_allocator.free(mutable);
     try client.writeBin(mutable);
 }
 

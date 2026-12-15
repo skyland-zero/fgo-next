@@ -101,7 +101,7 @@ var registry: std.ArrayList(HandleEntry) = .empty;
 var registry_mutex: std.Io.Mutex = .init;
 
 fn registryAcquire(io: std.Io, api: *const Api, root16: [*:0]const u16, index: i32) device.CallError!i32 {
-    const alloc = std.heap.page_allocator;
+    const alloc = std.heap.smp_allocator;
     registry_mutex.lockUncancelable(io);
     defer registry_mutex.unlock(io);
     for (registry.items) |*e| {
@@ -622,6 +622,7 @@ pub const MuMuDevice = struct {
 
     const vtable: device.VTable = .{
         .screenshot = screenshotFn,
+        .screenshot_into = screenshotIntoFn,
         .tap = tapFn,
         .swipe = swipeFn,
         .key = keyFn,
@@ -669,12 +670,9 @@ pub const MuMuDevice = struct {
         self.buf = self.allocator.alloc(u8, @intCast(@as(i64, w) * h * 4)) catch return error.OutOfMemory;
     }
 
-    fn screenshotFn(ptr: *anyopaque, allocator: std.mem.Allocator) device.CallError!vision.RgbaImage {
-        const self = selfOf(ptr);
+    /// 采集最新一帧写入内部复用缓冲 self.buf（mu 已持有）。
+    fn captureBufLocked(self: *MuMuDevice) device.CallError!void {
         const api = self.api orelse return error.DeviceUnavailable;
-
-        self.mu.lockUncancelable(self.io);
-        defer self.mu.unlock(self.io);
         try self.ensureBufLocked();
 
         const disp = self.resolveDisplayLocked();
@@ -705,11 +703,38 @@ pub const MuMuDevice = struct {
                 return error.BadFrame;
             }
         }
+    }
+
+    fn screenshotFn(ptr: *anyopaque, allocator: std.mem.Allocator) device.CallError!vision.RgbaImage {
+        const self = selfOf(ptr);
+        self.mu.lockUncancelable(self.io);
+        defer self.mu.unlock(self.io);
+        try self.captureBufLocked();
 
         const total: usize = @intCast(@as(i64, self.width) * self.height * 4);
         const pix = allocator.alloc(u8, total) catch return error.OutOfMemory;
         flipRows(self.buf, @intCast(self.width), @intCast(self.height), pix);
         return .{ .width = @intCast(self.width), .height = @intCast(self.height), .pix = pix };
+    }
+
+    /// 复用调用方 dst 缓冲抓帧（仅尺寸变化时重分配），供 Context.refresh 双缓冲路径使用。
+    fn screenshotIntoFn(ptr: *anyopaque, allocator: std.mem.Allocator, dst: *vision.RgbaImage) device.CallError!void {
+        const self = selfOf(ptr);
+        self.mu.lockUncancelable(self.io);
+        defer self.mu.unlock(self.io);
+        try self.captureBufLocked();
+
+        const w: u32 = @intCast(self.width);
+        const h: u32 = @intCast(self.height);
+        const total: usize = @as(usize, w) * h * 4;
+        if (dst.width != w or dst.height != h or dst.pix.len != total) {
+            const fresh = allocator.alloc(u8, total) catch return error.OutOfMemory;
+            if (dst.pix.len > 0) allocator.free(dst.pix);
+            dst.pix = fresh;
+            dst.width = w;
+            dst.height = h;
+        }
+        flipRows(self.buf, w, h, dst.pix);
     }
 
     /// 整段手势在 mu 内完成：down → move 插值（仍是 touch_down）→ up；中途失败也补 up。

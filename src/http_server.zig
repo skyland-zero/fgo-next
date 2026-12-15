@@ -232,7 +232,7 @@ fn applyRegisteredApp(hub: *notify_mod.Hub, alloc: std.mem.Allocator, r: api.Not
 
 /// 每连接线程入口，处理完即关闭连接并释放上下文。
 pub fn handleConnection(ctx: *ConnectionContext) void {
-    const alloc = std.heap.page_allocator;
+    const alloc = std.heap.smp_allocator;
     defer alloc.destroy(ctx);
     defer ctx.stream.socket.close(ctx.io);
 
@@ -354,6 +354,13 @@ pub fn handleConnection(ctx: *ConnectionContext) void {
                 last_event_id = std.fmt.parseInt(u64, h.value, 10) catch null;
             }
         }
+        var sse_frames = false;
+        if (std.mem.indexOfScalar(u8, target, '?')) |qpos| {
+            var qit = std.mem.splitScalar(u8, target[qpos + 1 ..], '&');
+            while (qit.next()) |pair| {
+                if (std.mem.eql(u8, pair, "frames=1") or std.mem.eql(u8, pair, "frames=true")) sse_frames = true;
+            }
+        }
         var sse_buffer: [4096]u8 = undefined;
         const headers = [_]std.http.Header{
             .{ .name = "content-type", .value = "text/event-stream" },
@@ -367,7 +374,7 @@ pub fn handleConnection(ctx: *ConnectionContext) void {
                 .extra_headers = &headers,
             },
         }) catch return;
-        sse.handle(ctx.cfg.engine, &body_writer, last_event_id) catch {};
+        sse.handle(ctx.cfg.engine, &body_writer, last_event_id, sse_frames) catch {};
     } else if (method == .POST and std.mem.eql(u8, path, api.task_stop_route)) {
         ctx.cfg.engine.stopTask();
         jsonResponse(&req, .ok, "{\"ok\":true}\n");

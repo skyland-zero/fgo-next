@@ -575,7 +575,7 @@ const Runner = struct {
             if (picked >= limit) break;
             if (self.isChosen(row)) continue;
             const n = self.rowCount(row) orelse {
-                self.logf("warn", "第 {d} 行堆叠数识别失败，跳过", .{row.cy});
+                self.ctx.techLogf("warn", "第 {d} 行堆叠数识别失败，跳过", .{row.cy});
                 continue;
             };
             if (n > self.opts.mail_max_stack) continue; // 本项目语义：<= 上限才领取

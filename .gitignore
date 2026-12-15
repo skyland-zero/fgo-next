@@ -4,3 +4,4 @@ dist/
 debug/
 *.log
 third_party/opencv-shim/work/
+logs/

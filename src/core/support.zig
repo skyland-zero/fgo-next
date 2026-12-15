@@ -322,7 +322,7 @@ pub fn cacheFormation(ctx: *context.Context, detect: *detect_mod.Detect) void {
     // 编队确认页自动识别当前御主礼装（左下角图标，AGPL 来源模板）；识别失败不清空同队旧值。
     if (mystic_code.detectEquipped(ctx, detect)) |mc| {
         prof.mystic_code_id = mc.id;
-        ctx.logf("info", "御主礼装自动识别：{d} (score={d:.4})", .{ mc.id, mc.score });
+        ctx.techLogf("info", "御主礼装自动识别：{d} (score={d:.4})", .{ mc.id, mc.score });
     } else if (!same_team) {
         prof.mystic_code_id = 0;
         ctx.log("warn", "御主礼装自动识别失败：本场禁用御主技能（不猜测）");
@@ -333,7 +333,7 @@ pub fn cacheFormation(ctx: *context.Context, detect: *detect_mod.Detect) void {
         prof.servant_ids[1], prof.servant_classes[1], decks[1][0], decks[1][1], decks[1][2], prof.servant_np_lvs[1], prof.servant_skill_lvs[1][0], prof.servant_skill_lvs[1][1], prof.servant_skill_lvs[1][2],
         prof.support_slot,
     });
-    ctx.logf("info", "编队感知（队{d}）：主色={s} 推荐助战={s} DPS={d} 拐={d} 敌职={d}", .{
+    ctx.techLogf("info", "编队感知（队{d}）：主色={s} 推荐助战={s} DPS={d} 拐={d} 敌职={d}", .{
         prof.team_index + 1,
         colorLabel(prof.primary_color),
         needLabel(prof.need),
@@ -1193,7 +1193,7 @@ fn chooseManualServant(
                     const np_txt: []const u8 = if (pair_n == 2) (pair_got[1] orelse "") else "";
                     if (resolveRowServant(alloc, lrows, txt, np_txt, tab)) |hit_row| {
                         if (hit_row.collection_no == row.collection_no) {
-                            ctx.logf("info", "助战定位目标从者「{s}」({d},{d})", .{ row.name, hit.x - 520, hit.y });
+                            ctx.techLogf("info", "助战定位目标从者「{s}」({d},{d})", .{ row.name, hit.x - 520, hit.y });
                             return tapSupportCardHit(ctx, hit);
                         }
                     }
@@ -1261,7 +1261,7 @@ fn peekFormationOnce(
     srows: []const tables_mod.ServantRow,
     mrows: []const tables_mod.ServantMetaRow,
 ) enum { settled_on_formation, back_to_support } {
-    ctx.log("info", "首次未知编队，先预览队伍构成以匹配最佳助战");
+    ctx.techLog("info", "首次未知编队，先预览队伍构成以匹配最佳助战");
     _ = tapSupportCardHit(ctx, tentative.hit);
     const wait_start = suptNowMs(ctx);
     while (!ctx.isCancelled()) {
@@ -1291,12 +1291,12 @@ fn peekFormationOnce(
         if (re_score >= re_thresh) {
             ctx.team_cache.support_np_lv = @intCast(std.math.clamp(tentative.np_lv, 1, 5));
             ctx.team_cache.support_skills_ten = @intCast(std.math.clamp(tentative.skills_ten, 0, 3));
-            ctx.logf("info", "预选助战「{s}」(分={d})已契合当前编队（{s}），直接出击", .{ tentative.name, re_score, needLabel(ctx.team_cache.need) });
+            ctx.techLogf("info", "预选助战「{s}」(分={d})已契合当前编队（{s}），直接出击", .{ tentative.name, re_score, needLabel(ctx.team_cache.need) });
             return .settled_on_formation;
         }
-        ctx.logf("info", "当前编队推荐「{s}」，预选「{s}」(分={d})非最优，返回重选助战", .{ needLabel(ctx.team_cache.need), tentative.name, re_score });
+        ctx.techLogf("info", "当前编队推荐「{s}」，预选「{s}」(分={d})非最优，返回重选助战", .{ needLabel(ctx.team_cache.need), tentative.name, re_score });
     } else {
-        ctx.logf("info", "当前编队推荐「{s}」，返回助战列表精准择优", .{needLabel(ctx.team_cache.need)});
+        ctx.techLogf("info", "当前编队推荐「{s}」，返回助战列表精准择优", .{needLabel(ctx.team_cache.need)});
     }
 
     const b = ctx.match("后退按钮", il_mod.back, 0.14);
@@ -1375,11 +1375,11 @@ pub fn choose(ctx: *context.Context, detect: *detect_mod.Detect, cfg: *const Con
             // 1) 指定模板名 / 指定从者 ID
             if (cfg.template.len > 0) {
                 if (detect.findFriend(cfg.template)) |p| return tapHit(ctx, p);
-                ctx.logf("warn", "助战列表未见模板 {s}，继续查找", .{cfg.template});
+                ctx.techLogf("warn", "助战列表未见模板 {s}，继续查找", .{cfg.template});
             }
             if (cfg.servant_id > 0) {
                 if (chooseManualServant(ctx, detect, cfg.servant_id, lrows)) return true;
-                ctx.logf("warn", "未找到指定助战从者 {d}，尝试回落助战列表", .{cfg.servant_id});
+                ctx.techLogf("warn", "未找到指定助战从者 {d}，尝试回落助战列表", .{cfg.servant_id});
             }
 
             // 2) 纯剧情固定 NPC（「NPC」徽标 / 「客将从者」且无玩家助战条目）直接点击
@@ -1445,7 +1445,7 @@ pub fn choose(ctx: *context.Context, detect: *detect_mod.Detect, cfg: *const Con
                         if (b.score >= early_thresh) {
                             ctx.team_cache.support_np_lv = @intCast(std.math.clamp(b.np_lv, 1, 5));
                             ctx.team_cache.support_skills_ten = @intCast(std.math.clamp(b.skills_ten, 0, 3));
-                            ctx.logf("info", "智能助战选人：需求={s} 命中「{s}」(宝{d}/Lv{d}/310:{d}/{s}{s}, 分={d})", .{
+                            ctx.techLogf("info", "智能助战选人：需求={s} 命中「{s}」(宝{d}/Lv{d}/310:{d}/{s}{s}, 分={d})", .{
                                 needLabel(ctx.team_cache.need), b.name, b.np_lv, b.card_lv, b.skills_ten,
                                 if (b.ce_name.len > 0) b.ce_name else "未录礼装",
                                 if (b.ce_mlb) "[满破]" else "",
@@ -1485,7 +1485,7 @@ pub fn choose(ctx: *context.Context, detect: *detect_mod.Detect, cfg: *const Con
                         if (top_pick) |tp| {
                             ctx.team_cache.support_np_lv = @intCast(std.math.clamp(tp.np_lv, 1, 5));
                             ctx.team_cache.support_skills_ten = @intCast(std.math.clamp(tp.skills_ten, 0, 3));
-                            ctx.logf("info", "智能助战选人：需求={s} 择优「{s}」(宝{d}/Lv{d}/310:{d}/{s}{s}, 分={d})", .{
+                            ctx.techLogf("info", "智能助战选人：需求={s} 择优「{s}」(宝{d}/Lv{d}/310:{d}/{s}{s}, 分={d})", .{
                                 needLabel(ctx.team_cache.need), tp.name, tp.np_lv, tp.card_lv, tp.skills_ten,
                                 if (tp.ce_name.len > 0) tp.ce_name else "未录礼装",
                                 if (tp.ce_mlb) "[满破]" else "",
@@ -1497,7 +1497,7 @@ pub fn choose(ctx: *context.Context, detect: *detect_mod.Detect, cfg: *const Con
                 }
                 ctx.team_cache.support_np_lv = @intCast(std.math.clamp(b.np_lv, 1, 5));
                 ctx.team_cache.support_skills_ten = @intCast(std.math.clamp(b.skills_ten, 0, 3));
-                ctx.logf("info", "智能助战选人：需求={s} 择优「{s}」(宝{d}/Lv{d}/310:{d}/{s}{s}, 分={d})", .{
+                ctx.techLogf("info", "智能助战选人：需求={s} 择优「{s}」(宝{d}/Lv{d}/310:{d}/{s}{s}, 分={d})", .{
                     needLabel(ctx.team_cache.need), b.name, b.np_lv, b.card_lv, b.skills_ten,
                     if (b.ce_name.len > 0) b.ce_name else "未录礼装",
                     if (b.ce_mlb) "[满破]" else "",

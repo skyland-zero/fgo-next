@@ -218,7 +218,7 @@ fn openSummonPage(ctx: *context.Context) bool {
         }
     }
     if (entry) |p| {
-        ctx.logf("info", "识别到召唤入口 ({d},{d})，进入召唤页", .{ p.x, p.y });
+        ctx.techLogf("info", "识别到召唤入口 ({d},{d})，进入召唤页", .{ p.x, p.y });
         tapAt(ctx, p);
     } else {
         ctx.log("error", "MENU 抽屉里未识别到召唤入口（模板/布局变化），停机");

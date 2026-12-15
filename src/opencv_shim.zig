@@ -14,6 +14,8 @@
 //!   ocv_create(rgba, w, h, threads) -> handle   // 内部转 RGB 并持有副本
 //!   ocv_match(handle, templRgba, tw, th, rx, ry, rw, rh, *score, *x, *y) -> 0
 //!   ocv_destroy(handle)                          // alpha>127 为模板掩膜
+//!   ABI v3: ocv_update / ocv_tmpl_create / ocv_tmpl_destroy / ocv_match_tmpl
+//!   ABI v4: ocv_count_components(handle, tmpl, rx, ry, rw, rh, threshold, *count) -> 0
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -45,6 +47,7 @@ const FnUpdate = *const fn (*anyopaque, [*]const u8, i32, i32) callconv(.c) i32;
 const FnTmplCreate = *const fn ([*]const u8, [*]const u8, i32, i32) callconv(.c) ?*anyopaque;
 const FnTmplDestroy = *const fn (*anyopaque) callconv(.c) void;
 const FnMatchTmpl = *const fn (*anyopaque, *anyopaque, i32, i32, i32, i32, *f64, *i32, *i32) callconv(.c) i32;
+const FnCountComponents = *const fn (*anyopaque, *anyopaque, i32, i32, i32, i32, f64, *i32) callconv(.c) i32;
 
 pub const Api = struct {
     create: FnCreate,
@@ -58,6 +61,8 @@ pub const Api = struct {
     tmpl_create: ?FnTmplCreate = null,
     tmpl_destroy: ?FnTmplDestroy = null,
     match_tmpl: ?FnMatchTmpl = null,
+    /// ABI v4 新增；旧 DLL 为空，调用方回退逐点匹配路径。
+    count_components: ?FnCountComponents = null,
 };
 
 // DLL 句柄进程内只加载一次（库永不卸载，与 device_mumu.zig 的 nemu 加载一致）。
@@ -83,6 +88,7 @@ fn tryLoad(allocator: std.mem.Allocator, lib_path: []const u8) ?Api {
     const tmpl_create_addr = GetProcAddress(hexec, "ocv_tmpl_create");
     const tmpl_destroy_addr = GetProcAddress(hexec, "ocv_tmpl_destroy");
     const match_tmpl_addr = GetProcAddress(hexec, "ocv_match_tmpl");
+    const count_components_addr = GetProcAddress(hexec, "ocv_count_components");
     return .{
         .create = bindFn(FnCreate, GetProcAddress(hexec, "ocv_create")),
         .match = bindFn(FnMatch, GetProcAddress(hexec, "ocv_match")),
@@ -93,6 +99,7 @@ fn tryLoad(allocator: std.mem.Allocator, lib_path: []const u8) ?Api {
         .tmpl_create = if (tmpl_create_addr != 0) bindFn(FnTmplCreate, tmpl_create_addr) else null,
         .tmpl_destroy = if (tmpl_destroy_addr != 0) bindFn(FnTmplDestroy, tmpl_destroy_addr) else null,
         .match_tmpl = if (match_tmpl_addr != 0) bindFn(FnMatchTmpl, match_tmpl_addr) else null,
+        .count_components = if (count_components_addr != 0) bindFn(FnCountComponents, count_components_addr) else null,
     };
 }
 
@@ -234,6 +241,24 @@ pub const Matcher = struct {
         mutable.prepared = handle;
     }
 
+    /// 整区匹配 + 阈值 4-连通域计数（ABI v4）：一次 matchTemplate 得结果矩阵后统计
+    /// finite(score) < threshold 的连通域数；旧 DLL 或参数越界返回 null 由调用方回退。
+    pub fn countComponents(self: *Matcher, tmpl: *const vision.Template, region: vision.Rect, threshold: f64) ?usize {
+        if (tmpl.width == 0 or tmpl.height == 0) return null;
+        const n: usize = @as(usize, tmpl.width) * tmpl.height;
+        if (tmpl.rgb.len < n * 3 or tmpl.mask.len < n) return null;
+        const f = self.api.count_components orelse return null;
+        if (region.x < 0 or region.y < 0 or region.w < @as(i32, @intCast(tmpl.width)) or
+            region.h < @as(i32, @intCast(tmpl.height))) return null;
+        if (region.x + region.w > self.hay_w or region.y + region.h > self.hay_h) return null;
+        self.prepareTemplate(tmpl);
+        const ph = tmpl.prepared orelse return null;
+        var count: i32 = 0;
+        const rc = f(self.handle, ph, region.x, region.y, region.w, region.h, threshold, &count);
+        if (rc != 0 or count < 0) return null;
+        return @intCast(count);
+    }
+
     fn ensureScratch(self: *Matcher, needed: usize) ShimError!void {
         if (self.scratch.len >= needed) return;
         if (self.scratch.len > 0) self.allocator.free(self.scratch);
@@ -331,13 +356,40 @@ pub fn resizeRgba(
     nw: u32,
     nh: u32,
 ) ImageError!vision.RgbaImage {
-    const f = api.resize orelse return error.Unsupported;
+    if (api.resize == null) return error.Unsupported;
     if (nw == 0 or nh == 0) return .{ .width = 0, .height = 0, .pix = try allocator.alloc(u8, 0) };
-    const out = allocator.alloc(u8, @as(usize, nw) * nh * 4) catch return error.OutOfMemory;
-    errdefer allocator.free(out);
-    if (f(src.pix.ptr, @intCast(src.width), @intCast(src.height), @intCast(nw), @intCast(nh), out.ptr) != 0)
+    var dst = vision.RgbaImage{ .width = 0, .height = 0, .pix = &.{} };
+    errdefer if (dst.pix.len > 0) allocator.free(dst.pix);
+    try resizeRgbaInto(api, allocator, src, nw, nh, &dst);
+    return dst;
+}
+
+/// 同 resizeRgba，但复用 dst 已有输出缓冲（尺寸变化时才重分配），
+/// 供帧缓冲复用路径避免逐帧分配；失败时 dst 仍可安全释放。
+pub fn resizeRgbaInto(
+    api: *const Api,
+    allocator: std.mem.Allocator,
+    src: *const vision.RgbaImage,
+    nw: u32,
+    nh: u32,
+    dst: *vision.RgbaImage,
+) ImageError!void {
+    const f = api.resize orelse return error.Unsupported;
+    if (nw == 0 or nh == 0) {
+        if (dst.pix.len > 0) allocator.free(dst.pix);
+        dst.* = .{ .width = 0, .height = 0, .pix = &.{} };
+        return;
+    }
+    const need: usize = @as(usize, nw) * nh * 4;
+    if (dst.width != nw or dst.height != nh or dst.pix.len != need) {
+        const fresh = allocator.alloc(u8, need) catch return error.OutOfMemory;
+        if (dst.pix.len > 0) allocator.free(dst.pix);
+        dst.pix = fresh;
+        dst.width = nw;
+        dst.height = nh;
+    }
+    if (f(src.pix.ptr, @intCast(src.width), @intCast(src.height), @intCast(nw), @intCast(nh), dst.pix.ptr) != 0)
         return error.OpFailed;
-    return .{ .width = nw, .height = nh, .pix = out };
 }
 
 /// OpenCV 矩形裁剪 RGBA（ABI v2）；调用方保证区域在界内。

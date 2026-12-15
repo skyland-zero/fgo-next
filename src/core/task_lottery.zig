@@ -151,7 +151,7 @@ pub const Runner = struct {
             self.ctx.log("warn", "抽奖按钮点击失败");
             return false;
         };
-        self.ctx.logf("info", "点击抽取按钮 {s} ({d},{d})", .{ info.name, hit.x, hit.y });
+        self.ctx.techLogf("info", "点击抽取按钮 {s} ({d},{d})", .{ info.name, hit.x, hit.y });
         return true;
     }
 
@@ -160,7 +160,7 @@ pub const Runner = struct {
         if (!hit.found) return false;
         const n = vision.toNormalized(hit.x, hit.y);
         self.ctx.tap(n.x, n.y) catch return false;
-        self.ctx.logf("info", "点击结果页返回 ({d},{d})", .{ hit.x, hit.y });
+        self.ctx.techLogf("info", "点击结果页返回 ({d},{d})", .{ hit.x, hit.y });
         return true;
     }
 

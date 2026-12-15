@@ -19,6 +19,9 @@
 //   void ocv_tmpl_destroy(void* tmpl)
 //   int ocv_match_tmpl(void* handle, void* tmpl, int rx, int ry, int rw, int rh,
 //                      double* outScore, int* outX, int* outY)
+//   int ocv_count_components(void* handle, void* tmpl, int rx, int ry, int rw, int rh,
+//                            double threshold, int* outCount)
+//       一次 matchTemplate 求整区结果矩阵，统计 finite(v) < threshold 的 4-连通域数（ABI v4）
 //   int ocv_resize(const unsigned char* rgba, int w, int h,
 //                  int nw, int nh, unsigned char* out)
 //   int ocv_crop(const unsigned char* rgba, int w, int h,
@@ -28,6 +31,7 @@
 #include <opencv2/imgproc.hpp>
 #include <cstdint>
 #include <cmath>
+#include <vector>
 
 struct Hay { cv::Mat img3; };
 struct Tmpl { cv::Mat img3; cv::Mat mask; };
@@ -54,7 +58,7 @@ static int findMinFinite(const cv::Mat& result, int rx, int ry,
 
 extern "C" {
 
-int ocv_abi_version() { return 3; }
+int ocv_abi_version() { return 4; }
 
 int ocv_update(void* handle, const unsigned char* rgba, int w, int h) {
     if (handle == nullptr || rgba == nullptr || w <= 0 || h <= 0) return 1;
@@ -109,6 +113,51 @@ int ocv_match_tmpl(void* handle, void* tmpl_handle, int rx, int ry, int rw, int 
     if (t->mask.empty()) cv::matchTemplate(roi, t->img3, result, cv::TM_SQDIFF_NORMED);
     else cv::matchTemplate(roi, t->img3, result, cv::TM_SQDIFF_NORMED, t->mask);
     return findMinFinite(result, rx, ry, outScore, outX, outY);
+}
+
+int ocv_count_components(void* handle, void* tmpl_handle, int rx, int ry, int rw, int rh,
+                         double threshold, int* outCount) {
+    if (handle == nullptr || tmpl_handle == nullptr || outCount == nullptr) return 1;
+    Hay* hay = static_cast<Hay*>(handle);
+    Tmpl* t = static_cast<Tmpl*>(tmpl_handle);
+    if (rx < 0 || ry < 0 || rw <= 0 || rh <= 0 ||
+        rx + rw > hay->img3.cols || ry + rh > hay->img3.rows ||
+        t->img3.cols > rw || t->img3.rows > rh) return 2;
+    cv::Mat roi = hay->img3(cv::Rect(rx, ry, rw, rh));
+    cv::Mat result;
+    if (t->mask.empty()) cv::matchTemplate(roi, t->img3, result, cv::TM_SQDIFF_NORMED);
+    else cv::matchTemplate(roi, t->img3, result, cv::TM_SQDIFF_NORMED, t->mask);
+    const int gw = result.cols, gh = result.rows;
+    if (gw <= 0 || gh <= 0) { *outCount = 0; return 0; }
+    const size_t total = (size_t)gw * (size_t)gh;
+    std::vector<uint8_t> on(total, 0);
+    for (int y = 0; y < gh; ++y) {
+        const float* row = result.ptr<float>(y);
+        for (int x = 0; x < gw; ++x) {
+            const float v = row[x];
+            if (std::isfinite(v) && (double)v < threshold) on[(size_t)y * gw + x] = 1;
+        }
+    }
+    int count = 0;
+    std::vector<int> stack;
+    for (int start = 0; start < (int)total; ++start) {
+        if (!on[start]) continue;
+        ++count;
+        on[start] = 0;
+        stack.push_back(start);
+        while (!stack.empty()) {
+            const int cur = stack.back();
+            stack.pop_back();
+            const int cx = cur % gw;
+            const int cy = cur / gw;
+            if (cx + 1 < gw) { const int ni = cur + 1; if (on[ni]) { on[ni] = 0; stack.push_back(ni); } }
+            if (cx > 0) { const int ni = cur - 1; if (on[ni]) { on[ni] = 0; stack.push_back(ni); } }
+            if (cy + 1 < gh) { const int ni = cur + gw; if (on[ni]) { on[ni] = 0; stack.push_back(ni); } }
+            if (cy > 0) { const int ni = cur - gw; if (on[ni]) { on[ni] = 0; stack.push_back(ni); } }
+        }
+    }
+    *outCount = count;
+    return 0;
 }
 
 int ocv_match(void* handle, const unsigned char* templRgba, int tw, int th,

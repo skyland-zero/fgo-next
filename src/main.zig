@@ -90,6 +90,7 @@ const usage =
     "  -ocr <dir>          OCR model dir (default assets/ocr)\n" ++
     "  -token <token>      require X-Fgo-Token header (or env only via flag for now)\n" ++
     "  -notify-config <file>  notification config path (default %LOCALAPPDATA%\\fgo-next\\notify.json)\n" ++
+    "  -log-file <file>    log file path (default logs/fgo-server.log; 10MB rotate, 3 backups)\n" ++
     "  -h, --help          show this help\n";
 
 pub fn main(init: std.process.Init) !void {
@@ -104,6 +105,7 @@ pub fn main(init: std.process.Init) !void {
     var ocr_dir: []const u8 = "assets/ocr";
     var token: []const u8 = "";
     var notify_config: []const u8 = "";
+    var log_file: []const u8 = "logs/fgo-server.log";
 
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
@@ -132,6 +134,9 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, arg, "-notify-config") and i + 1 < args.len) {
             i += 1;
             notify_config = args[i];
+        } else if (std.mem.eql(u8, arg, "-log-file") and i + 1 < args.len) {
+            i += 1;
+            log_file = args[i];
         } else {
             std.debug.print("unknown or incomplete argument: {s}\n{s}", .{ arg, usage });
             return error.InvalidArgument;
@@ -166,8 +171,9 @@ pub fn main(init: std.process.Init) !void {
         ocr_dir,
     });
 
-    const page = std.heap.page_allocator;
+    const page = std.heap.smp_allocator;
     var eng = engine_mod.Engine.init(page, io, adb_path, templates_dir);
+    eng.setLogFile(log_file);
     eng.setTemplatesFallback(templates_fallback);
     eng.initOcr(ocr_dir);
 

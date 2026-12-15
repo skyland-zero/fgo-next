@@ -13,7 +13,8 @@ TEMPLATES = 'assets/templates'
 FALLBACK = '../fgo-go/assets/templates'
 OCR = '../fgo-go/assets/ocr'
 SHOTS = r'D:\Coding\fgo-next\debug\mcp_shots'
-DEVICE = '127.0.0.1:16384'
+DEVICE = os.environ.get('FGO_DEVICE', 'mumu:0')
+FALLBACK_DEVICE = '127.0.0.1:16384'
 LOG = r'D:\Coding\fgo-next\debug\interlude_watch.log'
 STATE = r'D:\Coding\fgo-next\debug\interlude_watch_state.json'
 STOP = r'D:\Coding\fgo-next\debug\STOP_INTERLUDE'
@@ -155,8 +156,14 @@ def main():
         log('[init] ' + json.dumps(r, ensure_ascii=False)[:300])
         send(proc, {'jsonrpc': '2.0', 'method': 'notifications/initialized', 'params': {}})
 
-        r = tool(proc, nid(), 'connect_device', {'serial': DEVICE}, 60)
-        log('[connect] ' + ttext(r)[:400])
+        for serial in dict.fromkeys([DEVICE, FALLBACK_DEVICE]):
+            r = tool(proc, nid(), 'connect_device', {'serial': serial}, 60)
+            log('[connect] ' + serial + ' ' + ttext(r)[:400])
+            o = tobj(r)
+            if o.get('connected') or o.get('ok'):
+                if serial != DEVICE:
+                    save_state(device=serial)
+                break
 
         r = tool(proc, nid(), 'screenshot', {'filename': 'watch_preflight.jpg'}, 60)
         log('[preflight-shot] ' + ttext(r)[:300])

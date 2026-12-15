@@ -261,7 +261,7 @@ fn chooseCandidate(ctx: *context.Context, candidates: []const Candidate, equip: 
                 const n = vision.toNormalized(p.x, p.y);
                 ctx.tap(n.x, n.y) catch return null;
                 _ = ctx.sleepMs(1000);
-                ctx.logf("info", "选中候选 {s}（模板 {s}）", .{ c.id, c.template });
+                ctx.techLogf("info", "选中候选 {s}（模板 {s}）", .{ c.id, c.template });
                 return c;
             }
             const s = vision.toNormalized(600, 560);
@@ -371,7 +371,7 @@ pub fn run(ctx: *context.Context, opts: task_farm.FarmOptions, progress: task_fa
         abortSafely(ctx);
         return false;
     };
-    ctx.logf("info", "当前 COST {d}/{d}，从者候选 {d}，礼装候选 {d}", .{
+    ctx.techLogf("info", "当前 COST {d}/{d}，从者候选 {d}，礼装候选 {d}", .{
         initial_cost.used, initial_cost.max, servant_candidates.items.len, equip_candidates.items.len,
     });
 

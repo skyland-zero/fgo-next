@@ -85,6 +85,7 @@ OpenCode（`opencode.json`）：
 | `wait_template` | `name`，可选 ROI/`threshold`/`timeout_ms`/`interval_ms` | 轮询等模板出现，超时返回 `isError` |
 | `events` | 可选 `after_id`/`limit` | 读事件环（log/status/frame），看任务日志 |
 | `reload_templates` | — | 热重载模板，返回数量 |
+| `enemy_target_probe` | 可选 `grid`（0=单排3敌，2=双排6敌） | 探测当前帧敌方蓝框选中态：各敌位上尖/左尖命中像素数与 `targeted`（只读，校准用） |
 | `publish_log` | `message`，可选 `level` | 向事件环打一条标记日志 |
 
 ### 分数语义（调阈值必读）

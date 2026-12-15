@@ -15,6 +15,7 @@ const usage =
     "  -ocr <dir>                  OCR model dir (default assets/ocr)\n" ++
     "  -screenshot-dir <dir>       screenshot output dir (default debug/mcp)\n" ++
     "  -device <serial>            auto-connect on startup (optional)\n" ++
+    "  -log-file <file>            log file path (default logs/fgo-mcp.log)\n" ++
     "  -h, --help                  show this help\n";
 
 pub fn main(init: std.process.Init) !void {
@@ -28,6 +29,7 @@ pub fn main(init: std.process.Init) !void {
     var ocr_dir: []const u8 = "assets/ocr";
     var screenshot_dir: []const u8 = "debug/mcp";
     var auto_connect: []const u8 = "";
+    var log_file: []const u8 = "logs/fgo-mcp.log";
 
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
@@ -53,15 +55,19 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, arg, "-device") and i + 1 < args.len) {
             i += 1;
             auto_connect = args[i];
+        } else if (std.mem.eql(u8, arg, "-log-file") and i + 1 < args.len) {
+            i += 1;
+            log_file = args[i];
         } else {
             std.debug.print("unknown or incomplete argument: {s}\n{s}", .{ arg, usage });
             return error.InvalidArgument;
         }
     }
 
-    const alloc = std.heap.page_allocator;
+    const alloc = std.heap.smp_allocator;
     var eng = fgo.engine.Engine.init(alloc, io, adb_path, templates_dir);
     defer eng.deinit();
+    eng.setLogFile(log_file);
     eng.setTemplatesFallback(templates_fallback);
     eng.initOcr(ocr_dir);
 

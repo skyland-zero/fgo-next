@@ -75,6 +75,22 @@ pub fn enemyRectGrid2(pos: usize) Rect {
     const y: i32 = 28 + @as(i32, @intCast(pos / 3)) * 99;
     return .{ .x = x, .y = y, .w = 97, .h = 25 };
 }
+/// 敌方职阶图标点击矩形（3 敌横排）。点位取自 MaaFgo ENEMY_POINT（职阶框中心附近），
+/// 仅在蓝框选中态检测确认未选中后由 ensureEnemyTargeted 点击一次。
+pub fn enemyClickRectGrid0(pos: usize) Rect {
+    const pts = [_][2]i32{ .{ 58, 48 }, .{ 292, 46 }, .{ 541, 42 } };
+    const p = pts[@min(2, pos)];
+    return around(p[0], p[1], 8, 8);
+}
+/// 敌方职阶图标点击矩形（6 敌两行；MaaFgo 双排选择敌人N 点位）。
+pub fn enemyClickRectGrid2(pos: usize) Rect {
+    const pts = [_][2]i32{
+        .{ 42, 130 }, .{ 242, 130 }, .{ 442, 130 },
+        .{ 142, 31 }, .{ 342, 31 },  .{ 542, 31 },
+    };
+    const p = pts[@min(5, pos)];
+    return around(p[0], p[1], 8, 8);
+}
 /// 队伍页签矩形（F1.. 序：(465+25k,50)，±12 半宽）。
 pub fn teamTabRect(index: usize) Rect {
     return around(465 + 25 * @as(i32, @intCast(@min(14, index))), 50, 12, 20);

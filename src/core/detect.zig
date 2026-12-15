@@ -215,6 +215,9 @@ pub const Detect = struct {
     /// 敌方「状态变化详细」弹窗：标题 OCR 确认 + 右上 cross 模板定位关闭点。
     /// 该弹窗由技能选目标时误触敌人详情按钮打开，旧代码不识别，会白等选卡约 20s。
     pub fn findEnemyStatusClose(self: *const Detect) ?HitPoint {
+        // 先用右上角 cross/close 模板做便宜预检：普通战斗帧没有关闭叉号时不跑标题 OCR。
+        const xp = self.find("cross", rr(970, 30, 1150, 150), 0.08) orelse
+            self.find("close", rr(970, 30, 1150, 150), 0.12) orelse return null;
         // 弹窗标题从 933x525 截图换算到 1280x720 约在 y=158..206，
         // 原先 ROI 只到 y=165 会漏掉，故放大到 y=45..240。
         const title = self.ctx.ocrText(rr(120, 45, 820, 240)) catch return null;
@@ -222,8 +225,7 @@ pub const Detect = struct {
         if (std.mem.indexOf(u8, title, "状态变化详细") == null and
             std.mem.indexOf(u8, title, "状态变化") == null and
             std.mem.indexOf(u8, title, "副属性") == null) return null;
-        return self.find("cross", rr(970, 30, 1150, 150), 0.08) orelse
-            self.find("close", rr(970, 30, 1150, 150), 0.12);
+        return xp;
     }
 
     pub fn findBattleMenuClose(self: *const Detect) ?HitPoint {
@@ -879,6 +881,111 @@ pub const Detect = struct {
         return @intCast(self.getSkillTargetColumns(&buf));
     }
 
+    // ---- 敌方选中态（职阶框蓝边，参考 MaaFgo 战斗_敌人N_选中 / 双排敌人N_选中） ----
+
+    const EnemyTargetRois = struct {
+        top: Rect,
+        left: Rect,
+        min_hits: usize,
+    };
+
+    /// 单排 3 敌：职阶菱形框上尖与左尖 ROI（1280x720，MaaFgo 同款区域）。
+    const single_row_target_rois = [_]EnemyTargetRois{
+        .{ .top = .{ .x = 24, .y = 0, .w = 40, .h = 17 }, .left = .{ .x = 0, .y = 29, .w = 21, .h = 29 }, .min_hits = 30 },
+        .{ .top = .{ .x = 274, .y = 0, .w = 40, .h = 17 }, .left = .{ .x = 245, .y = 29, .w = 26, .h = 29 }, .min_hits = 30 },
+        .{ .top = .{ .x = 524, .y = 0, .w = 40, .h = 17 }, .left = .{ .x = 495, .y = 29, .w = 26, .h = 29 }, .min_hits = 30 },
+    };
+    /// 双排 6 敌：各位置独立标定 ROI（MaaFgo 双排敌人N_选中 同款区域）。
+    const double_row_target_rois = [_]EnemyTargetRois{
+        .{ .top = .{ .x = 31, .y = 100, .w = 23, .h = 14 }, .left = .{ .x = 4, .y = 120, .w = 17, .h = 22 }, .min_hits = 15 },
+        .{ .top = .{ .x = 231, .y = 100, .w = 23, .h = 14 }, .left = .{ .x = 204, .y = 120, .w = 17, .h = 22 }, .min_hits = 15 },
+        .{ .top = .{ .x = 431, .y = 100, .w = 23, .h = 14 }, .left = .{ .x = 404, .y = 120, .w = 17, .h = 22 }, .min_hits = 15 },
+        .{ .top = .{ .x = 131, .y = 1, .w = 23, .h = 14 }, .left = .{ .x = 104, .y = 21, .w = 17, .h = 22 }, .min_hits = 15 },
+        .{ .top = .{ .x = 331, .y = 1, .w = 23, .h = 14 }, .left = .{ .x = 304, .y = 21, .w = 17, .h = 22 }, .min_hits = 15 },
+        .{ .top = .{ .x = 531, .y = 1, .w = 23, .h = 14 }, .left = .{ .x = 504, .y = 21, .w = 17, .h = 22 }, .min_hits = 15 },
+    };
+
+    pub const EnemyTargetProbe = struct {
+        top_hits: usize = 0,
+        left_hits: usize = 0,
+        min_hits: usize = 0,
+        targeted: bool = false,
+    };
+
+    /// 选中框亮蓝描边像素判据（2026-12-15 MuMu 实机 1280x720 校准：
+    /// 敌3 选中时上尖/左尖命中 87/94，未选中敌位 0~1；HSV H≈170~230°、S≥80/255、V≥150/255）。
+    fn targetBlueRgb(r: u8, g: u8, b: u8) bool {
+        const max_v = @max(r, @max(g, b));
+        const min_v = @min(r, @min(g, b));
+        if (max_v < 150) return false;
+        const delta: u32 = @as(u32, max_v) - @as(u32, min_v);
+        if (delta == 0) return false;
+        const sat: u32 = delta * 255 / @as(u32, max_v);
+        if (sat < 80) return false;
+        const ri: i32 = r;
+        const gi: i32 = g;
+        const bi: i32 = b;
+        const di: i32 = @intCast(delta);
+        var hue: i32 = undefined;
+        if (max_v == r) {
+            hue = @divTrunc(60 * (gi - bi), di);
+        } else if (max_v == g) {
+            hue = 120 + @divTrunc(60 * (bi - ri), di);
+        } else {
+            hue = 240 + @divTrunc(60 * (ri - gi), di);
+        }
+        if (hue < 0) hue += 360;
+        return hue >= 170 and hue <= 230;
+    }
+
+    fn countTargetBlueInRect(img: *const vision.RgbaImage, region: Rect) usize {
+        const x0: i32 = @max(0, region.x);
+        const y0: i32 = @max(0, region.y);
+        const x1: i32 = @min(@as(i32, @intCast(img.width)), region.x + region.w);
+        const y1: i32 = @min(@as(i32, @intCast(img.height)), region.y + region.h);
+        if (x0 >= x1 or y0 >= y1) return 0;
+        var hits: usize = 0;
+        var y = y0;
+        while (y < y1) : (y += 1) {
+            const row_base = @as(usize, @intCast(y)) * img.width;
+            var x = x0;
+            while (x < x1) : (x += 1) {
+                const i = (row_base + @as(usize, @intCast(x))) * 4;
+                if (targetBlueRgb(img.pix[i], img.pix[i + 1], img.pix[i + 2])) hits += 1;
+            }
+        }
+        return hits;
+    }
+
+    fn targetRoiFor(self: *const Detect, pos: usize) ?EnemyTargetRois {
+        if (self.enemy_grid == 2) {
+            if (pos >= double_row_target_rois.len) return null;
+            return double_row_target_rois[pos];
+        }
+        if (pos >= single_row_target_rois.len) return null;
+        return single_row_target_rois[pos];
+    }
+
+    /// 探测某敌位蓝框选中态：职阶框上尖与左尖两 ROI 须同时达到命中阈值。
+    pub fn probeEnemyTarget(self: *const Detect, pos: usize) EnemyTargetProbe {
+        const pair = self.targetRoiFor(pos) orelse return .{};
+        const img = self.frame() orelse return .{ .min_hits = pair.min_hits };
+        const top = countTargetBlueInRect(img, pair.top);
+        const left = countTargetBlueInRect(img, pair.left);
+        return .{
+            .top_hits = top,
+            .left_hits = left,
+            .min_hits = pair.min_hits,
+            .targeted = top >= pair.min_hits and left >= pair.min_hits,
+        };
+    }
+
+    /// 当前敌位是否已带蓝色选中框（目标选中标识）；已选中时禁止再次点击，
+    /// 否则 FGO 会弹出敌方「状态变化详细」窗口而不是切换目标。
+    pub fn isEnemyTargeted(self: *const Detect, pos: usize) bool {
+        return self.probeEnemyTarget(pos).targeted;
+    }
+
     // ---- 敌方 ----
 
     const ClassScale = enum { s75, s95, s100, s125 };
@@ -1076,9 +1183,16 @@ pub const Detect = struct {
     /// 充能图标计数（结果矩阵 <0.1 的连通域数，4-连通；源 _count 语义）。
     fn countComponents(self: *const Detect, img: *const vision.RgbaImage, tmpl: *const vision.Template, region: Rect) usize {
         _ = img;
-        const m = self.ctx.ocvReady() orelse return 0;
-        const alloc = self.ctx.deps.allocator;
         if (tmpl.width == 0 or region.w < @as(i32, @intCast(tmpl.width)) or region.h < @as(i32, @intCast(tmpl.height))) return 0;
+        const m = self.ctx.ocvReady() orelse return 0;
+        // ABI v4：一次 matchTemplate 得到整区结果矩阵，C++ 侧统计阈值连通域；
+        // 旧 DLL（缺 ocv_count_components）或区域越界时回退逐点 scoreAt。
+        if (m.countComponents(tmpl, region, 0.1)) |cnt| return cnt;
+        return self.countComponentsSlow(m, tmpl, region);
+    }
+
+    fn countComponentsSlow(self: *const Detect, m: *opencv_shim.Matcher, tmpl: *const vision.Template, region: Rect) usize {
+        const alloc = self.ctx.deps.allocator;
         const gw: usize = @intCast(region.w - @as(i32, @intCast(tmpl.width)) + 1);
         const gh: usize = @intCast(region.h - @as(i32, @intCast(tmpl.height)) + 1);
         const grid = alloc.alloc(bool, gw * gh) catch return 0;
@@ -1615,4 +1729,45 @@ test "isSkillReady 与 isHouguReady 合成画面" {
     const ready = detect.isHouguReady();
     try std.testing.expect(ready[0]);
     try std.testing.expect(!ready[1]);
+}
+
+test "敌方选中态：蓝框颜色判据与上下尖 ROI 同时命中" {
+    // 实机截图像素样本（已选中亮蓝描边）与普通/红色负样本。
+    try std.testing.expect(Detect.targetBlueRgb(44, 118, 207));
+    try std.testing.expect(Detect.targetBlueRgb(64, 166, 240));
+    try std.testing.expect(!Detect.targetBlueRgb(255, 30, 30));
+    try std.testing.expect(!Detect.targetBlueRgb(40, 40, 40));
+    try std.testing.expect(!Detect.targetBlueRgb(30, 220, 60));
+
+    const alloc = std.testing.allocator;
+    var store = templates_mod.TemplateStore.init(alloc, std.testing.io, "../fgo-go/assets/templates");
+    defer store.deinit();
+    var token: context.CancelToken = .{};
+    var ctx = context.Context.init(.{ .allocator = alloc, .io = std.testing.io, .templates = &store, .token = &token });
+    defer ctx.deinit();
+    var detect = Detect.init(&ctx);
+    defer detect.deinit();
+    setupDetectFrame(alloc, &store, &ctx);
+    const frame = &ctx.frame_img.?;
+
+    // 未选中：初始噪声帧不应误判（允许偶发噪声 0~1 像素，远低于阈值）。
+    for (0..3) |pos| try std.testing.expect(!detect.isEnemyTargeted(pos));
+
+    // 仅上尖命中而无左尖不算选中。
+    fillRect(frame, Detect.single_row_target_rois[2].top, .{ 44, 118, 207 });
+    try std.testing.expect(detect.probeEnemyTarget(2).top_hits >= Detect.single_row_target_rois[2].min_hits);
+    try std.testing.expect(!detect.isEnemyTargeted(2));
+
+    // 左右两尖同时命中才判定选中；其余敌位保持未选中。
+    fillRect(frame, Detect.single_row_target_rois[2].left, .{ 44, 118, 207 });
+    try std.testing.expect(detect.isEnemyTargeted(2));
+    try std.testing.expect(!detect.isEnemyTargeted(0));
+    try std.testing.expect(!detect.isEnemyTargeted(1));
+
+    // 双排 6 敌 ROI 表存在且位置独立。
+    detect.enemy_grid = 2;
+    fillRect(frame, Detect.double_row_target_rois[4].top, .{ 44, 118, 207 });
+    fillRect(frame, Detect.double_row_target_rois[4].left, .{ 44, 118, 207 });
+    try std.testing.expect(detect.isEnemyTargeted(4));
+    try std.testing.expect(!detect.isEnemyTargeted(5));
 }

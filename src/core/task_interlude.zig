@@ -180,7 +180,7 @@ const Runner = struct {
 
     fn refresh(self: *Runner) bool {
         _ = self.ctx.refresh() catch |err| {
-            self.ctx.logf("warn", "截图失败: {s}", .{@errorName(err)});
+            self.ctx.techLogf("warn", "截图失败: {s}", .{@errorName(err)});
             return false;
         };
         return true;
@@ -195,7 +195,7 @@ const Runner = struct {
         if (!hit.found) return false;
         const n = vision.toNormalized(hit.x, hit.y);
         self.ctx.tap(n.x, n.y) catch {
-            self.ctx.log("warn", "点击失败");
+            self.ctx.techLog("warn", "点击失败");
             return false;
         };
         return true;
@@ -229,7 +229,7 @@ const Runner = struct {
         const ctx = self.ctx;
         const hit = il.findAutoFormationConfirmBtn(ctx);
         if (hit.hit.found) {
-            ctx.logf("info", "模板确认自动编成 ({},{}) score={d:.3}", .{ hit.hit.x, hit.hit.y, hit.score });
+            ctx.techLogf("info", "模板确认自动编成 ({},{}) score={d:.3}", .{ hit.hit.x, hit.hit.y, hit.score });
             keys.tapCenter(ctx, .{ .x = hit.hit.x, .y = hit.hit.y, .w = 1, .h = 1 });
         } else {
             keys.tapCenter(ctx, il.auto_formation_button);
@@ -383,7 +383,7 @@ const Runner = struct {
                 if (thumb.at_top) {
                     at_top = true;
                 } else {
-                    ctx.logf("info", "滚动条滑块 y={d}..{d}，拖动回顶", .{ thumb.top, thumb.bottom });
+                    ctx.techLogf("info", "滚动条滑块 y={d}..{d}，拖动回顶", .{ thumb.top, thumb.bottom });
                     const from = vision.toNormalized(thumb.x, thumb.center);
                     const to = vision.toNormalized(thumb.x, 95);
                     ctx.swipe(from.x, from.y, to.x, to.y, 500) catch {};
@@ -392,13 +392,13 @@ const Runner = struct {
                         if (il.scrollThumb(ctx)) |after| {
                             at_top = after.at_top;
                             if (!at_top) {
-                                ctx.logf("info", "拖动后滑块 y={d}，继续内容滑动回顶", .{after.center});
+                                ctx.techLogf("info", "拖动后滑块 y={d}，继续内容滑动回顶", .{after.center});
                             }
                         }
                     }
                 }
             } else {
-                ctx.log("info", "未识别到滚动条滑块，改用内容滑动回顶");
+                ctx.techLog("info", "未识别到滚动条滑块，改用内容滑动回顶");
             }
             if (!at_top) {
             ctx.log("info", "确保幕间列表已滚动至顶部");
@@ -435,10 +435,10 @@ const Runner = struct {
             const img = ctx.frame() orelse return null;
             const candidates = il.rowCandidates(alloc, img) catch return null;
             defer alloc.free(candidates);
-            if (pages == 0) ctx.logf("info", "扫描页0：行候选 {d}", .{candidates.len});
+            if (pages == 0) ctx.techLogf("info", "扫描页0：行候选 {d}", .{candidates.len});
             for (candidates, 0..) |c, ci| {
                 const j = il.classify(ctx, c, map_mode);
-                if (pages == 0 and ci < 5) ctx.logf("info", "候选{d}: y={d} bright={d} warm={d} acc={d} unc={d} lock={d} done={d}", .{
+                if (pages == 0 and ci < 5) ctx.techLogf("info", "候选{d}: y={d} bright={d} warm={d} acc={d} unc={d} lock={d} done={d}", .{
                     ci,                               c.row.y,                   c.brightness,           c.warm_ratio,
                     @intFromBool(j.accepted != null), @intFromBool(j.uncertain), @intFromBool(j.locked), @intFromBool(j.completed),
                 });
@@ -448,12 +448,12 @@ const Runner = struct {
                 }
                 if (j.accepted) |kind| {
                     if (self.isFailedTitle(j.title())) {
-                        ctx.logf("info", "跳过本轮已败北条目: {s}", .{j.title()});
+                        ctx.techLogf("info", "跳过本轮已败北条目: {s}", .{j.title()});
                         continue;
                     }
                     const p = il.tapPoint(c.row);
                     const n = vision.toNormalized(p.x, p.y);
-                    ctx.logf("info", "命中幕间条目 ({d},{d})，类型 {s} title='{s}'", .{ p.x, p.y, if (kind == .story) "剧情" else "战斗", j.title() });
+                    ctx.techLogf("info", "命中幕间条目 ({d},{d})，类型 {s} title='{s}'", .{ p.x, p.y, if (kind == .story) "剧情" else "战斗", j.title() });
                     ctx.tap(n.x, n.y) catch {
                         ctx.log("error", "点击幕间条目失败，停机");
                         return null;
@@ -567,7 +567,7 @@ const Runner = struct {
             self.sleep(500);
         }
         const ok = support_mod.choose(ctx, &self.detect, &self.support_cfg, self.opts.settle_ms);
-        ctx.logf("info", "受限助战选择结果: {}", .{ok});
+        ctx.techLogf("info", "受限助战选择结果: {}", .{ok});
         return ok;
     }
 
@@ -589,7 +589,7 @@ const Runner = struct {
             // 让游戏自己在受限关卡里从助战补上指定从者（如拿破仑）。
             const af = il.findAutoFormationBtn(ctx);
             if (af.hit.found) {
-                ctx.logf("info", "模板命中自动编队按钮 ({},{}) score={d:.3}，交给游戏自动编队", .{ af.hit.x, af.hit.y, af.score });
+                ctx.techLogf("info", "模板命中自动编队按钮 ({},{}) score={d:.3}，交给游戏自动编队", .{ af.hit.x, af.hit.y, af.score });
                 keys.tapCenter(ctx, .{ .x = af.hit.x, .y = af.hit.y, .w = 1, .h = 1 });
                 self.sleep(700);
                 // 「自动编成执行确认」也可能弹在该页上；OCR 命中就确认，不命中则靠后续循环兜底。
@@ -640,9 +640,12 @@ const Runner = struct {
     fn waitFormation(self: *Runner) bool {
         const ctx = self.ctx;
         const start = nowMs(ctx);
+        var slow_ticks: usize = 0;
         while (!ctx.isCancelled()) {
             if (self.refresh() and self.detect.isBattleFormation()) return true;
-            self.sleep(90);
+            // 前 ~0.7s 保持 90ms 快速响应；之后多为加载/淡入，退避到 180ms 减少抓帧。
+            slow_ticks += 1;
+            self.sleep(if (slow_ticks <= 8) 90 else 180);
             if (expired(ctx, self.opts.settle_ms, start)) {
                 ctx.log("error", "等待编队界面超时，停机");
                 return false;
@@ -814,53 +817,66 @@ const Runner = struct {
                 const enter_start = nowMs(ctx);
                 var begin_taps: usize = 0;
                 var kicked_back = false;
-                while (!ctx.isCancelled()) {
+                var wait_tick: usize = 0;
+                while (!ctx.isCancelled()) : (wait_tick += 1) {
                     if (!self.refresh()) return .failed;
-                    if (self.detect.isTurnBegin() or self.detect.areCommandCardsVisible() or isInSettle(ctx, &self.detect)) break;
-                    if (self.detect.isChooseFriend()) {
-                        saw_choose_friend = true;
-                        ctx.log("warn", "助战变更退回助战列表，重新选择助战");
-                        kicked_back = true;
-                        break;
-                    }
-                    // 战斗条目也可能先播一段序章剧情：跳过至战斗/编队界面再继续等开战按钮。
-                    if (il.hasSkip(ctx)) {
-                        if (!self.skipDialogue(true)) return .failed;
-                        continue;
-                    }
-                    if (il.hasConfirmYes(ctx)) {
-                        keys.tapCenter(ctx, il.confirm_yes);
-                        self.sleep(320);
-                        continue;
-                    }
-                    if (il.isFadeScreen(ctx) or il.isLoading(ctx)) {
+                    if (self.detect.isTurnBegin() or self.detect.areCommandCardsVisible()) break;
+                    if (il.isFadeScreen(ctx)) {
                         self.sleep(350);
                         if (expired(ctx, enter_timeout_ms, enter_start)) break;
                         continue;
                     }
-                    if (il.hasFormationRestrictionPopup(ctx)) {
-                        saw_restriction = true;
-                        keys.tapCenter(ctx, il.restriction_close);
-                        self.sleep(450);
-                        continue;
-                    }
-                    if (self.opts.auto_handle_restrictions and il.hasAutoFormationConfirm(ctx)) {
-                        saw_restriction = true;
-                        self.tapAutoFormationConfirm();
-                        self.sleep(650);
-                        continue;
-                    }
-                    if (il.hasRestriction(ctx)) {
-                        saw_restriction = true;
-                        if (!self.handleRestrictedFormation()) {
-                            return if (self.skip_current) .skipped else .failed;
+                    // 进本加载/过场可能持续数秒到二十秒：轻量 tick 只做回合与开战按钮模板检查，
+                    // 每 4 tick（约 1s）才跑结算/助战/剧情/弹窗这些带 OCR 的重检查，避免等待加载时
+                    // 每轮 6~8 次 OCR 白烧 CPU。
+                    const heavy = (wait_tick % 4 == 0);
+                    if (heavy) {
+                        if (isInSettle(ctx, &self.detect)) break;
+                        if (self.detect.isChooseFriend()) {
+                            saw_choose_friend = true;
+                            ctx.log("warn", "助战变更退回助战列表，重新选择助战");
+                            kicked_back = true;
+                            break;
                         }
-                        continue;
-                    }
-                    if (il.hasAnyText(ctx, il.popup_close, &.{ "退出", "关闭", "返回" })) {
-                        keys.tapCenter(ctx, il.popup_close);
-                        self.sleep(600);
-                        continue;
+                        // 战斗条目也可能先播一段序章剧情：跳过至战斗/编队界面再继续等开战按钮。
+                        if (il.hasSkip(ctx)) {
+                            if (!self.skipDialogue(true)) return .failed;
+                            continue;
+                        }
+                        if (il.hasConfirmYes(ctx)) {
+                            keys.tapCenter(ctx, il.confirm_yes);
+                            self.sleep(320);
+                            continue;
+                        }
+                        if (il.isLoading(ctx)) {
+                            self.sleep(350);
+                            if (expired(ctx, enter_timeout_ms, enter_start)) break;
+                            continue;
+                        }
+                        if (il.hasFormationRestrictionPopup(ctx)) {
+                            saw_restriction = true;
+                            keys.tapCenter(ctx, il.restriction_close);
+                            self.sleep(450);
+                            continue;
+                        }
+                        if (self.opts.auto_handle_restrictions and il.hasAutoFormationConfirm(ctx)) {
+                            saw_restriction = true;
+                            self.tapAutoFormationConfirm();
+                            self.sleep(650);
+                            continue;
+                        }
+                        if (il.hasRestriction(ctx)) {
+                            saw_restriction = true;
+                            if (!self.handleRestrictedFormation()) {
+                                return if (self.skip_current) .skipped else .failed;
+                            }
+                            continue;
+                        }
+                        if (il.hasAnyText(ctx, il.popup_close, &.{ "退出", "关闭", "返回" })) {
+                            keys.tapCenter(ctx, il.popup_close);
+                            self.sleep(600);
+                            continue;
+                        }
                     }
                     if (self.tapMatch("battlebegin", start_rect, 0.05)) {
                         begin_taps += 1;
@@ -887,7 +903,7 @@ const Runner = struct {
         const rule = if (self.strategies) |*s| s.matchQuest(list_t, map_t) else null;
         const directive = interlude_strategy.directiveFor(rule, is_forced_npc);
         if (directive.guide_name.len > 0) {
-            ctx.logf("info", "套用关卡攻略[{s}/{s}/{s}]: {s} (npc={} source={s}{s}{s})", .{
+            ctx.techLogf("info", "套用关卡攻略[{s}/{s}/{s}]: {s} (npc={} source={s}{s}{s})", .{
                 directive.guide_category,
                 @tagName(directive.target_mode),
                 if (directive.guide_status.len > 0) directive.guide_status else "auto",
@@ -898,7 +914,7 @@ const Runner = struct {
                 directive.guide_notes,
             });
         } else {
-            ctx.logf("info", "未匹配到关卡攻略，使用默认策略 (list='{s}' map='{s}' npc={})", .{
+            ctx.techLogf("info", "未匹配到关卡攻略，使用默认策略 (list='{s}' map='{s}' npc={})", .{
                 list_t, map_t, is_forced_npc,
             });
         }
@@ -931,13 +947,16 @@ const Runner = struct {
         var skip_blocked_tries: usize = 0;
         while (tries < 240 and idle < 100 and !ctx.isCancelled()) : (tries += 1) {
             if (!self.refresh()) return false;
+            const heavy = (tries % 4 == 0);
             if (exit_on_battle) {
                 if (self.detect.isTurnBegin() or self.detect.isBattleFormation() or
-                    self.detect.isChooseFriend() or self.detect.areCommandCardsVisible() or
-                    self.detect.isBattleFinished() or
-                    ctx.match("settle/loot_title", .{ .x = 0, .y = 20, .w = 900, .h = 100 }, 0.15).found or
-                    ctx.match("settle/continue_title", .{ .x = 0, .y = 0, .w = 1280, .h = 200 }, 0.15).found) return true;
-                if (tries % 4 == 0 and self.detect.isBattleResult()) return true;
+                    self.detect.areCommandCardsVisible() or self.detect.isBattleFinished()) return true;
+                if (heavy) {
+                    if (self.detect.isChooseFriend() or
+                        ctx.match("settle/loot_title", .{ .x = 0, .y = 20, .w = 900, .h = 100 }, 0.15).found or
+                        ctx.match("settle/continue_title", .{ .x = 0, .y = 0, .w = 1280, .h = 200 }, 0.15).found) return true;
+                    if (tries % 12 == 0 and self.detect.isBattleResult()) return true;
+                }
             }
             // 确认框弹出后右上角「跳过」仍可见；必须先点「是」，
             // 否则会无限点「跳过」空转（与 clearDialogs 同序）。
@@ -961,7 +980,7 @@ const Runner = struct {
                     continue;
                 }
             }
-            if (tries % 2 == 0 and (il.isInterludeList(ctx) or il.isOnMap(ctx, &self.detect))) return true;
+            if (heavy and (il.isInterludeList(ctx) or il.isOnMap(ctx, &self.detect))) return true;
             if (tries % 3 == 0) {
                 if (il.hasTapHint(ctx)) {
                     idle = 0;
@@ -1161,7 +1180,7 @@ const Runner = struct {
             const hit = ctx.match("chaldea_gate/幕间物语", il.interlude_tab, 0.08);
             if (!hit.found) return if (click_tries == 0) .not_found else .aborted;
             const n = vision.toNormalized(hit.x, hit.y);
-            ctx.logf("info", "识别到幕间物语入口 ({d},{d})，点击进入", .{ hit.x, hit.y });
+            ctx.techLogf("info", "识别到幕间物语入口 ({d},{d})，点击进入", .{ hit.x, hit.y });
             ctx.tap(n.x, n.y) catch return .aborted;
             self.sleep(1200);
             var wait_tries: usize = 0;

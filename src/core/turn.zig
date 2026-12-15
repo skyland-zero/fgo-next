@@ -46,9 +46,60 @@ fn tapAttack(ctx: *context.Context, detect: *detect_mod.Detect) void {
     }
 }
 
-/// 敌方目标点击：点该敌位 HP 识别矩形中心（HP 已由 OCR 读出后才选目标）。
-fn tapEnemyRect(ctx: *context.Context, detect: *detect_mod.Detect, pos: usize) void {
-    keys.tapCenter(ctx, if (detect.enemy_grid == 2) keys.enemyRectGrid2(pos) else keys.enemyRectGrid0(pos));
+/// 关闭敌方「状态变化详细」弹窗（OCR 标题确认 + 右上叉号模板中心）。返回是否实际关闭。
+fn closeEnemyStatusPopup(ctx: *context.Context, detect: *detect_mod.Detect) bool {
+    if (detect.findEnemyStatusClose()) |xp| {
+        ctx.techLog("warn", "检测到敌方状态变化详细弹窗，点击识别叉号关闭");
+        tapPoint(ctx, xp);
+        _ = ctx.sleepMs(120);
+        return true;
+    }
+    return false;
+}
+
+/// 幂等选择敌方目标（识别驱动）：
+/// - 当前帧已带蓝框选中标识（职阶框上尖+左尖亮蓝描边）时禁止再点：
+///   FGO 再点已选中的敌人会弹出「状态变化详细」而非切换目标（参考 MaaFgo enemy.targeted 纪律）；
+/// - 未选中才点一次职阶图标（MaaFgo ENEMY_POINT），随后轮询蓝框出现作为确认；
+/// - 过程中误触状态详情弹窗立即关闭，绝不盲目二次点击。
+fn ensureEnemyTargeted(ctx: *context.Context, detect: *detect_mod.Detect, pos: usize) bool {
+    if (detect.enemy_grid == 2) {
+        if (pos >= 6) return false;
+    } else if (pos > 2) return false;
+
+    if (closeEnemyStatusPopup(ctx, detect)) {
+        refreshOrLog(ctx);
+        if (detect.isEnemyTargeted(pos)) {
+            ctx.logf("debug", "敌位{d}已在选中态（蓝框），跳过点击", .{pos + 1});
+            return true;
+        }
+    }
+    if (detect.isEnemyTargeted(pos)) {
+        ctx.logf("debug", "敌位{d}已选中（蓝框），跳过点击", .{pos + 1});
+        return true;
+    }
+
+    keys.tapCenter(ctx, if (detect.enemy_grid == 2) keys.enemyClickRectGrid2(pos) else keys.enemyClickRectGrid0(pos));
+    var polls: usize = 0;
+    while (polls < 6 and !ctx.isCancelled()) : (polls += 1) {
+        _ = ctx.sleepMs(if (polls == 0) 90 else 55);
+        refreshOrLog(ctx);
+        if (detect.isEnemyTargeted(pos)) {
+            ctx.logf("debug", "敌位{d}选中已确认（蓝框）", .{pos + 1});
+            return true;
+        }
+        if (polls == 0 or polls == 2) {
+            if (detect.findEnemyStatusClose()) |xp| {
+                ctx.techLogf("warn", "选择敌位{d}时误触状态变化详细弹窗，已关闭（不重复点击）", .{pos + 1});
+                tapPoint(ctx, xp);
+                _ = ctx.sleepMs(100);
+                refreshOrLog(ctx);
+                return detect.isEnemyTargeted(pos);
+            }
+        }
+    }
+    ctx.techLogf("warn", "点击敌位{d}后未确认蓝框选中态，沿用当前目标（不重复点击）", .{pos + 1});
+    return false;
 }
 
 /// 技能选人目标点击：按识别列组中心点纵带中心行；无列返回 false 不点。
@@ -202,7 +253,7 @@ fn ensureBattleSpeed2x(ctx: *context.Context, detect: *detect_mod.Detect, speed_
     _ = ctx.sleepMs(400); // 等图标切换动画落定
     refreshOrLog(ctx);
     if (!detect.isBattleSpeed2x()) {
-        ctx.log("warn", "倍速切换后仍未确认 2x，本回合不再补点（避免把 2x 反向切回 1x）");
+        ctx.techLog("warn", "倍速切换后仍未确认 2x，本回合不再补点（避免把 2x 反向切回 1x）");
         return;
     }
     ctx.log("info", "倍速已确认为 2x，标记下一回合复查战斗设置");
@@ -236,7 +287,7 @@ fn handleSkillModalOrFailure(
         if (cd_row) |row| {
             if (dlg.cannot_act) {
                 row.* = .{ 1, 1, 1 };
-                ctx.logf("warn", "从者{}处于无法行动状态，本回合跳过其余技能", .{pos + 1});
+                ctx.techLogf("warn", "从者{}处于无法行动状态，本回合跳过其余技能", .{pos + 1});
             } else {
                 row[skill] = 1;
             }
@@ -244,14 +295,14 @@ fn handleSkillModalOrFailure(
         return true;
     }
     if (detect.findSkillModalClose()) |xp| {
-        ctx.logf("warn", "从者{}技能{}不可用(X)，关闭弹窗", .{ pos + 1, skill + 1 });
+        ctx.techLogf("warn", "从者{}技能{}不可用(X)，关闭弹窗", .{ pos + 1, skill + 1 });
         tapPoint(ctx, xp);
         _ = ctx.sleepMs(120);
         if (cd_row) |row| row[skill] = 1;
         return true;
     }
     if (detect.isSkillCastFailed()) {
-        ctx.logf("warn", "从者{}技能{}施放失败", .{ pos + 1, skill + 1 });
+        ctx.techLogf("warn", "从者{}技能{}施放失败", .{ pos + 1, skill + 1 });
         if (cd_row) |row| row[skill] = 1;
         keys.tapCenter(ctx, keys.cancelRect());
         _ = ctx.sleepMs(120);
@@ -291,6 +342,12 @@ fn waitTurnBeginFast(ctx: *context.Context, detect: *detect_mod.Detect, profile:
             _ = ctx.sleepMs(110);
             continue;
         }
+        if (detect.findEnemyStatusClose()) |xp| {
+            ctx.techLog("warn", "等待回合界面期间检测到敌方状态变化详细弹窗，点击叉号关闭");
+            tapPoint(ctx, xp);
+            _ = ctx.sleepMs(110);
+            continue;
+        }
         if (detect.isTurnBegin()) break;
         if (ticks > 0 and ticks % 3 == 0) {
             keys.tapCenter(ctx, keys.backRect());
@@ -315,7 +372,7 @@ fn waitCommandCardsWithTries(ctx: *context.Context, detect: *detect_mod.Detect, 
         }
         // 攻击点击偶尔被动画吞掉：仍停在回合开始界面时重点，避免干等 20s。
         if (tries >= 6 and tries % 6 == 0 and attack_retaps < 2 and detect.isTurnBegin()) {
-            ctx.log("warn", "等待选卡期间仍在回合开始界面，重点攻击");
+            ctx.techLog("warn", "等待选卡期间仍在回合开始界面，重点攻击");
             tapAttack(ctx, detect);
             attack_retaps += 1;
         }
@@ -323,7 +380,7 @@ fn waitCommandCardsWithTries(ctx: *context.Context, detect: *detect_mod.Detect, 
         // 每隔几次轮询检查并关闭，避免白等约 20s。
         if (tries % 4 == 0) {
             if (detect.findEnemyStatusClose()) |xp| {
-                ctx.log("warn", "检测到敌方状态变化详细弹窗，关闭后继续等选卡");
+                ctx.techLog("warn", "检测到敌方状态变化详细弹窗，关闭后继续等选卡");
                 tapPoint(ctx, xp);
                 _ = ctx.sleepMs(120);
                 continue;
@@ -360,7 +417,7 @@ fn enterCommandCardsWithTries(ctx: *context.Context, detect: *detect_mod.Detect,
         tapAttack(ctx, detect);
         if (waitCommandCardsWithTries(ctx, detect, profile, tries_out)) return true;
     }
-    ctx.log("warn", "未能进入选卡界面，跳过本拍选卡交由主循环恢复");
+    ctx.techLog("warn", "未能进入选卡界面，跳过本拍选卡交由主循环恢复");
     return false;
 }
 
@@ -374,7 +431,7 @@ fn waitTurnBegin(ctx: *context.Context, detect: *detect_mod.Detect) void {
 }
 
 fn refreshOrLog(ctx: *context.Context) void {
-    _ = ctx.refresh() catch |err| ctx.logf("warn", "截图失败: {s}", .{@errorName(err)});
+    _ = ctx.refresh() catch |err| ctx.techLogf("warn", "截图失败: {s}", .{@errorName(err)});
 }
 
 fn stageGate(skill_stage: i32, stage_total: i64, stage: i64, stage_turn_of_skill: i32, stage_turn: i64) bool {
@@ -635,7 +692,7 @@ pub const ClassicTurn = struct {
                 }
             }
         }
-        ctx.logf("info", "回合 {d} 波次 {d}-{d} 槽位 {},{},{}", .{ turn_no, self.stage, self.stage_turn, self.servant[0], self.servant[1], self.servant[2] });
+        ctx.techLogf("info", "回合 {d} 波次 {d}-{d} 槽位 {},{},{}", .{ turn_no, self.stage, self.stage_turn, self.servant[0], self.servant[1], self.servant[2] });
         if (self.stage_turn == 1) _ = self.detect.setupEnemyGrid();
         ensureBattleSettingsOptimal(ctx, &self.detect);
         self.dispatchSkill();
@@ -782,8 +839,8 @@ pub const ClassicTurn = struct {
                     target = i;
                 }
             }
-            tapEnemyRect(ctx, &self.detect, target);
-            _ = ctx.sleepMs(if (self.profile == .fast) 160 else 280);
+            _ = ensureEnemyTargeted(ctx, &self.detect, target);
+            _ = ctx.sleepMs(if (self.profile == .fast) 60 else 120);
         }
         var seq_buf: [8]u8 = undefined;
         var seq_len: usize = 0;
@@ -847,7 +904,7 @@ fn scoreAndTapCards(ctx: *context.Context, detect: *detect_mod.Detect, profile: 
         };
     }
     const combo = card.chooseCards(inputs);
-    ctx.logf("info", "选卡 {d}{d}{d}", .{ combo[0] + 1, combo[1] + 1, combo[2] + 1 });
+    ctx.techLogf("info", "选卡 {d}{d}{d}", .{ combo[0] + 1, combo[1] + 1, combo[2] + 1 });
     const pick_delay: u64 = if (profile == .fast) 110 else 180;
     for (combo, 0..) |idx, i| {
         keys.tapCenter(ctx, keys.cardRect(idx));
@@ -878,13 +935,13 @@ pub fn recoverCardSelection(ctx: *context.Context, detect: *detect_mod.Detect, p
     };
     const gap: u64 = if (profile == .fast) 110 else 180;
     if (attempt == 0) {
-        ctx.logf("info", "选卡兜底补选 {d}{d}{d}", .{ combo[0] + 1, combo[1] + 1, combo[2] + 1 });
+        ctx.techLogf("info", "选卡兜底补选 {d}{d}{d}", .{ combo[0] + 1, combo[1] + 1, combo[2] + 1 });
         for (combo, 0..) |idx, i| {
             keys.tapCenter(ctx, keys.cardRect(idx));
             if (i + 1 < combo.len) _ = ctx.sleepMs(gap);
         }
     } else {
-        ctx.log("info", "选卡兜底补全剩余普通卡");
+        ctx.techLog("info", "选卡兜底补全剩余普通卡");
         var used = [_]bool{ false, false, false, false, false };
         for (combo) |idx| used[idx] = true;
         for (0..5) |idx| {
@@ -1013,7 +1070,7 @@ pub const PlanTurn = struct {
         const ctx = self.detect.ctx;
         if (ctx.frame() == null) refreshOrLog(ctx);
         const tp = self.plan.turnFor(turn_no) orelse {
-            ctx.logf("info", "回合 {d} 无计划，回落评分打法", .{turn_no});
+            ctx.techLogf("info", "回合 {d} 无计划，回落评分打法", .{turn_no});
             ensureBattleSettingsOptimal(ctx, &self.detect);
             if (enterCommandCards(ctx, &self.detect, self.profile)) {
                 ensureBattleSpeed2x(ctx, &self.detect, &self.speed_checked);
@@ -1021,7 +1078,7 @@ pub const PlanTurn = struct {
             }
             return;
         };
-        ctx.logf("info", "回合 {d} 执行计划（技能 {s}，宝具 {d}，卡 {s}）", .{ turn_no, tp.servant_skills, tp.noble_phantasm, tp.cards });
+        ctx.techLogf("info", "回合 {d} 执行计划（技能 {s}，宝具 {d}，卡 {s}）", .{ turn_no, tp.servant_skills, tp.noble_phantasm, tp.cards });
         ensureBattleSettingsOptimal(ctx, &self.detect);
         self.runServantSkills(tp.servant_skills, tp.target);
         self.runMasterSkills(tp.master_skills);
@@ -1043,7 +1100,7 @@ pub const PlanTurn = struct {
                     }
                     break :blk best;
                 };
-                tapEnemyRect(ctx, &self.detect, tgt);
+                _ = ensureEnemyTargeted(ctx, &self.detect, tgt);
                 _ = ctx.sleepMs(if (self.profile == .fast) 70 else 160);
                 keys.tapCenter(ctx, keys.npRect(slot));
                 _ = ctx.sleepMs(if (self.profile == .fast) 100 else 180);
@@ -1284,7 +1341,7 @@ pub const Turn = struct {
         if (self.override_applied_stage != self.stage) {
             self.override_applied_stage = self.stage;
             if (applied) {
-                self.detect.ctx.logf("info", "波次 {d} 套用攻略波次覆盖: {s} / {s}", .{
+                self.detect.ctx.techLogf("info", "波次 {d} 套用攻略波次覆盖: {s} / {s}", .{
                     self.stage, @tagName(self.directive.target_mode), self.directive.guide_name,
                 });
             }
@@ -1374,7 +1431,7 @@ pub const Turn = struct {
                 self.directive.no_wave_hold = true;
                 self.directive.focus_danger_np = true;
                 if (self.directive.guide_name.len == 0) self.directive.guide_name = "单/双骑限编自适应";
-                ctx.logf("info", "检测到前排仅 {d} 名从者，自动切换稳健续航", .{active_front});
+                ctx.techLogf("info", "检测到前排仅 {d} 名从者，自动切换稳健续航", .{active_front});
             }
         }
         self.enemy_hp = self.detect.getEnemyHpAll();
@@ -1389,14 +1446,14 @@ pub const Turn = struct {
                 if (obs.clear) self.immortal_mask[prev_tgt] = false;
                 if (obs.mark and !self.immortal_mask[prev_tgt]) {
                     self.immortal_mask[prev_tgt] = true;
-                    ctx.logf("info", "目标 {d} 连续 {d} 回合受击 HP 未下降({d}->{d})，判定疑似无限战续，优先清理其余目标", .{ prev_tgt + 1, obs.streak, prev_hp, cur_hp });
+                    ctx.techLogf("info", "目标 {d} 连续 {d} 回合受击 HP 未下降({d}->{d})，判定疑似无限战续，优先清理其余目标", .{ prev_tgt + 1, obs.streak, prev_hp, cur_hp });
                 }
             }
         }
         var st = self.captureTurnState();
         self.updateTeamPlan(&st);
         const t_perceive1 = ctx.monoMs();
-        ctx.logf(
+        ctx.techLogf(
             "info",
             "回合 {d} 波次 {d}/{d}(T{d}) [{s}] 从者 {},{},{} 主C=位{d} 敌HP={d}",
             .{ turn_no, self.stage, self.stage_total, self.stage_turn, @tagName(self.profile), self.servant_id[0], self.servant_id[1], self.servant_id[2], self.main_carry + 1, st.enemy_hp_sum },
@@ -1478,7 +1535,7 @@ pub const Turn = struct {
             }
         }
         self.detect.ctx.logf("debug", "前排宝具/技能感知：宝具={d},{d},{d} 技能=[{d}/{d}/{d} | {d}/{d}/{d} | {d}/{d}/{d}]", .{
-            self.servant_np_lv[0],      self.servant_np_lv[1],      self.servant_np_lv[2],
+            self.servant_np_lv[0],       self.servant_np_lv[1],       self.servant_np_lv[2],
             self.servant_skill_lv[0][0], self.servant_skill_lv[0][1], self.servant_skill_lv[0][2],
             self.servant_skill_lv[1][0], self.servant_skill_lv[1][1], self.servant_skill_lv[1][2],
             self.servant_skill_lv[2][0], self.servant_skill_lv[2][1], self.servant_skill_lv[2][2],
@@ -1779,7 +1836,7 @@ pub const Turn = struct {
     fn performOrderChange(self: *Turn, front_slot: usize, back_slot: usize) bool {
         const ctx = self.detect.ctx;
         const tc = &ctx.team_cache;
-        ctx.logf("info", "Order Change：前排位{d} -> 后排位{d}（换人服技能3）", .{ front_slot + 1, back_slot + 1 });
+        ctx.techLogf("info", "Order Change：前排位{d} -> 后排位{d}（换人服技能3）", .{ front_slot + 1, back_slot + 1 });
         keys.tapCenter(ctx, keys.masterSkillRect(3));
         _ = ctx.sleepMs(if (self.profile == .fast) 220 else 320);
         refreshOrLog(ctx);
@@ -1805,7 +1862,7 @@ pub const Turn = struct {
         self.countdown_s[front_slot] = .{ 0, 0, 0 };
         self.detect.updateServantWatch(front_slot, self.detect.isServantFriend(front_slot));
         self.order_changed = true;
-        ctx.logf("info", "Order Change 完成，前排位{d} 预计从者 {d}", .{ front_slot + 1, self.servant_id[front_slot] });
+        ctx.techLogf("info", "Order Change 完成，前排位{d} 预计从者 {d}", .{ front_slot + 1, self.servant_id[front_slot] });
         return true;
     }
 
@@ -1941,7 +1998,7 @@ pub const Turn = struct {
         };
         const ctx = self.detect.ctx;
         const sm = mc.skills[idx];
-        ctx.logf("info", "御主技能：{s} 技能{d} -> 位{d} (礼装 {d}:{s})", .{ @tagName(self.profile), idx + 1, best_target + 1, mc.id, mc.name });
+        ctx.techLogf("info", "御主技能：{s} 技能{d} -> 位{d} (礼装 {d}:{s})", .{ @tagName(self.profile), idx + 1, best_target + 1, mc.id, mc.name });
         keys.tapCenter(ctx, keys.masterSkillRect(idx + 1));
         _ = ctx.sleepMs(if (self.profile == .fast) 110 else 200);
         refreshOrLog(ctx);
@@ -1959,9 +2016,10 @@ pub const Turn = struct {
         } else if (sm.target_kind == 2) {
             const danger = self.enemyDangerRatings(self.enemy_hp);
             const desired = self.bestTargetSlot(self.enemy_hp, null, danger);
+            if (closeEnemyStatusPopup(ctx, &self.detect)) refreshOrLog(ctx);
             if (self.detect.hasSkillSelectionOverlay()) {
-                tapEnemyRect(ctx, &self.detect, desired);
-                _ = ctx.sleepMs(if (self.profile == .fast) 100 else 180);
+                _ = ensureEnemyTargeted(ctx, &self.detect, desired);
+                _ = ctx.sleepMs(if (self.profile == .fast) 80 else 160);
             }
         }
         self.master_used_turn[idx] = self.total_turn;
@@ -2375,26 +2433,23 @@ pub const Turn = struct {
         // 多选分支技能：检测到选项菜单先安全取消并跳过本技能（避免误点/卡界面）；
         // 具体选项自动选择留待模板/偏好接入。
         if (target_kind == 3 and mystic_code.isSkillOptionMenuOpen(ctx)) {
-            ctx.logf("warn", "从者{}技能{}出现选项菜单，当前安全取消本回合该技能", .{ pos + 1, skill + 1 });
+            ctx.techLogf("warn", "从者{}技能{}出现选项菜单，当前安全取消本回合该技能", .{ pos + 1, skill + 1 });
             self.cancelSkillOptionMenu();
             self.countdown_s[pos][skill] = 1;
             waitTurnBeginFast(ctx, &self.detect, self.profile);
             return;
         }
 
-        // 敌方单体技能：按战术目标点敌方 HP 栏；若选择覆盖层仍在则再确认一次，不点友方列。
+        // 敌方单体技能：识别选中覆盖层后由 ensureEnemyTargeted 幂等选敌
+        // （已带蓝框则跳过，绝不因覆盖层仍在而盲点第二次，避免弹出状态详情）。
         if (target_kind == 2) {
             const danger = self.enemyDangerRatings(self.enemy_hp);
             const desired = self.bestTargetSlot(self.enemy_hp, null, danger);
+            if (closeEnemyStatusPopup(ctx, &self.detect)) refreshOrLog(ctx);
             if (self.detect.hasSkillSelectionOverlay()) {
-                tapEnemyRect(ctx, &self.detect, desired);
-                _ = ctx.sleepMs(if (self.profile == .fast) 110 else 180);
+                _ = ensureEnemyTargeted(ctx, &self.detect, desired);
+                _ = ctx.sleepMs(if (self.profile == .fast) 80 else 160);
                 refreshOrLog(ctx);
-                if (self.detect.hasSkillSelectionOverlay()) {
-                    tapEnemyRect(ctx, &self.detect, desired);
-                    _ = ctx.sleepMs(if (self.profile == .fast) 90 else 160);
-                    refreshOrLog(ctx);
-                }
                 ctx.logf("debug", "敌方目标技能 {d}-{d} -> 敌位 {d}", .{ pos + 1, skill + 1, desired + 1 });
             }
             self.countdown_s[pos][skill] = 1;
@@ -2649,8 +2704,14 @@ pub const Turn = struct {
         const prev = self.target;
         self.target = best_tgt;
         if (self.stage_turn == 1 or self.target != prev or self.enemy_hp[prev] <= 0 or self.immortal_mask[prev]) {
-            tapEnemyRect(self.detect.ctx, &self.detect, self.target);
-            _ = self.detect.ctx.sleepMs(if (self.profile == .fast) 60 else 120);
+            const ctx = self.detect.ctx;
+            if (closeEnemyStatusPopup(ctx, &self.detect)) refreshOrLog(ctx);
+            if (self.detect.isTurnBegin() or self.detect.areCommandCardsVisible() or self.detect.hasSkillSelectionOverlay()) {
+                _ = ensureEnemyTargeted(ctx, &self.detect, self.target);
+                _ = ctx.sleepMs(if (self.profile == .fast) 60 else 120);
+            } else {
+                ctx.techLog("warn", "当前未确认可点击敌位的战斗界面，跳过敌位预选");
+            }
         }
     }
 
@@ -2850,7 +2911,7 @@ pub const Turn = struct {
         }
         self.target = tgt_before;
         if (hp_readable and (self.target != prev_target or self.enemy_hp[prev_target] <= 0)) {
-            tapEnemyRect(ctx, &self.detect, self.target);
+            _ = ensureEnemyTargeted(ctx, &self.detect, self.target);
             _ = ctx.sleepMs(if (self.profile == .fast) 70 else 150);
             refreshOrLog(ctx);
         }
@@ -3180,7 +3241,7 @@ test "ClassicTurn 宝具就绪时先点一号宝具" {
     var fake = FakeDevice{ .alloc = alloc, .frame_pix = pix };
     defer fake.taps.deinit(alloc);
     var token: context.CancelToken = .{};
-    token.cancel(); // 跳过全部延时睡眠，测试只验点击序列。
+    token.cancel(std.testing.io); // 跳过全部延时睡眠，测试只验点击序列。
     var ctx = context.Context.init(.{
         .allocator = alloc,
         .io = std.testing.io,
@@ -3221,7 +3282,7 @@ test "PlanTurn 按计划点卡（1,3,5）并跳过技能" {
     var fake = FakeDevice{ .alloc = alloc, .frame_pix = pix };
     defer fake.taps.deinit(alloc);
     var token: context.CancelToken = .{};
-    token.cancel();
+    token.cancel(std.testing.io);
     var ctx = context.Context.init(.{
         .allocator = alloc,
         .io = std.testing.io,

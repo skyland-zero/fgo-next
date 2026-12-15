@@ -38,6 +38,8 @@ import { UiSocket, UiSocketCommandError, type UiSocketState } from "./ws";
 
 export interface LogEntry {
   id: number;
+  /** 服务端日志事件 id（用于补发/实时去重与排序）；本地 UI 日志为 undefined。 */
+  seq?: number;
   time: string;
   level: "info" | "warn" | "error";
   message: string;
@@ -171,6 +173,54 @@ export const status = signal<Status>({
 export const shotSeq = signal<number>(1);
 /** 真实 JPEG 预览的 Blob URL（或 REST 兜底 URL）；Mock 模式保持 null。 */
 export const frameUrl = signal<string | null>(null);
+/** 用户手动开启的实时画面开关（默认关闭）；需同时满足界面可见/WS 已连接才订阅。 */
+export const livePreviewEnabled = signal<boolean>(false);
+/** 当前后端是否已订阅实时画面（供 UI 显示状态）。 */
+export const livePreviewActive = signal<boolean>(false);
+/** 用户手动开启的日志订阅开关（默认开启）；与窗口/页面可见性共同决定是否推送。 */
+export const logSubscriptionEnabled = signal<boolean>(true);
+/** 当前后端是否已订阅 UI 日志（供 UI 显示状态/过滤事件）。 */
+export const logSubscriptionActive = signal<boolean>(false);
+
+function readDocumentVisible(): boolean {
+  try {
+    const doc = (
+      globalThis as unknown as {
+        document?: { hidden?: boolean; visibilityState?: string };
+      }
+    ).document;
+    if (!doc) return true;
+    if (typeof doc.hidden === "boolean") return !doc.hidden;
+    if (typeof doc.visibilityState === "string") {
+      return doc.visibilityState === "visible";
+    }
+  } catch {
+    // 非浏览器/测试环境静默回退为可见。
+  }
+  return true;
+}
+
+/** 窗口是否可见（最小化/隐藏时暂停实时画面订阅）。 */
+export const windowVisible = signal<boolean>(readDocumentVisible());
+try {
+  const doc = (
+    globalThis as unknown as {
+      document?: {
+        addEventListener?: (
+          type: string,
+          listener: () => void,
+        ) => void;
+      };
+    }
+  ).document;
+  if (doc && typeof doc.addEventListener === "function") {
+    doc.addEventListener("visibilitychange", () => {
+      windowVisible.set(readDocumentVisible());
+    });
+  }
+} catch {
+  // 忽略可见性监听注册失败。
+}
 export const mockScene = signal<MockScene>(
   buildMockScene("idle", "已连接 MuMu 高速通道", 0, 1),
 );
@@ -211,6 +261,270 @@ let uiSocket: UiSocket | null = null;
 let backendInitStarted = false;
 let lastBlobFrameUrl: string | null = null;
 let wsEverConnected = false;
+
+const LIVE_PREVIEW_INTERVAL_MS = 5000;
+const LOG_BACKLOG_LIMIT = 200;
+let logDesired = false;
+let logSubscribed = false;
+let logSubscribing = false;
+/** 当前连接是否已把订阅状态同步给服务端（服务端默认开启，隐藏时必须显式发 false）。 */
+let logSynced = false;
+let logEnableTimer: ReturnType<typeof setTimeout> | undefined;
+let serverLogSeen = new Set<number>();
+let previewDesired = false;
+let previewSubscribed = false;
+let previewSubscribing = false;
+let previewEnableTimer: ReturnType<typeof setTimeout> | undefined;
+let manualCapturePending = false;
+let manualCaptureTimer: ReturnType<typeof setTimeout> | undefined;
+
+function clearPreviewFrame(): void {
+  frameUrl.set(null);
+  if (lastBlobFrameUrl) {
+    try {
+      URL.revokeObjectURL(lastBlobFrameUrl);
+    } catch {
+      // 已 revoke 或环境不支持时忽略。
+    }
+    lastBlobFrameUrl = null;
+  }
+}
+
+function sendPreviewCommand(enabled: boolean): void {
+  const sock = uiSocket;
+  if (!sock || sock.state() !== "connected") return;
+  void sock
+    .sendCommand("set_preview", {
+      enabled,
+      interval_ms: LIVE_PREVIEW_INTERVAL_MS,
+    })
+    .catch(() => {});
+}
+
+function resetLivePreviewOnDisconnect(): void {
+  previewDesired = false;
+  previewSubscribed = false;
+  previewSubscribing = false;
+  if (previewEnableTimer !== undefined) {
+    clearTimeout(previewEnableTimer);
+    previewEnableTimer = undefined;
+  }
+  livePreviewActive.set(false);
+  clearPreviewFrame();
+}
+
+async function doSubscribeLivePreview(): Promise<void> {
+  if (previewSubscribing || !previewDesired) return;
+  const sock = uiSocket;
+  if (!sock || sock.state() !== "connected") {
+    livePreviewActive.set(false);
+    return;
+  }
+  previewSubscribing = true;
+  try {
+    sock.resetFrameSeq();
+    await sock.sendCommand("set_preview", {
+      enabled: true,
+      interval_ms: LIVE_PREVIEW_INTERVAL_MS,
+    });
+    previewSubscribed = true;
+  } catch {
+    previewSubscribed = false;
+  } finally {
+    previewSubscribing = false;
+  }
+  if (!previewDesired) {
+    if (previewSubscribed) {
+      previewSubscribed = false;
+      sendPreviewCommand(false);
+    }
+    livePreviewActive.set(false);
+    clearPreviewFrame();
+  } else if (previewSubscribed) {
+    livePreviewActive.set(true);
+  } else {
+    livePreviewActive.set(false);
+  }
+}
+
+/** 按“手动开关 && 界面可见 && WS 已连接”的和值，对齐服务端实时画面订阅。 */
+export function applyLivePreviewWant(want: boolean): void {
+  if (want === previewDesired) {
+    if (
+      want &&
+      !previewSubscribed &&
+      !previewSubscribing &&
+      previewEnableTimer === undefined &&
+      uiSocket &&
+      uiSocket.state() === "connected"
+    ) {
+      previewEnableTimer = setTimeout(() => {
+        previewEnableTimer = undefined;
+        void doSubscribeLivePreview();
+      }, 200);
+    }
+    return;
+  }
+  previewDesired = want;
+  if (!want) {
+    if (previewEnableTimer !== undefined) {
+      clearTimeout(previewEnableTimer);
+      previewEnableTimer = undefined;
+    }
+    if (previewSubscribed) {
+      previewSubscribed = false;
+      sendPreviewCommand(false);
+    }
+    livePreviewActive.set(false);
+    clearPreviewFrame();
+    return;
+  }
+  if (previewSubscribed) {
+    livePreviewActive.set(true);
+    return;
+  }
+  if (previewSubscribing) return;
+  if (previewEnableTimer === undefined) {
+    previewEnableTimer = setTimeout(() => {
+      previewEnableTimer = undefined;
+      if (!previewDesired) return;
+      void doSubscribeLivePreview();
+    }, 200);
+  }
+}
+
+export function setLivePreviewEnabled(next: boolean): void {
+  livePreviewEnabled.set(next);
+}
+
+export function toggleLivePreview(): void {
+  livePreviewEnabled.update((v) => !v);
+}
+
+function sendLogCommand(enabled: boolean): void {
+  const sock = uiSocket;
+  if (!sock || sock.state() !== "connected") return;
+  void sock
+    .sendCommand("set_log", {
+      enabled,
+      limit: LOG_BACKLOG_LIMIT,
+    })
+    .catch(() => {});
+}
+
+function resetLogSubscriptionOnDisconnect(): void {
+  logDesired = false;
+  logSubscribed = false;
+  logSubscribing = false;
+  logSynced = false;
+  if (logEnableTimer !== undefined) {
+    clearTimeout(logEnableTimer);
+    logEnableTimer = undefined;
+  }
+  logSubscriptionActive.set(false);
+}
+
+async function doSubscribeLogs(): Promise<void> {
+  if (logSubscribing || !logDesired) return;
+  const sock = uiSocket;
+  if (!sock || sock.state() !== "connected") {
+    logSubscriptionActive.set(false);
+    return;
+  }
+  logSubscribing = true;
+  logSubscriptionActive.set(true);
+  try {
+    const res = await sock.sendCommand("set_log", {
+      enabled: true,
+      limit: LOG_BACKLOG_LIMIT,
+    });
+    logSubscribed = true;
+    const data = res?.data as { logs?: unknown } | undefined;
+    if (data && Array.isArray(data.logs)) {
+      applyServerLogBatch(data.logs);
+    }
+  } catch {
+    logSubscribed = false;
+    logSubscriptionActive.set(false);
+  } finally {
+    logSubscribing = false;
+  }
+  if (!logDesired) {
+    if (logSubscribed) {
+      logSubscribed = false;
+      sendLogCommand(false);
+    }
+    logSubscriptionActive.set(false);
+  } else if (logSubscribed) {
+    logSubscriptionActive.set(true);
+  } else {
+    logSubscriptionActive.set(false);
+  }
+}
+
+/** 按“手动开关 && 窗口/面板可见 && WS 已连接”的和值，对齐服务端 UI 日志订阅。 */
+export function applyLogWant(want: boolean): void {
+  const sock = uiSocket;
+  if (!logSynced) {
+    if (!sock || sock.state() !== "connected") return;
+    logSynced = true;
+    if (!want) {
+      // 服务端会话默认开启日志订阅；UI 隐藏/关闭时先显式关闭一次。
+      logDesired = false;
+      sendLogCommand(false);
+      logSubscriptionActive.set(false);
+      return;
+    }
+  }
+  if (want === logDesired) {
+    if (
+      want &&
+      !logSubscribed &&
+      !logSubscribing &&
+      logEnableTimer === undefined &&
+      uiSocket &&
+      uiSocket.state() === "connected"
+    ) {
+      logEnableTimer = setTimeout(() => {
+        logEnableTimer = undefined;
+        void doSubscribeLogs();
+      }, 100);
+    }
+    return;
+  }
+  logDesired = want;
+  if (!want) {
+    if (logEnableTimer !== undefined) {
+      clearTimeout(logEnableTimer);
+      logEnableTimer = undefined;
+    }
+    logSubscribed = false;
+    // 服务端会话默认开启：只要已连接同步过，关闭时总是显式发送 false（幂等）。
+    if (logSynced) sendLogCommand(false);
+    logSubscriptionActive.set(false);
+    return;
+  }
+  if (logSubscribed) {
+    logSubscriptionActive.set(true);
+    return;
+  }
+  if (logSubscribing) return;
+  if (logEnableTimer === undefined) {
+    logEnableTimer = setTimeout(() => {
+      logEnableTimer = undefined;
+      if (!logDesired) return;
+      void doSubscribeLogs();
+    }, 100);
+  }
+}
+
+export function setLogSubscriptionEnabled(next: boolean): void {
+  logSubscriptionEnabled.set(next);
+}
+
+export function toggleLogSubscription(): void {
+  logSubscriptionEnabled.update((v) => !v);
+}
 
 function errText(err: unknown): string {
   if (err instanceof Error) return err.message;
@@ -255,14 +569,26 @@ function mergeRealTasks(remote: TaskDef[]): void {
   tasks.set(next);
 }
 
-function appendRealLog(data: FgoEvent | undefined, fallbackLevel?: string): void {
+function appendServerLog(
+  data: FgoEvent | undefined,
+  fallbackLevel?: string,
+  seq?: number,
+): void {
   if (!data) return;
   const message = data.message ?? "";
   if (!message) return;
+  if (typeof seq === "number" && seq > 0) {
+    if (serverLogSeen.has(seq)) return;
+    serverLogSeen.add(seq);
+    if (serverLogSeen.size > 4096) {
+      serverLogSeen = new Set([...serverLogSeen].slice(-1024));
+    }
+  }
   appendLog(
     normalizeLogLevel(data.level ?? fallbackLevel),
     message,
     extractLogTime(data.time),
+    typeof seq === "number" && seq > 0 ? seq : undefined,
   );
 }
 
@@ -281,11 +607,11 @@ function applyRealEvent(msg: WsEventMessage): void {
     return;
   }
   if (kind === "log") {
-    appendRealLog(data, "info");
+    appendServerLog(data, "info", msg.seq);
     return;
   }
   if (kind === "error") {
-    appendRealLog(data, "error");
+    appendServerLog(data, "error", msg.seq);
     return;
   }
   if (kind === "frame") {
@@ -300,6 +626,8 @@ function applyServerMessage(msg: WsServerMessage): void {
     applyRealStatus(msg.status);
     if (Array.isArray(msg.tasks)) mergeRealTasks(msg.tasks);
   } else if (msg.type === "event") {
+    // 隐藏/关闭时若仍有在途 log 事件，直接忽略；重新显示后由 set_log 拉取最新 200 条。
+    if (msg.event === "log" && (!logSubscriptionActive() || !logDesired)) return;
     applyRealEvent(msg);
   }
 }
@@ -400,6 +728,10 @@ export function initBackendConnection(): void {
   uiSocket = sock;
   sock.subscribe({
     onState: (state) => {
+      if (state !== "connected") {
+        resetLivePreviewOnDisconnect();
+        resetLogSubscriptionOnDisconnect();
+      }
       wsConnectionState.set(state);
       if (state === "connected") {
         wsLastError.set("");
@@ -411,7 +743,20 @@ export function initBackendConnection(): void {
       }
     },
     onMessage: (msg) => applyServerMessage(msg),
-    onFrame: (frame) => setBlobFrame(frame.jpeg, frame.seq),
+    onFrame: (frame) => {
+      if (!livePreviewActive()) {
+        if (manualCapturePending) {
+          manualCapturePending = false;
+          if (manualCaptureTimer !== undefined) {
+            clearTimeout(manualCaptureTimer);
+            manualCaptureTimer = undefined;
+          }
+          setBlobFrame(frame.jpeg, frame.seq);
+        }
+        return;
+      }
+      setBlobFrame(frame.jpeg, frame.seq);
+    },
   });
   sock.start();
 }
@@ -626,9 +971,11 @@ export function appendLog(
   level: LogEntry["level"],
   message: string,
   time?: string,
+  seq?: number,
 ): void {
   const entry: LogEntry = {
     id: nextLogId++,
+    seq,
     time: time || nowTimeStr(),
     level,
     message,
@@ -636,6 +983,44 @@ export function appendLog(
   logs.update((prev) => {
     const next = [...prev, entry];
     return next.length > LOG_LIMIT ? next.slice(next.length - LOG_LIMIT) : next;
+  });
+}
+
+/** 合并 set_log 返回的最新 200 条 UI 日志：按服务端 id 去重排序，保留本地 UI 操作日志。 */
+export function applyServerLogBatch(items: unknown[]): void {
+  const incoming: LogEntry[] = [];
+  for (const raw of items) {
+    if (!raw || typeof raw !== "object") continue;
+    const r = raw as Record<string, unknown>;
+    const message = typeof r.message === "string" ? r.message : "";
+    if (!message) continue;
+    const seq = typeof r.id === "number" && r.id > 0 ? r.id : undefined;
+    incoming.push({
+      id: nextLogId++,
+      seq,
+      time: extractLogTime(r.time) ?? nowTimeStr(),
+      level: normalizeLogLevel(r.level),
+      message,
+    });
+  }
+  logs.update((prev) => {
+    const locals = prev.filter((e) => typeof e.seq !== "number");
+    const bySeq = new Map<number, LogEntry>();
+    for (const e of prev) {
+      if (typeof e.seq === "number") bySeq.set(e.seq, e);
+    }
+    for (const e of incoming) {
+      if (typeof e.seq === "number") bySeq.set(e.seq, e);
+    }
+    const serverEntries = [...bySeq.values()]
+      .sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0))
+      .slice(-200);
+    serverLogSeen = new Set(
+      serverEntries
+        .map((e) => e.seq)
+        .filter((v): v is number => typeof v === "number"),
+    );
+    return [...locals, ...serverEntries].slice(-LOG_LIMIT);
   });
 }
 
@@ -842,12 +1227,19 @@ export function connectDevice(serial: string): void {
 export function captureFrame(withLog = true): void {
   if (backendMode() === "real") {
     if (withLog) appendLog("info", "已请求抓帧刷新预览");
+    manualCapturePending = true;
+    if (manualCaptureTimer !== undefined) clearTimeout(manualCaptureTimer);
+    manualCaptureTimer = setTimeout(() => {
+      manualCapturePending = false;
+      manualCaptureTimer = undefined;
+    }, 3000);
     void (async () => {
       const sock = uiSocket;
       try {
         if (!sock || sock.state() !== "connected") {
           throw new UiSocketCommandError("WebSocket 未连接", "not_connected");
         }
+        sock.resetFrameSeq();
         await sock.sendCommand("capture");
         wsLastError.set("");
       } catch (err) {
@@ -863,6 +1255,11 @@ export function captureFrame(withLog = true): void {
               backendToken() || undefined,
             );
             if (seq > 0) {
+              manualCapturePending = false;
+              if (manualCaptureTimer !== undefined) {
+                clearTimeout(manualCaptureTimer);
+                manualCaptureTimer = undefined;
+              }
               setHttpFrame(screenshotUrl(backendBaseUrl(), seq), seq);
             }
             wsLastError.set("");
@@ -1002,6 +1399,7 @@ function finishTaskClean(taskName: string, detail: string): void {
 
 export async function startTask(taskIdOverride?: string): Promise<void> {
   const tid = taskIdOverride ?? selectedTaskId();
+  if (tid === "preview") livePreviewEnabled.set(true);
   const def = tasks().find((t) => t.id === tid);
   if (!def) return;
 

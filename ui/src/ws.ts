@@ -129,6 +129,11 @@ export class UiSocket {
     return this.lastSeq;
   }
 
+  /** 重置二进制帧去重游标（重新订阅实时画面时确保首帧可被接收）。 */
+  resetFrameSeq(): void {
+    this.lastFrameSeq = -1;
+  }
+
   subscribe(listener: UiSocketListener): () => void {
     this.listeners.add(listener);
     return () => {

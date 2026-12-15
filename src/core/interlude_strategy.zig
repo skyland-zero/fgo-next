@@ -424,7 +424,7 @@ pub fn refreshCtx(current: *?Loaded, ctx: *context.Context, custom_path: []const
         return;
     };
     if (res.reloaded) {
-        ctx.logf("info", "{s}关卡攻略库: {d} 条规则 ({s})", .{
+        ctx.techLogf("info", "{s}关卡攻略库: {d} 条规则 ({s})", .{
             if (had_loaded) "热更新" else "已加载",
             res.count,
             res.source,

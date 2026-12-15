@@ -11,14 +11,15 @@ import {
   clearLogs,
   copyLogsToClipboard,
   frameUrl,
-  isPreviewRunning,
-  isRunning,
+  livePreviewActive,
+  livePreviewEnabled,
   logAutoScroll,
+  logSubscriptionEnabled,
   logs,
   previewHeight,
   shotSeq,
-  startTask,
-  stopTask,
+  toggleLivePreview,
+  toggleLogSubscription,
   updatePanelSizes,
 } from "../store";
 import { ActionButton, StatusBadge } from "./ui";
@@ -51,6 +52,16 @@ function GamePreview() {
           <View class="items-center justify-center gap-0.5">
             <Text class="text-[11px] font-normal text-[#6E7781] dark:text-[#9CA3AF]">
               游戏画面占位
+            </Text>
+            <Text
+              class="text-[10px] font-normal text-[#949CA6] dark:text-[#7D8590]"
+              style={{ fontVariant: ["tabular-nums"] }}
+            >
+              {livePreviewEnabled()
+                ? livePreviewActive()
+                  ? "实时画面已开启 · 等待画面（约 5 秒/帧）"
+                  : "实时画面准备中（约 5 秒/帧）"
+                : "实时画面已关闭（约 5 秒/帧）"}
             </Text>
             <Text
               class="text-[10px] font-normal text-[#949CA6] dark:text-[#7D8590]"
@@ -112,12 +123,26 @@ export function MonitorPane() {
               </Text>
               <StatusBadge
                 text={`帧#${shotSeq()}`}
-                tone={isPreviewRunning() ? "info" : "neutral"}
+                tone={livePreviewActive() ? "info" : "neutral"}
                 class="px-1"
               />
             </View>
 
             <View class="flex-row items-center gap-0.5 shrink-0">
+              <ActionButton
+                testID="live-preview-toggle-btn"
+                label={livePreviewEnabled() ? "画面 开" : "画面 关"}
+                size="xs"
+                variant={livePreviewEnabled() ? "secondary" : "ghost"}
+                class="h-[22px] px-1"
+                textClass="text-[11px]"
+                tooltip={
+                  livePreviewEnabled()
+                    ? "关闭实时画面（约 5 秒/帧）"
+                    : "开启实时画面（约 5 秒/帧）"
+                }
+                onPress={() => toggleLivePreview()}
+              />
               <ActionButton
                 testID="capture-frame-btn"
                 label="抓帧"
@@ -128,31 +153,6 @@ export function MonitorPane() {
                 tooltip="立即抓取一帧"
                 onPress={() => captureFrame(true)}
               />
-              <If
-                when={isPreviewRunning()}
-                else={
-                  <ActionButton
-                    testID="toggle-preview-btn"
-                    label="▶ 预览"
-                    size="xs"
-                    variant="secondary"
-                    class="h-[22px] px-1"
-                    textClass="text-[11px]"
-                    disabled={isRunning()}
-                    onPress={() => void startTask("preview")}
-                  />
-                }
-              >
-                <ActionButton
-                  testID="toggle-preview-btn"
-                  label="■ 停"
-                  size="xs"
-                  variant="destructive"
-                  class="h-[22px] px-1"
-                  textClass="text-[11px]"
-                  onPress={() => stopTask("已关闭实时预览")}
-                />
-              </If>
             </View>
           </View>
 
@@ -172,6 +172,20 @@ export function MonitorPane() {
             </Text>
 
             <View class="flex-row items-center gap-0.5 shrink-0">
+              <ActionButton
+                testID="log-subscription-btn"
+                label={logSubscriptionEnabled() ? "日志 开" : "日志 关"}
+                size="xs"
+                variant={logSubscriptionEnabled() ? "secondary" : "ghost"}
+                class="h-[22px] px-1"
+                textClass="text-[11px]"
+                tooltip={
+                  logSubscriptionEnabled()
+                    ? "关闭日志推送（关闭后重新打开会拉取最新 200 条）"
+                    : "开启日志推送（拉取最新 200 条）"
+                }
+                onPress={() => toggleLogSubscription()}
+              />
               <ActionButton
                 label={logAutoScroll() ? "滚底" : "手动"}
                 size="xs"

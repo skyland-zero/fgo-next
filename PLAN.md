@@ -479,7 +479,8 @@ data: {"kind":"frame","seq":77,"time":"…"}
   - **根因**：5 个随 OCR 初始化创建、任务期间常驻 Running 的 ONNX Runtime 线程池线程在 390s 时各耗 ~115s CPU，而主任务线程仅 ~83s；任务高频 OCR（约 10 次/秒）让它们持续自旋等活。同屏全屏 OCR 基准：10 次时 1.66s CPU / 750ms → 0.28s CPU / 759ms；30 次时 5.22s CPU / 1670ms → 0.58s CPU / 1715ms（单次中位 13→15ms、p95 26→27ms，总墙钟 +2.7%）。
   - **改动**：`src/ort.zig` 的 `createSession` 用 `AddSessionConfigEntry` 设置 `session.intra_op.allow_spinning=0` 与 `session.inter_op.allow_spinning=0`（配置失败仅告警，不阻断会话）。
   - **复测**：同一幕间战斗续测 45s 平均 0.46 核（优化前 1.66 核），WS 帧约 4.5fps，任务/画面正常；`zig build` 与 ReleaseFast 临时 prefix 构建通过；未跑 `zig build test`。
-  - **仍可优化（未做）**：无 UI 客户端时跳过任务帧 JPEG 编码（`frameAdapter` 现固定 180ms 节流，实测 14.4ms/帧）；战斗等待循环每轮无 sleep（建议加 `poll_ms` 节拍，但需注意去掉编码后轮询会变快）；WS 重连补发时同一最新帧会按历史 frame 事件重复发送（建议按 seq 去重）；任务结束后私有内存较基线高约 70MB（疑为 ORT arena/模板缓存，可评估关闭 CPU mem arena 或裁剪缓存）。
+  - **后续 UI 帧优化（2026-12-15 已实施）**：任务帧仅在 WS/SSE 消费者存在时编码（无消费者时跳过 180ms JPEG 节流编码，实测 14.4ms/帧）；WS/SSE 连接登记消费者，无消费者时不发 frame 事件；WS 按 `frame_seq` 去重，重连补发历史 frame 事件不再重复发送最新帧。waitFormation 已加 90→180ms 自适应退避（前 8 次快响应），其余战斗等待循环与帧缓冲池未动。
+  - **watcher 通道**：`dev/interlude_watch.mjs` / `.py` 默认 `mumu:0`（`FGO_DEVICE` 可覆盖），连接失败自动回退 `127.0.0.1:16384`；旧 watcher ADB 抓帧约 230ms/次，`mumu:0` 约 11ms/次。
 
 - ✅ 内存占用优化（2026-12-15）：
   - **懒加载 det**：`src/ort.zig` 不再在 `initOcr` 创建 det 会话，改为首次 `area()` 时 `ensureDetLocked()`；当前任务链只用 rec（text/text_batch），`area` 无调用。实测连接空闲工作集 60.2→50.4MB、私有 152.8→141.3MB、线程 19→17；OCR 墙钟不变。
@@ -488,6 +489,15 @@ data: {"kind":"frame","seq":77,"time":"…"}
   - **不采用**：关闭 ORT CPU arena/mem pattern 后 boot 私有内存 141→177MB（反而更高），延迟无收益。
   - 验证：ReleaseFast `zig build` 通过；MCP OCR、幕间任务短窗、撤退清理正常；未跑单测。
 
+- ✅ CPU 占用优化（2026-12-15，对比 MaaFgo v2.0.52 后，完整对比与优化过程见 `docs/performance-optimization.md`）：
+  - **定位（逐线程采样 + [perf] 日志）**：① 任务启动/战斗等待的轮询循环把 OCR 当每 tick 检查执行——战斗 unknown 分支每 tick 对 700×195 标题区 OCR、进战等待循环每轮 6~8 次 OCR、剧情 skipDialogue 每轮多次 OCR；ORT rec 默认 6 线程，单次 OCR 跨线程 CPU 约为墙钟 4 倍，导致 106s 任务里 OCR 占掉过半 CPU。② main/mcp/http/ws/notify 全部走 page_allocator，帧/事件/日志等小分配反复 VirtualAlloc。③ 模板匹配与 OCR 只做单帧缓存，动画期间场景其余区域变化就会重算静态 UI ROI。④ 预览帧 180ms 同步 JPEG 编码（14.4ms/帧）。
+  - **改动**：`src/core/context.zig` 增加跨帧 ROI 像素指纹备忘录（OCR 48 项 + 模板匹配 128 项环形，`ocrText`/`ocrTextBatch`/`rawTemplate` 命中复用，缩放模板淘汰清空匹配备忘录）；`src/core/battle.zig` unknown 分支弹窗检查按 8/16 tick 节流；`src/core/detect.zig` 的 findEnemyStatusClose 先 cross/close 模板预检再 OCR；`src/core/task_interlude.zig` 进战等待先判 fade 并每 4 tick 才做带 OCR 的结算/助战/剧情/弹窗检查，skipDialogue 的 isChooseFriend/结算/离开界面检查降频到 4/12 tick；`src/ort.zig` rec 默认 intra-op=2（FGO_OCR_THREADS 可覆盖，0=ORT 默认，1 更省 CPU 但剧情跳过慢约 2.5s）；main/mcp_main/http_server/sse/ui_ws/notify_feishu/feishu_ws/device_mumu 切到 `std.heap.smp_allocator`；`src/engine.zig` 预览帧节流 180→250ms（4fps）。
+  - **同机实测（ReleaseFast、mumu:0、模拟 WS、0 AP 幕间「天之理」，同采样脚本）**：任务 0-106s 平均 **0.505→0.189 核**（总 CPU 53.5→19.9s，-63%）；战斗稳态 **0.397→0.138 核**（-65%）；启动窗口 **0.72→0.27 核**；线程峰值 27→26，OpenCV 线程数默认 1 后降至 21（匹配耗时不变）；工作集 峰值 119→116MB、稳态约 112MB；WS 帧 326→267（节流 4fps）。OCR 单次墙钟平均约 10.8→10.7ms 未变（rec 2 线程在受控启动窗口 CPU 15.4→10.1s、剧情跳过/进战墙钟 18.6/35.6s vs 18.4/35.8s 基本不变）；T1 动画等待 30.0s 与优化前一致。未跑 `zig build test`；其余等待循环节拍、帧缓冲复用、JPEG 编码器替换未动。
+
+- ✅ 战斗选敌防误触状态详情（2026-12-15）：
+  - **根因**：`turn.zig` 所有敌位点击走盲点 HP 栏中心，不识别蓝框选中态；`castServantSkillFast` 在覆盖层仍可见时会二次点击已选中敌人，且 `hasSkillSelectionOverlay` 的 cross 与状态详情弹窗关闭叉号同区；`chooseTacticalTarget` 每波首回合也会重点。
+  - **改动**：`src/core/detect.zig` 新增 `probeEnemyTarget`/`isEnemyTargeted`（参考 MaaFgo `战斗_敌人N_选中`：单排 3 敌/双排 6 敌职阶框上尖+左尖亮蓝描边颜色匹配，阈值按 MuMu 1280x720 实拍校准 H170~230/S≥80/V≥150，双 ROI 同时 ≥30/15 像素）；`src/core/keys.zig` 新增职阶图标点击矩形（MaaFgo ENEMY_POINT/双排选择敌人点位）；`src/core/turn.zig` 以幂等 `ensureEnemyTargeted` 替换 `tapEnemyRect`：弹窗先关、蓝框已选中直接跳过、未选中才点一次并轮询蓝框确认、误触详情关闭且不重复点击，接入 ClassicTurn/PlanTurn/Turn 技能选敌、御主技能、战前预选与选卡换锁；`waitTurnBeginFast` 增加状态详情关闭；`src/mcp.zig` 新增只读 `enemy_target_probe` 校准工具（docs/mcp.md 同步）。
+  - **验证**：Zig 0.17.1 `zig build` 双目标通过；按单元测试纪律未跑 `zig build test`；未连 MuMu 实机复测（留待设备空闲时用 `enemy_target_probe` 复核并跑多敌战斗日志）。
 ## 5. 编译与资源纪律
 
 - 依赖预算：除 `third_party/` 的单头文件外零外部依赖；新增任何库先过

@@ -48,6 +48,21 @@ pub const EventCopy = struct {
 };
 
 const max_events: usize = 512;
+/// UI 日志环容量（供 set_log 拉取最新 200 条，留余量避免边界）。
+const max_ui_logs: usize = 256;
+/// 日志文件单文件上限与保留的历史份数（按大小轮转）。
+const log_rotate_bytes: u64 = 10 * 1024 * 1024;
+const log_rotate_keep: usize = 3;
+
+/// UI 通道日志条目（只存进度/成功/失败等用户日志，技术日志直接落盘）。
+const UiLogEntry = struct {
+    id: u64,
+    time: [32]u8 = undefined,
+    time_len: u8 = 0,
+    level: [8]u8 = undefined,
+    level_len: u8 = 0,
+    message: []u8,
+};
 
 pub const Engine = struct {
     allocator: std.mem.Allocator,
@@ -70,8 +85,23 @@ pub const Engine = struct {
     /// 最新一帧的序号，截图端点标注在 X-Frame-Seq 响应头。
     frame_seq: u64 = 0,
     latest_jpeg: []u8 = &.{},
+    /// 最近一次写入 latest_jpeg 的时间（ms）；无消费者时任务帧不编码，截图端点据此判断缓存是否过期。
+    latest_frame_ms: i64 = 0,
     jpeg_quality: i32 = 70,
+    /// 上一次入队预览帧的时间（ms，单调时钟）；用于预览间隔节流。
     last_task_frame_ms: std.atomic.Value(i64) = .init(0),
+    /// 实时画面观看者数（WS 显式订阅 set_preview，SSE 显式 ?frames=1）。
+    /// 为 0 时不抓预览、不编码、不复制、不发 frame 事件。
+    frame_consumers: std.atomic.Value(u32) = .init(0),
+    /// 实时画面预览间隔（ms），默认 5000（约 0.2fps）；手动抓帧不受限制。
+    preview_interval_ms: std.atomic.Value(u64) = .init(5000),
+    /// 预览编码线程：pending/spare 双缓冲 + 复用 Encoder，latest-wins 不排队。
+    preview_mutex: std.Io.Mutex = .init,
+    preview_cond: std.Io.Condition = .init,
+    preview_thread: ?std.Thread = null,
+    preview_shutdown: bool = false,
+    preview_pending: ?vision_mod.RgbaImage = null,
+    preview_spare: ?vision_mod.RgbaImage = null,
     last_error: []const u8 = "",
 
     /// 任务线程（当前仅 preview）。
@@ -104,9 +134,17 @@ pub const Engine = struct {
 
     /// SSE 事件环形缓冲（最近 512 条，data 为整行 JSON 负荷）。
     events: std.ArrayList(StoredEvent) = .empty,
+    /// 最近 UI 通道日志（最新 200 供隐藏后重新显示时拉取）。
+    ui_logs: std.ArrayList(UiLogEntry) = .empty,
     next_event_id: u64 = 1,
     /// 事件到达唤醒（SSE/WebSocket 等待新事件，避免固定轮询延迟）。
     event_cond: std.Io.Condition = .init,
+    /// 日志文件 sink：全部日志（UI + 技术/perf/debug）按大小轮转写入。
+    log_mutex: std.Io.Mutex = .init,
+    log_file: ?std.Io.File = null,
+    log_path: []u8 = &.{},
+    log_size: u64 = 0,
+    log_max_bytes: u64 = log_rotate_bytes,
 
     templates: templates_mod.TemplateStore,
 
@@ -139,6 +177,7 @@ pub const Engine = struct {
     /// 释放引擎持有的设备与字符串（进程级单例可不调，测试须调）。
     pub fn deinit(self: *Engine) void {
         self.stopTask();
+        self.shutdownPreview();
         if (self.adb_device) |d| d.deinit();
         if (self.mumu_device) |d| d.deinit();
         if (self.device.len > 0) self.allocator.free(self.device);
@@ -148,6 +187,12 @@ pub const Engine = struct {
             if (e.data.len > 0) self.allocator.free(e.data);
         }
         self.events.deinit(self.allocator);
+        for (self.ui_logs.items) |e| self.allocator.free(e.message);
+        self.ui_logs.deinit(self.allocator);
+        if (self.log_file) |f| f.close(self.io);
+        self.log_file = null;
+        if (self.log_path.len > 0) self.allocator.free(self.log_path);
+        self.log_path = &.{};
         self.templates.deinit();
         if (self.ocr_ort) |o| o.deinit();
         if (self.farm_quest.len > 0) self.allocator.free(self.farm_quest);
@@ -205,6 +250,8 @@ pub const Engine = struct {
             .token = &self.task_token,
             .log_fn = logAdapter,
             .log_ptr = self,
+            .tech_log_fn = techLogAdapter,
+            .tech_log_ptr = self,
             .on_frame_fn = frameAdapter,
             .on_frame_ptr = self,
             .initial_team = init_team,
@@ -216,17 +263,182 @@ pub const Engine = struct {
 
     fn logAdapter(ptr: *anyopaque, level: []const u8, message: []const u8) void {
         const eng: *Engine = @ptrCast(@alignCast(ptr));
-        eng.publishLog(level, message);
+        // debug/性能日志属于技术通道，只写日志文件，不进 UI 事件环。
+        if (std.mem.eql(u8, level, "debug") or
+            std.mem.eql(u8, level, "trace") or
+            std.mem.eql(u8, level, "perf"))
+        {
+            eng.publishTechLog(level, message);
+        } else {
+            eng.publishLog(level, message);
+        }
+    }
+
+    fn techLogAdapter(ptr: *anyopaque, level: []const u8, message: []const u8) void {
+        const eng: *Engine = @ptrCast(@alignCast(ptr));
+        eng.publishTechLog(level, message);
     }
 
     fn frameAdapter(ptr: *anyopaque, img: *const vision_mod.RgbaImage) void {
         const eng: *Engine = @ptrCast(@alignCast(ptr));
-        // 高频任务轮询（70~90ms）时对同步 JPEG 编码做 180ms 节流（~5.5fps > 前端 ~4fps），避免拖慢战斗主循环。
-        const now_ms: i64 = @intCast(@divTrunc(std.Io.Timestamp.now(eng.io, .awake).toNanoseconds(), 1_000_000));
-        const prev_ms = eng.last_task_frame_ms.load(.monotonic);
-        if (prev_ms > 0 and now_ms - prev_ms < 180) return;
-        eng.last_task_frame_ms.store(now_ms, .monotonic);
-        eng.storeTaskFrame(img);
+        eng.tryQueuePreviewFrame(img);
+    }
+
+    fn previewNowMs(self: *Engine) i64 {
+        return @intCast(@divTrunc(std.Io.Timestamp.now(self.io, .awake).toNanoseconds(), 1_000_000));
+    }
+
+    /// 有观看者且到达预览间隔时，把当前帧复制进 pending 缓冲并唤醒编码线程；
+    /// 无观看者/未到期时只有原子读，不做复制与编码。
+    fn tryQueuePreviewFrame(self: *Engine, img: *const vision_mod.RgbaImage) void {
+        if (self.frame_consumers.load(.acquire) == 0) return;
+        if (img.width == 0 or img.height == 0 or img.pix.len == 0) return;
+        const interval: i64 = @intCast(self.preview_interval_ms.load(.monotonic));
+        const now_ms = self.previewNowMs();
+        var prev = self.last_task_frame_ms.load(.monotonic);
+        while (true) {
+            if (prev != 0 and now_ms - prev < interval) return;
+            if (self.last_task_frame_ms.cmpxchgWeak(prev, now_ms, .monotonic, .monotonic)) |actual| {
+                prev = actual;
+                continue;
+            }
+            break;
+        }
+        self.enqueuePreviewFrame(img);
+    }
+
+    fn previewBufferLocked(self: *Engine, need: usize) ?*vision_mod.RgbaImage {
+        if (self.preview_pending == null) {
+            if (self.preview_spare) |sp| {
+                self.preview_pending = sp;
+                self.preview_spare = null;
+            }
+        }
+        var p: *vision_mod.RgbaImage = undefined;
+        if (self.preview_pending) |*existing| {
+            p = existing;
+        } else {
+            const fresh = self.allocator.alloc(u8, need) catch return null;
+            self.preview_pending = .{ .width = 0, .height = 0, .pix = fresh };
+            p = &self.preview_pending.?;
+        }
+        if (p.pix.len != need) {
+            const fresh = self.allocator.alloc(u8, need) catch return null;
+            if (p.pix.len > 0) self.allocator.free(p.pix);
+            p.pix = fresh;
+        }
+        return p;
+    }
+
+    fn enqueuePreviewFrame(self: *Engine, img: *const vision_mod.RgbaImage) void {
+        const need = img.pix.len;
+        self.preview_mutex.lockUncancelable(self.io);
+        if (self.preview_shutdown) {
+            self.preview_mutex.unlock(self.io);
+            return;
+        }
+        if (self.preview_thread == null) {
+            self.preview_thread = std.Thread.spawn(.{}, previewWorkerMain, .{self}) catch null;
+        }
+        if (self.preview_thread == null) {
+            self.preview_mutex.unlock(self.io);
+            // 极端情况下线程启动失败：回退同步编码，保持旧语义。
+            const jpg = jpeg_mod.encodeJpeg(self.allocator, img, self.jpeg_quality) catch {
+                self.publishTechLog("warn", "预览帧编码失败");
+                return;
+            };
+            self.commitPreviewFrame(jpg);
+            return;
+        }
+        const dst = self.previewBufferLocked(need) orelse {
+            self.preview_mutex.unlock(self.io);
+            return;
+        };
+        dst.width = img.width;
+        dst.height = img.height;
+        @memcpy(dst.pix[0..need], img.pix[0..need]);
+        self.preview_cond.broadcast(self.io);
+        self.preview_mutex.unlock(self.io);
+    }
+
+    fn previewWorkerMain(self: *Engine) void {
+        var enc = jpeg_mod.Encoder.init(self.allocator);
+        defer enc.deinit();
+        while (true) {
+            self.preview_mutex.lockUncancelable(self.io);
+            while (!self.preview_shutdown and self.preview_pending == null) {
+                self.preview_cond.waitUncancelable(self.io, &self.preview_mutex);
+            }
+            if (self.preview_shutdown) {
+                self.preview_mutex.unlock(self.io);
+                return;
+            }
+            var job = self.preview_pending.?;
+            self.preview_pending = null;
+            self.preview_mutex.unlock(self.io);
+
+            const jpg_opt: ?[]u8 = enc.encode(&job, self.jpeg_quality) catch null;
+            if (jpg_opt == null) self.publishTechLog("warn", "预览帧编码失败");
+
+            self.preview_mutex.lockUncancelable(self.io);
+            const active = !self.preview_shutdown and self.frame_consumers.load(.acquire) > 0;
+            if (self.preview_spare == null) {
+                self.preview_spare = job;
+            } else if (job.pix.len > 0) {
+                self.allocator.free(job.pix);
+            }
+            self.preview_mutex.unlock(self.io);
+            if (jpg_opt) |jpg| {
+                if (active) {
+                    self.commitPreviewFrame(jpg);
+                } else {
+                    self.allocator.free(jpg);
+                }
+            }
+        }
+    }
+
+    fn shutdownPreview(self: *Engine) void {
+        self.preview_mutex.lockUncancelable(self.io);
+        self.preview_shutdown = true;
+        self.preview_cond.broadcast(self.io);
+        const th = self.preview_thread;
+        self.preview_thread = null;
+        self.preview_mutex.unlock(self.io);
+        if (th) |t| t.join();
+        if (self.preview_pending) |*p| {
+            if (p.pix.len > 0) self.allocator.free(p.pix);
+            self.preview_pending = null;
+        }
+        if (self.preview_spare) |*p| {
+            if (p.pix.len > 0) self.allocator.free(p.pix);
+            self.preview_spare = null;
+        }
+    }
+
+    /// 预览编码完成：写 latest_jpeg / frame_seq，并在仍有观看者时广播 frame 事件。
+    fn commitPreviewFrame(self: *Engine, jpg: []u8) void {
+        var seq: u64 = 0;
+        {
+            self.mutex.lockUncancelable(self.io);
+            if (self.latest_jpeg.len > 0) self.allocator.free(self.latest_jpeg);
+            self.latest_jpeg = jpg;
+            self.latest_frame_ms = self.previewNowMs();
+            self.frame_seq += 1;
+            seq = self.frame_seq;
+            self.stage = "运行中";
+            self.mutex.unlock(self.io);
+        }
+        if (self.frame_consumers.load(.acquire) > 0) self.publishFrame(seq);
+    }
+
+    /// 旧同步入口（兼容/回退）：编码 JPEG → 刷帧缓存 → 发 frame 事件。
+    fn storeTaskFrame(self: *Engine, img: *const vision_mod.RgbaImage) void {
+        const jpg = jpeg_mod.encodeJpeg(self.allocator, img, self.jpeg_quality) catch {
+            self.publishTechLog("warn", "预览帧编码失败");
+            return;
+        };
+        self.commitPreviewFrame(jpg);
     }
 
     fn teamAdapter(ptr: *anyopaque, profile: *const core_context.TeamProfile) void {
@@ -236,23 +448,34 @@ pub const Engine = struct {
         eng.last_team = profile.*;
     }
 
-    /// 任务帧回写：编码 JPEG → 刷帧缓存 → 发 frame 事件（Context 帧回调与 preview 共用）。
-    fn storeTaskFrame(self: *Engine, img: *const vision_mod.RgbaImage) void {
-        const jpg = jpeg_mod.encodeJpeg(self.allocator, img, self.jpeg_quality) catch {
-            self.publishLog("warn", "预览帧编码失败");
-            return;
-        };
-        var seq: u64 = 0;
-        {
-            self.mutex.lockUncancelable(self.io);
-            if (self.latest_jpeg.len > 0) self.allocator.free(self.latest_jpeg);
-            self.latest_jpeg = jpg;
-            self.frame_seq += 1;
-            seq = self.frame_seq;
-            self.stage = "运行中";
-            self.mutex.unlock(self.io);
-        }
-        self.publishFrame(seq);
+    /// 实时画面观看者订阅/退订；0→1 时重置到期时间，让首帧尽快到达。
+    pub fn addFrameConsumer(self: *Engine) void {
+        const prev = self.frame_consumers.fetchAdd(1, .monotonic);
+        if (prev == 0) self.last_task_frame_ms.store(0, .monotonic);
+    }
+
+    pub fn removeFrameConsumer(self: *Engine) void {
+        _ = self.frame_consumers.fetchSub(1, .monotonic);
+    }
+
+    /// 设置实时画面预览间隔（ms，限制 500..60000，默认 5000）。
+    pub fn setPreviewIntervalMs(self: *Engine, ms: u64) void {
+        const clamped = @min(@max(ms, 500), 60_000);
+        _ = self.preview_interval_ms.swap(clamped, .monotonic);
+        self.last_task_frame_ms.store(0, .monotonic);
+    }
+
+    pub fn previewIntervalMs(self: *Engine) u64 {
+        return self.preview_interval_ms.load(.monotonic);
+    }
+
+    fn previewDueInMs(self: *Engine) i64 {
+        const interval: i64 = @intCast(self.preview_interval_ms.load(.monotonic));
+        const prev = self.last_task_frame_ms.load(.monotonic);
+        if (prev == 0) return 0;
+        const elapsed = self.previewNowMs() - prev;
+        if (elapsed >= interval) return 0;
+        return interval - elapsed;
     }
 
     /// 读取并清零自上次调用以来的识别/截图性能计数（MCP perf 工具用）。
@@ -332,31 +555,151 @@ pub const Engine = struct {
 
     // ------------------------------------------------------------ 事件枢纽
 
-    /// 须已持 mutex：追加一条事件（data 所有权转入），超限淘汰最旧。
-    fn appendEventLocked(self: *Engine, event: []const u8, data: []const u8) void {
+    /// 须已持 mutex：追加一条事件（data 所有权转入），超限淘汰最旧；返回分配的事件 id。
+    fn appendEventLocked(self: *Engine, event: []const u8, data: []const u8) u64 {
         const id = self.next_event_id;
         self.next_event_id += 1;
         self.events.append(self.allocator, .{ .id = id, .event = event, .data = data }) catch {
             self.allocator.free(data);
-            return;
+            return id;
         };
         while (self.events.items.len > max_events) {
             const old = self.events.orderedRemove(0);
             self.allocator.free(old.data);
         }
         self.event_cond.broadcast(self.io);
+        return id;
+    }
+
+    /// 须已持 mutex：记录一条 UI 日志（供隐藏后重新显示时拉取最新 N 条）。
+    fn appendUiLogLocked(self: *Engine, id: u64, time: []const u8, level: []const u8, message: []const u8) void {
+        const msg = self.allocator.dupe(u8, message) catch return;
+        var entry = UiLogEntry{ .id = id, .message = msg };
+        const tl: usize = @min(time.len, entry.time.len);
+        @memcpy(entry.time[0..tl], time[0..tl]);
+        entry.time_len = @intCast(tl);
+        const ll: usize = @min(level.len, entry.level.len);
+        @memcpy(entry.level[0..ll], level[0..ll]);
+        entry.level_len = @intCast(ll);
+        self.ui_logs.append(self.allocator, entry) catch {
+            self.allocator.free(msg);
+            return;
+        };
+        while (self.ui_logs.items.len > max_ui_logs) {
+            const old = self.ui_logs.orderedRemove(0);
+            self.allocator.free(old.message);
+        }
     }
 
     fn nowRfc(self: *Engine, buf: []u8) []const u8 {
         return formatRfc3339(buf, epochSeconds(self));
     }
 
+    // ------------------------------------------------------------ 日志文件 sink
+
+    /// 设置日志文件路径（空串=关闭文件日志）；启动时调用一次。
+    pub fn setLogFile(self: *Engine, path: []const u8) void {
+        self.log_mutex.lockUncancelable(self.io);
+        defer self.log_mutex.unlock(self.io);
+        if (self.log_file) |f| f.close(self.io);
+        self.log_file = null;
+        self.log_size = 0;
+        if (self.log_path.len > 0) self.allocator.free(self.log_path);
+        self.log_path = &.{};
+        if (path.len == 0) return;
+        self.log_path = self.allocator.dupe(u8, path) catch return;
+        self.openLogFileLocked(false);
+    }
+
+    fn openLogFileLocked(self: *Engine, truncate: bool) void {
+        if (self.log_path.len == 0) return;
+        if (std.mem.lastIndexOfAny(u8, self.log_path, "/\\")) |dir_end| {
+            if (dir_end > 0) std.Io.Dir.cwd().createDirPath(self.io, self.log_path[0..dir_end]) catch {};
+        }
+        const f = std.Io.Dir.cwd().createFile(self.io, self.log_path, .{ .truncate = truncate, .read = true }) catch return;
+        if (truncate) {
+            self.log_file = f;
+            self.log_size = 0;
+            return;
+        }
+        const st = f.stat(self.io) catch {
+            f.close(self.io);
+            return;
+        };
+        self.log_file = f;
+        self.log_size = st.size;
+        if (self.log_size >= self.log_max_bytes) self.rotateLogLocked();
+    }
+
+    /// 须已持 log_mutex：base -> .1，.1 -> .2 ...，删除最旧备份并新建空 base。
+    fn rotateLogLocked(self: *Engine) void {
+        if (self.log_file) |f| f.close(self.io);
+        self.log_file = null;
+        self.log_size = 0;
+        const path = self.log_path;
+        const io = self.io;
+
+        if (std.fmt.allocPrint(self.allocator, "{s}.{d}", .{ path, log_rotate_keep })) |p| {
+            defer self.allocator.free(p);
+            std.Io.Dir.cwd().deleteFile(io, p) catch {};
+        } else |_| {}
+
+        var k: usize = log_rotate_keep;
+        while (k > 1) : (k -= 1) {
+            const src = std.fmt.allocPrint(self.allocator, "{s}.{d}", .{ path, k - 1 }) catch break;
+            defer self.allocator.free(src);
+            const dst = std.fmt.allocPrint(self.allocator, "{s}.{d}", .{ path, k }) catch continue;
+            defer self.allocator.free(dst);
+            std.Io.Dir.cwd().rename(src, .cwd(), dst, io) catch {};
+        }
+        if (std.fmt.allocPrint(self.allocator, "{s}.1", .{path})) |p1| {
+            defer self.allocator.free(p1);
+            std.Io.Dir.cwd().deleteFile(io, p1) catch {};
+            std.Io.Dir.cwd().rename(path, .cwd(), p1, io) catch {};
+        } else |_| {}
+        self.openLogFileLocked(true);
+    }
+
+    fn writeLogFile(self: *Engine, level: []const u8, time: []const u8, message: []const u8) void {
+        if (self.log_path.len == 0) return;
+        self.log_mutex.lockUncancelable(self.io);
+        defer self.log_mutex.unlock(self.io);
+        if (self.log_file == null) self.openLogFileLocked(false);
+        if (self.log_file == null) return;
+
+        var line_buf: [1024]u8 = undefined;
+        var heap_line: ?[]u8 = null;
+        defer if (heap_line) |h| self.allocator.free(h);
+        const line = std.fmt.bufPrint(&line_buf, "{s} [{s}] {s}\n", .{ time, level, message }) catch blk: {
+            const h = std.fmt.allocPrint(self.allocator, "{s} [{s}] {s}\n", .{ time, level, message }) catch return;
+            heap_line = h;
+            break :blk h;
+        };
+        if (self.log_size > 0 and self.log_size + line.len > self.log_max_bytes) self.rotateLogLocked();
+        const file = self.log_file orelse return;
+        var wbuf: [1024]u8 = undefined;
+        var w = file.writerStreaming(self.io, &wbuf);
+        w.seekTo(self.log_size) catch return;
+        w.interface.writeAll(line) catch return;
+        w.interface.flush() catch return;
+        self.log_size += line.len;
+    }
+
+    /// UI 通道日志：写日志文件 + 事件环 + UI 日志环，触发通知；仅进度/成功/失败等用户日志。
     pub fn publishLog(self: *Engine, level: []const u8, message: []const u8) void {
+        var tbuf: [32]u8 = undefined;
+        const now = self.nowRfc(&tbuf);
+        self.writeLogFile(level, now, message);
+
+        // 通知投递在持锁之前，避免通知中枢回调 Engine 时死锁。
+        if (std.mem.eql(u8, level, "error")) self.notifyEvent(.failure, message);
+        if (std.mem.indexOf(u8, message, "AP") != null or std.mem.indexOf(u8, message, "体力") != null) {
+            self.notifyEvent(.ap, message);
+        }
+
         var aw = std.Io.Writer.Allocating.init(self.allocator);
         errdefer aw.deinit();
         const w = &aw.writer;
-        var tbuf: [32]u8 = undefined;
-        const now = self.nowRfc(&tbuf);
         w.writeAll("{\"kind\":\"log\",\"time\":\"") catch return;
         w.writeAll(now) catch return;
         w.writeAll("\",\"level\":\"") catch return;
@@ -366,15 +709,42 @@ pub const Engine = struct {
         w.writeAll("\"}") catch return;
         const data = aw.toOwnedSlice() catch return;
 
-        // 通知投递在持锁之前，避免通知中枢回调 Engine 时死锁。
-        if (std.mem.eql(u8, level, "error")) self.notifyEvent(.failure, message);
-        if (std.mem.indexOf(u8, message, "AP") != null or std.mem.indexOf(u8, message, "体力") != null) {
-            self.notifyEvent(.ap, message);
-        }
-
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        self.appendEventLocked("log", data);
+        const id = self.appendEventLocked("log", data);
+        self.appendUiLogLocked(id, now, level, message);
+    }
+
+    /// 技术/性能日志：只写日志文件（供 agent 读取优化），不进事件环/UI/通知。
+    pub fn publishTechLog(self: *Engine, level: []const u8, message: []const u8) void {
+        if (self.log_path.len == 0) return;
+        var tbuf: [32]u8 = undefined;
+        const now = self.nowRfc(&tbuf);
+        self.writeLogFile(level, now, message);
+    }
+
+    /// 最近 limit 条 UI 日志的 JSON 数组（供 WS set_log 补发）；调用方 free。
+    pub fn uiLogsJson(self: *Engine, alloc: std.mem.Allocator, limit: usize) ![]u8 {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        var aw = std.Io.Writer.Allocating.init(alloc);
+        errdefer aw.deinit();
+        const w = &aw.writer;
+        try w.writeAll("[");
+        const total = self.ui_logs.items.len;
+        const n = @min(total, limit);
+        for (self.ui_logs.items[total - n ..], 0..) |e, i| {
+            if (i > 0) try w.writeAll(",");
+            try w.print("{{\"id\":{d},\"time\":\"{s}\",\"level\":\"{s}\",\"message\":\"", .{
+                e.id,
+                e.time[0..e.time_len],
+                e.level[0..e.level_len],
+            });
+            try api.writeJsonStringContent(w, e.message);
+            try w.writeAll("\"}");
+        }
+        try w.writeAll("]");
+        return aw.toOwnedSlice();
     }
 
     pub fn publishFrame(self: *Engine, seq: u64) void {
@@ -383,14 +753,14 @@ pub const Engine = struct {
         const data = std.fmt.allocPrint(self.allocator, "{{\"kind\":\"frame\",\"time\":\"{s}\",\"seq\":{d}}}", .{ now, seq }) catch return;
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        self.appendEventLocked("frame", data);
+        _ = self.appendEventLocked("frame", data);
     }
 
     pub fn publishStatus(self: *Engine) void {
         const data = self.statusEventJson(self.allocator) catch return;
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        self.appendEventLocked("status", data);
+        _ = self.appendEventLocked("status", data);
     }
 
     /// 把任务事件投递给通知中枢（空指针=未配置，零开销）。
@@ -720,6 +1090,7 @@ pub const Engine = struct {
         self.device_obj = dev_obj;
         self.device = serial;
         self.latest_jpeg = jpg;
+        self.latest_frame_ms = @intCast(@divTrunc(std.Io.Timestamp.now(self.io, .awake).toNanoseconds(), 1_000_000));
         self.connected = true;
         self.stage = "已连接";
         self.frame_seq += 1;
@@ -796,7 +1167,7 @@ pub const Engine = struct {
         self.task_name = def.def.name;
         self.stage = "启动中";
         self.stop_requested.store(false, .release);
-        self.task_token.cancelled.store(false, .monotonic);
+        self.task_token.reset(self.io);
         self.mutex.unlock(self.io);
 
         self.publishStatus();
@@ -914,7 +1285,7 @@ pub const Engine = struct {
     /// 停止当前任务并等线程退出（无任务时无操作）。
     pub fn stopTask(self: *Engine) void {
         self.stop_requested.store(true, .release);
-        self.task_token.cancel();
+        self.task_token.cancel(self.io);
         const th = blk: {
             self.mutex.lockUncancelable(self.io);
             defer self.mutex.unlock(self.io);
@@ -1197,7 +1568,19 @@ pub const Engine = struct {
         var last_err: []const u8 = "";
         defer if (last_err.len > 0) self.allocator.free(last_err);
 
+        const idle_ms: i64 = @max(@as(i64, 100), @min(interval_ms, 250));
+        const err_ms: i64 = @max(@as(i64, 100), interval_ms);
         while (!self.stop_requested.load(.acquire)) {
+            // 独立 preview 任务也受实时画面订阅门控：无人观看时暂停抓屏，不耗设备/CPU。
+            if (self.frame_consumers.load(.acquire) == 0) {
+                self.io.sleep(.fromMilliseconds(idle_ms), .awake) catch break;
+                continue;
+            }
+            const due = self.previewDueInMs();
+            if (due > 0) {
+                self.io.sleep(.fromMilliseconds(@min(due, 250)), .awake) catch break;
+                continue;
+            }
             var img = dev_obj.screenshot(self.allocator) catch |err| {
                 if (self.translateFailure(serial_copy, adb_dev, mumu_dev, err)) |msg| {
                     if (!std.mem.eql(u8, msg, last_err)) {
@@ -1208,12 +1591,11 @@ pub const Engine = struct {
                         self.allocator.free(msg);
                     }
                 } else |_| {}
-                self.io.sleep(std.Io.Duration.fromMilliseconds(interval_ms), .awake) catch break;
+                self.io.sleep(.fromMilliseconds(err_ms), .awake) catch break;
                 continue;
             };
-            self.storeTaskFrame(&img);
+            self.tryQueuePreviewFrame(&img);
             img.deinit(self.allocator);
-            self.io.sleep(std.Io.Duration.fromMilliseconds(interval_ms), .awake) catch break;
         }
     }
 
@@ -1223,10 +1605,13 @@ pub const Engine = struct {
         self.capture_mutex.lockUncancelable(self.io);
         defer self.capture_mutex.unlock(self.io);
 
-        // 任务运行中直接发缓存帧（与旧 Go 版 Screenshot 语义一致）。
+        // 任务运行中且缓存足够新时直接发缓存；无消费者时任务帧不编码，过期则现场抓一帧。
         {
             self.mutex.lockUncancelable(self.io);
-            const cached: ?[]u8 = if (self.running and self.latest_jpeg.len > 0)
+            const now_ms: i64 = @intCast(@divTrunc(std.Io.Timestamp.now(self.io, .awake).toNanoseconds(), 1_000_000));
+            // 时间戳为 0 视为旧代码/测试手动注入的缓存；真实帧写入都会带时间戳。
+            const fresh = self.latest_frame_ms == 0 or now_ms - self.latest_frame_ms <= 800;
+            const cached: ?[]u8 = if (self.running and self.latest_jpeg.len > 0 and fresh)
                 self.allocator.dupe(u8, self.latest_jpeg) catch null
             else
                 null;
@@ -1281,6 +1666,7 @@ pub const Engine = struct {
         defer self.mutex.unlock(self.io);
         if (self.latest_jpeg.len > 0) self.allocator.free(self.latest_jpeg);
         self.latest_jpeg = jpg;
+        self.latest_frame_ms = @intCast(@divTrunc(std.Io.Timestamp.now(self.io, .awake).toNanoseconds(), 1_000_000));
         self.frame_seq += 1;
         seq_out.* = self.frame_seq;
         return self.allocator.dupe(u8, jpg) catch return error.OutOfMemory;

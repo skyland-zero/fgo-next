@@ -55,7 +55,7 @@ pub fn detectEquipped(ctx: *context.Context, detect: *detect_mod.Detect) ?Equipp
     const alloc = ctx.deps.allocator;
 
     const rows = battlemeta.loadMysticCodes(alloc) catch {
-        ctx.log("warn", "御主礼装识别：礼装表加载失败");
+        ctx.techLog("warn", "御主礼装识别：礼装表加载失败");
         return null;
     };
     defer if (rows.len > 0) alloc.free(rows);
@@ -90,7 +90,7 @@ pub fn detectEquipped(ctx: *context.Context, detect: *detect_mod.Detect) ?Equipp
     }
 
     if (!any_icon) {
-        ctx.log("warn", "御主礼装识别：mystic_codes 模板不可用");
+        ctx.techLog("warn", "御主礼装识别：mystic_codes 模板不可用");
         return null;
     }
     if (!std.math.isFinite(best_raw)) {

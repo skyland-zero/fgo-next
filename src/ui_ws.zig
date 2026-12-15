@@ -2,7 +2,7 @@
 //!
 //! 设计见 docs/ui-websocket-plan.md：
 //!   - 文本消息：hello / snapshot / event / result / ping；
-//!   - 命令：status / devices / tasks / connect / start / stop / reload / capture；
+//!   - 命令：status / devices / tasks / connect / start / stop / reload / capture / set_preview / set_log；
 //!   - 二进制消息：[1][大端 u64 frame_seq][JPEG]。
 //!
 //! 会话读写分离：当前线程读命令，eventLoop 线程推送事件/帧；所有 WebSocket
@@ -14,7 +14,7 @@ const engine_mod = @import("engine.zig");
 const notify_mod = @import("notify.zig");
 const task_farm = @import("core/task_farm.zig");
 
-const alloc = std.heap.page_allocator;
+const alloc = std.heap.smp_allocator;
 
 const Session = struct {
     engine: *engine_mod.Engine,
@@ -22,6 +22,12 @@ const Session = struct {
     ws: *std.http.Server.WebSocket,
     write_mutex: std.Io.Mutex = .init,
     stop: std.atomic.Value(bool) = .init(false),
+    /// 本会话是否订阅了实时画面（set_preview）；默认关闭，不影响日志/状态事件。
+    frames_enabled: std.atomic.Value(bool) = .init(false),
+    /// 本会话是否接收 UI 日志事件（set_log）；默认开启，UI 隐藏时主动关闭。
+    logs_enabled: std.atomic.Value(bool) = .init(true),
+    /// 已发送的最新 frame seq；重连补发历史 frame 事件时只发一次最新帧。
+    last_frame_seq: std.atomic.Value(u64) = .init(0),
 };
 
 fn nowMs(io: std.Io) i64 {
@@ -65,9 +71,12 @@ fn sendResultRaw(session: *Session, id: i64, raw_json: []const u8) void {
 }
 
 fn sendFrame(session: *Session) void {
+    if (!session.frames_enabled.load(.acquire)) return;
     var seq: u64 = 0;
     const jpg = session.engine.latestFrameCopy(&seq) orelse return;
     defer session.engine.allocator.free(jpg);
+    if (seq == session.last_frame_seq.load(.monotonic)) return;
+    session.last_frame_seq.store(seq, .monotonic);
     var header: [9]u8 = undefined;
     header[0] = 1;
     std.mem.writeInt(u64, header[1..9], seq, .big);
@@ -125,7 +134,9 @@ fn eventLoop(session: *Session, start_seq: u64) void {
             if (maybe) |ev| {
                 defer alloc.free(ev.data);
                 if (std.mem.eql(u8, ev.event, "frame")) {
-                    sendFrame(session);
+                    if (session.frames_enabled.load(.acquire)) sendFrame(session);
+                } else if (std.mem.eql(u8, ev.event, "log")) {
+                    if (session.logs_enabled.load(.acquire)) sendEvent(session, ev.id, ev.event, ev.data);
                 } else {
                     sendEvent(session, ev.id, ev.event, ev.data);
                 }
@@ -340,6 +351,50 @@ fn handleText(session: *Session, text: []const u8) void {
         };
         defer alloc.free(raw);
         sendResultRaw(session, id, raw);
+    } else if (std.mem.eql(u8, cmd, "set_preview")) {
+        const enabled = optBool(args, "enabled", false);
+        if (args) |a| {
+            if (a.get("interval_ms")) |iv| {
+                const ms = valInt(iv, 5000);
+                if (ms > 0) session.engine.setPreviewIntervalMs(@intCast(ms));
+            }
+        }
+        const was = session.frames_enabled.swap(enabled, .monotonic);
+        if (enabled and !was) {
+            session.last_frame_seq.store(0, .monotonic);
+            session.engine.addFrameConsumer();
+        } else if (!enabled and was) {
+            session.engine.removeFrameConsumer();
+        }
+        const raw = std.fmt.allocPrint(alloc, "{{\"ok\":true,\"watching\":{s},\"interval_ms\":{d}}}", .{
+            if (enabled) "true" else "false",
+            session.engine.previewIntervalMs(),
+        }) catch {
+            sendResultError(session, id, "oom");
+            return;
+        };
+        defer alloc.free(raw);
+        sendResultRaw(session, id, raw);
+    } else if (std.mem.eql(u8, cmd, "set_log")) {
+        const enabled = optBool(args, "enabled", true);
+        const limit_raw = optInt(args, "limit", 200);
+        const limit: usize = @intCast(@max(@as(i64, 0), @min(limit_raw, 500)));
+        session.logs_enabled.store(enabled, .release);
+        if (!enabled) {
+            sendResultRaw(session, id, "{\"ok\":true,\"enabled\":false}");
+            return;
+        }
+        const logs_json = session.engine.uiLogsJson(alloc, limit) catch {
+            sendResultError(session, id, "oom");
+            return;
+        };
+        defer alloc.free(logs_json);
+        const raw = std.fmt.allocPrint(alloc, "{{\"ok\":true,\"enabled\":true,\"limit\":{d},\"logs\":{s}}}", .{ limit, logs_json }) catch {
+            sendResultError(session, id, "oom");
+            return;
+        };
+        defer alloc.free(raw);
+        sendResultRaw(session, id, raw);
     } else if (std.mem.eql(u8, cmd, "capture")) {
         var seq: u64 = 0;
         const jpg = session.engine.captureFresh(&seq) catch {
@@ -382,10 +437,12 @@ pub fn run(
         .notify = notify,
         .ws = ws,
     };
+    defer {
+        if (session.frames_enabled.swap(false, .monotonic)) engine.removeFrameConsumer();
+    }
     const start_seq = last_seq orelse engine.lastEventId();
     sendHello(&session, start_seq);
     sendSnapshot(&session, start_seq);
-    sendFrame(&session); // 连接建立时补发最新一帧（没有则不发）
 
     var event_thread: ?std.Thread = null;
     event_thread = std.Thread.spawn(.{}, eventLoop, .{ &session, start_seq }) catch null;

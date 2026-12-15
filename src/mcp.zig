@@ -76,6 +76,7 @@ const tool_defs = [_]ToolDef{
     .{ .name = "strategy_match", .description = "按关卡标题查询命中的攻略规则（只读，不启动任务）；返回规则/状态/来源/备注", .schema = "{\"type\":\"object\",\"properties\":{\"primary\":{\"type\":\"string\",\"description\":\"列表/关卡主标题\"},\"secondary\":{\"type\":\"string\",\"description\":\"章节/地图/副标题，可选\"},\"config\":{\"type\":\"string\",\"description\":\"可选攻略 JSON 路径\"}},\"required\":[\"primary\"]}" },
     .{ .name = "mystic_code_probe", .description = "在当前帧（建议编队确认页）探测自动识别的御主礼装：返回 id/name/score；用于实机校准", .schema = "{\"type\":\"object\",\"properties\":{}}" },
     .{ .name = "master_skill_probe", .description = "探测当前帧御主技能菜单是否展开及 3 个技能 CD 数字（需先打开菜单）；只读", .schema = "{\"type\":\"object\",\"properties\":{}}" },
+    .{ .name = "enemy_target_probe", .description = "探测当前帧敌方目标蓝框选中态（职阶框上尖/左尖蓝边颜色匹配）：返回阵型、各敌位命中像素数与 targeted；只读，用于校准", .schema = "{\"type\":\"object\",\"properties\":{\"grid\":{\"type\":\"integer\",\"description\":\"可选：0=单排3敌，2=双排6敌；不传则自动判阵型\"}}}" },
     .{ .name = "publish_log", .description = "向事件环写一条日志，用于给调试会话打标记", .schema = "{\"type\":\"object\",\"properties\":{\"level\":{\"type\":\"string\",\"default\":\"info\"},\"message\":{\"type\":\"string\"}},\"required\":[\"message\"]}" },
 };
 
@@ -450,6 +451,36 @@ const Server = struct {
                 }
             }
             try r.put(a, "cooldown", .{ .array = cds });
+            return self.okValue(a, .{ .object = r });
+        }
+        if (std.mem.eql(u8, name, "enemy_target_probe")) {
+            _ = ctx.refresh() catch return self.failEngine(a, "取帧失败");
+            var detect = fgo.core_detect.Detect.init(&ctx);
+            defer detect.deinit();
+            const grid_arg = getInt(args, "grid", -1);
+            if (grid_arg == 0 or grid_arg == 2) {
+                detect.enemy_grid = @intCast(grid_arg);
+            } else {
+                _ = detect.setupEnemyGrid();
+            }
+            const n: usize = if (detect.enemy_grid == 2) 6 else 3;
+            var slots: Arr = .init(a);
+            var selected: Arr = .init(a);
+            for (0..n) |pos| {
+                const probe = detect.probeEnemyTarget(pos);
+                var item: Obj = .empty;
+                try putInt(&item, a, "slot", @intCast(pos + 1));
+                try putInt(&item, a, "top_hits", @intCast(probe.top_hits));
+                try putInt(&item, a, "left_hits", @intCast(probe.left_hits));
+                try putInt(&item, a, "min_hits", @intCast(probe.min_hits));
+                try item.put(a, "targeted", .{ .bool = probe.targeted });
+                try slots.append(.{ .object = item });
+                if (probe.targeted) try selected.append(.{ .integer = @intCast(pos + 1) });
+            }
+            var r: Obj = .empty;
+            try putInt(&r, a, "grid", detect.enemy_grid);
+            try r.put(a, "slots", .{ .array = slots });
+            try r.put(a, "targeted_slots", .{ .array = selected });
             return self.okValue(a, .{ .object = r });
         }
 
