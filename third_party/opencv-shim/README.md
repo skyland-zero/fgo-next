@@ -47,11 +47,18 @@ pwsh -File third_party/opencv-shim/build_opencv_shim.ps1
 ## ABI（shim.cpp ↔ src/opencv_shim.zig）
 
 ```c
-int   ocv_abi_version();
+int   ocv_abi_version();                    // 3
 void* ocv_create(const unsigned char* rgba, int w, int h, int threads);
+int   ocv_update(void* handle, const unsigned char* rgba, int w, int h);
 int   ocv_match(void* handle, const unsigned char* templRgba, int tw, int th,
                 int rx, int ry, int rw, int rh,
                 double* outScore, int* outX, int* outY);
+void* ocv_tmpl_create(const unsigned char* rgb, const unsigned char* mask,
+                      int tw, int th);
+void  ocv_tmpl_destroy(void* tmpl);
+int   ocv_match_tmpl(void* handle, void* tmpl,
+                     int rx, int ry, int rw, int rh,
+                     double* outScore, int* outX, int* outY);
 int   ocv_resize(const unsigned char* rgba, int w, int h,
                  int nw, int nh, unsigned char* out);
 int   ocv_crop(const unsigned char* rgba, int w, int h,
@@ -60,14 +67,16 @@ void  ocv_destroy(void* handle);
 ```
 
 - `ocv_create` 内部把帧转 RGB 并持有副本；`threads=0` 用 OpenCV 默认线程数；
+- **ABI v3**：`ocv_update` 复用 Hay 的 RGB 缓冲写入新帧；`ocv_tmpl_create` 把模板
+  RGB + mask 预处理一次（RGB Mat 拷贝 + mask 仅部分透明时创建），`ocv_match_tmpl`
+  直接用它匹配，避免每次重复 RGBA→RGB 与 mask 构造；`ocv_match` 保留为旧兼容入口；
 - 模板 alpha>127 为掩膜（全掩膜走无掩膜路径，结果一致）；
-- `ocv_match` 内部**手写扫描结果矩阵并跳过 NaN/Inf**，不用 `cv::minMaxLoc`：
+- `ocv_match` / `ocv_match_tmpl` 内部**手写扫描结果矩阵并跳过 NaN/Inf**，不用 `cv::minMaxLoc`：
   结果矩阵在窗口能量为 0 处含 NaN（0/0），minMaxLoc 含 NaN 时会漏掉真实
   最小值（2026-12-13 在官方版与裁剪版双双复现，处理方式同 MaaFramework）；
 - `ocv_resize` 是 4 通道 RGBA `INTER_CUBIC`（与 FGO-py `cv2.resize` 同口径）；
 - `ocv_crop` 是 4 通道 RGBA 矩形裁剪（调用方保证区域在界内）；
-- 新增导出后 ABI 版本为 2；`src/opencv_shim.zig` 对 `resize/crop` 做**可选绑定**，
-  旧 DLL 缺符号时自动回退纯 Zig，不影响匹配主路径。
+- `src/opencv_shim.zig` 对 v2/v3 符号做**可选绑定**，旧 DLL 缺符号时回退旧路径/纯 Zig。
 
 ## 构建开关
 

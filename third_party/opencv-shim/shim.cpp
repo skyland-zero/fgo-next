@@ -1,47 +1,119 @@
-// fgo_opencv_shim: Zig -> OpenCV 模板匹配的 extern "C" 边界。
+// fgo_opencv_shim: Zig -> OpenCV 模板匹配 extern "C" 边界。
 //
-// 裁剪构建（见 build_opencv_shim.ps1）：OpenCV 5.1.0 只编 core+imgproc，
-// 关 IPP/OpenCL/FFMPEG，CPU 派发只留 AVX2，静态 CRT，静态链接进本 DLL 后
-// 链接器死代码剥离，最终 DLL 约 5.4 MB（官方全量 opencv_world 为 79.5 MB）。
+// 由 build_opencv_shim.ps1 构建（OpenCV 5.1.0 只链 core+imgproc，去掉
+// IPP/OpenCL/FFMPEG，CPU 分发只留 AVX2，静态 CRT，动态链接进本 DLL）。
+// 本文件随项目源码编译，产物 DLL 约 5.4 MB（官方全量 opencv_world 为 79.5 MB）。
 //
-// ABI（Zig 侧见 src/opencv_shim.zig，extern "C" 固定约定）：
+// ABI（Zig 侧 src/opencv_shim.zig，extern "C" 固定约定）：
 //   void* ocv_create(const unsigned char* rgba, int w, int h, int threads)
-//       内部 cvtColor RGBA->RGB 并持有副本；threads=0 用 OpenCV 默认线程数。
+//       内部 cvtColor RGBA->RGB 并持有；threads=0 用 OpenCV 默认线程数
+//   int ocv_update(void* handle, const unsigned char* rgba, int w, int h)
+//       复用已有 Hay 的 RGB 缓冲写入新帧（ABI v3）
 //   int ocv_match(void* handle, const unsigned char* templRgba, int tw, int th,
 //                 int rx, int ry, int rw, int rh,
 //                 double* outScore, int* outX, int* outY)
-//       templRgba 的 alpha>127 为掩膜（全掩膜时走无掩膜路径，结果一致）；
-//       返回 0 成功、非 0 失败。score 为 TM_SQDIFF_NORMED（越小越像）。
+//       templRgba 以 alpha>127 为掩膜；全透明/全不透明走无掩膜路径。旧兼容入口
+//   void* ocv_tmpl_create(const unsigned char* rgb, const unsigned char* mask,
+//                         int tw, int th)
+//       模板预处理一次（RGB + mask），返回不透明句柄（ABI v3）
+//   void ocv_tmpl_destroy(void* tmpl)
+//   int ocv_match_tmpl(void* handle, void* tmpl, int rx, int ry, int rw, int rh,
+//                      double* outScore, int* outX, int* outY)
 //   int ocv_resize(const unsigned char* rgba, int w, int h,
 //                  int nw, int nh, unsigned char* out)
-//       4 通道 RGBA 双三次缩放（INTER_CUBIC，与 FGO-py cv2.resize 同口径）。
 //   int ocv_crop(const unsigned char* rgba, int w, int h,
 //                int x, int y, int cw, int ch, unsigned char* out)
-//       4 通道 RGBA 矩形裁剪（调用方保证 x/y/cw/ch 在界内）。
 //   int ocv_abi_version()
-//       当前 ABI 版本（新增导出时递增，供 Zig 侧判断能力）。
 //   void ocv_destroy(void* handle)
-//
 #include <opencv2/imgproc.hpp>
 #include <cstdint>
 #include <cmath>
 
 struct Hay { cv::Mat img3; };
+struct Tmpl { cv::Mat img3; cv::Mat mask; };
+
+static int findMinFinite(const cv::Mat& result, int rx, int ry,
+                         double* outScore, int* outX, int* outY) {
+    // 手写扫描最小并跳过 NaN/Inf：窗口能量为 0 时结果可能为 NaN，
+    // cv::minMaxLoc 在含 NaN 时会漏掉真实最小值（2026-12-13 基准发现）。
+    double minVal = 1e300;
+    int minX = 0, minY = 0;
+    for (int y = 0; y < result.rows; ++y) {
+        const float* row = result.ptr<float>(y);
+        for (int x = 0; x < result.cols; ++x) {
+            float v = row[x];
+            if (!std::isfinite(v)) continue;
+            if ((double)v < minVal) { minVal = v; minX = x; minY = y; }
+        }
+    }
+    *outScore = minVal;
+    *outX = rx + minX;
+    *outY = ry + minY;
+    return 0;
+}
 
 extern "C" {
 
-int ocv_abi_version() { return 2; }
+int ocv_abi_version() { return 3; }
+
+int ocv_update(void* handle, const unsigned char* rgba, int w, int h) {
+    if (handle == nullptr || rgba == nullptr || w <= 0 || h <= 0) return 1;
+    Hay* hay = static_cast<Hay*>(handle);
+    cv::Mat m4(h, w, CV_8UC4, const_cast<unsigned char*>(rgba));
+    cv::cvtColor(m4, hay->img3, cv::COLOR_RGBA2RGB);
+    return 0;
+}
 
 void* ocv_create(const unsigned char* rgba, int w, int h, int threads) {
     if (threads > 0) cv::setNumThreads(threads);
     Hay* hay = new Hay();
-    cv::Mat m4(h, w, CV_8UC4, const_cast<unsigned char*>(rgba));
-    cv::cvtColor(m4, hay->img3, cv::COLOR_RGBA2RGB);
+    if (ocv_update(hay, rgba, w, h) != 0) { delete hay; return nullptr; }
     return hay;
+}
+
+void* ocv_tmpl_create(const unsigned char* rgb, const unsigned char* mask, int tw, int th) {
+    if (rgb == nullptr || mask == nullptr || tw <= 0 || th <= 0) return nullptr;
+    Tmpl* t = new Tmpl();
+    cv::Mat src(th, tw, CV_8UC3, const_cast<unsigned char*>(rgb));
+    src.copyTo(t->img3);
+    const size_t n = (size_t)tw * (size_t)th;
+    size_t on = 0;
+    for (size_t i = 0; i < n; ++i) if (mask[i] != 0) ++on;
+    if (on == 0) { delete t; return nullptr; }
+    if (on < n) {
+        t->mask.create(th, tw, CV_8UC1);
+        for (int y = 0; y < th; ++y) {
+            unsigned char* row = t->mask.ptr<unsigned char>(y);
+            for (int x = 0; x < tw; ++x)
+                row[x] = mask[(size_t)y * tw + x] != 0 ? 255 : 0;
+        }
+    }
+    return t;
+}
+
+void ocv_tmpl_destroy(void* handle) {
+    delete static_cast<Tmpl*>(handle);
+}
+
+int ocv_match_tmpl(void* handle, void* tmpl_handle, int rx, int ry, int rw, int rh,
+                   double* outScore, int* outX, int* outY) {
+    if (handle == nullptr || tmpl_handle == nullptr || outScore == nullptr ||
+        outX == nullptr || outY == nullptr) return 1;
+    Hay* hay = static_cast<Hay*>(handle);
+    Tmpl* t = static_cast<Tmpl*>(tmpl_handle);
+    if (rx < 0 || ry < 0 || rw <= 0 || rh <= 0 ||
+        rx + rw > hay->img3.cols || ry + rh > hay->img3.rows ||
+        t->img3.cols > rw || t->img3.rows > rh) return 2;
+    cv::Mat roi = hay->img3(cv::Rect(rx, ry, rw, rh));
+    cv::Mat result;
+    if (t->mask.empty()) cv::matchTemplate(roi, t->img3, result, cv::TM_SQDIFF_NORMED);
+    else cv::matchTemplate(roi, t->img3, result, cv::TM_SQDIFF_NORMED, t->mask);
+    return findMinFinite(result, rx, ry, outScore, outX, outY);
 }
 
 int ocv_match(void* handle, const unsigned char* templRgba, int tw, int th,
               int rx, int ry, int rw, int rh, double* outScore, int* outX, int* outY) {
+    if (handle == nullptr || templRgba == nullptr) return 1;
     Hay* hay = static_cast<Hay*>(handle);
     cv::Mat t4(th, tw, CV_8UC4, const_cast<unsigned char*>(templRgba));
     cv::Mat t3;
@@ -58,23 +130,7 @@ int ocv_match(void* handle, const unsigned char* templRgba, int tw, int th,
     cv::Mat roi = hay->img3(cv::Rect(rx, ry, rw, rh));
     cv::Mat result;
     cv::matchTemplate(roi, t3, result, cv::TM_SQDIFF_NORMED, useMask);
-    // 手写扫描替代 minMaxLoc：结果矩阵可能含 NaN（窗口能量为 0 时 0/0），
-    // minMaxLoc 在含 NaN 时会漏掉真实最小值（官方/裁剪两版均复现，
-    // 见 2026-12-13 基准诊断）。与 MaaFramework TemplateMatcher.cpp 相同处理。
-    double minVal = 1e300;
-    int minX = 0, minY = 0;
-    for (int y = 0; y < result.rows; ++y) {
-        const float* row = result.ptr<float>(y);
-        for (int x = 0; x < result.cols; ++x) {
-            float v = row[x];
-            if (!std::isfinite(v)) continue;
-            if ((double)v < minVal) { minVal = v; minX = x; minY = y; }
-        }
-    }
-    *outScore = minVal;
-    *outX = rx + minX;
-    *outY = ry + minY;
-    return 0;
+    return findMinFinite(result, rx, ry, outScore, outX, outY);
 }
 
 int ocv_resize(const unsigned char* rgba, int w, int h, int nw, int nh,

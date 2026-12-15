@@ -43,6 +43,11 @@ pub const RgbaImage = struct {
 /// sum_sq 为 masked 像素的 Σ(T²)（三通道），加载方填好以免每次重算；
 /// 为 0 时 matchTemplate 内部现场计算。
 /// Phase 2 后续改 bitset 压缩 mask。
+/// OpenCV 预处理模板句柄释放回调（ABI v3）：由 opencv_shim.load 注入，
+/// 避免 vision.zig 反向依赖 shim；prepared 为空时无需调用。
+pub const TemplateReleaseFn = *const fn (*anyopaque) void;
+pub var template_release_impl: ?TemplateReleaseFn = null;
+
 pub const Template = struct {
     name: []const u8,
     width: u32,
@@ -50,6 +55,9 @@ pub const Template = struct {
     rgb: []u8,
     mask: []u8,
     sum_sq: f64 = 0,
+    /// 可选：opencv_shim 预处理后的模板句柄（RGB + mask 只构造一次）。
+    /// 释放必须走 deinitTemplate / templates 清理路径，不能直接 free(rgb/mask)。
+    prepared: ?*anyopaque = null,
 
     /// 计算 masked 像素的 Σ(T²)（三通道）。
     pub fn computeSumSq(tmpl: *const Template) f64 {
@@ -94,6 +102,9 @@ pub fn templateFromImage(allocator: std.mem.Allocator, img: *const RgbaImage) !T
 }
 
 pub fn deinitTemplate(allocator: std.mem.Allocator, tmpl: *const Template) void {
+    if (tmpl.prepared) |p| {
+        if (template_release_impl) |f| f(p);
+    }
     allocator.free(tmpl.rgb);
     allocator.free(tmpl.mask);
 }
@@ -277,6 +288,8 @@ pub fn makeTemplate(allocator: std.mem.Allocator, img: *const RgbaImage, name: [
         if (img.pix[i * 4 + 3] > 127) {
             mask[i] = 255;
             mask_n += 1;
+        } else {
+            mask[i] = 0;
         }
     }
     if (mask_n == 0) return error.EmptyMask;

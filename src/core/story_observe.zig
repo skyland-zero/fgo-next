@@ -8,6 +8,7 @@
 
 const std = @import("std");
 const context = @import("context.zig");
+const ocr_mod = @import("../ocr.zig");
 const detect_mod = @import("detect.zig");
 const vision = @import("../vision.zig");
 const phase = @import("story_phase.zig");
@@ -27,6 +28,13 @@ const ap_roi_w: i32 = 170;
 const progress_roi_w: i32 = 120;
 const full = Rect{ .x = 0, .y = 0, .w = 1280, .h = 720 };
 
+fn containsAnyText(text: []const u8, needles: []const []const u8) bool {
+    for (needles) |n| {
+        if (std.mem.indexOf(u8, text, n) != null) return true;
+    }
+    return false;
+}
+
 fn hasText(ctx: *const context.Context, alloc: Allocator, r: Rect, needles: []const []const u8) bool {
     const text = ctx.ocrText(r) catch return false;
     defer alloc.free(text);
@@ -36,9 +44,9 @@ fn hasText(ctx: *const context.Context, alloc: Allocator, r: Rect, needles: []co
     return false;
 }
 
-fn parseProgress(ctx: *const context.Context, alloc: Allocator, r: Rect) struct { p: ?u32, t: ?u32 } {
-    const text = ctx.ocrText(r) catch return .{ .p = null, .t = null };
-    defer alloc.free(text);
+const Progress = struct { p: ?u32 = null, t: ?u32 = null };
+
+fn parseProgressText(text: []const u8) Progress {
     var p: ?u32 = null;
     var t: ?u32 = null;
     var i: usize = 0;
@@ -63,34 +71,101 @@ fn parseProgress(ctx: *const context.Context, alloc: Allocator, r: Rect) struct 
 }
 
 /// 扫描当前剧情列表。返回 null 表示未识别到列表（调用方 fail-closed）。
+/// OCR 批处理两阶段：先一批取全部行标题（同宽成组），仅对非空行再一批取
+/// AP/进度（AP 同宽一组、进度同宽一组），结果字段与原逐行逐区 OCR 一致。
 pub fn scanList(ctx: *const context.Context, alloc: Allocator, detect: *const detect_mod.Detect) !?phase.StoryQuestListView {
     if (!hasText(ctx, alloc, .{ .x = 0, .y = 0, .w = 400, .h = 110 }, &.{ "主线物语", "剧情", "物语" }) and
         !hasText(ctx, alloc, list_body, &.{ "AP", "行动力", "报酬" }))
     {
         return null;
     }
+    const max_rows: usize = @intCast(@divTrunc(row_top_max - row_top_min, row_step) + 1);
+    const row_n = max_rows;
+    var title_rois: [max_rows]Rect = undefined;
+    var titles: [max_rows]?[]u8 = @splat(null);
+    for (0..row_n) |i| {
+        const top = row_top_min + @as(i32, @intCast(i)) * row_step;
+        title_rois[i] = Rect{ .x = list_body.x, .y = top, .w = title_roi_w, .h = title_roi_h };
+    }
+    if (ctx.ocrTextBatch(title_rois[0..row_n])) |batch| {
+        for (batch, 0..) |t, i| titles[i] = t;
+        alloc.free(batch);
+    } else |_| {
+        for (title_rois[0..row_n], 0..) |roi, i| titles[i] = ctx.ocrText(roi) catch null;
+    }
+    defer {
+        for (titles[0..row_n]) |mt| {
+            if (mt) |t| {
+                if (t.len > 0) alloc.free(t);
+            }
+        }
+    }
+
+    var active_rows: [max_rows]usize = undefined;
+    var active_n: usize = 0;
+    var meta_rois: [max_rows * 2]Rect = undefined;
+    var ap_texts: [max_rows]?[]u8 = @splat(null);
+    var prog_texts: [max_rows]?[]u8 = @splat(null);
+    for (0..row_n) |i| {
+        const raw = titles[i] orelse continue;
+        if (std.mem.trim(u8, raw, " \t\r\n").len == 0) continue;
+        active_rows[active_n] = i;
+        active_n += 1;
+    }
+    if (active_n > 0) {
+        for (0..active_n) |k| {
+            const top = row_top_min + @as(i32, @intCast(active_rows[k])) * row_step;
+            meta_rois[k] = Rect{ .x = ap_roi_x, .y = top, .w = ap_roi_w, .h = 46 };
+            meta_rois[active_n + k] = Rect{
+                .x = list_body.x + title_roi_w - progress_roi_w,
+                .y = top,
+                .w = progress_roi_w,
+                .h = title_roi_h,
+            };
+        }
+        const meta_n = active_n * 2;
+        if (ctx.ocrTextBatch(meta_rois[0..meta_n])) |batch| {
+            for (batch, 0..) |t, k| {
+                if (k < active_n) ap_texts[k] = t else prog_texts[k - active_n] = t;
+            }
+            alloc.free(batch);
+        } else |_| {
+            for (meta_rois[0..meta_n], 0..) |roi, k| {
+                const t = ctx.ocrText(roi) catch null;
+                if (k < active_n) ap_texts[k] = t else prog_texts[k - active_n] = t;
+            }
+        }
+    }
+    defer {
+        for (ap_texts[0..active_n]) |mt| {
+            if (mt) |t| {
+                if (t.len > 0) alloc.free(t);
+            }
+        }
+        for (prog_texts[0..active_n]) |mt| {
+            if (mt) |t| {
+                if (t.len > 0) alloc.free(t);
+            }
+        }
+    }
+
     var rows: std.ArrayList(phase.StoryQuestRow) = .empty;
     errdefer rows.deinit(alloc);
-    var top = row_top_min;
-    while (top <= row_top_max) : (top += row_step) {
-        const title_rect = Rect{ .x = list_body.x, .y = top, .w = title_roi_w, .h = title_roi_h };
-        const raw = ctx.ocrText(title_rect) catch continue;
-        defer alloc.free(raw);
+    for (0..active_n) |k| {
+        const row_i = active_rows[k];
+        const top = row_top_min + @as(i32, @intCast(row_i)) * row_step;
+        const title_rect = title_rois[row_i];
+        const raw = titles[row_i] orelse continue;
         const title = std.mem.trim(u8, raw, " \t\r\n");
         if (title.len == 0) continue;
 
         const clear_hit = ctx.match("free_quest/clear", title_rect, 0.1).found;
-        const done_word = hasText(ctx, alloc, title_rect, &.{ "完成", "CLEAR", "已获取" });
-        const locked = hasText(ctx, alloc, title_rect, &.{ "未开放", "条件未达成", "未解锁" });
-        const free = hasText(ctx, alloc, title_rect, &.{ "自由关卡", "Free Quest", "FREE" });
+        const done_word = containsAnyText(title, &.{ "完成", "CLEAR", "已获取" });
+        const locked = containsAnyText(title, &.{ "未开放", "条件未达成", "未解锁" });
+        const free = containsAnyText(title, &.{ "自由关卡", "Free Quest", "FREE" });
 
-        const ap = ctx.ocrInt(.{ .x = ap_roi_x, .y = top, .w = ap_roi_w, .h = 46 }) catch null;
-        const prog = parseProgress(ctx, alloc, .{
-            .x = list_body.x + title_roi_w - progress_roi_w,
-            .y = top,
-            .w = progress_roi_w,
-            .h = title_roi_h,
-        });
+        const ap: ?i64 = if (ap_texts[k]) |t| ocr_mod.parseDigits(t) else null;
+        const prog: Progress = if (prog_texts[k]) |t| parseProgressText(t) else Progress{ .p = null, .t = null };
 
         // 观察层只用 detect 做画面分类，保证调用方传的是有效指针。
         _ = detect;

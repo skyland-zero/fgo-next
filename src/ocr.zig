@@ -23,6 +23,8 @@ pub const VTable = struct {
     text: *const fn (std.mem.Allocator, *anyopaque, *const vision.RgbaImage, vision.Rect) OcrError!TextResult,
     int: *const fn (std.mem.Allocator, *anyopaque, *const vision.RgbaImage, vision.Rect) OcrError!i64,
     area: *const fn (std.mem.Allocator, *anyopaque, *const vision.RgbaImage) OcrError![][]const u8,
+    /// 可选批量 rec（MaaFramework OCRBatcher 形状）；为空时由 textBatch 逐 ROI 回退。
+    text_batch: ?*const fn (std.mem.Allocator, *anyopaque, *const vision.RgbaImage, []const vision.Rect) OcrError![]TextResult = null,
 };
 
 pub const Ocr = struct {
@@ -40,7 +42,44 @@ pub const Ocr = struct {
     pub fn area(self: Ocr, alloc: std.mem.Allocator, img: *const vision.RgbaImage) OcrError![][]const u8 {
         return self.vtable.area(alloc, self.ptr, img);
     }
+
+    /// 批量文本：返回与 rois 等长的结果（每个 text 与结果切片归调用方释放）。
+    /// 后端未实现 text_batch 时逐 ROI 回退，语义与单 ROI text 一致。
+    pub fn textBatch(self: Ocr, alloc: std.mem.Allocator, img: *const vision.RgbaImage, rois: []const vision.Rect) OcrError![]TextResult {
+        if (self.vtable.text_batch) |f| return f(alloc, self.ptr, img, rois);
+        const out = alloc.alloc(TextResult, rois.len) catch return error.OutOfMemory;
+        var done: usize = 0;
+        errdefer {
+            for (out[0..done]) |res| alloc.free(res.text);
+            alloc.free(out);
+        }
+        for (rois, 0..) |r, i| {
+            const res = try self.vtable.text(alloc, self.ptr, img, r);
+            out[i] = res;
+            done = i + 1;
+        }
+        return out;
+    }
 };
+
+/// 从文本提取数字（与 Go 版 OCR.Int 同义；无数字返回 0，溢出饱和 maxInt(i64)）。
+pub fn parseDigits(text: []const u8) i64 {
+    var v: i64 = 0;
+    var any = false;
+    for (text) |ch| {
+        if (ch >= '0' and ch <= '9') {
+            any = true;
+            const d: i64 = ch - '0';
+            if (v > @divTrunc(std.math.maxInt(i64) - d, 10)) {
+                v = std.math.maxInt(i64);
+            } else {
+                v = v * 10 + d;
+            }
+        }
+    }
+    if (!any) return 0;
+    return v;
+}
 
 /// 空实现：dll/模型缺失时的降级路径，恒返回 OcrUnavailable。
 pub const NullOcr = struct {

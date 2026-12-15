@@ -432,6 +432,32 @@ data: {"kind":"frame","seq":77,"time":"…"}
   - UI：`NotifySettings.tsx`（渠道列表、二维码扫码、测试、状态徽标），内嵌 MIT `qrcode-generator` 前端出码；`zig build` / `nsh check` / `nsh build` 通过，REST 冒烟通过（含 webhook 失败降级、刷新后配置脱敏）。
   - 真机验证（2026-12-14）：飞书扫码创建成功（App ID 已回填、扫码人 open_id 自动进白名单），长连接状态 `connected`，测试通知入队无错误；修复 bootstrap 需 PascalCase `AppID/AppSecret` 且不带 Bearer、poll 的 HTTP400 `authorization_pending` 需收 body、vendored WS 在 Windows 握手跳过 `writeTimeout`。
   - 未做：飞书客户端实际收到测试消息与 `/status` 双向命令的肉眼确认；其它渠道类型（接口已预留）。
+- ✅ 识别性能第一批（2026-12-15，参考 MaaFramework + ok-ww / ok-script）：
+  - 参考项目只读克隆在系统临时目录（不进仓库）：MaaFramework `30ec971`（LGPL-3.0）、ok-ww `4a0d432`（AGPL-3.0）、ok-script `a49f17d`（Apache-2.0 + Commons Clause）。仅借鉴思路与形状，未拷贝代码/资源。
+  - `src/opencv_shim.zig`：`Matcher` 新增 `cloneForWorker` / `owns_handle`——worker 共享只读 hay handle、独享 scratch，避免每个 worker 复制整帧 RGB。
+  - `src/core/context.zig`：
+    - `matchAny` 改为有界并发 fork-join：最多 4 worker（`FGO_MATCH_WORKERS` 可调，0/1 退化为串行），`FGO_MATCH_MIN_PIXELS=32768` 派发门槛，`FGO_OCV_THREADS` 调 OpenCV 内部线程避免超订。调用线程完成模板加载/缓存查重并承担第 0 份工作，结果按原下标归并，best-score 语义逐字不变。
+    - 帧内识别缓存：模板按 (模板指针, ROI, 阈值)、OCR int/text 按 ROI 缓存，refresh 即清；OCR 命中返回文本副本，所有权语义不变。
+    - refresh 新增采样哈希：像素未变则复用旧帧 / matcher / 缓存，跳过缩放、RGB 拷贝与预览 JPEG 编码。
+    - 新增 `firstHit`（Maa recognize_list 式按序首命中）、`preloadTemplates`（ok-ww 预热）、`waitUntilStable`（ok-script settle_time 稳定窗）；原 `waitUntil` 委托新接口、行为不变。
+    - `PerfCounters` / `PerfSnapshot` 只附加 `match_count/match_ns/batch_count/batch_parallel_count/ocr_cache_hit/frame_skip_count`，老字段语义不变。
+  - 验证证据：Zig 0.17.1 `zig build --prefix <临时目录>` 双目标通过（zig-out/bin/fgo-mcp.exe 被运行中进程占用，故用临时 prefix 完整安装验证）。按单元测试纪律未跑 `zig build test`；未连 MuMu，4 外部 worker 与 OpenCV 内部线程的最优组合需真机 A/B 校准。
+  - 未做：OCR 批推理（Maa OCRBatcher batch 4，需改调用面才能成组）；shim `ocv_update` 复用帧 buffer（需重编 DLL）；业务层删识别（MaaFgo 实录）未动。
+
+- ✅ 识别性能 P0–P2（2026-12-15，继续参考 MaaFramework / ok-script / ok-ww 思路）：
+  - **P0 主链路接入与缓存修正**：
+    - `src/core/context.zig`：模板帧缓存改为与阈值无关的 `(模板, ROI) -> 原始分数/左上角`，换阈值不重算；OCR 文本缓存统一，`ocrInt` 复用 `ocrText`（`ocr.parseDigits`）；`firstHit` 改为按输入顺序的 4 槽窗口并发（命中后不再派发后续窗口，窗口内按下标判定，结果与串行逐字一致）；`matchAny` / `bestMatchIndex` / 新增 `selectBestEarly` / `selectBestTemplateEarly` 走常驻有界 worker 池（调用线程算 1 路 + 最多 3 worker，`FGO_MATCH_WORKERS` 0/1 退化串行，32768 像素门槛）；`matchResized` 增加 `(基础模板, w, h)` 跨帧缓存（512 上限，淘汰清帧缓存）；帧不变判断改为采样哈希 + 整帧 `memcmp` 确认，并修复非原生分辨率跳过时 raw 泄漏。
+    - `src/core/detect.zig`：`score/anyMatch/selectBest/selectBestEarly/find/getTeamIndex/selectClassScore/countComponents/getCardGroup/getCardServantSlot/getFieldServantIdWithClass` 全部改走 Context 统一识别层（帧缓存 + 预处理模板 + 并发）；`selectClassScore` 用 `selectBestTemplateEarly` 并行后在输入顺序上折叠 early_stop，语义不变；`getEnemyHpAll` 合并敌方 HP ROI 批 OCR。
+    - `src/engine.zig`：任务启动前预热常用模板（共享 TemplateStore）；`perf_counters` 改到任务启动时清零（MCP 跨调用可累计，`takePerf` 读取并清零）；`src/mcp.zig` 新增 `perf` 只读工具。
+  - **P1 OpenCV shim ABI v3**（`third_party/opencv-shim/shim.cpp` + `prebuilt/fgo_opencv_shim.dll` 已重建）：
+    - 新增 `ocv_update` 复用 Hay 的 RGB 缓冲；`ocv_tmpl_create/ocv_tmpl_destroy/ocv_match_tmpl` 把模板 RGB+mask 预处理一次挂在 `vision.Template.prepared`，所有模板释放统一走 `vision.deinitTemplate`（`templates.zig`、`detect.zig` 等已改）；`src/opencv_shim.zig` 对 v3 符号可选绑定，旧 DLL 回退旧路径。修复 `vision.makeTemplate` 透明像素 mask 未初始化（应写 0）。
+    - `Context.ocvReady` 按需更新 matcher：新帧首次需要模板匹配才做整帧 RGBA→RGB，OCR-only/预览不再白转；`resizeImage/cropImage` 直接用 shim API 不触发整帧转换；MCP 的 `match/match_any/wait_template` 同步改走 `ocvReady/matchInfoTemplate`。
+  - **P2 批 OCR 与按序并发首命中**：
+    - `src/ocr.zig` 增加可选 `VTable.text_batch`（缺失时逐 ROI 回退）；`src/ort.zig` 实现批 rec（按相同宽度排序分组、每组最多 4 个，与单 ROI 同 shape/同采样，按行 CTC 解码）；`Context.ocrTextBatch` 先逐 ROI 查缓存再批推理，`PerfSnapshot` 附加 `match_cache_hit/ocr_batch_count/ocr_batch_rois`。
+    - 调用面迁移：`nav_guard.probe` 三区批 OCR；`detect_interlude.rowText` 4 条窄带批 OCR；`story_observe.scanList` 改为两阶段（全部标题一批 + 非空行 AP/进度一批）；`support.zig` 可见助战卡扫描改为三阶段（模板锚点收集 → 全屏卡片字段一批 → 技能数字格一批），手动助战扫描两区批 OCR。
+  - 验证证据：Zig 0.17.1 `zig build`（debug 默认安装）双目标通过；`zig build -Doptimize=ReleaseFast` 通过；shim 由 `build_opencv_shim.ps1` 重编（DLL 5.61 MB，导出 v3）；MuMu 实机只读 fgo-mcp 冒烟：连接 `mumu:0`、`frame_info` 1280x720、`match attack` score=0.00437 命中、`match_any` 一致、OCR 加载 1.17.1 并返回、`perf` 工具输出计数。按单元测试纪律未跑 `zig build test`；未跑会点击/耗 AP 的任务，4 外部 worker × `FGO_OCV_THREADS` 的真机战斗 A/B 与批 OCR 在更多场景下的收益仍需实机校准。
+  - 未做：预览 JPEG 编码移出识别线程（现引擎已有 180ms 节流，需测量后再动）；OCR 二值化/亮度预处理（ok-ww `frame_processor`，需回放对拍）；业务层删识别规则未动。
+
 
 ## 5. 编译与资源纪律
 

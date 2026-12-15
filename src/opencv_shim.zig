@@ -41,6 +41,10 @@ const FnMatch = *const fn (*anyopaque, [*]const u8, i32, i32, i32, i32, i32, i32
 const FnResize = *const fn ([*]const u8, i32, i32, i32, i32, [*]u8) callconv(.c) i32;
 const FnCrop = *const fn ([*]const u8, i32, i32, i32, i32, i32, i32, [*]u8) callconv(.c) i32;
 const FnDestroy = *const fn (*anyopaque) callconv(.c) void;
+const FnUpdate = *const fn (*anyopaque, [*]const u8, i32, i32) callconv(.c) i32;
+const FnTmplCreate = *const fn ([*]const u8, [*]const u8, i32, i32) callconv(.c) ?*anyopaque;
+const FnTmplDestroy = *const fn (*anyopaque) callconv(.c) void;
+const FnMatchTmpl = *const fn (*anyopaque, *anyopaque, i32, i32, i32, i32, *f64, *i32, *i32) callconv(.c) i32;
 
 pub const Api = struct {
     create: FnCreate,
@@ -49,6 +53,11 @@ pub const Api = struct {
     /// ABI v2 新增；旧 DLL 为空，调用方回退纯 Zig 实现。
     resize: ?FnResize = null,
     crop: ?FnCrop = null,
+    /// ABI v3 新增；旧 DLL 为空，回退旧 ocv_create/ocv_match 路径。
+    update: ?FnUpdate = null,
+    tmpl_create: ?FnTmplCreate = null,
+    tmpl_destroy: ?FnTmplDestroy = null,
+    match_tmpl: ?FnMatchTmpl = null,
 };
 
 // DLL 句柄进程内只加载一次（库永不卸载，与 device_mumu.zig 的 nemu 加载一致）。
@@ -70,12 +79,20 @@ fn tryLoad(allocator: std.mem.Allocator, lib_path: []const u8) ?Api {
     }
     const resize_addr = GetProcAddress(hexec, "ocv_resize");
     const crop_addr = GetProcAddress(hexec, "ocv_crop");
+    const update_addr = GetProcAddress(hexec, "ocv_update");
+    const tmpl_create_addr = GetProcAddress(hexec, "ocv_tmpl_create");
+    const tmpl_destroy_addr = GetProcAddress(hexec, "ocv_tmpl_destroy");
+    const match_tmpl_addr = GetProcAddress(hexec, "ocv_match_tmpl");
     return .{
         .create = bindFn(FnCreate, GetProcAddress(hexec, "ocv_create")),
         .match = bindFn(FnMatch, GetProcAddress(hexec, "ocv_match")),
         .destroy = bindFn(FnDestroy, GetProcAddress(hexec, "ocv_destroy")),
         .resize = if (resize_addr != 0) bindFn(FnResize, resize_addr) else null,
         .crop = if (crop_addr != 0) bindFn(FnCrop, crop_addr) else null,
+        .update = if (update_addr != 0) bindFn(FnUpdate, update_addr) else null,
+        .tmpl_create = if (tmpl_create_addr != 0) bindFn(FnTmplCreate, tmpl_create_addr) else null,
+        .tmpl_destroy = if (tmpl_destroy_addr != 0) bindFn(FnTmplDestroy, tmpl_destroy_addr) else null,
+        .match_tmpl = if (match_tmpl_addr != 0) bindFn(FnMatchTmpl, match_tmpl_addr) else null,
     };
 }
 
@@ -102,6 +119,19 @@ fn resizeCached(allocator: std.mem.Allocator, src: *const vision.RgbaImage, w: u
     return resizeRgba(api, allocator, src, w, h);
 }
 
+/// 释放模板的预处理句柄（vision.deinitTemplate 回调）。
+fn releasePrepared(ptr: *anyopaque) void {
+    if (cached_api) |*a| {
+        if (a.tmpl_destroy) |f| f(ptr);
+    }
+}
+
+fn install(api: Api) void {
+    cached_api = api;
+    vision.resize_impl = resizeCached;
+    vision.template_release_impl = releasePrepared;
+}
+
 /// 加载 shim DLL 并缓存（进程级一次）。dll_path 非空时只尝试该路径
 /// （不走缓存，失败返回 DllNotFound）；为空时依次尝试：exe 同目录、
 /// 相对 cwd 的 third_party 预编译路径、裸文件名（系统搜索）。
@@ -112,8 +142,7 @@ pub fn load(io: std.Io, allocator: std.mem.Allocator, dll_path: ?[]const u8) Shi
 
     if (dll_path) |p| {
         const api = tryLoad(allocator, p) orelse return error.DllNotFound;
-        cached_api = api;
-        vision.resize_impl = resizeCached;
+        install(api);
         return &cached_api.?;
     }
     if (cached_api) |*a| return a;
@@ -123,20 +152,17 @@ pub fn load(io: std.Io, allocator: std.mem.Allocator, dll_path: ?[]const u8) Shi
         if (std.fs.path.join(allocator, &.{ dir, "fgo_opencv_shim.dll" })) |joined| {
             defer allocator.free(joined);
             if (tryLoad(allocator, joined)) |api| {
-                cached_api = api;
-                vision.resize_impl = resizeCached;
+                install(api);
                 return &cached_api.?;
             }
         } else |_| {}
     }
     if (tryLoad(allocator, "third_party/opencv-shim/prebuilt/fgo_opencv_shim.dll")) |api| {
-        cached_api = api;
-        vision.resize_impl = resizeCached;
+        install(api);
         return &cached_api.?;
     }
     if (tryLoad(allocator, "fgo_opencv_shim.dll")) |api| {
-        cached_api = api;
-        vision.resize_impl = resizeCached;
+        install(api);
         return &cached_api.?;
     }
     return error.DllNotFound;
@@ -151,6 +177,8 @@ pub const Matcher = struct {
     hay_w: i32,
     hay_h: i32,
     scratch: []u8 = &.{},
+    /// worker 克隆共享 handle（shim 侧只读取 hay，线程安全），不负责销毁。
+    owns_handle: bool = true,
 
     pub fn init(allocator: std.mem.Allocator, api: *const Api, hay: *const vision.RgbaImage, threads: i32) ShimError!Matcher {
         const handle = api.create(hay.pix.ptr, @intCast(hay.width), @intCast(hay.height), threads) orelse return error.CreateFailed;
@@ -163,10 +191,47 @@ pub const Matcher = struct {
         };
     }
 
+    /// 为并发批量匹配克隆一个轻量 worker：共享只读 hay handle，独享 scratch 缓冲。
+    /// 生命周期不得超过原 Matcher；由调用方销毁（deinit 不会 destroy 共享 handle）。
+    pub fn cloneForWorker(self: *const Matcher, allocator: std.mem.Allocator) ShimError!*Matcher {
+        const w = allocator.create(Matcher) catch return error.OutOfMemory;
+        w.* = .{
+            .api = self.api,
+            .handle = self.handle,
+            .allocator = allocator,
+            .hay_w = self.hay_w,
+            .hay_h = self.hay_h,
+            .owns_handle = false,
+        };
+        return w;
+    }
+
     pub fn deinit(self: *Matcher) void {
-        self.api.destroy(self.handle);
+        if (self.owns_handle) self.api.destroy(self.handle);
         if (self.scratch.len > 0) self.allocator.free(self.scratch);
         self.* = undefined;
+    }
+
+    /// 复用 Hay 的 RGB 缓冲写入新帧（ABI v3）；旧 DLL 返回 false，由调用方重建。
+    pub fn updateHay(self: *Matcher, hay: *const vision.RgbaImage) bool {
+        const f = self.api.update orelse return false;
+        if (f(self.handle, hay.pix.ptr, @intCast(hay.width), @intCast(hay.height)) != 0) return false;
+        self.hay_w = @intCast(hay.width);
+        self.hay_h = @intCast(hay.height);
+        return true;
+    }
+
+    /// 模板预处理（ABI v3）：RGB + alpha mask 只构造一次，挂在 Template.prepared 上。
+    /// 并发批量匹配前由调用线程先统一调用；worker 只读该句柄。
+    pub fn prepareTemplate(self: *const Matcher, tmpl: *const vision.Template) void {
+        if (tmpl.prepared != null) return;
+        const create_f = self.api.tmpl_create orelse return;
+        if (tmpl.width == 0 or tmpl.height == 0) return;
+        const n: usize = @as(usize, tmpl.width) * tmpl.height;
+        if (tmpl.rgb.len < n * 3 or tmpl.mask.len < n) return;
+        const handle = create_f(tmpl.rgb.ptr, tmpl.mask.ptr, @intCast(tmpl.width), @intCast(tmpl.height)) orelse return;
+        const mutable: *vision.Template = @constCast(tmpl);
+        mutable.prepared = handle;
     }
 
     fn ensureScratch(self: *Matcher, needed: usize) ShimError!void {
@@ -181,6 +246,17 @@ pub const Matcher = struct {
         if (tmpl.width == 0 or tmpl.height == 0) return 1.0;
         const n: usize = @as(usize, tmpl.width) * tmpl.height;
         if (tmpl.rgb.len < n * 3 or tmpl.mask.len < n) return 1.0;
+        self.prepareTemplate(tmpl);
+        if (tmpl.prepared) |ph| {
+            if (self.api.match_tmpl) |f| {
+                var score: f64 = 0;
+                var ox: i32 = 0;
+                var oy: i32 = 0;
+                const rc = f(self.handle, ph, x, y, @intCast(tmpl.width), @intCast(tmpl.height), &score, &ox, &oy);
+                if (rc != 0 or !std.math.isFinite(score)) return 1.0;
+                return score;
+            }
+        }
         self.fillScratch(tmpl, n);
         var score: f64 = 0;
         var ox: i32 = 0;
@@ -217,6 +293,17 @@ pub const Matcher = struct {
 
         const n: usize = @as(usize, tmpl.width) * tmpl.height;
         if (tmpl.rgb.len < n * 3 or tmpl.mask.len < n) return .{};
+        self.prepareTemplate(tmpl);
+        if (tmpl.prepared) |ph| {
+            if (self.api.match_tmpl) |f| {
+                var score: f64 = 0;
+                var x: i32 = 0;
+                var y: i32 = 0;
+                const rc = f(self.handle, ph, x0, y0, rw, rh, &score, &x, &y);
+                if (rc != 0 or !std.math.isFinite(score) or score >= 1e299) return .{};
+                return .{ .score = score, .x = x, .y = y };
+            }
+        }
         self.ensureScratch(n * 4) catch return .{};
         var i: usize = 0;
         while (i < n) : (i += 1) {

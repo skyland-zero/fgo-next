@@ -167,14 +167,36 @@ fn rowText(ctx: *const context.Context, c: Candidate, title_buf: *[128]u8, title
     const w = &out.writer;
     const band: i32 = 36;
     title_len.* = 0;
+    var rois: [4]Rect = undefined;
+    var roi_n: usize = 0;
     var i: usize = 0;
     while (i < 4) : (i += 1) {
         const y = c.row.y + 16 + @as(i32, @intCast(i)) * band;
         if (y >= c.row.y + c.row.h) break;
         const h = @min(band, c.row.y + c.row.h - y);
         if (h < 12) break;
-        const t = textOf(ctx, .{ .x = row_ocr_dx, .y = y, .w = row_ocr_w, .h = h }) orelse continue;
-        defer alloc.free(t);
+        rois[roi_n] = .{ .x = row_ocr_dx, .y = y, .w = row_ocr_w, .h = h };
+        roi_n += 1;
+    }
+    if (roi_n == 0) return out.toOwnedSlice() catch null;
+    // 4 条窄带一次批 OCR（同宽度自然成组），失败退回逐带。
+    var texts: [4]?[]u8 = .{ null, null, null, null };
+    if (ctx.ocrTextBatch(rois[0..roi_n])) |batch| {
+        for (batch, 0..) |t, k| texts[k] = t;
+        alloc.free(batch);
+    } else |_| {
+        for (rois[0..roi_n], 0..) |roi, k| texts[k] = textOf(ctx, roi);
+    }
+    defer {
+        for (texts[0..roi_n]) |mt| {
+            if (mt) |t| {
+                if (t.len > 0) alloc.free(t);
+            }
+        }
+    }
+    i = 0;
+    while (i < roi_n) : (i += 1) {
+        const t = texts[i] orelse continue;
         if (i == 0) {
             if (compact(alloc, t)) |comp| {
                 defer alloc.free(comp);

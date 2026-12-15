@@ -33,6 +33,7 @@ const tool_defs = [_]ToolDef{
     .{ .name = "list_devices", .description = "列出可用 ADB 设备/模拟器（含在线状态），取自 /api/devices 同一数据源", .schema = "{\"type\":\"object\",\"properties\":{}}" },
     .{ .name = "connect_device", .description = "连接 ADB 设备；serial 来自 list_devices", .schema = "{\"type\":\"object\",\"properties\":{\"serial\":{\"type\":\"string\",\"description\":\"设备序列号，如 127.0.0.1:16384\"}},\"required\":[\"serial\"]}" },
     .{ .name = "status", .description = "当前引擎状态：连接设备、任务 id、阶段、回合、时间戳", .schema = "{\"type\":\"object\",\"properties\":{}}" },
+    .{ .name = "perf", .description = "读取并清零自上次调用以来的识别性能计数：截图/匹配/并发批次/缓存命中/OCR/帧跳过", .schema = "{\"type\":\"object\",\"properties\":{}}" },
     .{ .name = "list_tasks", .description = "列出全部已注册任务 id 与选项说明", .schema = "{\"type\":\"object\",\"properties\":{}}" },
     .{
         .name = "start_task",
@@ -224,6 +225,25 @@ const Server = struct {
             const data = try self.eng.statusJson(self.alloc);
             defer self.alloc.free(data);
             return self.ok(a, data);
+        }
+        if (std.mem.eql(u8, name, "perf")) {
+            const s = self.eng.takePerf();
+            var r: Obj = .empty;
+            try putInt(&r, a, "refresh_count", s.refresh_count);
+            try putInt(&r, a, "refresh_ns", @intCast(s.refresh_ns));
+            try putInt(&r, a, "match_count", s.match_count);
+            try putInt(&r, a, "match_ns", @intCast(s.match_ns));
+            try putInt(&r, a, "batch_count", s.batch_count);
+            try putInt(&r, a, "batch_parallel_count", s.batch_parallel_count);
+            try putInt(&r, a, "match_cache_hit", s.match_cache_hit);
+            try putInt(&r, a, "ocr_count", s.ocr_count);
+            try putInt(&r, a, "ocr_ns", @intCast(s.ocr_ns));
+            try putInt(&r, a, "ocr_cache_hit", s.ocr_cache_hit);
+            try putInt(&r, a, "ocr_batch_count", s.ocr_batch_count);
+            try putInt(&r, a, "ocr_batch_rois", s.ocr_batch_rois);
+            try putInt(&r, a, "frame_skip_count", s.frame_skip_count);
+            try putInt(&r, a, "tap_count", s.tap_count);
+            return self.okValue(a, .{ .object = r });
         }
         if (std.mem.eql(u8, name, "list_tasks")) {
             const data = try self.eng.tasksJson(self.alloc);
@@ -468,10 +488,10 @@ const Server = struct {
                 }
                 if (names.items.len == 0) return self.missing(a, "names");
                 _ = ctx.refresh() catch return self.failEngine(a, "取帧失败");
-                const m = ctx.ocv orelse return self.failEngine(a, "OpenCV shim 不可用");
+                if (ctx.ocvReady() == null) return self.failEngine(a, "OpenCV shim 不可用");
                 for (names.items) |tname| {
                     const tmpl = self.eng.templates.load(tname) catch continue;
-                    const res = m.match(tmpl, roi);
+                    const res = ctx.matchInfoTemplate(tmpl, roi, threshold);
                     if (res.score <= threshold) {
                         var r: Obj = .empty;
                         try putString(&r, a, "name", tname);
@@ -496,8 +516,8 @@ const Server = struct {
             const start_ms = std.Io.Timestamp.now(self.io, .real).toMilliseconds();
             while (true) {
                 _ = ctx.refresh() catch return self.failEngine(a, "取帧失败");
-                const m = ctx.ocv orelse return self.failEngine(a, "OpenCV shim 不可用");
-                const res = m.match(tmpl, roi);
+                if (ctx.ocvReady() == null) return self.failEngine(a, "OpenCV shim 不可用");
+                const res = ctx.matchInfoTemplate(tmpl, roi, threshold);
                 if (res.score <= threshold or std.mem.eql(u8, name, "match")) {
                     var r: Obj = .empty;
                     try putString(&r, a, "name", tname);

@@ -11,6 +11,7 @@
 //! 是唯一的跨线程同步点。Refresh 替换当前帧后，之前返回的帧指针失效。
 
 const std = @import("std");
+const env = @import("../env.zig");
 const device = @import("../device.zig");
 const vision = @import("../vision.zig");
 const templates_mod = @import("../templates.zig");
@@ -125,6 +126,16 @@ pub const PerfSnapshot = struct {
     ocr_count: u32 = 0,
     ocr_ns: u64 = 0,
     tap_count: u32 = 0,
+    /// 新增：模板匹配调用数/耗时，批量派发次数/其中真正并发的次数，OCR 帧内缓存命中数。
+    match_count: u32 = 0,
+    match_ns: u64 = 0,
+    batch_count: u32 = 0,
+    batch_parallel_count: u32 = 0,
+    ocr_cache_hit: u32 = 0,
+    frame_skip_count: u32 = 0,
+    match_cache_hit: u32 = 0,
+    ocr_batch_count: u32 = 0,
+    ocr_batch_rois: u32 = 0,
 };
 
 pub const PerfCounters = struct {
@@ -133,6 +144,15 @@ pub const PerfCounters = struct {
     ocr_count: std.atomic.Value(u32) = .init(0),
     ocr_ns: std.atomic.Value(u64) = .init(0),
     tap_count: std.atomic.Value(u32) = .init(0),
+    match_count: std.atomic.Value(u32) = .init(0),
+    match_ns: std.atomic.Value(u64) = .init(0),
+    batch_count: std.atomic.Value(u32) = .init(0),
+    batch_parallel_count: std.atomic.Value(u32) = .init(0),
+    ocr_cache_hit: std.atomic.Value(u32) = .init(0),
+    frame_skip_count: std.atomic.Value(u32) = .init(0),
+    match_cache_hit: std.atomic.Value(u32) = .init(0),
+    ocr_batch_count: std.atomic.Value(u32) = .init(0),
+    ocr_batch_rois: std.atomic.Value(u32) = .init(0),
 
     pub fn take(self: *PerfCounters) PerfSnapshot {
         return .{
@@ -141,16 +161,338 @@ pub const PerfCounters = struct {
             .ocr_count = self.ocr_count.swap(0, .monotonic),
             .ocr_ns = self.ocr_ns.swap(0, .monotonic),
             .tap_count = self.tap_count.swap(0, .monotonic),
+            .match_count = self.match_count.swap(0, .monotonic),
+            .match_ns = self.match_ns.swap(0, .monotonic),
+            .batch_count = self.batch_count.swap(0, .monotonic),
+            .batch_parallel_count = self.batch_parallel_count.swap(0, .monotonic),
+            .ocr_cache_hit = self.ocr_cache_hit.swap(0, .monotonic),
+            .frame_skip_count = self.frame_skip_count.swap(0, .monotonic),
+            .match_cache_hit = self.match_cache_hit.swap(0, .monotonic),
+            .ocr_batch_count = self.ocr_batch_count.swap(0, .monotonic),
+            .ocr_batch_rois = self.ocr_batch_rois.swap(0, .monotonic),
         };
+    }
+};
+
+// ---- 帧内识别缓存（MaaFramework InferenceCache / ok-script scene memo 的同款思路） ----
+// 生命周期只到下一次 refresh：同一帧内重复问同一个模板/ROI 直接复用结果，
+// 换帧即清，避免跨帧陈旧。模板按指针缓存（TemplateStore 热重载时任务必须停机）。
+// 缓存的是与阈值无关的原始分数和左上角坐标，查询时再比较阈值，
+// 因此同一模板同 ROI 换阈值不会重跑 matchTemplate。
+const CachedMatch = struct {
+    tmpl: ?*const vision.Template = null,
+    region: vision.Rect = .{},
+    score: f64 = 2.0,
+    x: i32 = 0,
+    y: i32 = 0,
+};
+const CachedOcrText = struct {
+    region: vision.Rect = .{},
+    text: []u8 = &.{},
+};
+
+const RecoCache = struct {
+    matches: [128]CachedMatch = undefined,
+    match_count: usize = 0,
+    texts: [64]CachedOcrText = undefined,
+    text_count: usize = 0,
+
+    fn clear(self: *RecoCache, allocator: std.mem.Allocator) void {
+        var i: usize = 0;
+        while (i < self.text_count) : (i += 1) {
+            if (self.texts[i].text.len > 0) allocator.free(self.texts[i].text);
+            self.texts[i] = .{};
+        }
+        self.match_count = 0;
+        self.text_count = 0;
+    }
+
+    fn deinit(self: *RecoCache, allocator: std.mem.Allocator) void {
+        self.clear(allocator);
+    }
+
+    fn findMatch(self: *const RecoCache, tmpl: *const vision.Template, region: vision.Rect) ?CachedMatch {
+        var i: usize = 0;
+        while (i < self.match_count) : (i += 1) {
+            const e = self.matches[i];
+            if (e.tmpl == tmpl and
+                e.region.x == region.x and e.region.y == region.y and
+                e.region.w == region.w and e.region.h == region.h) return e;
+        }
+        return null;
+    }
+
+    fn putMatch(self: *RecoCache, tmpl: *const vision.Template, region: vision.Rect, score: f64, x: i32, y: i32) void {
+        if (self.match_count >= self.matches.len) return;
+        self.matches[self.match_count] = .{ .tmpl = tmpl, .region = region, .score = score, .x = x, .y = y };
+        self.match_count += 1;
+    }
+
+    fn findText(self: *const RecoCache, region: vision.Rect) ?[]const u8 {
+        var i: usize = 0;
+        while (i < self.text_count) : (i += 1) {
+            const e = self.texts[i];
+            if (e.region.x == region.x and e.region.y == region.y and
+                e.region.w == region.w and e.region.h == region.h) return e.text;
+        }
+        return null;
+    }
+
+    fn putText(self: *RecoCache, allocator: std.mem.Allocator, region: vision.Rect, text: []const u8) void {
+        if (self.text_count >= self.texts.len) return;
+        self.texts[self.text_count] = .{ .region = region, .text = allocator.dupe(u8, text) catch return };
+        self.text_count += 1;
+    }
+};
+
+/// 同帧匹配结果：score 与阈值无关，hit 已按调用阈值计算。
+pub const MatchInfo = struct {
+    score: f64 = 2.0,
+    x: i32 = 0,
+    y: i32 = 0,
+    hit: MatchHit = .{},
+};
+
+fn hitFromTopLeft(tmpl: *const vision.Template, score: f64, x: i32, y: i32, thr: f64) MatchHit {
+    if (score >= thr) return .{};
+    return .{
+        .found = true,
+        .x = x + @as(i32, @intCast(tmpl.width / 2)),
+        .y = y + @as(i32, @intCast(tmpl.height / 2)),
+    };
+}
+
+/// 批量匹配任务：worker 通过原子游标领取下标，结果写回原下标；
+/// 调用线程（base matcher）也参与领取，总并发 = 1 + worker_count <= 4。
+const MatchTask = struct {
+    templates: []const ?*const vision.Template,
+    indices: []const usize,
+    scores: []f64,
+    xs: []i32,
+    ys: []i32,
+    region: vision.Rect,
+    next: std.atomic.Value(usize) = .init(0),
+
+    fn run(self: *MatchTask, matcher: *opencv_shim.Matcher) void {
+        while (true) {
+            const j = self.next.fetchAdd(1, .monotonic);
+            if (j >= self.indices.len) break;
+            const i = self.indices[j];
+            const tmpl = self.templates[i] orelse continue;
+            const r = matcher.match(tmpl, self.region);
+            self.scores[i] = if (std.math.isFinite(r.score)) r.score else 2.0;
+            self.xs[i] = r.x;
+            self.ys[i] = r.y;
+        }
+    }
+};
+
+/// 常驻有界 worker 池（ok-script ThreadPoolExecutor(max_workers=4) 同款形状）。
+/// 调用线程算 1 个，因此最多启动 match_workers-1 个线程；worker 的 Matcher 克隆
+/// 共享只读 hay handle、各自保留 scratch 跨调用复用，不再每次 matchAny 新建线程。
+const MatchPool = struct {
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    mutex: std.Io.Mutex = .init,
+    cond_work: std.Io.Condition = .init,
+    cond_done: std.Io.Condition = .init,
+    shutdown: bool = false,
+    job: ?*MatchTask = null,
+    generation: u64 = 0,
+    pending: usize = 0,
+    want_workers: usize = 0,
+    worker_count: usize = 0,
+    started: bool = false,
+    workers: [3]WorkerSlot = undefined,
+
+    const WorkerSlot = struct {
+        thread: std.Thread = undefined,
+        matcher: ?*opencv_shim.Matcher = null,
+    };
+
+    fn init(allocator: std.mem.Allocator, io: std.Io, want_workers: usize) *MatchPool {
+        const p = allocator.create(MatchPool) catch @panic("Context: 匹配 worker 池分配失败");
+        p.* = .{ .allocator = allocator, .io = io, .want_workers = @min(want_workers, 3) };
+        for (&p.workers) |*w| w.* = .{};
+        return p;
+    }
+
+    fn start(self: *MatchPool, base: *opencv_shim.Matcher) void {
+        self.started = true;
+        var n: usize = 0;
+        while (n < self.want_workers) : (n += 1) {
+            const wm = base.cloneForWorker(self.allocator) catch break;
+            self.workers[n].matcher = wm;
+            self.workers[n].thread = std.Thread.spawn(.{}, workerMain, .{ self, n }) catch {
+                wm.deinit();
+                self.allocator.destroy(wm);
+                self.workers[n].matcher = null;
+                break;
+            };
+        }
+        self.worker_count = n;
+    }
+
+    fn syncWorkers(self: *MatchPool, base: *opencv_shim.Matcher) void {
+        var i: usize = 0;
+        while (i < self.worker_count) : (i += 1) {
+            if (self.workers[i].matcher) |wm| {
+                wm.api = base.api;
+                wm.handle = base.handle;
+                wm.hay_w = base.hay_w;
+                wm.hay_h = base.hay_h;
+            }
+        }
+    }
+
+    fn workerMain(self: *MatchPool, slot: usize) void {
+        const wm = self.workers[slot].matcher.?;
+        var seen_gen: u64 = 0;
+        while (true) {
+            self.mutex.lockUncancelable(self.io);
+            while (!self.shutdown and (self.job == null or self.generation == seen_gen)) {
+                self.cond_work.waitUncancelable(self.io, &self.mutex);
+            }
+            if (self.shutdown) {
+                self.mutex.unlock(self.io);
+                return;
+            }
+            seen_gen = self.generation;
+            const task = self.job.?;
+            self.mutex.unlock(self.io);
+            task.run(wm);
+            self.mutex.lockUncancelable(self.io);
+            self.pending -= 1;
+            if (self.pending == 0) self.cond_done.broadcast(self.io);
+            self.mutex.unlock(self.io);
+        }
+    }
+
+    /// fork-join：分派给常驻 worker，调用线程同时承担一部分工作。
+    pub fn run(self: *MatchPool, base: *opencv_shim.Matcher, task: *MatchTask) void {
+        if (self.want_workers == 0 or task.indices.len < 2) {
+            task.run(base);
+            return;
+        }
+        if (!self.started) self.start(base);
+        if (self.worker_count == 0) {
+            task.run(base);
+            return;
+        }
+        self.syncWorkers(base);
+        self.mutex.lockUncancelable(self.io);
+        self.generation += 1;
+        self.job = task;
+        self.pending = self.worker_count;
+        self.cond_work.broadcast(self.io);
+        self.mutex.unlock(self.io);
+        task.run(base);
+        self.mutex.lockUncancelable(self.io);
+        while (self.pending != 0) self.cond_done.waitUncancelable(self.io, &self.mutex);
+        self.job = null;
+        self.mutex.unlock(self.io);
+    }
+
+    pub fn deinit(self: *MatchPool) void {
+        self.mutex.lockUncancelable(self.io);
+        self.shutdown = true;
+        self.cond_work.broadcast(self.io);
+        self.mutex.unlock(self.io);
+        var i: usize = 0;
+        while (i < self.worker_count) : (i += 1) {
+            self.workers[i].thread.join();
+            if (self.workers[i].matcher) |wm| {
+                wm.deinit();
+                self.allocator.destroy(wm);
+            }
+        }
+        self.allocator.destroy(self);
+    }
+};
+
+/// 缩放模板缓存：matchResized 按 (基础模板指针, w, h) 跨帧复用，避免每帧重新
+/// 解码 PNG + OpenCV 缩放 + 重建 mask。上限 512（满时淘汰最旧项）。
+const ResizedEntry = struct {
+    base: *const vision.Template,
+    w: u32,
+    h: u32,
+    /// 独立堆分配保证指针稳定：帧缓存与 worker 共享都按模板指针识别。
+    tmpl: *vision.Template,
+};
+
+const ResizedCache = struct {
+    allocator: std.mem.Allocator,
+    items: std.ArrayList(ResizedEntry) = .empty,
+    const max_entries: usize = 512;
+
+    fn init(allocator: std.mem.Allocator) *ResizedCache {
+        const p = allocator.create(ResizedCache) catch @panic("Context: 缩放模板缓存分配失败");
+        p.* = .{ .allocator = allocator };
+        return p;
+    }
+
+    fn freeEntry(self: *ResizedCache, e: ResizedEntry) void {
+        vision.deinitTemplate(self.allocator, e.tmpl);
+        self.allocator.destroy(e.tmpl);
+    }
+
+    fn deinit(self: *ResizedCache) void {
+        for (self.items.items) |e| self.freeEntry(e);
+        self.items.deinit(self.allocator);
+        self.allocator.destroy(self);
+    }
+
+    fn find(self: *ResizedCache, base: *const vision.Template, w: u32, h: u32) ?*vision.Template {
+        for (self.items.items) |e| {
+            if (e.base == base and e.w == w and e.h == h) return e.tmpl;
+        }
+        return null;
+    }
+
+    fn put(self: *ResizedCache, base: *const vision.Template, w: u32, h: u32, tmpl: vision.Template, evicted: *bool) ?*vision.Template {
+        evicted.* = false;
+        if (self.items.items.len >= max_entries) {
+            self.freeEntry(self.items.orderedRemove(0));
+            evicted.* = true;
+        }
+        const owned = self.allocator.create(vision.Template) catch {
+            var tmp = tmpl;
+            vision.deinitTemplate(self.allocator, &tmp);
+            return null;
+        };
+        owned.* = tmpl;
+        self.items.append(self.allocator, .{ .base = base, .w = w, .h = h, .tmpl = owned }) catch {
+            vision.deinitTemplate(self.allocator, owned);
+            self.allocator.destroy(owned);
+            return null;
+        };
+        return owned;
     }
 };
 
 pub const Context = struct {
     deps: Deps,
     frame_img: ?vision.RgbaImage = null,
-    /// 裁剪 OpenCV shim 的按帧匹配器（refresh 后重建；缺失时识别 fail-closed）。
+    /// 裁剪 OpenCV shim 的按帧匹配器（首次识别时按需建立/更新；缺失时 fail-closed）。
     ocv: ?*opencv_shim.Matcher = null,
+    /// 新帧已到但 matcher 的 RGB 缓冲尚未更新（OCR-only/预览不触发整帧转换）。
+    ocv_dirty: bool = true,
     team_cache: TeamProfile = .{},
+    /// 帧内识别缓存（以指针持有，便于 *const Context 的识别方法复用）。
+    cache: *RecoCache,
+    /// 常驻有界匹配 worker 池（线程数 = match_workers - 1，调用线程也算一路）。
+    pool: *MatchPool,
+    /// matchResized 的跨帧缩放模板缓存。
+    resized: *ResizedCache,
+    /// 批量匹配的并发上限（ok-script ok-match 同款：进程内最多 4 个 score map）。
+    /// FGO_MATCH_WORKERS=0/1 可退化为串行；FGO_MATCH_MIN_PIXELS 调整派发门槛。
+    match_workers: usize = 4,
+    match_min_pixels: u64 = 32768,
+    /// 单次 cv::matchTemplate 的 OpenCV 内部线程数。外部并发开启时可设为 1 避免超订。
+    ocv_threads: i32 = 4,
+    /// 归一化帧的采样哈希：像素未变则复用上一帧与其 matcher/缓存。
+    frame_hash: u64 = 0,
+    frame_hash_valid: bool = false,
 
     pub fn monoMs(self: *const Context) i64 {
         return @intCast(@divTrunc(nowNs(self.deps.io), 1_000_000));
@@ -164,7 +506,34 @@ pub const Context = struct {
     pub fn init(deps: Deps) Context {
         var d = deps;
         if (d.interval_ms == 0) d.interval_ms = 300;
-        return .{ .deps = d, .team_cache = d.initial_team };
+        const cache = d.allocator.create(RecoCache) catch @panic("Context: 帧内识别缓存分配失败");
+        cache.* = .{};
+        var workers: usize = 4;
+        if (env.getAlloc(d.allocator, "FGO_MATCH_WORKERS")) |v| {
+            defer d.allocator.free(v);
+            workers = std.fmt.parseInt(usize, v, 10) catch 4;
+        }
+        workers = @min(@max(workers, 1), 4);
+        var min_pixels: u64 = 32768;
+        if (env.getAlloc(d.allocator, "FGO_MATCH_MIN_PIXELS")) |v| {
+            defer d.allocator.free(v);
+            min_pixels = std.fmt.parseInt(u64, v, 10) catch 32768;
+        }
+        var ocv_threads: i32 = 4;
+        if (env.getAlloc(d.allocator, "FGO_OCV_THREADS")) |v| {
+            defer d.allocator.free(v);
+            ocv_threads = std.fmt.parseInt(i32, v, 10) catch 4;
+        }
+        return .{
+            .deps = d,
+            .team_cache = d.initial_team,
+            .cache = cache,
+            .pool = MatchPool.init(d.allocator, d.io, if (workers > 1) workers - 1 else 0),
+            .resized = ResizedCache.init(d.allocator),
+            .match_workers = workers,
+            .match_min_pixels = min_pixels,
+            .ocv_threads = ocv_threads,
+        };
     }
 
     pub fn updateTeamProfile(self: *Context, profile: TeamProfile) void {
@@ -173,33 +542,49 @@ pub const Context = struct {
     }
 
     pub fn deinit(self: *Context) void {
+        self.pool.deinit();
+        self.resized.deinit();
         if (self.ocv) |m| {
             m.deinit();
             self.deps.allocator.destroy(m);
         }
+        self.cache.deinit(self.deps.allocator);
+        self.deps.allocator.destroy(self.cache);
         if (self.frame_img) |*f| f.deinit(self.deps.allocator);
         self.* = undefined;
     }
 
-    /// refresh 后重建 matcher：shim 内部持有当前帧的 RGB 副本，一帧多问复用。
-    fn rebuildOcv(self: *Context) void {
-        if (self.ocv) |m| {
+    /// 按需取得当前帧 matcher：新帧第一次需要模板匹配时才做整帧 RGBA→RGB；
+    /// ABI v3 优先复用 shim 的 Hay 缓冲（ocv_update），旧 DLL 回退重建。
+    pub fn ocvReady(self: *const Context) ?*opencv_shim.Matcher {
+        const ctx = @constCast(self);
+        const hay = if (ctx.frame_img) |*f| f else return null;
+        if (ctx.ocv) |m| {
+            if (!ctx.ocv_dirty) return m;
+            if (m.updateHay(hay)) {
+                ctx.ocv_dirty = false;
+                return m;
+            }
             m.deinit();
-            self.deps.allocator.destroy(m);
-            self.ocv = null;
+            ctx.deps.allocator.destroy(m);
+            ctx.ocv = null;
+        } else if (!ctx.ocv_dirty) {
+            return null;
         }
-        if (!opencv_shim.supported) return;
-        const api = opencv_shim.load(self.deps.io, self.deps.allocator, null) catch {
-            self.log("error", "OpenCV shim 不可用：识别/缩放/裁剪均 fail-closed（不再回退纯 Zig）");
-            return;
+        ctx.ocv_dirty = false;
+        if (!opencv_shim.supported) return null;
+        const api = opencv_shim.load(ctx.deps.io, ctx.deps.allocator, null) catch {
+            ctx.log("error", "OpenCV shim 不可用：识别/缩放/裁剪均 fail-closed（不再回退纯 Zig）");
+            return null;
         };
-        const m = self.deps.allocator.create(opencv_shim.Matcher) catch return;
-        m.* = opencv_shim.Matcher.init(self.deps.allocator, api, &self.frame_img.?, 4) catch {
-            self.deps.allocator.destroy(m);
-            self.log("error", "OpenCV Matcher 初始化失败：识别 fail-closed");
-            return;
+        const m = ctx.deps.allocator.create(opencv_shim.Matcher) catch return null;
+        m.* = opencv_shim.Matcher.init(ctx.deps.allocator, api, hay, ctx.ocv_threads) catch {
+            ctx.deps.allocator.destroy(m);
+            ctx.log("error", "OpenCV Matcher 初始化失败：识别 fail-closed");
+            return null;
         };
-        self.ocv = m;
+        ctx.ocv = m;
+        return m;
     }
 
     /// 当前帧（未 Refresh 时为 null）。
@@ -231,10 +616,26 @@ pub const Context = struct {
                 vision.standard_height,
             ) catch return error.BadFrame;
         }
+        const h = frameHash(&fitted);
+        if (self.frame_hash_valid and h == self.frame_hash and self.frame_img != null and
+            self.frame_img.?.width == fitted.width and self.frame_img.?.height == fitted.height and
+            std.mem.eql(u8, self.frame_img.?.pix, fitted.pix))
+        {
+            // 采样哈希先筛，整帧 memcmp 确认（避免小改动落在采样间隔外误跳过）。
+            // 像素未变：保留旧帧、matcher 与帧内缓存，只丢弃这次抓到的副本。
+            fitted.deinit(self.deps.allocator);
+            if (self.deps.perf) |p| _ = p.frame_skip_count.fetchAdd(1, .monotonic);
+            return &self.frame_img.?;
+        }
+        self.frame_hash = h;
+        self.frame_hash_valid = true;
         if (self.frame_img) |*old| old.deinit(self.deps.allocator);
         self.frame_img = fitted;
+        // 换帧：帧内识别缓存立即失效（Maa 的 InferenceCache 同为单帧作用域）。
+        self.cache.clear(self.deps.allocator);
         self.deps.on_frame_fn(self.deps.on_frame_ptr, &self.frame_img.?);
-        self.rebuildOcv();
+        // 延迟到首次模板匹配再更新 RGB 缓冲（OCR-only/预览不白做整帧转换）。
+        self.ocv_dirty = true;
         const dt: u64 = @intCast(@max(0, nowNs(self.deps.io) - t0));
         if (self.deps.perf) |p| {
             _ = p.refresh_count.fetchAdd(1, .monotonic);
@@ -278,72 +679,466 @@ pub const Context = struct {
 
     // ---- 识别（基于当前帧，一帧多问） ----
 
-    /// 用命名模板在区域内匹配（SQDIFF_NORMED + alpha mask）；threshold<=0 用 0.05。
-    /// 模板不可用只告警并返回未命中（不让识别失败拖垮任务循环）。
-    pub fn match(self: *const Context, name: []const u8, region: vision.Rect, threshold: f64) MatchHit {
+    /// 用模板对象取同帧原始匹配（与阈值无关）；cacheable=false 用于临时模板
+    /// （指针生命周期只到本次调用，不能进帧缓存）。
+    fn rawTemplate(self: *const Context, tmpl: *const vision.Template, region: vision.Rect, cacheable: bool) CachedMatch {
+        if (cacheable) {
+            if (self.cache.findMatch(tmpl, region)) |c| {
+                if (self.deps.perf) |p| _ = p.match_cache_hit.fetchAdd(1, .monotonic);
+                return c;
+            }
+        }
+        const m = self.ocvReady() orelse return .{ .tmpl = tmpl, .region = region };
+        m.prepareTemplate(tmpl);
+        const r = m.match(tmpl, region);
+        const score = if (std.math.isFinite(r.score)) r.score else 2.0;
+        if (cacheable) self.cache.putMatch(tmpl, region, score, r.x, r.y);
+        return .{ .tmpl = tmpl, .region = region, .score = score, .x = r.x, .y = r.y };
+    }
+
+    fn infoFromCached(tmpl: *const vision.Template, c: CachedMatch, thr: f64) MatchInfo {
+        return .{
+            .score = c.score,
+            .x = c.x,
+            .y = c.y,
+            .hit = hitFromTopLeft(tmpl, c.score, c.x, c.y, thr),
+        };
+    }
+
+    /// 内部：按名字匹配；帧内缓存命中时不再调用 OpenCV；统计与日志语义保持不变。
+    fn matchInfoInnerEx(self: *const Context, name: []const u8, region: vision.Rect, threshold: f64, log_missing: bool) MatchInfo {
+        const t0 = nowNs(self.deps.io);
+        defer {
+            const dt: u64 = @intCast(@max(0, nowNs(self.deps.io) - t0));
+            if (self.deps.perf) |p| {
+                _ = p.match_count.fetchAdd(1, .monotonic);
+                _ = p.match_ns.fetchAdd(dt, .monotonic);
+            }
+        }
         _ = self.frame() orelse return .{};
         const thr: f64 = if (threshold <= 0) 0.05 else threshold;
         const store = self.deps.templates orelse {
-            self.log("warn", "模板库未配置");
+            if (log_missing) self.log("warn", "模板库未配置");
             return .{};
         };
         const tmpl = store.load(name) catch {
-            self.logf("warn", "模板 {s} 不可用", .{name});
+            if (log_missing) self.logf("warn", "模板 {s} 不可用", .{name});
             return .{};
         };
-        const m = self.ocv orelse {
+        const c = self.rawTemplate(tmpl, region, true);
+        return infoFromCached(tmpl, c, thr);
+    }
+
+    fn matchInfoInner(self: *const Context, name: []const u8, region: vision.Rect, threshold: f64) MatchInfo {
+        return self.matchInfoInnerEx(name, region, threshold, true);
+    }
+
+    /// 静默版：模板缺失不告警（Detect 等批量探测避免逐帧刷日志）。
+    pub fn matchInfoQuiet(self: *const Context, name: []const u8, region: vision.Rect, threshold: f64) MatchInfo {
+        return self.matchInfoInnerEx(name, region, threshold, false);
+    }
+
+    /// 单模板匹配详情：分数与命中中心（hit 仅在 score < threshold 时 found）。
+    pub fn matchInfo(self: *const Context, name: []const u8, region: vision.Rect, threshold: f64) MatchInfo {
+        return self.matchInfoInner(name, region, threshold);
+    }
+
+    /// 单模板分数（阈值无关，走同帧缓存）。
+    pub fn matchScore(self: *const Context, name: []const u8, region: vision.Rect) f64 {
+        return self.matchInfoInnerEx(name, region, 0.05, false).score;
+    }
+
+    /// 已持有稳定模板指针的匹配（如 Detect 的从者切片/职阶缓存），走同帧缓存。
+    pub fn matchInfoTemplate(self: *const Context, tmpl: *const vision.Template, region: vision.Rect, threshold: f64) MatchInfo {
+        const t0 = nowNs(self.deps.io);
+        defer {
+            const dt: u64 = @intCast(@max(0, nowNs(self.deps.io) - t0));
+            if (self.deps.perf) |p| {
+                _ = p.match_count.fetchAdd(1, .monotonic);
+                _ = p.match_ns.fetchAdd(dt, .monotonic);
+            }
+        }
+        _ = self.frame() orelse return .{};
+        const thr: f64 = if (threshold <= 0) 0.05 else threshold;
+        if (tmpl.prepared == null) {
+            if (self.ocvReady()) |m| m.prepareTemplate(tmpl);
+        }
+        const c = self.rawTemplate(tmpl, region, true);
+        return infoFromCached(tmpl, c, thr);
+    }
+
+    /// 只取分数，模板指针必须稳定（调用方缓存持有）。
+    pub fn matchScoreTemplate(self: *const Context, tmpl: *const vision.Template, region: vision.Rect) f64 {
+        return self.matchInfoTemplate(tmpl, region, 0.05).score;
+    }
+
+    /// 临时模板（本帧裁剪生成后立即释放）匹配：不进帧缓存，避免指针复用串值。
+    pub fn matchEphemeralTemplate(self: *const Context, tmpl: *const vision.Template, region: vision.Rect) f64 {
+        _ = self.frame() orelse return 2.0;
+        const c = self.rawTemplate(tmpl, region, false);
+        return c.score;
+    }
+
+    /// 用命名模板在区域内匹配（SQDIFF_NORMED + alpha mask）；threshold<=0 用 0.05。
+    /// 模板不可用只告警并返回未命中（不让识别失败拖垮任务循环）。
+    pub fn match(self: *const Context, name: []const u8, region: vision.Rect, threshold: f64) MatchHit {
+        return self.matchInfoInner(name, region, threshold).hit;
+    }
+
+    /// 有界批量执行：调用线程准备模板并派发给常驻池（总并发最多 match_workers=4）。
+    /// 每个模板结果写回原始下标；只有搜索像素总量达到门槛才并发（ok-script 32768）。
+    fn runBatch(
+        self: *const Context,
+        m: *opencv_shim.Matcher,
+        tmpls: []const ?*const vision.Template,
+        indices: []const usize,
+        scores: []f64,
+        xs: []i32,
+        ys: []i32,
+        region: vision.Rect,
+    ) void {
+        if (indices.len == 0) return;
+        for (indices) |i| {
+            if (tmpls[i]) |t| m.prepareTemplate(t);
+        }
+        const rw: u64 = @intCast(@max(region.w, 0));
+        const rh: u64 = @intCast(@max(region.h, 0));
+        const total_pixels = rw * rh * @as(u64, @intCast(indices.len));
+        if (self.match_workers > 1 and indices.len > 1 and total_pixels >= self.match_min_pixels) {
+            var task = MatchTask{
+                .templates = tmpls,
+                .indices = indices,
+                .scores = scores,
+                .xs = xs,
+                .ys = ys,
+                .region = region,
+            };
+            self.pool.run(m, &task);
+            if (self.deps.perf) |p| _ = p.batch_parallel_count.fetchAdd(1, .monotonic);
+        } else {
+            var task = MatchTask{
+                .templates = tmpls,
+                .indices = indices,
+                .scores = scores,
+                .xs = xs,
+                .ys = ys,
+                .region = region,
+            };
+            task.run(m);
+        }
+    }
+
+    /// 多模板 best-score：返回分数最小的命名下标（低于阈值才算命中）。
+    /// 语义与串行逐模板 argmin 完全一致；只对未命中帧缓存的模板做有界并发。
+    pub fn bestMatchIndex(self: *const Context, names: []const []const u8, region: vision.Rect, threshold: f64) ?usize {
+        const n = names.len;
+        if (n == 0) return null;
+        _ = self.frame() orelse return null;
+        if (self.deps.perf) |p| _ = p.batch_count.fetchAdd(1, .monotonic);
+        const thr: f64 = if (threshold <= 0) 0.05 else threshold;
+        const store = self.deps.templates orelse return null;
+        const m = self.ocvReady() orelse {
+            self.log("error", "OpenCV shim 不可用，识别 fail-closed");
+            return null;
+        };
+
+        if (n > 64) {
+            var best: f64 = 2.0;
+            var best_idx: ?usize = null;
+            for (names, 0..) |name, i| {
+                const d = self.matchInfoInner(name, region, thr);
+                if (d.score < best) {
+                    best = d.score;
+                    best_idx = i;
+                }
+            }
+            if (best_idx == null or best >= thr) return null;
+            return best_idx;
+        }
+
+        var scores: [64]f64 = @splat(2.0);
+        var xs: [64]i32 = @splat(0);
+        var ys: [64]i32 = @splat(0);
+        var tmpls: [64]?*const vision.Template = @splat(null);
+        var need: [64]usize = undefined;
+        var need_count: usize = 0;
+        for (names[0..n], 0..) |name, i| {
+            tmpls[i] = store.load(name) catch null;
+            if (tmpls[i]) |t| {
+                if (self.cache.findMatch(t, region)) |c| {
+                    if (self.deps.perf) |p| _ = p.match_cache_hit.fetchAdd(1, .monotonic);
+                    scores[i] = c.score;
+                    xs[i] = c.x;
+                    ys[i] = c.y;
+                } else {
+                    need[need_count] = i;
+                    need_count += 1;
+                }
+            }
+        }
+        if (need_count > 0) {
+            self.runBatch(m, tmpls[0..n], need[0..need_count], scores[0..n], xs[0..n], ys[0..n], region);
+            var k: usize = 0;
+            while (k < need_count) : (k += 1) {
+                const i = need[k];
+                self.cache.putMatch(tmpls[i].?, region, scores[i], xs[i], ys[i]);
+            }
+        }
+
+        var best: f64 = 2.0;
+        var best_idx: ?usize = null;
+        for (0..n) |i| {
+            if (scores[i] < best) {
+                best = scores[i];
+                best_idx = i;
+            }
+        }
+        if (best_idx == null or best >= thr) return null;
+        return best_idx;
+    }
+
+    pub const EarlyBest = struct { index: ?usize = null, score: f64 = std.math.inf(f64) };
+
+    fn foldEarly(scores: []const f64, early_stop: f64) EarlyBest {
+        var best_idx: ?usize = null;
+        var best: f64 = std.math.inf(f64);
+        for (scores, 0..) |s, i| {
+            if (s < best) {
+                best = s;
+                best_idx = i;
+                if (early_stop > 0 and best < early_stop) break;
+            }
+        }
+        return .{ .index = best_idx, .score = best };
+    }
+
+    /// Detect.selectBestEarly 的并发版：先批量算出所有候选分数（帧缓存 + 有界并发），
+    /// 再严格按输入顺序折叠 early_stop，结果与原串行提前退出逐字一致。
+    /// 返回 argmin 下标与分数（未命中阈值也返回 score，调用方判定阈值）。
+    pub fn selectBestEarly(self: *const Context, names: []const []const u8, region: vision.Rect, threshold: f64, early_stop: f64) EarlyBest {
+        const n = names.len;
+        if (n == 0) return .{};
+        _ = self.frame() orelse return .{};
+        if (self.deps.perf) |p| _ = p.batch_count.fetchAdd(1, .monotonic);
+        const thr: f64 = if (threshold <= 0) 0.05 else threshold;
+        const store = self.deps.templates orelse return .{};
+        const m = self.ocvReady() orelse {
             self.log("error", "OpenCV shim 不可用，识别 fail-closed");
             return .{};
         };
-        const r = m.match(tmpl, region);
-        if (r.score >= thr) return .{};
-        return .{
-            .found = true,
-            .x = r.x + @as(i32, @intCast(tmpl.width / 2)),
-            .y = r.y + @as(i32, @intCast(tmpl.height / 2)),
-        };
+        if (n > 64) {
+            var best: f64 = std.math.inf(f64);
+            var best_idx: ?usize = null;
+            for (names, 0..) |name, i| {
+                const s = self.matchInfoInnerEx(name, region, thr, false).score;
+                if (s < best) {
+                    best = s;
+                    best_idx = i;
+                    if (early_stop > 0 and best < early_stop) break;
+                }
+            }
+            return .{ .index = best_idx, .score = best };
+        }
+        var scores: [64]f64 = @splat(2.0);
+        var xs: [64]i32 = @splat(0);
+        var ys: [64]i32 = @splat(0);
+        var tmpls: [64]?*const vision.Template = @splat(null);
+        var need: [64]usize = undefined;
+        var need_count: usize = 0;
+        for (names[0..n], 0..) |name, i| {
+            tmpls[i] = store.load(name) catch null;
+            if (tmpls[i]) |t| {
+                if (self.cache.findMatch(t, region)) |c| {
+                    if (self.deps.perf) |p| _ = p.match_cache_hit.fetchAdd(1, .monotonic);
+                    scores[i] = c.score;
+                    xs[i] = c.x;
+                    ys[i] = c.y;
+                } else {
+                    need[need_count] = i;
+                    need_count += 1;
+                }
+            }
+        }
+        if (need_count > 0) {
+            self.runBatch(m, tmpls[0..n], need[0..need_count], scores[0..n], xs[0..n], ys[0..n], region);
+            var k: usize = 0;
+            while (k < need_count) : (k += 1) {
+                const i = need[k];
+                self.cache.putMatch(tmpls[i].?, region, scores[i], xs[i], ys[i]);
+            }
+        }
+        return foldEarly(scores[0..n], early_stop);
+    }
+
+    /// 已持有稳定模板指针数组时的 selectBestEarly（如 Detect 职阶缓存 75%/95%/100%/125%）。
+    pub fn selectBestTemplateEarly(self: *const Context, tmpls: []const ?*const vision.Template, region: vision.Rect, threshold: f64, early_stop: f64) EarlyBest {
+        _ = threshold;
+        const n = tmpls.len;
+        if (n == 0) return .{};
+        _ = self.frame() orelse return .{};
+        if (self.deps.perf) |p| _ = p.batch_count.fetchAdd(1, .monotonic);
+        const m = self.ocvReady() orelse return .{};
+        if (n > 64) {
+            var best: f64 = std.math.inf(f64);
+            var best_idx: ?usize = null;
+            for (tmpls, 0..) |ot, i| {
+                const t = ot orelse continue;
+                const s = self.matchScoreTemplate(t, region);
+                if (s < best) {
+                    best = s;
+                    best_idx = i;
+                    if (early_stop > 0 and best < early_stop) break;
+                }
+            }
+            return .{ .index = best_idx, .score = best };
+        }
+        var scores: [64]f64 = @splat(2.0);
+        var xs: [64]i32 = @splat(0);
+        var ys: [64]i32 = @splat(0);
+        var local: [64]?*const vision.Template = @splat(null);
+        var need: [64]usize = undefined;
+        var need_count: usize = 0;
+        for (tmpls, 0..) |ot, i| {
+            local[i] = ot;
+            if (ot) |t| {
+                if (self.cache.findMatch(t, region)) |c| {
+                    if (self.deps.perf) |p| _ = p.match_cache_hit.fetchAdd(1, .monotonic);
+                    scores[i] = c.score;
+                    xs[i] = c.x;
+                    ys[i] = c.y;
+                } else {
+                    need[need_count] = i;
+                    need_count += 1;
+                }
+            }
+        }
+        if (need_count > 0) {
+            self.runBatch(m, local[0..n], need[0..need_count], scores[0..n], xs[0..n], ys[0..n], region);
+            var k: usize = 0;
+            while (k < need_count) : (k += 1) {
+                const i = need[k];
+                self.cache.putMatch(local[i].?, region, scores[i], xs[i], ys[i]);
+            }
+        }
+        return foldEarly(scores[0..n], early_stop);
     }
 
     /// 在多个模板里选分数最小的一个（低于阈值才算命中）；返回的名字是入参切片的借用。
     pub fn matchAny(self: *const Context, names: []const []const u8, region: vision.Rect, threshold: f64) ?[]const u8 {
+        const idx = self.bestMatchIndex(names, region, threshold) orelse return null;
+        return names[idx];
+    }
+
+    /// MaaFramework recognize_list 同款语义：按入参顺序判定，首个命中即返回。
+    /// 使用按输入顺序的 4 槽窗口并发：命中后不再派发后续窗口；窗口内仍按下标
+    /// 从小到大判定，结果与串行逐模板 firstHit 完全一致（优先级由顺序决定）。
+    pub fn firstHit(self: *const Context, names: []const []const u8, region: vision.Rect, threshold: f64) ?[]const u8 {
+        const n = names.len;
+        if (n == 0) return null;
         _ = self.frame() orelse return null;
-        if (names.len == 0) return null;
         const thr: f64 = if (threshold <= 0) 0.05 else threshold;
+        const rw: u64 = @intCast(@max(region.w, 0));
+        const rh: u64 = @intCast(@max(region.h, 0));
+        if (n == 1 or self.match_workers <= 1 or rw * rh * @as(u64, @intCast(n)) < self.match_min_pixels) {
+            for (names) |name| {
+                if (self.match(name, region, thr).found) return name;
+            }
+            return null;
+        }
         const store = self.deps.templates orelse return null;
-        const m = self.ocv orelse {
+        const m = self.ocvReady() orelse {
             self.log("error", "OpenCV shim 不可用，识别 fail-closed");
             return null;
         };
-        var best: f64 = 2.0;
-        var best_name: ?[]const u8 = null;
-        for (names) |n| {
-            const tmpl = store.load(n) catch continue;
-            const score = m.match(tmpl, region).score;
-            if (score < best) {
-                best = score;
-                best_name = n;
+        var off: usize = 0;
+        while (off < n) {
+            const end = @min(off + self.match_workers, n);
+            const len = end - off;
+            if (self.deps.perf) |p| _ = p.batch_count.fetchAdd(1, .monotonic);
+            var scores: [4]f64 = @splat(2.0);
+            var xs: [4]i32 = @splat(0);
+            var ys: [4]i32 = @splat(0);
+            var tmpls: [4]?*const vision.Template = @splat(null);
+            var need: [4]usize = undefined;
+            var need_count: usize = 0;
+            for (0..len) |i| {
+                tmpls[i] = store.load(names[off + i]) catch null;
+                if (tmpls[i]) |t| {
+                    if (self.cache.findMatch(t, region)) |c| {
+                        if (self.deps.perf) |p| _ = p.match_cache_hit.fetchAdd(1, .monotonic);
+                        scores[i] = c.score;
+                        xs[i] = c.x;
+                        ys[i] = c.y;
+                    } else {
+                        need[need_count] = i;
+                        need_count += 1;
+                    }
+                }
             }
+            if (need_count > 0) {
+                self.runBatch(m, tmpls[0..len], need[0..need_count], scores[0..len], xs[0..len], ys[0..len], region);
+                var k: usize = 0;
+                while (k < need_count) : (k += 1) {
+                    const i = need[k];
+                    self.cache.putMatch(tmpls[i].?, region, scores[i], xs[i], ys[i]);
+                }
+            }
+            for (0..len) |i| {
+                if (tmpls[i] != null and scores[i] < thr) return names[off + i];
+            }
+            off = end;
         }
-        if (best_name == null or best >= thr) return null;
-        return best_name;
+        return null;
     }
 
-    /// OpenCV 缩放（运行时不回退纯 Zig）；shim 未加载或旧 ABI 时返回错误。
+    /// ok-ww warm_up_char_features 同款：进热循环前预热常用模板，避免首次匹配抖动。
+    pub fn preloadTemplates(self: *const Context, names: []const []const u8) void {
+        const store = self.deps.templates orelse return;
+        const m = self.ocvReady();
+        for (names) |name| {
+            if (store.load(name)) |t| {
+                if (m) |matcher| matcher.prepareTemplate(t);
+            } else |_| {}
+        }
+    }
+
+    /// OpenCV 缩放（运行时不回退纯 Zig）；直接加载 shim API，不触发整帧 RGB 转换。
     pub fn resizeImage(self: *const Context, src: *const vision.RgbaImage, w: u32, h: u32) CtxError!vision.RgbaImage {
-        const m = self.ocv orelse return error.OpenCvUnavailable;
-        return opencv_shim.resizeRgba(m.api, self.deps.allocator, src, w, h) catch |err| switch (err) {
+        const api = opencv_shim.load(self.deps.io, self.deps.allocator, null) catch return error.OpenCvUnavailable;
+        return opencv_shim.resizeRgba(api, self.deps.allocator, src, w, h) catch |err| switch (err) {
             error.OutOfMemory => error.OutOfMemory,
             else => error.OpenCvFailed,
         };
     }
 
-    /// OpenCV 矩形裁剪（运行时不回退纯 Zig）。
+    /// OpenCV 矩形裁剪（运行时不回退纯 Zig）；直接加载 shim API，不触发整帧 RGB 转换。
     pub fn cropImage(self: *const Context, src: *const vision.RgbaImage, region: vision.Rect) CtxError!vision.RgbaImage {
-        const m = self.ocv orelse return error.OpenCvUnavailable;
-        return opencv_shim.cropRgba(m.api, self.deps.allocator, src, region) catch |err| switch (err) {
+        const api = opencv_shim.load(self.deps.io, self.deps.allocator, null) catch return error.OpenCvUnavailable;
+        return opencv_shim.cropRgba(api, self.deps.allocator, src, region) catch |err| switch (err) {
             error.OutOfMemory => error.OutOfMemory,
             else => error.OpenCvFailed,
         };
+    }
+
+    /// 取得 matchResized 的缩放模板：按 (基础模板指针, w, h) 跨帧缓存，
+    /// 未命中才解码 PNG + OpenCV 缩放 + 重建 mask。
+    fn resizedTemplate(self: *const Context, name: []const u8, w: u32, h: u32) ?*vision.Template {
+        const store = self.deps.templates orelse return null;
+        const base = store.load(name) catch return null;
+        if (self.resized.find(base, w, h)) |t| return t;
+        const api = opencv_shim.load(self.deps.io, self.deps.allocator, null) catch return null;
+        var img = store.loadImage(name) catch return null;
+        defer img.deinit(self.deps.allocator);
+        var small = opencv_shim.resizeRgba(api, self.deps.allocator, &img, w, h) catch return null;
+        defer small.deinit(self.deps.allocator);
+        const tmpl = vision.makeTemplate(self.deps.allocator, &small, "") catch return null;
+        var evicted = false;
+        if (self.resized.put(base, w, h, tmpl, &evicted)) |t| {
+            // 被淘汰的旧缩放模板指针可能仍在帧缓存里；清掉避免地址复用串值。
+            if (evicted) self.cache.clear(self.deps.allocator);
+            return t;
+        }
+        return null;
     }
 
     /// 模板先经 OpenCV 缩放到目标尺寸，再用 OpenCV 在当前帧匹配；无纯 Zig 回退。
@@ -355,54 +1150,109 @@ pub const Context = struct {
         region: vision.Rect,
         threshold: f64,
     ) MatchHit {
-        var img = self.templateImage(name) catch return .{};
-        defer img.deinit(self.deps.allocator);
-        var small = self.resizeImage(&img, w, h) catch return .{};
-        defer small.deinit(self.deps.allocator);
-        var tmpl = vision.makeTemplate(self.deps.allocator, &small, name) catch return .{};
-        defer {
-            self.deps.allocator.free(tmpl.rgb);
-            self.deps.allocator.free(tmpl.mask);
-        }
-        const m = self.ocv orelse return .{};
-        const r = m.match(&tmpl, region);
         const thr: f64 = if (threshold <= 0) 0.05 else threshold;
-        if (r.score >= thr) return .{};
-        return .{
-            .found = true,
-            .x = r.x + @as(i32, @intCast(tmpl.width / 2)),
-            .y = r.y + @as(i32, @intCast(tmpl.height / 2)),
-        };
+        const tmpl = self.resizedTemplate(name, w, h) orelse return .{};
+        return self.matchInfoTemplate(tmpl, region, thr).hit;
     }
 
+    fn recordOcr(self: *const Context, t0: i128, count: usize) void {
+        const dt: u64 = @intCast(@max(0, nowNs(self.deps.io) - t0));
+        if (self.deps.perf) |p| {
+            _ = p.ocr_count.fetchAdd(@intCast(count), .monotonic);
+            _ = p.ocr_ns.fetchAdd(dt, .monotonic);
+        }
+    }
+
+    /// 数字 OCR：统一复用 ocrText 的文本缓存（int 由文本提取数字，同 ROI 不重跑 rec）。
     pub fn ocrInt(self: *const Context, r: vision.Rect) CtxError!i64 {
-        const img = self.frame() orelse return error.NoFrame;
-        const o = self.deps.ocr orelse return error.OcrUnavailable;
-        const t0 = nowNs(self.deps.io);
-        defer {
-            const dt: u64 = @intCast(@max(0, nowNs(self.deps.io) - t0));
-            if (self.deps.perf) |p| {
-                _ = p.ocr_count.fetchAdd(1, .monotonic);
-                _ = p.ocr_ns.fetchAdd(dt, .monotonic);
-            }
-        }
-        return o.int(self.deps.allocator, img, r) catch |e| return @errorCast(e);
+        const raw_text = try self.ocrText(r);
+        defer if (raw_text.len > 0) self.deps.allocator.free(raw_text);
+        return ocr_mod.parseDigits(raw_text);
     }
 
-    /// 返回的文本由调用方用 deps.allocator 释放。
+    /// 返回的文本由调用方用 deps.allocator 释放（帧内缓存命中时返回副本）。
     pub fn ocrText(self: *const Context, r: vision.Rect) CtxError![]u8 {
+        if (self.cache.findText(r)) |cached| {
+            if (self.deps.perf) |p| _ = p.ocr_cache_hit.fetchAdd(1, .monotonic);
+            return self.deps.allocator.dupe(u8, cached) catch error.OutOfMemory;
+        }
         const img = self.frame() orelse return error.NoFrame;
         const o = self.deps.ocr orelse return error.OcrUnavailable;
         const t0 = nowNs(self.deps.io);
-        defer {
-            const dt: u64 = @intCast(@max(0, nowNs(self.deps.io) - t0));
-            if (self.deps.perf) |p| {
-                _ = p.ocr_count.fetchAdd(1, .monotonic);
-                _ = p.ocr_ns.fetchAdd(dt, .monotonic);
+        defer self.recordOcr(t0, 1);
+        const res = o.text(self.deps.allocator, img, r) catch |e| return @errorCast(e);
+        self.cache.putText(self.deps.allocator, r, res.text);
+        return @constCast(res.text);
+    }
+
+    /// 批量文本 OCR（MaaFramework OCRBatcher 同款成组思路）：
+    /// 先逐 ROI 查帧缓存，只把未命中的 ROI 一次交给 OCR 后端批推理（OrtOcr
+    /// 按相近宽度分组、每组最多 4 个一次 rec）；返回数组与入参等长，
+    /// 每个字符串和返回的外层切片都由调用方用 deps.allocator 释放。
+    pub fn ocrTextBatch(self: *const Context, rois: []const vision.Rect) CtxError![][]u8 {
+        const alloc = self.deps.allocator;
+        const out = alloc.alloc([]u8, rois.len) catch return error.OutOfMemory;
+        var done = alloc.alloc(bool, rois.len) catch {
+            alloc.free(out);
+            return error.OutOfMemory;
+        };
+        defer alloc.free(done);
+        @memset(done, false);
+        errdefer {
+            for (out, 0..) |t, i| {
+                if (done[i]) alloc.free(t);
+            }
+            alloc.free(out);
+        }
+        if (rois.len == 0) return out;
+
+        var miss_rois = std.ArrayList(vision.Rect).empty;
+        defer miss_rois.deinit(alloc);
+        var miss_pos = std.ArrayList(usize).empty;
+        defer miss_pos.deinit(alloc);
+        var hits: u32 = 0;
+        for (rois, 0..) |r, i| {
+            if (self.cache.findText(r)) |cached| {
+                out[i] = alloc.dupe(u8, cached) catch return error.OutOfMemory;
+                done[i] = true;
+                hits += 1;
+            } else {
+                miss_rois.append(alloc, r) catch return error.OutOfMemory;
+                miss_pos.append(alloc, i) catch return error.OutOfMemory;
             }
         }
-        const res = o.text(self.deps.allocator, img, r) catch |e| return @errorCast(e);
-        return @constCast(res.text);
+        if (hits > 0) {
+            if (self.deps.perf) |p| _ = p.ocr_cache_hit.fetchAdd(hits, .monotonic);
+        }
+        const miss_n = miss_rois.items.len;
+        if (miss_n == 0) return out;
+
+        const img = self.frame() orelse return error.NoFrame;
+        const o = self.deps.ocr orelse return error.OcrUnavailable;
+        const t0 = nowNs(self.deps.io);
+        defer self.recordOcr(t0, miss_n);
+
+        if (miss_n == 1) {
+            const res = o.text(alloc, img, miss_rois.items[0]) catch |e| return @errorCast(e);
+            self.cache.putText(alloc, miss_rois.items[0], res.text);
+            out[miss_pos.items[0]] = @constCast(res.text);
+            done[miss_pos.items[0]] = true;
+            return out;
+        }
+        if (self.deps.perf) |p| {
+            _ = p.ocr_batch_count.fetchAdd(1, .monotonic);
+            _ = p.ocr_batch_rois.fetchAdd(@intCast(miss_n), .monotonic);
+        }
+        const results = o.textBatch(alloc, img, miss_rois.items) catch |e| return @errorCast(e);
+        // results 与 miss_rois 等长；把每个 text 所有权转交 out，并在缓存中保存副本。
+        for (results, 0..) |res, k| {
+            const r = miss_rois.items[k];
+            self.cache.putText(alloc, r, res.text);
+            out[miss_pos.items[k]] = @constCast(res.text);
+            done[miss_pos.items[k]] = true;
+        }
+        alloc.free(results);
+        return out;
     }
 
     /// 列出模板子目录下的名字（material/class/map…）；失败返回空列表。
@@ -456,15 +1306,51 @@ pub const Context = struct {
         timeout_ms: u64,
         interval_ms: u64,
     ) WaitError!void {
+        return self.waitUntilStable(cond_ptr, cond, timeout_ms, interval_ms, 0);
+    }
+
+    /// ok-script wait_condition 同款稳定窗：条件需连续满足 settle_ms 才返回，
+    /// 避免动画过渡帧的瞬时命中把流程推到错误分支。
+    pub fn waitUntilStable(
+        self: *Context,
+        cond_ptr: *anyopaque,
+        cond: *const fn (*anyopaque, *Context) bool,
+        timeout_ms: u64,
+        interval_ms: u64,
+        settle_ms: u64,
+    ) WaitError!void {
         const deadline: i128 = nowNs(self.deps.io) + @as(i128, @intCast(timeout_ms)) * 1_000_000;
+        var settled_at: ?i128 = null;
         while (true) {
             if (self.sleepMs(interval_ms)) return error.Cancelled;
             _ = self.refresh() catch continue;
-            if (cond(cond_ptr, self)) return;
+            if (cond(cond_ptr, self)) {
+                const now = nowNs(self.deps.io);
+                if (settle_ms == 0) return;
+                if (settled_at == null) {
+                    settled_at = now;
+                } else if (now - settled_at.? >= @as(i128, @intCast(settle_ms)) * 1_000_000) {
+                    return;
+                }
+            } else {
+                settled_at = null;
+            }
             if (nowNs(self.deps.io) > deadline) return error.Timeout;
         }
     }
 };
+
+/// 廉价采样哈希：每 97 字节取一个字节做 FNV-1a。
+/// 只用于判断"像素是否变化"；哈希相同则识别结果必然相同，哈希不同一定重算。
+fn frameHash(img: *const vision.RgbaImage) u64 {
+    var h: u64 = 14695981039346656037;
+    var i: usize = 0;
+    while (i < img.pix.len) : (i += 97) {
+        h ^= img.pix[i];
+        h = h *% 1099511628211;
+    }
+    return h;
+}
 
 fn nowNs(io: std.Io) i128 {
     return std.Io.Timestamp.now(io, .awake).toNanoseconds();

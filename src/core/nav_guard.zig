@@ -172,11 +172,23 @@ pub fn arbitrate(
 
 /// 从当前帧探测弹窗。危险 → 停机；安全 → 返回取识别区域中心的 dismiss 点。
 pub fn probe(ctx: *const context.Context, alloc: Allocator, screen_is_ap_recovery: bool) !GuardDecision {
-    const body_raw = ctx.ocrText(px(body_area)) catch "";
+    // 三区一次批 OCR（缓存命中/批推理由 Context 处理）；批失败退回逐区，行为不变。
+    const probe_rois = [_]vision.Rect{ px(body_area), px(title_area), px(button_area) };
+    var body_raw: []const u8 = "";
+    var title_raw: []const u8 = "";
+    var button_raw: []const u8 = "";
+    if (ctx.ocrTextBatch(&probe_rois)) |batch| {
+        body_raw = batch[0];
+        title_raw = batch[1];
+        button_raw = batch[2];
+        alloc.free(batch);
+    } else |_| {
+        body_raw = ctx.ocrText(probe_rois[0]) catch "";
+        title_raw = ctx.ocrText(probe_rois[1]) catch "";
+        button_raw = ctx.ocrText(probe_rois[2]) catch "";
+    }
     defer if (body_raw.len > 0) alloc.free(body_raw);
-    const title_raw = ctx.ocrText(px(title_area)) catch "";
     defer if (title_raw.len > 0) alloc.free(title_raw);
-    const button_raw = ctx.ocrText(px(button_area)) catch "";
     defer if (button_raw.len > 0) alloc.free(button_raw);
 
     const body = try compact(alloc, body_raw);

@@ -59,8 +59,7 @@ pub const TemplateStore = struct {
         var it = self.cache.iterator();
         while (it.next()) |entry| {
             self.allocator.free(entry.key_ptr.*);
-            self.allocator.free(entry.value_ptr.*.rgb);
-            self.allocator.free(entry.value_ptr.*.mask);
+            vision.deinitTemplate(self.allocator, entry.value_ptr.*);
             self.allocator.destroy(entry.value_ptr.*);
         }
         self.cache.clearRetainingCapacity();

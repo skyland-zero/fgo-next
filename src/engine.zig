@@ -194,7 +194,6 @@ pub const Engine = struct {
         const dev: ?device.Device = self.device_obj;
         const init_team = self.last_team;
         self.mutex.unlock(self.io);
-        self.perf_counters = .{};
         return core_context.Context.init(.{
             .allocator = self.allocator,
             .io = self.io,
@@ -252,6 +251,11 @@ pub const Engine = struct {
             self.mutex.unlock(self.io);
         }
         self.publishFrame(seq);
+    }
+
+    /// 读取并清零自上次调用以来的识别/截图性能计数（MCP perf 工具用）。
+    pub fn takePerf(self: *Engine) core_context.PerfSnapshot {
+        return self.perf_counters.take();
     }
 
     pub fn snapshot(self: *Engine) api.Status {
@@ -743,6 +747,17 @@ pub const Engine = struct {
             if (!is_connected) self.connect("") catch |err| return err;
         }
 
+        // 任务启动前预热常用模板（ok-ww warm_up 思路，共享 TemplateStore 只解码一次）。
+        const preload_names = [_][]const u8{
+            "attack",        "menu",         "summon/back", "battle/speed_2",
+            "battle/menu_btn", "still",      "support",     "weak",
+            "resist",        "arts",         "quick",       "buster",
+        };
+        for (preload_names) |nm| {
+            _ = self.templates.load(nm) catch continue;
+        }
+
+        self.perf_counters = .{};
         self.mutex.lockUncancelable(self.io);
         self.running = true;
         self.task_id = def.def.id;

@@ -937,6 +937,35 @@ fn scanCardCraftEssence(ctx: *const context.Context, card: *ScannedCard) void {
     }
 }
 
+/// 批量 OCR 一组 ROI；批失败退回逐区（旧语义），结果所有权交给 out_slots。
+fn ocrRoisBatch(ctx: *const context.Context, alloc: std.mem.Allocator, rois: []const vision.Rect, out_slots: []?[]u8) void {
+    if (rois.len == 0) return;
+    if (ctx.ocrTextBatch(rois)) |batch| {
+        for (batch, 0..) |t, i| out_slots[i] = t;
+        alloc.free(batch);
+    } else |_| {
+        for (rois, 0..) |r, i| out_slots[i] = ctx.ocrText(r) catch null;
+    }
+}
+
+fn freeOptText(alloc: std.mem.Allocator, mt: ?[]u8) void {
+    if (mt) |t| {
+        if (t.len > 0) alloc.free(t);
+    }
+}
+
+const CardOcr = struct {
+    name: ?[]u8 = null,
+    np: ?[]u8 = null,
+    lv: ?[]u8 = null,
+    sk: ?[]u8 = null,
+    lv_valid: bool = false,
+    sk_valid: bool = false,
+    cells: [3]?[]u8 = .{ null, null, null },
+};
+
+const OcrRef = struct { card: usize, kind: u8 };
+
 fn scanVisibleSupportCards(
     ctx: *const context.Context,
     detect: *const detect_mod.Detect,
@@ -948,51 +977,122 @@ fn scanVisibleSupportCards(
 ) usize {
     const alloc = ctx.deps.allocator;
     const tab = activeSupportTab(ctx);
-    var count: usize = 0;
+
+    // 第一阶段：先只做模板锚点定位，收集全部可见卡片的 hit（与原逐卡边找边 OCR 的点击顺序无关）。
+    var hits: std.ArrayList(detect_mod.HitPoint) = .empty;
+    defer hits.deinit(alloc);
     var y_scan: i32 = 160;
-    while (count < out.len and y_scan + 45 <= 720) {
+    while (hits.items.len < out.len and y_scan + 45 <= 720) {
         const hit = detect.findSupportRef(.{ .x = 1050, .y = y_scan, .w = 165, .h = 720 - y_scan }) orelse break;
+        hits.append(alloc, hit) catch break;
+        y_scan = hit.y + 110;
+    }
+    const card_n = hits.items.len;
+    if (card_n == 0) return 0;
+    const ocr = alloc.alloc(CardOcr, card_n) catch return 0;
+    @memset(ocr, .{});
+    defer {
+        for (ocr) |c| {
+            freeOptText(alloc, c.name);
+            freeOptText(alloc, c.np);
+            freeOptText(alloc, c.lv);
+            freeOptText(alloc, c.sk);
+            for (c.cells) |mc| freeOptText(alloc, mc);
+        }
+        alloc.free(ocr);
+    }
+
+    // 第二阶段：整屏可见卡片的姓名/NP/等级/技能一次批 OCR（同宽 ROI 跨卡片成组）。
+    var prim_rois: std.ArrayList(vision.Rect) = .empty;
+    defer prim_rois.deinit(alloc);
+    var prim_map: std.ArrayList(OcrRef) = .empty;
+    defer prim_map.deinit(alloc);
+    for (hits.items, 0..) |hit, ci| {
+        const name_y = hit.y + 62;
+        if (name_y + 20 > 720) continue;
+        prim_rois.append(alloc, .{ .x = 230, .y = name_y, .w = 520, .h = @min(34, 720 - name_y) }) catch break;
+        prim_map.append(alloc, .{ .card = ci, .kind = 0 }) catch break;
+        const np_y = hit.y + 99;
+        if (np_y + 18 <= 720) {
+            prim_rois.append(alloc, .{ .x = 360, .y = np_y, .w = 440, .h = @min(30, 720 - np_y) }) catch break;
+            prim_map.append(alloc, .{ .card = ci, .kind = 1 }) catch break;
+        }
+        const lv_y = @max(@as(i32, 165), hit.y - 34);
+        if (lv_y + 18 <= 720) {
+            ocr[ci].lv_valid = true;
+            prim_rois.append(alloc, .{ .x = 65, .y = lv_y, .w = 145, .h = @min(34, 720 - lv_y) }) catch break;
+            prim_map.append(alloc, .{ .card = ci, .kind = 2 }) catch break;
+        }
+        const sk_y = hit.y + 122;
+        if (sk_y + 16 <= 720) {
+            ocr[ci].sk_valid = true;
+            const sk_h = @min(28, 720 - sk_y);
+            prim_rois.append(alloc, .{ .x = 815, .y = sk_y, .w = 195, .h = sk_h }) catch break;
+            prim_map.append(alloc, .{ .card = ci, .kind = 3 }) catch break;
+        }
+    }
+    if (prim_map.items.len > 0) {
+        const got = alloc.alloc(?[]u8, prim_map.items.len) catch return 0;
+        @memset(got, null);
+        defer alloc.free(got);
+        ocrRoisBatch(ctx, alloc, prim_rois.items[0..got.len], got);
+        for (prim_map.items, 0..) |ref, k| {
+            switch (ref.kind) {
+                0 => ocr[ref.card].name = got[k],
+                1 => ocr[ref.card].np = got[k],
+                2 => ocr[ref.card].lv = got[k],
+                3 => ocr[ref.card].sk = got[k],
+                else => {},
+            }
+        }
+    }
+
+    // 第三阶段：主技能文字没直接数出 10/10/10 的卡片，把各自的 3 个数字格再合并成一批。
+    var cell_rois: std.ArrayList(vision.Rect) = .empty;
+    defer cell_rois.deinit(alloc);
+    var cell_map: std.ArrayList(struct { card: usize, slot: usize }) = .empty;
+    defer cell_map.deinit(alloc);
+    for (hits.items, 0..) |hit, ci| {
+        if (!ocr[ci].sk_valid) continue;
+        if (countSkillTens(ocr[ci].sk orelse "") != 0) continue;
+        const sk_y = hit.y + 122;
+        const sk_h = @min(28, 720 - sk_y);
+        for (0..3) |si| {
+            const sx = 820 + @as(i32, @intCast(si)) * 50;
+            cell_rois.append(alloc, .{ .x = sx, .y = sk_y, .w = 50, .h = sk_h }) catch break;
+            cell_map.append(alloc, .{ .card = ci, .slot = si }) catch break;
+        }
+    }
+    if (cell_map.items.len > 0) {
+        const got = alloc.alloc(?[]u8, cell_map.items.len) catch return 0;
+        @memset(got, null);
+        defer alloc.free(got);
+        ocrRoisBatch(ctx, alloc, cell_rois.items[0..got.len], got);
+        for (cell_map.items, 0..) |ref, k| ocr[ref.card].cells[ref.slot] = got[k];
+    }
+
+    var count: usize = 0;
+    for (hits.items, 0..) |hit, ci| {
         var card = ScannedCard{ .hit = hit, .tab = tab };
         const name_y = hit.y + 62;
         if (name_y + 20 <= 720) {
-            const name_roi = vision.Rect{ .x = 230, .y = name_y, .w = 520, .h = @min(34, 720 - name_y) };
-            const name_txt = ctx.ocrText(name_roi) catch "";
-            defer if (name_txt.len > 0) alloc.free(name_txt);
-
-            const np_y = hit.y + 99;
-            const np_txt = if (np_y + 18 <= 720)
-                (ctx.ocrText(.{ .x = 360, .y = np_y, .w = 440, .h = @min(30, 720 - np_y) }) catch "")
-            else
-                "";
-            defer if (np_txt.len > 0) alloc.free(np_txt);
-
+            const name_txt: []const u8 = ocr[ci].name orelse "";
+            const np_txt: []const u8 = ocr[ci].np orelse "";
             if (resolveRowServant(alloc, lrows, name_txt, np_txt, tab)) |lr| {
                 card.collection_no = lr.collection_no;
                 card.name = lr.name;
                 card.cls_str = lr.class;
             }
             card.np_lv = parseNpLv(np_txt);
-
-            const lv_y = @max(@as(i32, 165), hit.y - 34);
-            if (lv_y + 18 <= 720) {
-                const lv_txt = ctx.ocrText(.{ .x = 65, .y = lv_y, .w = 145, .h = @min(34, 720 - lv_y) }) catch "";
-                defer if (lv_txt.len > 0) alloc.free(lv_txt);
-                card.card_lv = parseCardLv(lv_txt);
-            }
-            // 实机 10/10/10 白字位于持有技能图标底部 hit.y+122..150（「持有技能」标签在 +86..106）
-            const sk_y = hit.y + 122;
-            if (sk_y + 16 <= 720) {
-                const sk_h = @min(28, 720 - sk_y);
-                const sk_txt = ctx.ocrText(.{ .x = 815, .y = sk_y, .w = 195, .h = sk_h }) catch "";
-                defer if (sk_txt.len > 0) alloc.free(sk_txt);
-                card.skills_ten = countSkillTens(sk_txt);
+            if (ocr[ci].lv_valid) card.card_lv = parseCardLv(ocr[ci].lv orelse "");
+            if (ocr[ci].sk_valid) {
+                card.skills_ten = countSkillTens(ocr[ci].sk orelse "");
                 if (card.skills_ten == 0) {
                     var tens: i32 = 0;
-                    for (0..3) |si| {
-                        const sx = 820 + @as(i32, @intCast(si)) * 50;
-                        const cell = ctx.ocrText(.{ .x = sx, .y = sk_y, .w = 50, .h = sk_h }) catch "";
-                        defer if (cell.len > 0) alloc.free(cell);
-                        if (std.mem.indexOf(u8, cell, "10") != null) tens += 1;
+                    for (ocr[ci].cells) |mc| {
+                        if (mc) |cell| {
+                            if (std.mem.indexOf(u8, cell, "10") != null) tens += 1;
+                        }
                     }
                     card.skills_ten = tens;
                 }
@@ -1002,7 +1102,6 @@ fn scanVisibleSupportCards(
         }
         out[count] = card;
         count += 1;
-        y_scan = hit.y + 110;
     }
     return count;
 }
@@ -1063,14 +1162,25 @@ fn chooseManualServant(
                 const hit = detect.findSupportRef(.{ .x = 1050, .y = y_scan, .w = 165, .h = 720 - y_scan }) orelse break;
                 const name_y = hit.y + 42;
                 if (name_y + 20 <= 720) {
-                    const txt = ctx.ocrText(.{ .x = 340, .y = name_y, .w = 300, .h = @min(34, 720 - name_y) }) catch "";
-                    defer if (txt.len > 0) alloc.free(txt);
+                    var pair: [2]vision.Rect = undefined;
+                    pair[0] = .{ .x = 340, .y = name_y, .w = 300, .h = @min(34, 720 - name_y) };
+                    var pair_n: usize = 1;
                     const np_y = hit.y + 77;
-                    const np_txt = if (np_y + 18 <= 720)
-                        (ctx.ocrText(.{ .x = 340, .y = np_y, .w = 350, .h = @min(34, 720 - np_y) }) catch "")
-                    else
-                        "";
-                    defer if (np_txt.len > 0) alloc.free(np_txt);
+                    if (np_y + 18 <= 720) {
+                        pair[1] = .{ .x = 340, .y = np_y, .w = 350, .h = @min(34, 720 - np_y) };
+                        pair_n = 2;
+                    }
+                    var pair_got: [2]?[]u8 = .{ null, null };
+                    ocrRoisBatch(ctx, alloc, pair[0..pair_n], pair_got[0..pair_n]);
+                    defer {
+                        for (pair_got[0..pair_n]) |mt| {
+                            if (mt) |t| {
+                                if (t.len > 0) alloc.free(t);
+                            }
+                        }
+                    }
+                    const txt: []const u8 = if (pair_got[0]) |t| t else "";
+                    const np_txt: []const u8 = if (pair_n == 2) (pair_got[1] orelse "") else "";
                     if (resolveRowServant(alloc, lrows, txt, np_txt, tab)) |hit_row| {
                         if (hit_row.collection_no == row.collection_no) {
                             ctx.logf("info", "助战定位目标从者「{s}」({d},{d})", .{ row.name, hit.x - 520, hit.y });

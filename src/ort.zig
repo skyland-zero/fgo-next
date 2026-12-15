@@ -62,6 +62,7 @@ pub const OrtOcr = struct {
 
     mutex: std.Io.Mutex = .init,
     rec_buf: []f32 = &.{},
+    rec_batch_buf: []f32 = &.{},
     det_buf: []f32 = &.{},
 
     /// 加载 dll + rec 模型 + 字典（det 存在才加载，失败不阻断 rec）。
@@ -157,6 +158,7 @@ pub const OrtOcr = struct {
         if (self.det) |d| self.releaseSession(d);
         if (self.rec) |r| self.releaseSession(r);
         if (self.rec_buf.len > 0) self.allocator.free(self.rec_buf);
+        if (self.rec_batch_buf.len > 0) self.allocator.free(self.rec_batch_buf);
         if (self.det_buf.len > 0) self.allocator.free(self.det_buf);
         if (self.dict.len > 0) self.allocator.free(self.dict);
         if (self.dict_buf.len > 0) self.allocator.free(self.dict_buf);
@@ -255,6 +257,14 @@ pub const OrtOcr = struct {
         }
     }
 
+    fn ensureRecBatchBuf(self: *OrtOcr, n: usize) ocr_mod.OcrError!void {
+        if (self.rec_batch_buf.len < n) {
+            const nb = self.allocator.alloc(f32, n) catch return error.OutOfMemory;
+            if (self.rec_batch_buf.len > 0) self.allocator.free(self.rec_batch_buf);
+            self.rec_batch_buf = nb;
+        }
+    }
+
     fn ensureDetBuf(self: *OrtOcr, n: usize) ocr_mod.OcrError!void {
         if (self.det_buf.len < n) {
             const nb = self.allocator.alloc(f32, n) catch return error.OutOfMemory;
@@ -269,6 +279,7 @@ pub const OrtOcr = struct {
         .text = textFn,
         .int = intFn,
         .area = areaFn,
+        .text_batch = textBatchFn,
     };
 
     fn selfOf(ptr: *anyopaque) *OrtOcr {
@@ -300,6 +311,95 @@ pub const OrtOcr = struct {
         const conf = try ctcGreedy(td.data, @intCast(dims[1]), @intCast(dims[2]), self.dict, &aw.writer);
         const text = aw.toOwnedSlice() catch return error.OutOfMemory;
         return .{ .text = text, .confidence = conf };
+    }
+
+    fn textBatchFn(alloc: std.mem.Allocator, ptr: *anyopaque, img: *const vision.RgbaImage, rois: []const vision.Rect) ocr_mod.OcrError![]ocr_mod.TextResult {
+        const self = selfOf(ptr);
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return self.textBatchLocked(alloc, img, rois);
+    }
+
+    /// 批 rec：按宽度排序，相同宽度的 ROI 每 4 个一组（Maa OCRBatcher 的
+    /// batch 4 / 同 shape 分组），一次 ORT 推理后按行解码，结果顺序与入参一致。
+    fn textBatchLocked(self: *OrtOcr, alloc: std.mem.Allocator, img: *const vision.RgbaImage, rois: []const vision.Rect) ocr_mod.OcrError![]ocr_mod.TextResult {
+        const rec = self.rec orelse return error.OcrUnavailable;
+        const n = rois.len;
+        const out = alloc.alloc(ocr_mod.TextResult, n) catch return error.OutOfMemory;
+        var done = alloc.alloc(bool, n) catch {
+            alloc.free(out);
+            return error.OutOfMemory;
+        };
+        defer alloc.free(done);
+        @memset(done, false);
+        errdefer {
+            for (out, 0..) |res, i| {
+                if (done[i]) alloc.free(res.text);
+            }
+            alloc.free(out);
+        }
+        if (n == 0) return out;
+
+        const rects = alloc.alloc(vision.Rect, n) catch return error.OutOfMemory;
+        defer alloc.free(rects);
+        const widths = alloc.alloc(usize, n) catch return error.OutOfMemory;
+        defer alloc.free(widths);
+        const order = alloc.alloc(usize, n) catch return error.OutOfMemory;
+        defer alloc.free(order);
+        for (rois, 0..) |r, i| {
+            const rect = clampRect(img, r) orelse return error.EmptyCrop;
+            rects[i] = rect;
+            widths[i] = cropWidth(rectPts(rect));
+            order[i] = i;
+        }
+        // 按宽度升序插入排序（n 通常 <= 8，手写避免分配）。
+        var si: usize = 1;
+        while (si < n) : (si += 1) {
+            const v = order[si];
+            var sj = si;
+            while (sj > 0 and widths[order[sj - 1]] > widths[v]) : (sj -= 1) {
+                order[sj] = order[sj - 1];
+            }
+            order[sj] = v;
+        }
+
+        const max_batch: usize = 4;
+        var lo: usize = 0;
+        while (lo < n) {
+            // 只合并相同宽度：rec 输入宽度即 shape，不同宽补零会改变末尾字符的上下文，
+            // 不能保证与单 ROI rec 文本逐字一致（Maa 同样按相同 shape 分组）。
+            const w0 = widths[order[lo]];
+            var hi = lo + 1;
+            while (hi < n and hi - lo < max_batch and widths[order[hi]] == w0) hi += 1;
+            const batch_n = hi - lo;
+            const wmax = widths[order[hi - 1]];
+            const plane = rec_height * wmax;
+            try self.ensureRecBatchBuf(batch_n * 3 * plane);
+            @memset(self.rec_batch_buf[0 .. batch_n * 3 * plane], 0);
+            for (lo..hi) |k| {
+                const bi = order[k];
+                fillQuad(img, rectPts(rects[bi]), rects[bi], self.rec_batch_buf, (k - lo) * 3 * plane, widths[bi], wmax);
+            }
+            const shape = [_]i64{ @intCast(batch_n), 3, rec_height, @intCast(wmax) };
+            const out_val = try self.runBatch(rec, self.rec_batch_buf[0 .. batch_n * 3 * plane], &shape);
+            defer self.api.ReleaseValue.?(out_val);
+            var dims: [4]i64 = .{ 0, 0, 0, 0 };
+            const td = try self.tensorData(out_val, &dims);
+            if (td.ndims != 3 or dims[0] != @as(i64, @intCast(batch_n))) return error.OrtFailed;
+            const T: usize = @intCast(dims[1]);
+            const C: usize = @intCast(dims[2]);
+            if (C == 0 or td.data.len < batch_n * T * C) return error.OrtFailed;
+            for (lo..hi) |k| {
+                const bi = order[k];
+                var aw = std.Io.Writer.Allocating.init(alloc);
+                errdefer aw.deinit();
+                const conf = try ctcGreedy(td.data[(k - lo) * T * C .. (k - lo + 1) * T * C], T, C, self.dict, &aw.writer);
+                out[bi] = .{ .text = aw.toOwnedSlice() catch return error.OutOfMemory, .confidence = conf };
+                done[bi] = true;
+            }
+            lo = hi;
+        }
+        return out;
     }
 
     fn intFn(alloc: std.mem.Allocator, ptr: *anyopaque, img: *const vision.RgbaImage, r: vision.Rect) ocr_mod.OcrError!i64 {
