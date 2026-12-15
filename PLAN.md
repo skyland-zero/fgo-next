@@ -481,6 +481,13 @@ data: {"kind":"frame","seq":77,"time":"…"}
   - **复测**：同一幕间战斗续测 45s 平均 0.46 核（优化前 1.66 核），WS 帧约 4.5fps，任务/画面正常；`zig build` 与 ReleaseFast 临时 prefix 构建通过；未跑 `zig build test`。
   - **仍可优化（未做）**：无 UI 客户端时跳过任务帧 JPEG 编码（`frameAdapter` 现固定 180ms 节流，实测 14.4ms/帧）；战斗等待循环每轮无 sleep（建议加 `poll_ms` 节拍，但需注意去掉编码后轮询会变快）；WS 重连补发时同一最新帧会按历史 frame 事件重复发送（建议按 seq 去重）；任务结束后私有内存较基线高约 70MB（疑为 ORT arena/模板缓存，可评估关闭 CPU mem arena 或裁剪缓存）。
 
+- ✅ 内存占用优化（2026-12-15）：
+  - **懒加载 det**：`src/ort.zig` 不再在 `initOcr` 创建 det 会话，改为首次 `area()` 时 `ensureDetLocked()`；当前任务链只用 rec（text/text_batch），`area` 无调用。实测连接空闲工作集 60.2→50.4MB、私有 152.8→141.3MB、线程 19→17；OCR 墙钟不变。
+  - **任务后释放 OCR 缓冲**：`OrtOcr.trimBuffers()` 在 `Engine.finishTask` 释放 rec/det 临时 f32 缓冲；下次 OCR 按需重建，任务内路径不变。
+  - **峰值（30s 幕间战斗窗口）**：4 worker 时工作集 91.4MB / 私有 296.7MB；2 worker 时 93.4/266.8MB（私有 -30MB，工作集基本持平，短窗 CPU 0.35 vs 0.54 核）；`FGO_OCV_THREADS=1`（4 worker，未懒加载 det 时）约 97/259MB。默认已改为 2 worker（`FGO_MATCH_WORKERS=4` 可恢复旧行为）；未做长时任务速度 A/B。
+  - **不采用**：关闭 ORT CPU arena/mem pattern 后 boot 私有内存 141→177MB（反而更高），延迟无收益。
+  - 验证：ReleaseFast `zig build` 通过；MCP OCR、幕间任务短窗、撤退清理正常；未跑单测。
+
 ## 5. 编译与资源纪律
 
 - 依赖预算：除 `third_party/` 的单头文件外零外部依赖；新增任何库先过

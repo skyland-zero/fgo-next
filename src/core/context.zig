@@ -486,9 +486,10 @@ pub const Context = struct {
     pool: *MatchPool,
     /// matchResized 的跨帧缩放模板缓存。
     resized: *ResizedCache,
-    /// 批量匹配的并发上限（ok-script ok-match 同款：进程内最多 4 个 score map）。
-    /// FGO_MATCH_WORKERS=0/1 可退化为串行；FGO_MATCH_MIN_PIXELS 调整派发门槛。
-    match_workers: usize = 4,
+    /// 批量匹配的并发上限（默认 2；ok-script ok-match 同款，最多可调 4 个 score map）。
+    /// 默认 2 兼顾内存与吞吐；FGO_MATCH_WORKERS=4 可恢复旧的全并发，0/1 退化为串行。
+    /// FGO_MATCH_MIN_PIXELS 调整派发门槛。
+    match_workers: usize = 2,
     match_min_pixels: u64 = 32768,
     /// 单次 cv::matchTemplate 的 OpenCV 内部线程数。外部并发开启时可设为 1 避免超订。
     ocv_threads: i32 = 4,
@@ -510,10 +511,10 @@ pub const Context = struct {
         if (d.interval_ms == 0) d.interval_ms = 300;
         const cache = d.allocator.create(RecoCache) catch @panic("Context: 帧内识别缓存分配失败");
         cache.* = .{};
-        var workers: usize = 4;
+        var workers: usize = 2;
         if (env.getAlloc(d.allocator, "FGO_MATCH_WORKERS")) |v| {
             defer d.allocator.free(v);
-            workers = std.fmt.parseInt(usize, v, 10) catch 4;
+            workers = std.fmt.parseInt(usize, v, 10) catch 2;
         }
         workers = @min(@max(workers, 1), 4);
         var min_pixels: u64 = 32768;
@@ -787,7 +788,7 @@ pub const Context = struct {
         return self.matchInfoInner(name, region, threshold).hit;
     }
 
-    /// 有界批量执行：调用线程准备模板并派发给常驻池（总并发最多 match_workers=4）。
+    /// 有界批量执行：调用线程准备模板并派发给常驻池（默认总并发 2，可调至 4）。
     /// 每个模板结果写回原始下标；只有搜索像素总量达到门槛才并发（ok-script 32768）。
     fn runBatch(
         self: *const Context,

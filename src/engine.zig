@@ -1150,6 +1150,8 @@ pub const Engine = struct {
         self.stage = "已停止";
         self.task_thread = null;
         self.mutex.unlock(self.io);
+        // 任务结束后释放 OCR 临时缓冲；下次首次 OCR 按需重建，不影响任务内速度。
+        if (self.ocr_ort) |o| o.trimBuffers();
         if (std.fmt.allocPrint(self.allocator, "任务 {s} 结束", .{name})) |m| {
             defer self.allocator.free(m);
             self.publishLog("info", m);

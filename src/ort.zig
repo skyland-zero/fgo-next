@@ -57,6 +57,9 @@ pub const OrtOcr = struct {
 
     rec: ?*SessionImpl = null,
     det: ?*SessionImpl = null,
+    /// det 模型路径：首次 area() 才建会话（当前任务链只用 rec）。
+    det_path: []u8 = &.{},
+    det_checked: bool = false,
     dict_buf: []u8 = &.{},
     dict: [][]const u8 = &.{},
 
@@ -138,25 +141,17 @@ pub const OrtOcr = struct {
         };
         errdefer self.releaseSession(self.rec.?);
 
-        // det（可选：缺失时 area() 不可用）
-        const det_path = std.fs.path.join(allocator, &.{ ocr_dir, "ch_PP-OCRv4_det_mobile.onnx" }) catch return error.OutOfMemory;
-        defer allocator.free(det_path);
-        if (fileExists(io, det_path)) {
-            if (self.createSession(det_path, 4)) |d| {
-                self.det = d;
-            } else |err| {
-                std.debug.print("[warn] ocr: det 会话创建失败 ({s})，Area 将不可用\n", .{@errorName(err)});
-                self.det = null;
-            }
-        } else {
-            std.debug.print("[warn] ocr: det 模型缺失，Area 将不可用\n", .{});
-        }
+        // det（可选）：只记录路径，首次 area() 时再建会话。
+        // 当前任务链只用 rec（text/text_batch）；不加载 det 可省约 10MB 工作集、
+        // 12MB 私有内存和 2~3 个线程，同时保留 Area 能力。
+        self.det_path = std.fs.path.join(allocator, &.{ ocr_dir, "ch_PP-OCRv4_det_mobile.onnx" }) catch return error.OutOfMemory;
         return self;
     }
 
     pub fn deinit(self: *OrtOcr) void {
         if (self.det) |d| self.releaseSession(d);
         if (self.rec) |r| self.releaseSession(r);
+        if (self.det_path.len > 0) self.allocator.free(self.det_path);
         if (self.rec_buf.len > 0) self.allocator.free(self.rec_buf);
         if (self.rec_batch_buf.len > 0) self.allocator.free(self.rec_batch_buf);
         if (self.det_buf.len > 0) self.allocator.free(self.det_buf);
@@ -224,6 +219,38 @@ pub const OrtOcr = struct {
             .out_name = @ptrCast(out_name),
         };
         return impl;
+    }
+
+    /// 首次 area() 时懒建 det 会话；失败只告警一次，避免每个任务重复尝试。
+    fn ensureDetLocked(self: *OrtOcr) void {
+        if (self.det != null or self.det_checked) return;
+        self.det_checked = true;
+        if (self.det_path.len == 0 or !fileExists(self.io, self.det_path)) {
+            std.debug.print("[warn] ocr: det 模型缺失，Area 将不可用\n", .{});
+            return;
+        }
+        self.det = self.createSession(self.det_path, 4) catch |err| {
+            std.debug.print("[warn] ocr: det 会话创建失败 ({s})，Area 将不可用\n", .{@errorName(err)});
+            return;
+        };
+    }
+
+    /// 任务结束后释放 OCR 临时缓冲（下次首次 OCR 按需重建，成本远小于任务间隔）。
+    pub fn trimBuffers(self: *OrtOcr) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (self.rec_buf.len > 0) {
+            self.allocator.free(self.rec_buf);
+            self.rec_buf = &.{};
+        }
+        if (self.rec_batch_buf.len > 0) {
+            self.allocator.free(self.rec_batch_buf);
+            self.rec_batch_buf = &.{};
+        }
+        if (self.det_buf.len > 0) {
+            self.allocator.free(self.det_buf);
+            self.det_buf = &.{};
+        }
     }
 
     fn releaseSession(self: *OrtOcr, s: *SessionImpl) void {
@@ -434,6 +461,7 @@ pub const OrtOcr = struct {
     }
 
     fn areaLocked(self: *OrtOcr, alloc: std.mem.Allocator, img: *const vision.RgbaImage) ocr_mod.OcrError![][]const u8 {
+        self.ensureDetLocked();
         const det = self.det orelse return error.OcrUnavailable;
         const rec = self.rec orelse return error.OcrUnavailable;
         const full_rect = vision.Rect{ .x = 0, .y = 0, .w = @intCast(img.width), .h = @intCast(img.height) };
