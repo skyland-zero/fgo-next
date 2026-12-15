@@ -201,6 +201,17 @@ pub fn findServantListById(rows: []const ServantListRow, id: []const u8) ?*const
     return null;
 }
 
+/// 按中文名在 OCR 文本中查找从者（名字至少 2 字，取最长匹配）。
+pub fn findServantListInText(rows: []const ServantListRow, text: []const u8) ?*const ServantListRow {
+    var best: ?*const ServantListRow = null;
+    for (rows) |*r| {
+        if (r.name.len < 2) continue;
+        if (std.mem.indexOf(u8, text, r.name) == null) continue;
+        if (best == null or r.name.len > best.?.name.len) best = r;
+    }
+    return best;
+}
+
 pub fn servantListHasImage(row: *const ServantListRow, stem: []const u8) bool {
     var it = std.mem.splitScalar(u8, row.images_raw, ',');
     while (it.next()) |name| {

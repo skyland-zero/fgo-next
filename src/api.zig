@@ -24,6 +24,8 @@ pub const task_stop_route = "/api/tasks/stop";
 pub const screenshot_route = "/api/screenshot";
 pub const events_route = "/api/events";
 pub const reload_route = "/api/admin/reload";
+/// UI WebSocket 主通道（复用 60715 HTTP Upgrade）。
+pub const ui_ws_route = "/ws/ui";
 
 // 通知面（可插拔渠道：飞书为第一个实现，后续可加钉钉/Telegram 等）。
 pub const notify_config_route = "/api/notify/config";

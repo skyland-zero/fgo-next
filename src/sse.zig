@@ -4,7 +4,7 @@
 //!   - 无 Last-Event-ID：先补一帧当前 status，再从枢纽尾部增量推送；
 //!   - 带 Last-Event-ID：从该序号之后补发（早于缓冲窗口则从最早保留事件开始）；
 //!   - 空闲时每 5 秒一帧 `: hb` 心跳；写失败（客户端断开）即退出。
-//! 实现：每连接一线程轮询 eventAfter（200ms），简单可靠，慢客户端只堵自己。
+//! 实现：每连接一线程等待事件条件变量（1s 超时用于心跳），事件到达立即转发；慢客户端只堵自己。
 
 const std = @import("std");
 const engine_mod = @import("engine.zig");
@@ -39,26 +39,25 @@ pub fn handle(eng: *engine_mod.Engine, body: *std.http.BodyWriter, last_event_id
         try flushBoth(body);
     }
 
-    var idle_ticks: u64 = 0;
+    var idle_seconds: u64 = 0;
     while (true) {
-        if (eng.eventAfter(cursor, alloc)) |maybe| {
+        if (eng.waitEventAfter(cursor, alloc, 1000)) |maybe| {
             if (maybe) |ev| {
                 defer alloc.free(ev.data);
                 try body.writer.print("id: {d}\nevent: {s}\ndata: {s}\n\n", .{ ev.id, ev.event, ev.data });
                 try flushBoth(body);
                 cursor = ev.id;
-                idle_ticks = 0;
+                idle_seconds = 0;
                 continue;
             }
         } else |_| {
             return;
         }
-        eng.io.sleep(std.Io.Duration.fromMilliseconds(200), .awake) catch return;
-        idle_ticks += 1;
-        if (idle_ticks >= 25) {
+        idle_seconds += 1;
+        if (idle_seconds >= 5) {
             try body.writer.writeAll(": hb\n\n");
             try flushBoth(body);
-            idle_ticks = 0;
+            idle_seconds = 0;
         }
     }
 }

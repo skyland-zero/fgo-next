@@ -1,4 +1,4 @@
-import { createMotion, Easing, effect, Scroll, Text, View, type ScrollRef } from "nsh";
+import { createMotion, Easing, effect, Image, Scroll, Text, View, type ScrollRef } from "nsh";
 import {
   ContextMenu,
   MenuItem,
@@ -10,6 +10,7 @@ import {
   captureFrame,
   clearLogs,
   copyLogsToClipboard,
+  frameUrl,
   isPreviewRunning,
   isRunning,
   logAutoScroll,
@@ -22,7 +23,7 @@ import {
 } from "../store";
 import { ActionButton, StatusBadge } from "./ui";
 
-function MockGamePreview() {
+function GamePreview() {
   const previewMotion = createMotion();
   let prevSeq = shotSeq();
   effect(() => {
@@ -38,21 +39,36 @@ function MockGamePreview() {
   });
 
   return (
-    /* 16:9 灰色占位背景框（后续接入真实游戏截图流） */
+    /* 16:9 实时画面框：有 WebSocket 二进制 JPEG 帧时显示真图，否则保留占位。 */
     <View
       testID="mock-preview-canvas"
       style={previewMotion.style}
-      class="w-full aspect-video rounded-[7px] bg-[#EEF1F5] dark:bg-white/[0.06] border border-black/[0.04] dark:border-white/[0.08] items-center justify-center gap-0.5"
+      class="w-full aspect-video rounded-[7px] overflow-hidden bg-[#EEF1F5] dark:bg-white/[0.06] border border-black/[0.04] dark:border-white/[0.08] items-center justify-center gap-0.5"
     >
-      <Text class="text-[11px] font-normal text-[#6E7781] dark:text-[#9CA3AF]">
-        游戏画面占位
-      </Text>
-      <Text
-        class="text-[10px] font-normal text-[#949CA6] dark:text-[#7D8590]"
-        style={{ fontVariant: ["tabular-nums"] }}
+      <If
+        when={Boolean(frameUrl())}
+        else={
+          <View class="items-center justify-center gap-0.5">
+            <Text class="text-[11px] font-normal text-[#6E7781] dark:text-[#9CA3AF]">
+              游戏画面占位
+            </Text>
+            <Text
+              class="text-[10px] font-normal text-[#949CA6] dark:text-[#7D8590]"
+              style={{ fontVariant: ["tabular-nums"] }}
+            >
+              1280×720 · #{shotSeq()}
+            </Text>
+          </View>
+        }
       >
-        1280×720 · #{shotSeq()}
-      </Text>
+        <Image
+          testID="live-preview-image"
+          src={frameUrl() ?? ""}
+          class="w-full h-full"
+          style={{ objectFit: "contain" }}
+          fadeDuration={0}
+        />
+      </If>
     </View>
   );
 }
@@ -141,7 +157,7 @@ export function MonitorPane() {
           </View>
 
           <Scroll scrollbar={false} class="flex-1" contentClass="px-1.5 pb-1">
-            <MockGamePreview />
+            <GamePreview />
           </Scroll>
         </ResizablePanel>
 

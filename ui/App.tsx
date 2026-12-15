@@ -12,6 +12,7 @@ import {
   compactTab,
   hydrateNotify,
   hydratePersistedState,
+  initBackendConnection,
   isRunning,
   monitorWidth,
   sidebarCollapsed,
@@ -157,7 +158,7 @@ function WorkbenchShell() {
 }
 
 function App() {
-  void hydratePersistedState();
+  void hydratePersistedState().then(() => initBackendConnection());
   void hydrateNotify();
 
   const windowProgress = () => {

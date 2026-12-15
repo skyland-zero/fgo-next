@@ -183,6 +183,17 @@ pub fn settleBattle(ctx: *context.Context) void {
             _ = ctx.sleepMs(120);
             continue;
         }
+        // 4b) 「牵绊等级提升」：大立绘+经验条压住底部提示，OCR 读不到「请点击游戏界面」，
+        //     而旧箭头模板也不匹配；改用金色横幅标题兜底，点提示中心推进，避免空转 30 轮。
+        if (hasOcr(ctx, .{ .x = 540, .y = 95, .w = 600, .h = 120 }, "牵绊等级提升") or
+            hasOcr(ctx, .{ .x = 120, .y = 45, .w = 1040, .h = 140 }, "牵绊等级提升"))
+        {
+            saw_settle = true;
+            idle_ticks = 0;
+            keys.tapCenter(ctx, tap_roi);
+            _ = ctx.sleepMs(120);
+            continue;
+        }
         // 5) 「获得的战利品」→ 点右下「下一步」。
         //    实测 next_step 模板左上含暗色边框（动态图 score~0.143 紧贴 0.15），放宽至 0.18 并附 OCR 兜底。
         if (ctx.match("settle/loot_title", .{ .x = 0, .y = 20, .w = 900, .h = 100 }, 0.15).found) {
@@ -329,6 +340,11 @@ pub fn fightOnceWithDirective(
     return fightOnceFull(ctx, mode, cfg, plan, max_turn, profile, directive, true, progress);
 }
 
+fn reportBattleTurn(ptr: *anyopaque, turns: i64) void {
+    const progress: *const Progress = @ptrCast(@alignCast(ptr));
+    progress.set(progress.ptr, "战斗中", turns);
+}
+
 pub fn fightOnceFull(
     ctx: *context.Context,
     mode: battle_mod.Strategy,
@@ -344,7 +360,14 @@ pub fn fightOnceFull(
     if (mode != .smart and directive.guide_name.len > 0) {
         ctx.logf("warn", "战斗策略 {s} 不消费攻略指令（仅 force_safe 经 profile 生效），攻略[{s}] 未实际套用", .{ @tagName(mode), directive.guide_name });
     }
-    var battle = battle_mod.Battle.init(ctx, mode, cfg, .{ .max_turns = max_turn, .profile = profile, .skip_story = skip_story, .directive = directive });
+    var prog = progress;
+    var battle = battle_mod.Battle.init(ctx, mode, cfg, .{
+        .max_turns = max_turn,
+        .profile = profile,
+        .skip_story = skip_story,
+        .directive = directive,
+        .turn_hook = .{ .ptr = &prog, .cb = reportBattleTurn },
+    });
     if (mode == .plan) battle.setPlan(plan);
     const result = battle.run();
     battle.deinit();

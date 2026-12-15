@@ -1267,6 +1267,12 @@ fn peekFormationOnce(
     while (!ctx.isCancelled()) {
         _ = ctx.refresh() catch {};
         if (detect.isBattleFormation()) break;
+        // 中断关卡的「是否确认？」对话框会挡住助战页：OCR 确认后点「是」继续退出。
+        if (il_mod.hasQuestAbortConfirm(ctx)) {
+            keys.tapCenter(ctx, il_mod.confirm_yes);
+            _ = ctx.sleepMs(500);
+            continue;
+        }
         if (il_mod.hasFormationRestrictionPopup(ctx) or il_mod.hasAutoFormationConfirm(ctx)) {
             return .settled_on_formation;
         }

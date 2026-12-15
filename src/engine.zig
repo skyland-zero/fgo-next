@@ -105,6 +105,8 @@ pub const Engine = struct {
     /// SSE 事件环形缓冲（最近 512 条，data 为整行 JSON 负荷）。
     events: std.ArrayList(StoredEvent) = .empty,
     next_event_id: u64 = 1,
+    /// 事件到达唤醒（SSE/WebSocket 等待新事件，避免固定轮询延迟）。
+    event_cond: std.Io.Condition = .init,
 
     templates: templates_mod.TemplateStore,
 
@@ -342,6 +344,7 @@ pub const Engine = struct {
             const old = self.events.orderedRemove(0);
             self.allocator.free(old.data);
         }
+        self.event_cond.broadcast(self.io);
     }
 
     fn nowRfc(self: *Engine, buf: []u8) []const u8 {
@@ -402,16 +405,45 @@ pub const Engine = struct {
         });
     }
 
-    /// 取 id 大于 cursor 的最早一条事件副本；无则 null。
-    pub fn eventAfter(self: *Engine, cursor: u64, alloc: std.mem.Allocator) !?EventCopy {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
+    fn eventAfterLocked(self: *Engine, cursor: u64, alloc: std.mem.Allocator) !?EventCopy {
         for (self.events.items) |e| {
             if (e.id > cursor) {
                 return .{ .id = e.id, .event = e.event, .data = try alloc.dupe(u8, e.data) };
             }
         }
         return null;
+    }
+
+    /// 取 id 大于 cursor 的最早一条事件副本；无则 null。
+    pub fn eventAfter(self: *Engine, cursor: u64, alloc: std.mem.Allocator) !?EventCopy {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return self.eventAfterLocked(cursor, alloc);
+    }
+
+    /// 等待 id 大于 cursor 的下一条事件；timeout_ms 内没有则返回 null。
+    /// 事件到达会立即唤醒；供 SSE / WebSocket 实时推送使用。
+    pub fn waitEventAfter(self: *Engine, cursor: u64, alloc: std.mem.Allocator, timeout_ms: u64) !?EventCopy {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (try self.eventAfterLocked(cursor, alloc)) |ev| return ev;
+        if (timeout_ms == 0) return null;
+        const timeout: std.Io.Timeout = .{ .duration = .{ .raw = .fromMilliseconds(@intCast(timeout_ms)), .clock = .awake } };
+        self.event_cond.waitTimeout(self.io, &self.mutex, timeout) catch |err| switch (err) {
+            error.Timeout => {},
+            else => return err,
+        };
+        return self.eventAfterLocked(cursor, alloc);
+    }
+
+    /// 复制最新 JPEG 帧（任务运行时为缓存帧）；返回内存归调用方，seq_out 为帧序号。
+    pub fn latestFrameCopy(self: *Engine, seq_out: *u64) ?[]u8 {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (self.latest_jpeg.len == 0) return null;
+        const jpg = self.allocator.dupe(u8, self.latest_jpeg) catch return null;
+        seq_out.* = self.frame_seq;
+        return jpg;
     }
 
     pub fn lastEventId(self: *Engine) u64 {
@@ -910,7 +942,17 @@ pub const Engine = struct {
         eng.turn = turn_count;
         eng.mutex.unlock(eng.io);
         eng.publishStatus();
-        if (std.fmt.allocPrint(eng.allocator, "{s} · 第 {d} 回合", .{ stage, turn_count })) |m| {
+        // 0 计数只是阶段切换（如进战瞬间的“战斗中”），不推飞书，避免刷出“第 0 回合”。
+        if (turn_count <= 0) return;
+        // “战斗中”的逐回合更新只刷新状态/SSE；飞书进度按里程碑推送（结算、完成数），
+        // 否则 60s 合并窗口会被开战消息占掉，真正的“结算中 · 第 N 回合”永远被丢弃。
+        if (std.mem.eql(u8, stage, "战斗中")) return;
+        const is_turn_stage = std.mem.eql(u8, stage, "结算中");
+        const msg = if (is_turn_stage)
+            std.fmt.allocPrint(eng.allocator, "{s} · 第 {d} 回合", .{ stage, turn_count })
+        else
+            std.fmt.allocPrint(eng.allocator, "{s} · {d}", .{ stage, turn_count });
+        if (msg) |m| {
             defer eng.allocator.free(m);
             eng.notifyEvent(.progress, m);
         } else |_| {}

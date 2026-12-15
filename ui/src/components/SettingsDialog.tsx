@@ -2,10 +2,14 @@ import { Text, View } from "nsh";
 import {
   applyColorScheme,
   backendBaseUrl,
+  backendMode,
   backendToken,
   colorSchemePref,
+  reconnectBackend,
   resetAllCache,
   settingsOpen,
+  wsConnectionState,
+  wsLastError,
   type ColorSchemePref,
 } from "../store";
 import { NotifySettings } from "./NotifySettings";
@@ -38,7 +42,10 @@ export function SettingsDialog() {
           <Text class="text-[15px] font-medium text-foreground">
             工作台设置
           </Text>
-          <StatusBadge text="Mock 模式" tone="warn" />
+          <StatusBadge
+            text={backendMode() === "real" ? "实时模式" : "Mock 模式"}
+            tone={backendMode() === "real" ? "info" : "warn"}
+          />
         </View>
         <ActionButton
           label="关闭"
@@ -77,11 +84,20 @@ export function SettingsDialog() {
         <CardPanel class="p-3 gap-2.5 bg-background">
           <View class="flex-row items-center justify-between">
             <Text class="text-[11.5px] font-normal text-muted-foreground">
-              后端服务预留地址
+              后端服务 / WebSocket 主通道
             </Text>
-            <Text class="text-[11.5px] font-normal text-muted-foreground">
-              当前未发起真实请求
-            </Text>
+            <View class="flex-row items-center gap-1.5">
+              <Text class="text-[11.5px] font-normal text-muted-foreground">
+                {wsConnectionState()}
+              </Text>
+              <ActionButton
+                testID="backend-reconnect-btn"
+                label="重新连接"
+                size="xs"
+                variant="outline"
+                onPress={() => reconnectBackend()}
+              />
+            </View>
           </View>
 
           <View class="gap-1">
@@ -108,6 +124,14 @@ export function SettingsDialog() {
               onChange={(v) => backendToken.set(v)}
             />
           </View>
+          <Text class="text-[11px] font-normal text-muted-foreground">
+            修改后点「重新连接」；WebSocket 不可用时命令回退 REST。
+          </Text>
+          <If when={Boolean(wsLastError())}>
+            <Text class="text-[11px] font-normal text-destructive">
+              {wsLastError()}
+            </Text>
+          </If>
         </CardPanel>
 
         {/* 飞书通知（可插拔渠道） */}

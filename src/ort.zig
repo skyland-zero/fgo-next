@@ -187,6 +187,21 @@ pub const OrtOcr = struct {
         self.check(self.api.CreateSessionOptions.?(&opts)) catch return error.OrtUnavailable;
         defer self.api.ReleaseSessionOptions.?(opts.?);
         self.check(self.api.SetSessionGraphOptimizationLevel.?(opts.?, c.ORT_ENABLE_ALL)) catch return error.OrtUnavailable;
+        // ONNX Runtime 默认允许 intra/inter-op 线程自旋等活；任务高频 OCR（约 10 次/秒）时
+        // 5 个 OCR 线程会持续占 ~1.5 核（实测幕间战斗 773s CPU / 465s 挂钟，主任务线程仅 ~100s）。
+        // 关闭自旋让空闲线程睡在事件上；批 OCR 的唤醒延迟远小于推理本身。
+        if (self.api.AddSessionConfigEntry) |add_cfg| {
+            const spin_keys = [_][*:0]const u8{
+                "session.intra_op.allow_spinning",
+                "session.inter_op.allow_spinning",
+            };
+            for (spin_keys) |key| {
+                if (add_cfg(opts.?, key, "0")) |st| {
+                    std.debug.print("[warn] ocr ort config {s}=0 失败: {s}\n", .{ key, self.api.GetErrorMessage.?(st) });
+                    self.api.ReleaseStatus.?(st);
+                }
+            }
+        }
         if (intra_threads > 0) {
             self.check(self.api.SetIntraOpNumThreads.?(opts.?, intra_threads)) catch return error.OrtUnavailable;
             self.check(self.api.SetInterOpNumThreads.?(opts.?, 1)) catch return error.OrtUnavailable;

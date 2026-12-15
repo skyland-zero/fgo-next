@@ -1,6 +1,18 @@
 import { Clipboard, computed, setColorScheme, signal, Storage } from "nsh";
 import { AlertDialog } from "nsh/base";
-import { DEFAULT_BASE_URL } from "./api";
+import {
+  DEFAULT_BASE_URL,
+  connectDevice as apiConnectDevice,
+  fetchDevices as apiFetchDevices,
+  fetchNotifyConfig,
+  fetchScreenshotInfo,
+  fetchStatus as apiFetchStatus,
+  fetchTasks as apiFetchTasks,
+  reloadTemplates as apiReloadTemplates,
+  screenshotUrl,
+  startTask as apiStartTask,
+  stopTask as apiStopTask,
+} from "./api";
 import {
   buildMockScene,
   DEFAULT_ACCOUNT_PROFILE,
@@ -11,14 +23,18 @@ import {
   type MockScene,
   type MockTaskMeta,
 } from "./mockData";
-import { fetchNotifyConfig } from "./api";
 import type {
   DeviceInfo,
+  FgoEvent,
   NotifyConfig,
   NotifyRegisterBegin,
   NotifyStatus,
   Status,
+  TaskDef,
+  WsEventMessage,
+  WsServerMessage,
 } from "./types";
+import { UiSocket, UiSocketCommandError, type UiSocketState } from "./ws";
 
 export interface LogEntry {
   id: number;
@@ -108,6 +124,12 @@ export const backendBaseUrl = signal<string>(DEFAULT_PREFS.baseUrl);
 export const backendToken = signal<string>(DEFAULT_PREFS.token);
 export const colorSchemePref = signal<ColorSchemePref>(DEFAULT_PREFS.colorScheme);
 
+/** 主通道模式：默认 Mock（无后端/测试环境），WebSocket 连接成功后切入 real。 */
+export type BackendMode = "mock" | "real";
+export const backendMode = signal<BackendMode>("mock");
+export const wsConnectionState = signal<UiSocketState>("idle");
+export const wsLastError = signal<string>("");
+
 export const devices = signal<DeviceInfo[]>(MOCK_DEVICES.map((d) => ({ ...d })));
 export const tasks = signal<MockTaskMeta[]>(MOCK_TASKS);
 export const activePage = signal<NavPage>("home");
@@ -147,6 +169,8 @@ export const status = signal<Status>({
 });
 
 export const shotSeq = signal<number>(1);
+/** 真实 JPEG 预览的 Blob URL（或 REST 兜底 URL）；Mock 模式保持 null。 */
+export const frameUrl = signal<string | null>(null);
 export const mockScene = signal<MockScene>(
   buildMockScene("idle", "已连接 MuMu 高速通道", 0, 1),
 );
@@ -178,6 +202,239 @@ export const settingsOpen = signal<boolean>(false);
 export const devicePopoverOpen = signal<boolean>(false);
 export const compactTab = signal<"config" | "monitor">("config");
 export const taskProgressRatio = signal<number | null>(null);
+
+// ---------------------------------------------------------------------------
+// WebSocket 主通道（真实模式；失败保留 Mock，命令失败回退 REST）
+// ---------------------------------------------------------------------------
+
+let uiSocket: UiSocket | null = null;
+let backendInitStarted = false;
+let lastBlobFrameUrl: string | null = null;
+let wsEverConnected = false;
+
+function errText(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  return String(err);
+}
+
+function normalizeLogLevel(raw: unknown): LogEntry["level"] {
+  const v = String(raw || "").toLowerCase();
+  if (v === "warn" || v === "warning") return "warn";
+  if (v === "error" || v === "err" || v === "fatal") return "error";
+  return "info";
+}
+
+function extractLogTime(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const m = raw.match(/(\d{2}:\d{2}:\d{2})/);
+  return m ? m[1] : undefined;
+}
+
+function applyRealStatus(incoming: Status | undefined): void {
+  if (!incoming || typeof incoming !== "object") return;
+  status.update((prev) => ({ ...prev, ...incoming }));
+  if (!incoming.task_id) taskProgressRatio.set(null);
+}
+
+function mergeRealTasks(remote: TaskDef[]): void {
+  if (!Array.isArray(remote) || remote.length === 0) return;
+  const localById = new Map(tasks().map((t) => [t.id, t]));
+  const next: MockTaskMeta[] = remote.map((r) => {
+    const local = localById.get(r.id);
+    return {
+      ...(local ?? {}),
+      ...r,
+      options: r.options ?? local?.options,
+      implemented: local?.implemented ?? true,
+      phase: local?.phase ?? "服务端",
+      pinned: local?.pinned,
+      hint: local?.hint,
+      confirmText: local?.confirmText,
+    };
+  });
+  tasks.set(next);
+}
+
+function appendRealLog(data: FgoEvent | undefined, fallbackLevel?: string): void {
+  if (!data) return;
+  const message = data.message ?? "";
+  if (!message) return;
+  appendLog(
+    normalizeLogLevel(data.level ?? fallbackLevel),
+    message,
+    extractLogTime(data.time),
+  );
+}
+
+function applyRealEvent(msg: WsEventMessage): void {
+  const data = msg.data;
+  const kind = msg.event || data?.kind || "";
+  if (kind === "status" || data?.kind === "status") {
+    let incoming = data?.status;
+    if (!incoming && data && typeof data === "object") {
+      const maybe = data as unknown as Partial<Status>;
+      if (typeof maybe.connected === "boolean" || typeof maybe.task_id === "string") {
+        incoming = maybe as Status;
+      }
+    }
+    applyRealStatus(incoming);
+    return;
+  }
+  if (kind === "log") {
+    appendRealLog(data, "info");
+    return;
+  }
+  if (kind === "error") {
+    appendRealLog(data, "error");
+    return;
+  }
+  if (kind === "frame") {
+    if (typeof data?.seq === "number" && data.seq > 0) {
+      shotSeq.set(data.seq);
+    }
+  }
+}
+
+function applyServerMessage(msg: WsServerMessage): void {
+  if (msg.type === "snapshot") {
+    applyRealStatus(msg.status);
+    if (Array.isArray(msg.tasks)) mergeRealTasks(msg.tasks);
+  } else if (msg.type === "event") {
+    applyRealEvent(msg);
+  }
+}
+
+function setBlobFrame(jpeg: Uint8Array, seq: number): void {
+  let url: string;
+  try {
+    url = URL.createObjectURL(new Blob([jpeg], { type: "image/jpeg" }));
+  } catch {
+    return;
+  }
+  const prevBlob = lastBlobFrameUrl;
+  lastBlobFrameUrl = url;
+  frameUrl.set(url);
+  shotSeq.set(seq);
+  if (prevBlob && prevBlob !== url) {
+    try {
+      URL.revokeObjectURL(prevBlob);
+    } catch {
+      // 已 revoke 或环境不支持时忽略。
+    }
+  }
+}
+
+function setHttpFrame(url: string, seq: number): void {
+  const prevBlob = lastBlobFrameUrl;
+  lastBlobFrameUrl = null;
+  frameUrl.set(url);
+  shotSeq.set(seq);
+  if (prevBlob) {
+    try {
+      URL.revokeObjectURL(prevBlob);
+    } catch {
+      // 忽略。
+    }
+  }
+}
+
+function enterRealMode(reason: string): void {
+  if (backendMode() === "real") return;
+  backendMode.set("real");
+  logs.set([]);
+  appendLog("info", reason);
+}
+
+async function refreshRealData(): Promise<void> {
+  const base = backendBaseUrl();
+  const token = backendToken() || undefined;
+  const [devRes, taskRes, statusRes] = await Promise.allSettled([
+    apiFetchDevices(base, token),
+    apiFetchTasks(base, token),
+    apiFetchStatus(base, token),
+  ]);
+  if (devRes.status === "fulfilled" && Array.isArray(devRes.value)) {
+    devices.set(devRes.value);
+  }
+  if (taskRes.status === "fulfilled" && Array.isArray(taskRes.value)) {
+    mergeRealTasks(taskRes.value);
+  }
+  if (statusRes.status === "fulfilled") {
+    applyRealStatus(statusRes.value);
+    // REST 可达但 WebSocket 暂不可用时仍进入真实模式，命令回退 REST；
+    // 无后端（测试环境）保持 Mock。
+    enterRealMode("已连接后端 REST（WebSocket 连接中）");
+  }
+}
+
+async function runRealCommand(
+  cmd: string,
+  args: Record<string, unknown> | undefined,
+  restFallback: () => Promise<unknown>,
+): Promise<unknown> {
+  const sock = uiSocket;
+  if (sock && sock.state() === "connected") {
+    try {
+      return await sock.sendCommand(cmd, args);
+    } catch (err) {
+      if (
+        err instanceof UiSocketCommandError &&
+        (err.code === "not_connected" ||
+          err.code === "transport" ||
+          err.code === "closed")
+      ) {
+        return await restFallback();
+      }
+      throw err;
+    }
+  }
+  return await restFallback();
+}
+
+/** 启动后台 WebSocket 主通道（幂等；App 启动时调用一次）。 */
+export function initBackendConnection(): void {
+  if (backendInitStarted) return;
+  backendInitStarted = true;
+  void refreshRealData();
+  const sock = new UiSocket(backendBaseUrl(), backendToken());
+  uiSocket = sock;
+  sock.subscribe({
+    onState: (state) => {
+      wsConnectionState.set(state);
+      if (state === "connected") {
+        wsLastError.set("");
+        const reconnected = wsEverConnected;
+        wsEverConnected = true;
+        enterRealMode("已连接后端 WebSocket 实时通道");
+        if (reconnected) appendLog("info", "WebSocket 已重新连接");
+        void refreshRealData();
+      }
+    },
+    onMessage: (msg) => applyServerMessage(msg),
+    onFrame: (frame) => setBlobFrame(frame.jpeg, frame.seq),
+  });
+  sock.start();
+}
+
+/** 设置页修改地址/令牌后重连 UI 主通道（保留 Mock 直到新连接成功）。 */
+export function reconnectBackend(): void {
+  void (async () => {
+    const old = uiSocket;
+    uiSocket = null;
+    if (old) {
+      try {
+        await old.close();
+      } catch {
+        // 旧连接关闭失败不阻塞新连接。
+      }
+    }
+    backendInitStarted = false;
+    wsEverConnected = false;
+    wsLastError.set("");
+    wsConnectionState.set("connecting");
+    initBackendConnection();
+  })();
+}
 
 // ---------------------------------------------------------------------------
 // 通知渠道（后端为准；UI 只暂存待写入的 Secret，保存成功后清除）
@@ -365,10 +622,14 @@ export async function hydratePersistedState(): Promise<void> {
   prefsHydrated = true;
 }
 
-export function appendLog(level: LogEntry["level"], message: string): void {
+export function appendLog(
+  level: LogEntry["level"],
+  message: string,
+  time?: string,
+): void {
   const entry: LogEntry = {
     id: nextLogId++,
-    time: nowTimeStr(),
+    time: time || nowTimeStr(),
     level,
     message,
   };
@@ -497,13 +758,50 @@ export function resetAllCache(): void {
   saveProfileNow();
   savePrefsNow();
   appendLog("info", "已重置所有本地缓存与窗口布局比例");
+  reconnectBackend();
 }
 
 export function refreshDevices(): void {
+  if (backendMode() === "real") {
+    void (async () => {
+      try {
+        const list = await apiFetchDevices(backendBaseUrl(), backendToken() || undefined);
+        devices.set(list);
+        appendLog("info", `设备枚举完成：${list.length} 台`);
+      } catch (err) {
+        appendLog("error", `枚举设备失败：${errText(err)}`);
+      }
+    })();
+    return;
+  }
   appendLog("info", "Mock 枚举设备完成：mumu:0 (就绪), 127.0.0.1:7555 (就绪), 2 台异常");
 }
 
+async function connectDeviceReal(serial: string): Promise<void> {
+  try {
+    await runRealCommand("connect", { serial }, () =>
+      apiConnectDevice(serial, backendBaseUrl(), backendToken() || undefined),
+    );
+    wsLastError.set("");
+    devicePopoverOpen.set(false);
+    appendLog("info", `已请求连接设备 ${serial || "(自动选择)"}`);
+    try {
+      const list = await apiFetchDevices(backendBaseUrl(), backendToken() || undefined);
+      if (Array.isArray(list) && list.length > 0) devices.set(list);
+    } catch {
+      // 设备列表刷新失败不阻塞连接结果。
+    }
+  } catch (err) {
+    wsLastError.set(errText(err));
+    appendLog("error", `连接设备失败：${errText(err)}`);
+  }
+}
+
 export function connectDevice(serial: string): void {
+  if (backendMode() === "real") {
+    void connectDeviceReal(serial);
+    return;
+  }
   const list = devices();
   const target =
     serial === ""
@@ -542,6 +840,45 @@ export function connectDevice(serial: string): void {
 }
 
 export function captureFrame(withLog = true): void {
+  if (backendMode() === "real") {
+    if (withLog) appendLog("info", "已请求抓帧刷新预览");
+    void (async () => {
+      const sock = uiSocket;
+      try {
+        if (!sock || sock.state() !== "connected") {
+          throw new UiSocketCommandError("WebSocket 未连接", "not_connected");
+        }
+        await sock.sendCommand("capture");
+        wsLastError.set("");
+      } catch (err) {
+        if (
+          err instanceof UiSocketCommandError &&
+          (err.code === "not_connected" ||
+            err.code === "transport" ||
+            err.code === "closed")
+        ) {
+          try {
+            const { seq } = await fetchScreenshotInfo(
+              backendBaseUrl(),
+              backendToken() || undefined,
+            );
+            if (seq > 0) {
+              setHttpFrame(screenshotUrl(backendBaseUrl(), seq), seq);
+            }
+            wsLastError.set("");
+            return;
+          } catch (restErr) {
+            wsLastError.set(errText(restErr));
+            appendLog("warn", `抓帧失败：${errText(restErr)}`);
+            return;
+          }
+        }
+        wsLastError.set(errText(err));
+        appendLog("warn", `抓帧失败：${errText(err)}`);
+      }
+    })();
+    return;
+  }
   const nextSeq = shotSeq() + 1;
   shotSeq.set(nextSeq);
   const st = status();
@@ -554,6 +891,36 @@ export function captureFrame(withLog = true): void {
 }
 
 export function reloadTemplates(): void {
+  if (backendMode() === "real") {
+    void (async () => {
+      try {
+        const res = await runRealCommand("reload", undefined, () =>
+          apiReloadTemplates(backendBaseUrl(), backendToken() || undefined),
+        );
+        wsLastError.set("");
+        const obj = res as { data?: unknown; count?: unknown } | null;
+        const data = (obj && obj.data !== undefined ? obj.data : res) as
+          | { count?: unknown }
+          | null;
+        const count =
+          typeof data?.count === "number"
+            ? data.count
+            : typeof obj?.count === "number"
+              ? obj.count
+              : null;
+        appendLog(
+          "info",
+          count !== null
+            ? `模板热重载完成：重数 ${count} 个模板文件`
+            : "模板热重载完成",
+        );
+      } catch (err) {
+        wsLastError.set(errText(err));
+        appendLog("error", `模板热重载失败：${errText(err)}`);
+      }
+    })();
+    return;
+  }
   appendLog("info", "模板热重载完成：清空缓存并重数 3813 个模板文件（Mock）");
 }
 
@@ -566,6 +933,35 @@ function clearRunnerTimer(): void {
 
 export function stopTask(reason = "已请求停止任务"): void {
   if (!isRunning() && runnerTimer === undefined) return;
+  if (backendMode() === "real") {
+    clearRunnerTimer();
+    const prevName = status().task_name || "任务";
+    status.update((s) => ({
+      ...s,
+      task_id: "",
+      task_name: "",
+      stage: "已停止",
+      turn: 0,
+      progress: "",
+      updated_at: nowTimeStr(),
+    }));
+    taskProgressRatio.set(null);
+    mockScene.set(buildMockScene("idle", "已停止", 0, shotSeq()));
+    lastTaskSummary.set(`上次：${prevName} · 已停止`);
+    appendLog("info", `${reason}：${prevName} 结束`);
+    void (async () => {
+      try {
+        await runRealCommand("stop", undefined, () =>
+          apiStopTask(backendBaseUrl(), backendToken() || undefined),
+        );
+        wsLastError.set("");
+      } catch (err) {
+        wsLastError.set(errText(err));
+        appendLog("error", `停止任务失败：${errText(err)}`);
+      }
+    })();
+    return;
+  }
   clearRunnerTimer();
   const prevName = status().task_name || "任务";
   status.update((s) => ({
@@ -615,7 +1011,7 @@ export async function startTask(taskIdOverride?: string): Promise<void> {
   }
 
   const dev = currentDevice();
-  if (!dev) {
+  if (!dev && backendMode() === "mock") {
     connectDevice("");
   }
 
@@ -646,6 +1042,43 @@ export async function startTask(taskIdOverride?: string): Promise<void> {
 
   if (tid === "close-game" && currentDevice()?.kind === "mumu") {
     appendLog("warn", "当前使用 MuMu 高速通道，close-game 仅支持 ADB 设备（Mock 跳过强停）");
+  }
+
+  if (backendMode() === "real") {
+    taskProgressRatio.set(null);
+    status.update((s) => ({
+      ...s,
+      task_id: def.id,
+      task_name: def.name,
+      stage: "启动中",
+      turn: 0,
+      progress: "",
+      updated_at: nowTimeStr(),
+    }));
+    appendLog("info", `开始任务 ${def.name}`);
+    try {
+      await runRealCommand("start", { task_id: tid, opts: { ...opts } }, () =>
+        apiStartTask(tid, opts, backendBaseUrl(), backendToken() || undefined),
+      );
+      wsLastError.set("");
+    } catch (err) {
+      wsLastError.set(errText(err));
+      appendLog("error", `启动任务失败：${errText(err)}`);
+      status.update((s) =>
+        s.task_id === def.id
+          ? {
+              ...s,
+              task_id: "",
+              task_name: "",
+              stage: "待命",
+              turn: 0,
+              progress: "",
+              updated_at: nowTimeStr(),
+            }
+          : s,
+      );
+    }
+    return;
   }
 
   status.update((s) => ({

@@ -101,3 +101,58 @@ else if (saw_settle) { idle_ticks += 1; if (idle_ticks >= 22) break; }
 
 **待查**：崩溃根因未定位（WER 无 fgo-mcp dump）。疑似长时间运行的内存问题或
 特定帧上的模板匹配/OCR 访问越界。后续若复现需收集更详细的崩溃上下文。
+## 2026-12-15 受限幕间「梦之先后」必须先从助战选 Napoleon
+
+**现象**：任务反复选中「梦之先后」后停机（完成 0 场）。编队页左侧提示
+「编队限制 / 拿破仑 / 由于未持有该从者，请从助战中进行选择编队」。
+OCR 对该编队页与随后弹出的「自动编成执行确认」弹窗**全部返回空**，
+旧 hasAutoFormation() / hasAutoFormationConfirm()（纯 OCR，且弹窗 ROI 位置错位：
+标题写在 y≈120 却查 y=70，按钮在 y≈557 却查 y≈597）双双失效 →
+点不到自动编队入口 → 走「跳过该幕间」→ 任务结束/重启循环。
+
+**MCP 实测确认的有效路径**（手动点击验证，2026-12-15 03:00）：
+1. 编队页左下「自动编队」按钮，实测中心 (298,681)，模板命中 score=0.005。
+2. 弹出「自动编成执行确认」对话框，右侧「自动编成」按钮，实测中心 (925,557)。
+3. 点确认后游戏**自动从助战选出指定的限定从者**填入先发位（画面显示弓兵 +「编队限制」标记）。
+4. 点「决定」回到队伍确认页（此时按钮变「战斗开始」），任务原流程即可开战。
+
+**修复（已改源码并重建验证）**：
+- 新模板 assets/templates/settle/auto_formation_btn.png（从左下按钮截图裁剪）。
+- 新模板 assets/templates/settle/auto_formation_confirm_btn.png（从确认弹窗截图裁剪）。
+- detect_interlude.zig 新增 findAutoFormationBtn() / findAutoFormationConfirmBtn()（模板命中，
+  MatchHit.x/y 即按钮中心）；hasAutoFormationConfirm() 改为「模板 OR 旧 OCR」。
+- task_interlude.zig 的 handleRestrictedFormation() 在 OCR 找不到自动编队入口时，
+  先用模板命中左下按钮并点击；clearDialogs() / 开战循环 / 受限分支三处确认点击统一走
+  tapAutoFormationConfirm()，取模板命中中心，OCR 兜底才用旧固定矩形。
+- 实测点自动编队后限制提示消失，战斗正常开始（T1→T7 多血条 Boss 仍在打）。
+### 补充：牵绊等级提升页导致结算慢（2026-12-15 诊断，已改源码待重建）
+
+实测 `03:10:48 胜利 → 03:11:38 进下一关`，中间 50s 无有效动作；`03:11:13` 截图为
+「牵绊等级提升」全屏页：底部「请点击游戏界面」被白色从者立绘与经验条压住、低对比度，
+OCR 读不到；`settle/tap_hint` 旧箭头模板也不匹配。但 `isSettling()` 靠「战斗结果」
+标题仍为真 → `settleBattle()` 无动作空转到 30 轮上限；`hasTapHint()` 标题词表又没有
+「牵绊等级提升」→ `finishSettlement()` 只能盲点 attackRect 推进。两轮空转合计 ~50s。
+
+修复（源码已改、未重建）：
+- `detect_interlude.zig` `hasTapHint()` 的 reward_title / power_up_title 词表加「牵绊等级提升」。
+- `task_farm.zig` `settleBattle()` 第 4 步后加 4b：标题 ROI OCR 命中「牵绊等级提升」
+  即点 `tap_roi` 中心推进，不再空转。
+### 补充：自动编成确认弹窗的第二种变体（2026-12-15，已改源码待重建）
+
+03:39:43 选中「仰望白」后停在三按钮版「自动编成执行确认」弹窗：左侧
+「不进行自动编成」、中间「详细设定」、右侧「自动编成」（按钮 y≈568..630，
+比两按钮版下移约 40px）。旧模板只在 y≈528..586 处匹配，ROI 高度 85 也盖不住新位置，
+导致 hasAutoFormationConfirm() 失效 → 03:40:58 等待编队界面超时 停机（监控自动重启 1 次）。
+
+修复：auto_formation_confirm_roi 扩为 (780,510,300,140)，
+findAutoFormationConfirmBtn() 依次尝试新模板 settle/auto_formation_confirm_btn2.png
+（从该帧右侧按钮裁剪）与旧模板，命中即取中心点击。
+### 补充：礼装详情页导致「未知界面」停机（2026-12-15，已改源码待重建）
+
+06:44:39 胜利后，滑落到「获得报酬」页的盲点误开礼装详情「黑勾玉」，
+左上按钮是「关闭」而非「返回」，后退模板匹配不到 → `reenterFromHome()` 连续
+16 tick 找不到后退按钮，06:45:34 停机；监控自动重启 6 次后达到上限退出，
+游戏最终停在剧情对话页（MCP 手动跳过 + 点「是」+ 点奖励页后已恢复到幕间列表）。
+
+修复：`detect_interlude.zig` 的 `findBack()` 在模板未命中时，若左上 ROI
+(0,0,110,80) OCR 读到「关闭」，返回该 ROI 中心作为识别驱动的点击点。

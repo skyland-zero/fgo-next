@@ -464,7 +464,22 @@ data: {"kind":"frame","seq":77,"time":"…"}
   - **Smart 规划器（M2）**：新增 `battle_planner.zig`（宝具伤害估算、NP 回收评分、Break 单条不溢出、目标列/战续纯函数）、`battle_belief.zig`（施放/增伤持续回合记录与摘要）；`Turn` 接入宝具真实倍率估算、Break 不确定时保守保留多宝具、选卡 NP 回收/残血 Buster 加权、决策 trace；新增御主技能自动决策（治疗/生存/充能/增伤/解弱，菜单打开后读 CD 数字，按礼装表施放）与自动 Order Change（换人服技能 3，按前后排输出价值择机交换并更新缓存）；`keys.masterSkillRect(0)` 校准到 CN 实测 (1190,315)；新增只读 MCP 工具 `strategy_match` / `mystic_code_probe` / `master_skill_probe`。
   - **攻略库（M3）**：`quest_strategies.json` 扩到 137 条（advanced 54 覆盖 Mooncell 第 1～18 弹全部进阶关卡、main_story 48 补 2.7 烟雾镜/ORT、2.6 分 Boss、interlude 32、liberation 2、rank_up 1；原规则补 status/source/notes，修正清姬/齐格鲁德分类并拆分 2.6 宽泛规则）；新增 `avoid_buff_skills`（法规之城等，Turn 跳过纯增伤/回收 Buff）、`status/source/notes/guide_*`；新增 `dev/validate_quest_strategies.mjs`（137 条 0 警告）与 `docs/quest-strategy-coverage.md`。
   - **测试/构建证据**：Zig 0.17.1 `zig build`、`zig build -Doptimize=ReleaseFast --prefix <临时目录>` 通过；新增 `zig build test-battle` 仅跑战斗相关模块测试（15/15 通过，未跑全量 `zig build test`）；MuMu 0 AP 幕间真实战斗验证：farm 任务从编队页自动识别礼装、进入战斗并完成 4 回合胜利；日志验证阵亡槽位列映射、技能 trace、信念摘要、选卡与结算。未完成/风险：御主技能菜单展开态修复后尚未再跑一场真实战斗复测（此前误用 JP 模板/点击点偏移导致跳过御主技能）；敌方单体选敌与选项菜单真实 UI 未逐项实测；选项菜单当前为安全取消而非自动选项；攻略新规则多数为保守 flags，未逐关真机校准。
+- ✅ 飞书进度推送修复（2026-12-15）：
+  - 根因：`task_farm.fightOnceFull` 开战固定 `progress.set("战斗中", 0)`，而战斗中不再更新回合数；Feishu 渠道默认 `progress_cooldown_s=60` 合并进度，开战「第 0 回合」占掉冷却窗口，真正带回合数的「结算中 · 第 N 回合」被丢弃，任务结束又写回 `0`；另外 Engine 对所有任务的计数一律格式化为「第 N 回合」。
+  - 修复：`src/core/battle.zig` 新增 `TurnHook`（每回合开始回调），`src/core/task_farm.zig` 接入把实时回合数写入进度/状态；`src/engine.zig` 的 `farmProgressSet` 对 `turn_count <= 0` 与 `战斗中` 只更新状态/SSE 不推渠道，`结算中` 推送「第 N 回合」，其它阶段推送「阶段 · 计数」。
+  - 验证：`zig build --prefix <临时目录>` 通过（默认 `zig-out` 的 fgo-mcp.exe 被运行中进程占用，未杀进程）；未跑单测、未发送真实飞书消息；待真机任务观察飞书收到「结算中 · 第 N 回合」。
+- ✅ UI WebSocket 主通道（2026-12-15，按 docs/ui-websocket-plan.md）：
+  - **后端**：新增 `src/ui_ws.zig`，复用 60715 的 HTTP Upgrade（Zig 0.17.1 `std.http.Server.Request.respondWebSocket`），支持 `hello/snapshot/event/result/ping` 协议、命令 `status/devices/tasks/connect/start/stop/reload/capture`，二进制帧 `[1][u64 seq][JPEG]`；读线程与事件线程分离，WebSocket 写操作串行化；`src/engine.zig` 新增 `event_cond`、`waitEventAfter`、`latestFrameCopy`，SSE 改用事件条件变量；REST/SSE/MCP 全部保留。
+  - **前端**：新增 `ui/src/ws.ts`（`nsh/websocket` 带 `X-Fgo-Token` 握手、文本/二进制解析、命令 id/pending、指数退避重连与 `last_seq`）；`ui/src/store.ts` 增加 mock/real 双模式，WebSocket 连接成功（或 REST 可达）进入真实模式，状态/日志/帧实时更新，任务控制优先 WS、失败回退 REST；`MonitorPane` 显示真实 Blob JPEG；设置页显示实时模式并提供「重新连接」。
+  - **验证**：`zig build --prefix <临时目录>` 通过；Node WebSocket 握手/hello/snapshot/status/reload/stop/未知 start/capture 二进制帧通过；SSE 首帧通过；`nsh check`、`nsh build App.tsx` 通过；临时真实模式 UI 测试通过；全量 `nsh test` 4 passed / 1 failed（既有设置弹窗居中布局断言，与本次无关）。未跑 `zig build test`；未在真实 MuMu 任务中跑完整控制/帧链路；通知设置仍走 REST。
 
+
+- ✅ 后端资源占用分析 + OCR 线程自旋优化（2026-12-15）：
+  - **实测（ReleaseFast、mumu:0 高速通道、模拟 UI WebSocket、0 AP 幕间实战 465s）**：平均 1.66 核（773.5s CPU / 465s 挂钟），工作集均值 118.7MB / 峰值 132.6MB，私有内存均值 352.7MB / 峰值 375.6MB，线程均值 28.9 / 峰值 32，句柄约 185；WS 推帧 2028 帧 / 246MB（约 4.4fps）。空闲（连接设备+WS）CPU 0%，preview 任务 0.04 核（几乎全是 JPEG 编码）。
+  - **根因**：5 个随 OCR 初始化创建、任务期间常驻 Running 的 ONNX Runtime 线程池线程在 390s 时各耗 ~115s CPU，而主任务线程仅 ~83s；任务高频 OCR（约 10 次/秒）让它们持续自旋等活。同屏全屏 OCR 基准：10 次时 1.66s CPU / 750ms → 0.28s CPU / 759ms；30 次时 5.22s CPU / 1670ms → 0.58s CPU / 1715ms（单次中位 13→15ms、p95 26→27ms，总墙钟 +2.7%）。
+  - **改动**：`src/ort.zig` 的 `createSession` 用 `AddSessionConfigEntry` 设置 `session.intra_op.allow_spinning=0` 与 `session.inter_op.allow_spinning=0`（配置失败仅告警，不阻断会话）。
+  - **复测**：同一幕间战斗续测 45s 平均 0.46 核（优化前 1.66 核），WS 帧约 4.5fps，任务/画面正常；`zig build` 与 ReleaseFast 临时 prefix 构建通过；未跑 `zig build test`。
+  - **仍可优化（未做）**：无 UI 客户端时跳过任务帧 JPEG 编码（`frameAdapter` 现固定 180ms 节流，实测 14.4ms/帧）；战斗等待循环每轮无 sleep（建议加 `poll_ms` 节拍，但需注意去掉编码后轮询会变快）；WS 重连补发时同一最新帧会按历史 frame 事件重复发送（建议按 seq 去重）；任务结束后私有内存较基线高约 70MB（疑为 ORT arena/模板缓存，可评估关闭 CPU mem arena 或裁剪缓存）。
 
 ## 5. 编译与资源纪律
 

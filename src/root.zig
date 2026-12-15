@@ -7,6 +7,7 @@ pub const api = @import("api.zig");
 pub const engine = @import("engine.zig");
 pub const http_server = @import("http_server.zig");
 pub const sse = @import("sse.zig");
+pub const ui_ws = @import("ui_ws.zig");
 pub const vision = @import("vision.zig");
 pub const templates = @import("templates.zig");
 pub const device = @import("device.zig");
@@ -91,4 +92,5 @@ test {
     _ = notify;
     _ = notify_feishu;
     _ = feishu_ws;
+    _ = ui_ws;
 }

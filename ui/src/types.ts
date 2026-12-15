@@ -108,3 +108,55 @@ export interface FgoEvent {
   seq?: number;
   status?: Status;
 }
+
+/** WebSocket 主通道协议（docs/ui-websocket-plan.md，v1）。 */
+export interface WsHelloMessage {
+  v?: number;
+  type: "hello";
+  protocol: number;
+  server: string;
+  seq: number;
+}
+
+export interface WsSnapshotMessage {
+  v?: number;
+  type: "snapshot";
+  status?: Status;
+  tasks?: TaskDef[];
+  seq?: number;
+}
+
+export interface WsEventMessage {
+  v?: number;
+  type: "event";
+  seq?: number;
+  event: string;
+  data?: FgoEvent;
+}
+
+export interface WsResultMessage {
+  v?: number;
+  type: "result";
+  id: number;
+  ok: boolean;
+  data?: unknown;
+  error?: string;
+}
+
+export interface WsPingMessage {
+  v?: number;
+  type: "ping";
+}
+
+export type WsServerMessage =
+  | WsHelloMessage
+  | WsSnapshotMessage
+  | WsEventMessage
+  | WsResultMessage
+  | WsPingMessage;
+
+/** 二进制 JPEG 帧：byte0=1，byte1..9 大端 u64 frame_seq，之后 JPEG 字节。 */
+export interface WsFrame {
+  seq: number;
+  jpeg: Uint8Array;
+}

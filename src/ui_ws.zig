@@ -1,0 +1,407 @@
+//! UI WebSocket 主通道（v1）：复用 60715 的 HTTP Upgrade。
+//!
+//! 设计见 docs/ui-websocket-plan.md：
+//!   - 文本消息：hello / snapshot / event / result / ping；
+//!   - 命令：status / devices / tasks / connect / start / stop / reload / capture；
+//!   - 二进制消息：[1][大端 u64 frame_seq][JPEG]。
+//!
+//! 会话读写分离：当前线程读命令，eventLoop 线程推送事件/帧；所有 WebSocket
+//! 写操作由 write_mutex 串行化（std.http.Server.WebSocket 的输出不是线程安全的）。
+
+const std = @import("std");
+const api = @import("api.zig");
+const engine_mod = @import("engine.zig");
+const notify_mod = @import("notify.zig");
+const task_farm = @import("core/task_farm.zig");
+
+const alloc = std.heap.page_allocator;
+
+const Session = struct {
+    engine: *engine_mod.Engine,
+    notify: ?*notify_mod.Hub,
+    ws: *std.http.Server.WebSocket,
+    write_mutex: std.Io.Mutex = .init,
+    stop: std.atomic.Value(bool) = .init(false),
+};
+
+fn nowMs(io: std.Io) i64 {
+    return @intCast(@divTrunc(std.Io.Timestamp.now(io, .awake).toNanoseconds(), 1_000_000));
+}
+
+fn sendText(session: *Session, text: []const u8) void {
+    session.write_mutex.lockUncancelable(session.engine.io);
+    defer session.write_mutex.unlock(session.engine.io);
+    session.ws.writeMessage(text, .text) catch {};
+}
+
+fn sendPong(session: *Session, data: []const u8) void {
+    session.write_mutex.lockUncancelable(session.engine.io);
+    defer session.write_mutex.unlock(session.engine.io);
+    session.ws.writeMessage(data, .pong) catch {};
+}
+
+fn sendResultError(session: *Session, id: i64, message: []const u8) void {
+    var aw = std.Io.Writer.Allocating.init(alloc);
+    defer aw.deinit();
+    const w = &aw.writer;
+    w.print("{{\"v\":1,\"type\":\"result\",\"id\":{d},\"ok\":false,\"error\":\"", .{id}) catch return;
+    api.writeJsonStringContent(w, message) catch return;
+    w.writeAll("\"}") catch return;
+    sendText(session, aw.writer.buffered());
+}
+
+fn sendResultRaw(session: *Session, id: i64, raw_json: []const u8) void {
+    var aw = std.Io.Writer.Allocating.init(alloc);
+    defer aw.deinit();
+    const w = &aw.writer;
+    w.print("{{\"v\":1,\"type\":\"result\",\"id\":{d},\"ok\":true,\"data\":", .{id}) catch return;
+    if (raw_json.len == 0) {
+        w.writeAll("null") catch return;
+    } else {
+        w.writeAll(raw_json) catch return;
+    }
+    w.writeAll("}") catch return;
+    sendText(session, aw.writer.buffered());
+}
+
+fn sendFrame(session: *Session) void {
+    var seq: u64 = 0;
+    const jpg = session.engine.latestFrameCopy(&seq) orelse return;
+    defer session.engine.allocator.free(jpg);
+    var header: [9]u8 = undefined;
+    header[0] = 1;
+    std.mem.writeInt(u64, header[1..9], seq, .big);
+    var bufs = [2][]const u8{ header[0..], jpg };
+    session.write_mutex.lockUncancelable(session.engine.io);
+    defer session.write_mutex.unlock(session.engine.io);
+    session.ws.writeMessageVec(&bufs, .binary) catch {};
+}
+
+fn sendEvent(session: *Session, seq: u64, event: []const u8, data: []const u8) void {
+    var aw = std.Io.Writer.Allocating.init(alloc);
+    defer aw.deinit();
+    const w = &aw.writer;
+    w.print("{{\"v\":1,\"type\":\"event\",\"seq\":{d},\"event\":\"", .{seq}) catch return;
+    api.writeJsonStringContent(w, event) catch return;
+    w.writeAll("\",\"data\":") catch return;
+    if (data.len == 0) {
+        w.writeAll("null") catch return;
+    } else {
+        w.writeAll(data) catch return;
+    }
+    w.writeAll("}") catch return;
+    sendText(session, aw.writer.buffered());
+}
+
+fn sendHello(session: *Session, last_seq: u64) void {
+    const out = std.fmt.allocPrint(alloc, "{{\"v\":1,\"type\":\"hello\",\"protocol\":1,\"server\":\"fgo-next\",\"seq\":{d}}}", .{last_seq}) catch return;
+    defer alloc.free(out);
+    sendText(session, out);
+}
+
+fn sendSnapshot(session: *Session, last_seq: u64) void {
+    const status = session.engine.statusJson(alloc) catch return;
+    defer alloc.free(status);
+    const tasks_owned = session.engine.tasksJson(alloc) catch null;
+    defer if (tasks_owned) |t| alloc.free(t);
+    const tasks = tasks_owned orelse "[]";
+
+    var aw = std.Io.Writer.Allocating.init(alloc);
+    defer aw.deinit();
+    const w = &aw.writer;
+    w.print("{{\"v\":1,\"type\":\"snapshot\",\"seq\":{d},\"status\":", .{last_seq}) catch return;
+    w.writeAll(status) catch return;
+    w.writeAll(",\"tasks\":") catch return;
+    w.writeAll(tasks) catch return;
+    w.writeAll("}") catch return;
+    sendText(session, aw.writer.buffered());
+}
+
+fn eventLoop(session: *Session, start_seq: u64) void {
+    var cursor = start_seq;
+    var last_heartbeat = nowMs(session.engine.io);
+    while (!session.stop.load(.acquire)) {
+        if (session.engine.waitEventAfter(cursor, alloc, 1000)) |maybe| {
+            if (maybe) |ev| {
+                defer alloc.free(ev.data);
+                if (std.mem.eql(u8, ev.event, "frame")) {
+                    sendFrame(session);
+                } else {
+                    sendEvent(session, ev.id, ev.event, ev.data);
+                }
+                cursor = ev.id;
+                last_heartbeat = nowMs(session.engine.io);
+                continue;
+            }
+        } else |_| {
+            // 引擎关闭或事件等待失败：退出推送线程，读线程会因连接关闭自然结束。
+            break;
+        }
+        const now = nowMs(session.engine.io);
+        if (now - last_heartbeat >= 5000) {
+            sendText(session, "{\"v\":1,\"type\":\"ping\"}");
+            last_heartbeat = now;
+        }
+    }
+}
+
+fn argValue(args: ?*const std.json.ObjectMap, key: []const u8) ?std.json.Value {
+    const a = args orelse return null;
+    return a.get(key);
+}
+
+fn argString(args: ?*const std.json.ObjectMap, key: []const u8) ?[]const u8 {
+    const v = argValue(args, key) orelse return null;
+    return if (v == .string) v.string else null;
+}
+
+fn valInt(v: std.json.Value, fallback: i64) i64 {
+    return switch (v) {
+        .integer => |n| n,
+        .float => |f| @intFromFloat(f),
+        .string => |s| std.fmt.parseInt(i64, s, 10) catch fallback,
+        else => fallback,
+    };
+}
+
+fn valBool(v: std.json.Value, fallback: bool) bool {
+    return switch (v) {
+        .bool => |b| b,
+        .string => |s| std.mem.eql(u8, s, "true") or std.mem.eql(u8, s, "1") or std.mem.eql(u8, s, "yes"),
+        .integer => |n| n != 0,
+        else => fallback,
+    };
+}
+
+fn valString(v: std.json.Value, fallback: []const u8) []const u8 {
+    return if (v == .string) v.string else fallback;
+}
+
+fn optInt(args: ?*const std.json.ObjectMap, key: []const u8, fallback: i64) i64 {
+    const v = argValue(args, key) orelse return fallback;
+    return valInt(v, fallback);
+}
+
+fn optBool(args: ?*const std.json.ObjectMap, key: []const u8, fallback: bool) bool {
+    const v = argValue(args, key) orelse return fallback;
+    return valBool(v, fallback);
+}
+
+fn optString(args: ?*const std.json.ObjectMap, key: []const u8, fallback: []const u8) []const u8 {
+    const v = argValue(args, key) orelse return fallback;
+    return valString(v, fallback);
+}
+
+fn parseFarmOptions(args: ?*const std.json.ObjectMap) task_farm.FarmOptions {
+    const opts_val = argValue(args, "opts");
+    const opts: ?*const std.json.ObjectMap = if (opts_val != null and opts_val.? == .object) &opts_val.?.object else null;
+    const o = opts orelse args;
+    return .{
+        .times = optInt(o, "times", 1),
+        .max_turn = optInt(o, "max_turn", 40),
+        .settle_ms = optInt(o, "settle_ms", 60000),
+        .quest = optString(o, "quest", ""),
+        .quest_title = optString(o, "quest_title", ""),
+        .chapter = optString(o, "chapter", ""),
+        .team = optInt(o, "team", 0),
+        .strategy = optString(o, "strategy", "auto"),
+        .battle_profile = optString(o, "battle_profile", "fast"),
+        .support_json = optString(o, "support", ""),
+        .support_template = optString(o, "support_template", ""),
+        .skills_json = optString(o, "skills", ""),
+        .plan_file = optString(o, "plan", ""),
+        .preset = optString(o, "preset", ""),
+        .apples = optInt(o, "apples", 0),
+        .apple_kind = optInt(o, "apple_kind", 0),
+        .auto_formation = optBool(o, "auto_formation", false),
+        .output = optString(o, "output", ""),
+        .pkg = optString(o, "pkg", ""),
+        .config = optString(o, "config", ""),
+        .steps = optString(o, "steps", ""),
+        .paid_story = optBool(o, "paid", false),
+        .battle_times = optInt(o, "battle_times", 0),
+        .timeout_ms = optInt(o, "timeout_ms", 90000),
+        .max_challenges = optInt(o, "max_challenges", 10),
+        .skip_story = optBool(o, "skip_story", true),
+        .auto_handle_restrictions = optBool(o, "auto_handle_restrictions", true),
+        .mail_all = std.mem.eql(u8, optString(o, "mode", ""), "all"),
+        .mail_max_stack = optInt(o, "max_stack", 10),
+        .mail_max_select = optInt(o, "max_select", 99),
+        .mail_star3 = optBool(o, "star3", true),
+        .mail_star4 = optBool(o, "star4", true),
+        .mail_star5 = optBool(o, "star5", true),
+        .mail_scrolls_per_batch = optInt(o, "scrolls_per_batch", 10),
+        .mail_max_batches = optInt(o, "max_batches", 20),
+        .lottery_max_taps = optInt(o, "max_taps", 20000),
+        .infinity_max_rounds = optInt(o, "max_rounds", 0),
+        .inventory_max_pages = optInt(o, "max_pages", 400),
+        .inventory_scope = optString(o, "scope", "both"),
+        .inventory_equip_filter = optString(o, "equip_filter", "all"),
+        .enhance_servant_id = optString(o, "servant_id", ""),
+        .enhance_target_level = optInt(o, "target_level", 90),
+        .enhance_max_rounds = optInt(o, "max_upgrades", 120),
+        .enhance_unlock_skills = optBool(o, "unlock_skills", false),
+        .bond_fill_replace_existing = optBool(o, "replace_existing", false),
+        .bond_fill_max_fills = optInt(o, "max_fills", 5),
+    };
+}
+
+fn handleText(session: *Session, text: []const u8) void {
+    var parsed = std.json.parseFromSlice(std.json.Value, alloc, text, .{}) catch {
+        sendResultError(session, 0, "invalid json");
+        return;
+    };
+    defer parsed.deinit();
+    if (parsed.value != .object) {
+        sendResultError(session, 0, "message must be an object");
+        return;
+    }
+    const root = &parsed.value.object;
+    const id = if (root.get("id")) |v| valInt(v, 0) else 0;
+
+    // 首条 resume 只需读取；当前事件游标在连接时由 query 决定，这里接受并返回 ok。
+    if (root.get("type")) |t| {
+        if (t == .string and std.mem.eql(u8, t.string, "resume")) {
+            sendResultRaw(session, id, "{\"ok\":true}");
+            return;
+        }
+    }
+
+    const cmd = argString(root, "cmd") orelse {
+        sendResultError(session, id, "missing cmd");
+        return;
+    };
+    const args_val = root.get("args");
+    const args: ?*const std.json.ObjectMap = if (args_val != null and args_val.? == .object) &args_val.?.object else null;
+
+    if (std.mem.eql(u8, cmd, "status")) {
+        const raw = session.engine.statusJson(alloc) catch {
+            sendResultError(session, id, "status unavailable");
+            return;
+        };
+        defer alloc.free(raw);
+        sendResultRaw(session, id, raw);
+    } else if (std.mem.eql(u8, cmd, "tasks")) {
+        const raw = session.engine.tasksJson(alloc) catch {
+            sendResultError(session, id, "tasks unavailable");
+            return;
+        };
+        defer alloc.free(raw);
+        sendResultRaw(session, id, raw);
+    } else if (std.mem.eql(u8, cmd, "devices")) {
+        const raw = session.engine.devicesJson(alloc) catch {
+            const msg = session.engine.lastErrorDup(alloc) catch "devices unavailable";
+            defer alloc.free(msg);
+            sendResultError(session, id, msg);
+            return;
+        };
+        defer alloc.free(raw);
+        sendResultRaw(session, id, raw);
+    } else if (std.mem.eql(u8, cmd, "connect")) {
+        const serial = argString(args, "serial") orelse "";
+        session.engine.connect(serial) catch {
+            const msg = session.engine.lastErrorDup(alloc) catch "connect failed";
+            defer alloc.free(msg);
+            sendResultError(session, id, msg);
+            return;
+        };
+        sendResultRaw(session, id, "{\"ok\":true}");
+    } else if (std.mem.eql(u8, cmd, "start")) {
+        const task_id = argString(args, "task_id") orelse {
+            sendResultError(session, id, "missing task_id");
+            return;
+        };
+        const farm_opts = parseFarmOptions(args);
+        const opts_val = argValue(args, "opts");
+        const opts_obj: ?*const std.json.ObjectMap = if (opts_val != null and opts_val.? == .object) &opts_val.?.object else null;
+        const interval = if (opts_obj) |o| optInt(o, "interval", 300) else optInt(args, "interval", 300);
+        session.engine.startTaskOpts(task_id, interval, farm_opts) catch {
+            const msg = session.engine.lastErrorDup(alloc) catch "start failed";
+            defer alloc.free(msg);
+            sendResultError(session, id, msg);
+            return;
+        };
+        sendResultRaw(session, id, "{\"ok\":true}");
+    } else if (std.mem.eql(u8, cmd, "stop")) {
+        session.engine.stopTask();
+        sendResultRaw(session, id, "{\"ok\":true}");
+    } else if (std.mem.eql(u8, cmd, "reload")) {
+        const templates = session.engine.reloadTemplates() catch {
+            sendResultError(session, id, "reload templates failed");
+            return;
+        };
+        const strategies = session.engine.reloadStrategies("") catch {
+            sendResultError(session, id, "reload strategies failed");
+            return;
+        };
+        const raw = std.fmt.allocPrint(alloc, "{{\"ok\":true,\"templates\":{d},\"strategies\":{d}}}", .{ templates, strategies }) catch {
+            sendResultError(session, id, "oom");
+            return;
+        };
+        defer alloc.free(raw);
+        sendResultRaw(session, id, raw);
+    } else if (std.mem.eql(u8, cmd, "capture")) {
+        var seq: u64 = 0;
+        const jpg = session.engine.captureFresh(&seq) catch {
+            const msg = session.engine.lastErrorDup(alloc) catch "capture failed";
+            defer alloc.free(msg);
+            sendResultError(session, id, msg);
+            return;
+        };
+        defer alloc.free(jpg);
+        var header: [9]u8 = undefined;
+        header[0] = 1;
+        std.mem.writeInt(u64, header[1..9], seq, .big);
+        var bufs = [2][]const u8{ header[0..], jpg };
+        session.write_mutex.lockUncancelable(session.engine.io);
+        session.ws.writeMessageVec(&bufs, .binary) catch {
+            session.write_mutex.unlock(session.engine.io);
+            sendResultError(session, id, "capture send failed");
+            return;
+        };
+        session.write_mutex.unlock(session.engine.io);
+        const raw = std.fmt.allocPrint(alloc, "{{\"ok\":true,\"seq\":{d}}}", .{seq}) catch {
+            sendResultError(session, id, "oom");
+            return;
+        };
+        defer alloc.free(raw);
+        sendResultRaw(session, id, raw);
+    } else {
+        sendResultError(session, id, "unknown cmd");
+    }
+}
+
+pub fn run(
+    engine: *engine_mod.Engine,
+    notify: ?*notify_mod.Hub,
+    ws: *std.http.Server.WebSocket,
+    last_seq: ?u64,
+) void {
+    var session = Session{
+        .engine = engine,
+        .notify = notify,
+        .ws = ws,
+    };
+    const start_seq = last_seq orelse engine.lastEventId();
+    sendHello(&session, start_seq);
+    sendSnapshot(&session, start_seq);
+    sendFrame(&session); // 连接建立时补发最新一帧（没有则不发）
+
+    var event_thread: ?std.Thread = null;
+    event_thread = std.Thread.spawn(.{}, eventLoop, .{ &session, start_seq }) catch null;
+    defer if (event_thread) |t| {
+        session.stop.store(true, .release);
+        t.join();
+    };
+
+    while (!session.stop.load(.acquire)) {
+        const msg = ws.readSmallMessage() catch break;
+        switch (msg.opcode) {
+            .text => handleText(&session, msg.data),
+            .binary => {},
+            .ping => sendPong(&session, msg.data),
+            .connection_close => break,
+            else => {},
+        }
+    }
+}

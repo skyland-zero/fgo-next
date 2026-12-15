@@ -16,6 +16,12 @@ const interlude_strategy = @import("interlude_strategy.zig");
 pub const Strategy = enum { classic, smart, plan };
 pub const BattleProfile = card.BattleProfile;
 
+/// 回合开始回调：每进入新回合触发一次，用于把当前回合数同步到状态/进度。
+pub const TurnHook = struct {
+    ptr: *anyopaque,
+    cb: *const fn (ptr: *anyopaque, turns: i64) void,
+};
+
 pub const Options = struct {
     /// 单场回合上限（源统一默认 40）：超过即停并报告（fail-closed）。
     max_turns: i64 = 40,
@@ -23,6 +29,7 @@ pub const Options = struct {
     profile: BattleProfile = .fast,
     skip_story: bool = true,
     directive: interlude_strategy.BattleDirective = .{},
+    turn_hook: ?TurnHook = null,
 };
 
 /// 识别驱动推进战前/战中剧情对白（复用 detect_interlude 只读原语）。
@@ -165,6 +172,7 @@ pub const Battle = struct {
                     result.won = false;
                     return result;
                 }
+                if (self.opts.turn_hook) |hook| hook.cb(hook.ptr, result.turns);
                 switch (self.mode) {
                     .classic => self.classic.runTurn(result.turns),
                     .smart => self.smart.runTurn(result.turns),

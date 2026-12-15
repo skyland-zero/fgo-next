@@ -21,6 +21,7 @@ const presets_mod = @import("presets.zig");
 const support_mod = @import("support.zig");
 const task_farm = @import("task_farm.zig");
 const interlude_strategy = @import("interlude_strategy.zig");
+const tables_mod = @import("../tables.zig");
 
 pub const task_id = "interlude";
 
@@ -223,6 +224,18 @@ const Runner = struct {
         return false;
     }
 
+    /// 确认「自动编成执行确认」弹窗：模板命中取命中中心，OCR 兜底取旧固定矩形。
+    fn tapAutoFormationConfirm(self: *Runner) void {
+        const ctx = self.ctx;
+        const hit = il.findAutoFormationConfirmBtn(ctx);
+        if (hit.hit.found) {
+            ctx.logf("info", "模板确认自动编成 ({},{}) score={d:.3}", .{ hit.hit.x, hit.hit.y, hit.score });
+            keys.tapCenter(ctx, .{ .x = hit.hit.x, .y = hit.hit.y, .w = 1, .h = 1 });
+        } else {
+            keys.tapCenter(ctx, il.auto_formation_button);
+        }
+    }
+
     fn clearDialogs(self: *Runner) bool {
         var tries: usize = 0;
         var saw_story_action = false;
@@ -231,6 +244,12 @@ const Runner = struct {
         // 序章剧情可能有数行；每行要「跳过」+「是」两次，5 次不够（实测启动即停机）。
         while (tries < 36 and !self.ctx.isCancelled()) : (tries += 1) {
             if (!self.refresh()) return false;
+            if (il.hasQuestAbortConfirm(self.ctx)) {
+                self.ctx.log("warn", "确认关卡中断弹窗，返回关卡选择");
+                keys.tapCenter(self.ctx, il.confirm_yes);
+                self.sleep(500);
+                continue;
+            }
             if (il.hasInventoryFull(self.ctx)) {
                 self.ctx.log("error", "礼装/从者仓库已满，无法出击；请清理后重试（停机保留现场）");
                 return false;
@@ -253,7 +272,7 @@ const Runner = struct {
             }
             if (self.opts.auto_handle_restrictions and il.hasAutoFormationConfirm(self.ctx)) {
                 fade_waits = 0;
-                keys.tapCenter(self.ctx, il.auto_formation_button);
+                self.tapAutoFormationConfirm();
                 self.sleep(650);
                 continue;
             }
@@ -522,6 +541,36 @@ const Runner = struct {
         return null;
     }
 
+    /// 受限编队需要从助战选指定从者：OCR 提示文本 → 查图鉴表 → 回助战页按 ID 选人。
+    fn tryRestrictedServant(self: *Runner) bool {
+        const ctx = self.ctx;
+        const alloc = ctx.deps.allocator;
+        // 限制说明写在左侧空位卡片上（x≈70..210, y≈300..460）。
+        const text = ctx.ocrText(.{ .x = 40, .y = 280, .w = 270, .h = 200 }) catch return false;
+        defer alloc.free(text);
+        if (text.len == 0) return false;
+        const rows = tables_mod.loadServantList(alloc) catch return false;
+        defer alloc.free(rows);
+        const row = tables_mod.findServantListInText(rows, text) orelse {
+            ctx.log("warn", "受限编队未识别出指定从者，无法自动选助战");
+            return false;
+        };
+        ctx.logf("info", "受限编队需从助战选 {s}，返回助战页选择", .{row.name});
+        const saved = self.support_cfg.servant_id;
+        self.support_cfg.servant_id = row.collection_no;
+        defer self.support_cfg.servant_id = saved;
+        // 从编队页按一次返回即回到助战选择；若弹出关卡中断确认框则点「是」。
+        ctx.key(4) catch {};
+        self.sleep(700);
+        if (il.hasQuestAbortConfirm(ctx)) {
+            keys.tapCenter(ctx, il.confirm_yes);
+            self.sleep(500);
+        }
+        const ok = support_mod.choose(ctx, &self.detect, &self.support_cfg, self.opts.settle_ms);
+        ctx.logf("info", "受限助战选择结果: {}", .{ok});
+        return ok;
+    }
+
     /// 限制编队（auto_handle_restrictions）：关闭提示 → 自动编队 → 复核第三个先发位。
     fn handleRestrictedFormation(self: *Runner) bool {
         const ctx = self.ctx;
@@ -536,17 +585,40 @@ const Runner = struct {
         self.sleep(500);
         if (!self.refresh()) return false;
         if (!il.hasAutoFormation(ctx)) {
-            // 受限关卡要求从助战选择指定从者（如「 Napoleon 」），自动编队入口不存在。
+            // OCR 对该编队页几乎失效：先用模板找左下「自动编队」按钮，
+            // 让游戏自己在受限关卡里从助战补上指定从者（如拿破仑）。
+            const af = il.findAutoFormationBtn(ctx);
+            if (af.hit.found) {
+                ctx.logf("info", "模板命中自动编队按钮 ({},{}) score={d:.3}，交给游戏自动编队", .{ af.hit.x, af.hit.y, af.score });
+                keys.tapCenter(ctx, .{ .x = af.hit.x, .y = af.hit.y, .w = 1, .h = 1 });
+                self.sleep(700);
+                // 「自动编成执行确认」也可能弹在该页上；OCR 命中就确认，不命中则靠后续循环兜底。
+                var af_tries: usize = 0;
+                while (af_tries < 24 and !ctx.isCancelled()) : (af_tries += 1) {
+                    if (!self.refresh()) return false;
+                    if (il.hasAutoFormationConfirm(ctx)) {
+                        self.tapAutoFormationConfirm();
+                        self.sleep(650);
+                        continue;
+                    }
+                    if (!il.hasRestriction(ctx) and !il.hasThirdSlotSelect(ctx)) {
+                        ctx.log("info", "自动编队完成，限制已解除");
+                        return true;
+                    }
+                    self.sleep(300);
+                }
+                ctx.log("warn", "自动编队后限制仍在，改试助战指定从者");
+            }
+            // 先尝试从助战选出提示要求的指定从者（如拿破仑）。
+            if (self.tryRestrictedServant()) return true;
+            // 受限关卡要求从助战选择指定从者，自动编队入口不存在。
             // 不在此停机：记录失败标题以免重复选中，退回列表继续刷其它幕间。
             ctx.log("warn", "未找到自动编队入口（需从助战选指定从者），跳过该幕间");
             self.recordFailedTitle(self.last_list_title[0..self.last_list_title_len]);
             self.skip_current = true;
-            const back = il.findBack(ctx);
-            if (back.found) {
-                const n = vision.toNormalized(back.x, back.y);
-                ctx.tap(n.x, n.y) catch {};
-                self.sleep(700);
-            }
+            // 模板「返回按钮」在受限编队页可能不匹配：用 Android 硬件返回键退出更可靠。
+            ctx.key(4) catch {};
+            self.sleep(800);
             return false;
         }
         keys.tapCenter(ctx, il.auto_formation);
@@ -557,12 +629,9 @@ const Runner = struct {
             ctx.log("warn", "先发位仍空缺，跳过该幕间");
             self.recordFailedTitle(self.last_list_title[0..self.last_list_title_len]);
             self.skip_current = true;
-            const back = il.findBack(ctx);
-            if (back.found) {
-                const n = vision.toNormalized(back.x, back.y);
-                ctx.tap(n.x, n.y) catch {};
-                self.sleep(700);
-            }
+            // 模板「返回按钮」在受限编队页可能不匹配：用 Android 硬件返回键退出更可靠。
+            ctx.key(4) catch {};
+            self.sleep(800);
             return false;
         }
         return true;
@@ -777,7 +846,7 @@ const Runner = struct {
                     }
                     if (self.opts.auto_handle_restrictions and il.hasAutoFormationConfirm(ctx)) {
                         saw_restriction = true;
-                        keys.tapCenter(ctx, il.auto_formation_button);
+                        self.tapAutoFormationConfirm();
                         self.sleep(650);
                         continue;
                     }
@@ -1288,6 +1357,20 @@ pub fn run(ctx: *context.Context, opts_in: task_farm.FarmOptions, progress: task
                 if (r.skip_current) {
                     r.skip_current = false;
                     ctx.log("info", "跳过受限幕间，继续刷下一个");
+                    // 受限编队页 → 助战选择 → 关卡详情 → 列表：有界连续返回，
+                    // 直到识别到幕间列表再交给 reenterFromHome，避免单点返回不到位。
+                    var esc_backs: usize = 0;
+                    while (esc_backs < 6 and !ctx.isCancelled()) : (esc_backs += 1) {
+                        if (r.refresh()) {
+                            if (il.isInterludeList(ctx) or il.isOnMap(ctx, &r.detect) or il.isGatePage(ctx)) break;
+                        }
+                        ctx.key(4) catch {};
+                        r.sleep(500);
+                        // 关卡未开战时按返回必弹「关卡中断…是否确认？」，
+                        // OCR 对该弹窗识别为空，确定点「是」按钮位置完成退出。
+                        keys.tapCenter(ctx, il.confirm_yes);
+                        r.sleep(600);
+                    }
                     if (!r.reenterFromHome(true)) break;
                     continue;
                 }
@@ -1304,6 +1387,20 @@ pub fn run(ctx: *context.Context, opts_in: task_farm.FarmOptions, progress: task
                     r.skip_current = false;
                     retreated = true; // 复用「回到列表后 continue」的收尾逻辑
                     ctx.log("info", "跳过受限幕间，继续刷下一个");
+                    // 受限编队页 → 助战选择 → 关卡详情 → 列表：有界连续返回，
+                    // 直到识别到幕间列表再交给 reenterFromHome，避免单点返回不到位。
+                    var esc_backs: usize = 0;
+                    while (esc_backs < 6 and !ctx.isCancelled()) : (esc_backs += 1) {
+                        if (r.refresh()) {
+                            if (il.isInterludeList(ctx) or il.isOnMap(ctx, &r.detect) or il.isGatePage(ctx)) break;
+                        }
+                        ctx.key(4) catch {};
+                        r.sleep(500);
+                        // 关卡未开战时按返回必弹「关卡中断…是否确认？」，
+                        // OCR 对该弹窗识别为空，确定点「是」按钮位置完成退出。
+                        keys.tapCenter(ctx, il.confirm_yes);
+                        r.sleep(600);
+                    }
                     if (!r.reenterFromHome(true)) break;
                 },
                 .won => {

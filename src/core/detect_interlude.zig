@@ -604,7 +604,15 @@ pub fn hasGateTab(ctx: *const context.Context) bool {
 /// 识别左上角「后退/关闭」按钮，拒掉主界面「通知」（实测通知误匹配约 0.077，真关闭约 0.005）。
 pub fn findBack(ctx: *const context.Context) context.MatchHit {
     var hit = ctx.match("后退按钮", back, 0.04);
-    if (!hit.found) return hit;
+    if (!hit.found) {
+        // 礼装/从者详情页左上是「关闭」而非「返回」，后退模板不匹配；
+        // OCR 读到「关闭」时按该 ROI 中心派生点击点（识别驱动，不写死全屏坐标）。
+        const close_roi = Rect{ .x = 0, .y = 0, .w = 110, .h = 80 };
+        if (hasText(ctx, close_roi, "关闭")) {
+            return .{ .found = true, .x = @divTrunc(close_roi.w, 2), .y = @divTrunc(close_roi.h, 2) };
+        }
+        return hit;
+    }
     if (hasText(ctx, back, "通知")) hit.found = false;
     return hit;
 }
@@ -654,8 +662,10 @@ pub fn hasFormationRestrictionPopup(ctx: *const context.Context) bool {
 
 /// 「自动编成执行确认」：标题 + 右侧「自动编成」按钮双证据。
 pub fn hasAutoFormationConfirm(ctx: *const context.Context) bool {
-    return hasText(ctx, auto_formation_title, "自动编成执行确认") and
-        hasText(ctx, auto_formation_button, "自动编成");
+    // 弹窗标题/按钮 OCR 实测为空，模板命中是主证据；OCR 仅作旧版兜底。
+    return findAutoFormationConfirmBtn(ctx).hit.found or
+        (hasText(ctx, auto_formation_title, "自动编成执行确认") and
+         hasText(ctx, auto_formation_button, "自动编成"));
 }
 
 pub fn hasThirdSlotSelect(ctx: *const context.Context) bool {
@@ -667,6 +677,24 @@ pub fn hasAutoFormation(ctx: *const context.Context) bool {
     defer ctx.deps.allocator.free(text);
     const t = std.mem.trim(u8, text, " \t\r\n");
     return std.mem.eql(u8, t, "自") or containsAny(t, &.{ "自动编队", "自动编成", "自動編成" });
+}
+
+/// 队伍确认页左下「自动编队」按钮的搜索区（OCR 对该页失效，只能用模板）。
+pub const auto_formation_btn_roi = Rect{ .x = 230, .y = 630, .w = 120, .h = 85 };
+
+/// 模板命中「自动编队」按钮：MatchInfo.hit.x/y 为绝对屏幕坐标的按钮中心。
+pub fn findAutoFormationBtn(ctx: *const context.Context) context.MatchInfo {
+    return ctx.matchInfo("settle/auto_formation_btn", auto_formation_btn_roi, 0.10);
+}
+
+/// 「自动编成执行确认」弹窗的「自动编成」按钮搜索区（OCR 对该弹窗失效）。
+/// 国服实测有两种弹窗变体：两按钮版按钮在 y≈530..586，三按钮版下移到 y≈568..630。
+pub const auto_formation_confirm_roi = Rect{ .x = 780, .y = 510, .w = 300, .h = 140 };
+
+pub fn findAutoFormationConfirmBtn(ctx: *const context.Context) context.MatchInfo {
+    const first = ctx.matchInfo("settle/auto_formation_confirm_btn", auto_formation_confirm_roi, 0.10);
+    if (first.hit.found) return first;
+    return ctx.matchInfo("settle/auto_formation_confirm_btn2", auto_formation_confirm_roi, 0.10);
 }
 
 pub fn hasSupportHeader(ctx: *const context.Context) bool {
@@ -746,6 +774,11 @@ pub fn hasSkip(ctx: *const context.Context) bool {
 
 pub fn hasConfirmYes(ctx: *const context.Context) bool {
     return ctx.match("battle/是", confirm_yes, 0.08).found;
+}
+
+/// 关卡中断确认框的「是」按钮（OCR 对该弹窗识别为空，必须用模板）。
+pub fn hasQuestAbortConfirm(ctx: *const context.Context) bool {
+    return ctx.match("settle/quest_abort_yes", .{ .x = 700, .y = 500, .w = 300, .h = 100 }, 0.08).found;
 }
 
 /// 右上「跳过」文字与箭头置灰禁用（实测可用白字 luma>200，置灰 max<=140），
@@ -865,8 +898,8 @@ pub fn hasTapHint(ctx: *const context.Context) bool {
     const needles = [_][]const u8{ "请点击游戏界面", "点击游戏界面", "点击屏幕", "点击继续" };
     if (hasAnyText(ctx, tap_hint_low, &needles)) return true;
     if (hasAnyText(ctx, tap_hint, &needles)) return true;
-    return (hasAnyText(ctx, reward_title, &.{ "获得报酬", "任务完成", "从者强化", "宝具强化", "技能强化" }) or
-        hasAnyText(ctx, power_up_title, &.{ "宝具获得强化", "技能获得强化", "宝具强化", "技能强化", "从者强化" }) or
+    return (hasAnyText(ctx, reward_title, &.{ "获得报酬", "任务完成", "从者强化", "宝具强化", "技能强化", "牵绊等级提升" }) or
+        hasAnyText(ctx, power_up_title, &.{ "宝具获得强化", "技能获得强化", "宝具强化", "技能强化", "从者强化", "牵绊等级提升" }) or
         hasAnyText(ctx, power_up_subtitle, &.{ "POWER UP", "RANK UP" })) and
         !isInterludeList(ctx) and !hasBack(ctx);
 }

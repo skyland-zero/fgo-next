@@ -12,6 +12,7 @@ const sse = @import("sse.zig");
 const task_farm = @import("core/task_farm.zig");
 const notify_mod = @import("notify.zig");
 const notify_feishu = @import("notify_feishu.zig");
+const ui_ws = @import("ui_ws.zig");
 
 pub const Config = struct {
     engine: *engine_mod.Engine,
@@ -235,7 +236,8 @@ pub fn handleConnection(ctx: *ConnectionContext) void {
     defer alloc.destroy(ctx);
     defer ctx.stream.socket.close(ctx.io);
 
-    var read_buffer: [8192]u8 = undefined;
+    // UI WebSocket 命令可能带任务选项，读缓冲放大到 64 KiB（HTTP 请求也共用）。
+    var read_buffer: [64 * 1024]u8 = undefined;
     var write_buffer: [8192]u8 = undefined;
     var reader = ctx.stream.reader(ctx.io, &read_buffer);
     var writer = ctx.stream.writer(ctx.io, &write_buffer);
@@ -256,6 +258,48 @@ pub fn handleConnection(ctx: *ConnectionContext) void {
     if (!tokenOk(&req, ctx.cfg.token)) {
         jsonResponse(&req, .unauthorized, errorBody(alloc, "invalid token"));
         return;
+    }
+
+    // UI WebSocket 主通道：复用 60715 的 HTTP Upgrade；REST/SSE 路由保持原样。
+    switch (req.upgradeRequested()) {
+        .websocket => |key| {
+            if (!std.mem.eql(u8, path, api.ui_ws_route)) {
+                respondError(&req, alloc, .bad_request, "websocket upgrade only at /ws/ui");
+                return;
+            }
+            if (key == null or key.?.len == 0) {
+                respondError(&req, alloc, .bad_request, "missing sec-websocket-key");
+                return;
+            }
+            var version_ok = false;
+            var hit = req.iterateHeaders();
+            while (hit.next()) |h| {
+                if (std.ascii.eqlIgnoreCase(h.name, "sec-websocket-version") and
+                    std.mem.eql(u8, h.value, "13"))
+                {
+                    version_ok = true;
+                }
+            }
+            if (!version_ok) {
+                jsonResponse(&req, .upgrade_required, errorBody(alloc, "websocket version 13 required"));
+                return;
+            }
+            var last_seq: ?u64 = null;
+            if (std.mem.indexOfScalar(u8, target, '?')) |qpos| {
+                const query = target[qpos + 1 ..];
+                var qit = std.mem.splitScalar(u8, query, '&');
+                while (qit.next()) |pair| {
+                    if (std.mem.startsWith(u8, pair, "last_seq=")) {
+                        last_seq = std.fmt.parseInt(u64, pair["last_seq=".len..], 10) catch null;
+                    }
+                }
+            }
+            var ws = req.respondWebSocket(.{ .key = key.? }) catch return;
+            ui_ws.run(ctx.cfg.engine, ctx.cfg.notify, &ws, last_seq);
+            return;
+        },
+        .other => {},
+        .none => {},
     }
 
     if (method == .GET and std.mem.eql(u8, path, api.version_route)) {
