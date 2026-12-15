@@ -853,6 +853,12 @@ pub fn hasReturnToList(ctx: *const context.Context) bool {
     return hasAnyText(ctx, return_list, &.{ "前往幕间物语", "前往幕" });
 }
 
+/// 出击拦截弹窗：礼装/从者仓库已满（国服实测 1008/1000 概念礼装）。
+pub const inventory_full_roi = Rect{ .x = 120, .y = 110, .w = 1040, .h = 220 };
+pub fn hasInventoryFull(ctx: *const context.Context) bool {
+    return hasAnyText(ctx, inventory_full_roi, &.{ "概念礼装数已超上限", "从者数已超上限", "无法执行任务出击", "否则无法执行任务" });
+}
+
 /// 奖励/强化/解锁全屏横幅底部「请点击游戏界面」（模板 + 收紧 OCR + 标题/副标题双证据）。
 pub fn hasTapHint(ctx: *const context.Context) bool {
     if (ctx.match("settle/tap_hint", tap_hint, 0.10).found) return true;
@@ -970,6 +976,58 @@ pub fn isScrollAtTop(ctx: *const context.Context) bool {
 
 pub fn isGateAtTop(ctx: *const context.Context) bool {
     return isScrollAtTop(ctx);
+}
+
+pub const ScrollThumb = struct {
+    x: i32,
+    top: i32,
+    bottom: i32,
+    center: i32,
+    at_top: bool,
+};
+
+/// 扫描右侧滚动条轨道，找连续高亮段（滑块）。
+/// 实测：轨道 x=1253..1259；滑块亮度 206..244，轨槽 80..110。
+/// 用「连续段 + 长度下限」过滤单帧亮度误判，同时给出滑块中心供拖动。
+pub fn scrollThumb(ctx: *const context.Context) ?ScrollThumb {
+    const img = ctx.frame() orelse return null;
+    const x0: i32 = 1253;
+    const x1: i32 = 1260;
+    const y0: i32 = 90;
+    const y1: i32 = 660;
+    var best_top: i32 = 0;
+    var best_bottom: i32 = 0;
+    var best_len: i32 = 0;
+    var cur_top: i32 = 0;
+    var cur_len: i32 = 0;
+    var y = y0;
+    while (y < y1) : (y += 1) {
+        const lum = rectMeanLuma(img, x0, y, x1, y + 1, 1, 1);
+        if (lum >= 190.0) {
+            if (cur_len == 0) cur_top = y;
+            cur_len += 1;
+        } else {
+            if (cur_len > best_len) {
+                best_len = cur_len;
+                best_top = cur_top;
+                best_bottom = y;
+            }
+            cur_len = 0;
+        }
+    }
+    if (cur_len > best_len) {
+        best_len = cur_len;
+        best_top = cur_top;
+        best_bottom = y1;
+    }
+    if (best_len < 20) return null; // 没找到滑块 → 交给内容滑动兜底
+    return .{
+        .x = x0 + @divTrunc(x1 - x0, 2),
+        .top = best_top,
+        .bottom = best_bottom,
+        .center = @divTrunc(best_top + best_bottom, 2),
+        .at_top = best_top <= 110,
+    };
 }
 
 /// 迦勒底之门滚动条是否已到底（实测轨槽 x=1253..1259, y=560..590 滑块在底约 211..225 / 未在底 128..143）。

@@ -34,7 +34,7 @@ const Target = struct {
     title_len: usize = 0,
 };
 
-const FightOutcome = enum { won, retreated, failed };
+const FightOutcome = enum { won, retreated, failed, skipped };
 
 const Runner = struct {
     ctx: *context.Context,
@@ -55,6 +55,8 @@ const Runner = struct {
     /// 防重进：同一完成数不重复从主界面重进（MaaFgo `_reentered_at`）。
     reentered_at: i64 = -1,
     skip_next_reset: bool = false,
+    /// 受限编队无法自动完成时置位，让调用方跳过该幕间而不是停机。
+    skip_current: bool = false,
     last_list_title: [128]u8 = @splat(0),
     last_list_title_len: usize = 0,
     last_map_title: [128]u8 = @splat(0),
@@ -229,6 +231,10 @@ const Runner = struct {
         // 序章剧情可能有数行；每行要「跳过」+「是」两次，5 次不够（实测启动即停机）。
         while (tries < 36 and !self.ctx.isCancelled()) : (tries += 1) {
             if (!self.refresh()) return false;
+            if (il.hasInventoryFull(self.ctx)) {
+                self.ctx.log("error", "礼装/从者仓库已满，无法出击；请清理后重试（停机保留现场）");
+                return false;
+            }
             // 「是否跳过该段剧情？」确认框弹出后，右上角「跳过」仍可见；
             // 必须先确认「是」，否则会反复点跳过空转（实测卡死）。
             if (il.hasConfirmYes(self.ctx)) {
@@ -349,9 +355,34 @@ const Runner = struct {
     fn scanEntries(self: *Runner, map_mode: bool) ?Target {
         const ctx = self.ctx;
         const alloc = ctx.deps.allocator;
-        if (!self.skip_next_reset and !il.isScrollAtTop(ctx)) {
-            // 仅当滚动条未在顶部时回顶（多次下滑归位并检查签名防越界）；已在顶部则直接从第 1 个开始扫。
-            ctx.log("info", "当前不在幕间列表顶部，先滚动回顶部");
+        if (!self.skip_next_reset) {
+            // 优先用滚动条滑块几何位置判定：到顶则零滑动；未到顶一次拖动回顶。
+            // 实测 FGO 细滚动条可直接拖动（从滑块中心拖到轨道顶即回顶），
+            // 比无条件下滑最多 12 轮快得多。检测失败再退回内容滑动 + 签名兜底。
+            var at_top = false;
+            if (il.scrollThumb(ctx)) |thumb| {
+                if (thumb.at_top) {
+                    at_top = true;
+                } else {
+                    ctx.logf("info", "滚动条滑块 y={d}..{d}，拖动回顶", .{ thumb.top, thumb.bottom });
+                    const from = vision.toNormalized(thumb.x, thumb.center);
+                    const to = vision.toNormalized(thumb.x, 95);
+                    ctx.swipe(from.x, from.y, to.x, to.y, 500) catch {};
+                    self.sleep(700);
+                    if (self.refresh()) {
+                        if (il.scrollThumb(ctx)) |after| {
+                            at_top = after.at_top;
+                            if (!at_top) {
+                                ctx.logf("info", "拖动后滑块 y={d}，继续内容滑动回顶", .{after.center});
+                            }
+                        }
+                    }
+                }
+            } else {
+                ctx.log("info", "未识别到滚动条滑块，改用内容滑动回顶");
+            }
+            if (!at_top) {
+            ctx.log("info", "确保幕间列表已滚动至顶部");
             var resets: usize = 0;
             var stable_top: usize = 0;
             var prev_top = il.signature(alloc, ctx) catch null;
@@ -360,7 +391,8 @@ const Runner = struct {
                 ctx.swipe(e.x1, e.y1, e.x2, e.y2, 350) catch {};
                 self.sleep(500);
                 if (!self.refresh()) return null;
-                if (il.isScrollAtTop(ctx)) break;
+                // 不再用 isScrollAtTop 单点亮度提前 break（误判会跳过回顶）；
+                // 连续两次下滑后列表签名不变即为到顶。
                 const sig = il.signature(alloc, ctx) catch null;
                 if (prev_top != null and sig != null and il.same(prev_top.?, sig.?)) {
                     stable_top += 1;
@@ -372,6 +404,7 @@ const Runner = struct {
             }
             self.sleep(500);
             if (!self.refresh()) return null;
+            }
         }
         self.skip_next_reset = false;
         const bound: i64 = if (map_mode) 12 else 400;
@@ -503,7 +536,17 @@ const Runner = struct {
         self.sleep(500);
         if (!self.refresh()) return false;
         if (!il.hasAutoFormation(ctx)) {
-            ctx.log("error", "未找到自动编队入口，停机");
+            // 受限关卡要求从助战选择指定从者（如「 Napoleon 」），自动编队入口不存在。
+            // 不在此停机：记录失败标题以免重复选中，退回列表继续刷其它幕间。
+            ctx.log("warn", "未找到自动编队入口（需从助战选指定从者），跳过该幕间");
+            self.recordFailedTitle(self.last_list_title[0..self.last_list_title_len]);
+            self.skip_current = true;
+            const back = il.findBack(ctx);
+            if (back.found) {
+                const n = vision.toNormalized(back.x, back.y);
+                ctx.tap(n.x, n.y) catch {};
+                self.sleep(700);
+            }
             return false;
         }
         keys.tapCenter(ctx, il.auto_formation);
@@ -511,7 +554,15 @@ const Runner = struct {
         if (!self.waitFormation()) return false;
         if (!self.refresh()) return false;
         if (il.hasThirdSlotSelect(ctx)) {
-            ctx.log("error", "第三个先发位仍空缺，请在游戏内点『选择』补人后重试");
+            ctx.log("warn", "先发位仍空缺，跳过该幕间");
+            self.recordFailedTitle(self.last_list_title[0..self.last_list_title_len]);
+            self.skip_current = true;
+            const back = il.findBack(ctx);
+            if (back.found) {
+                const n = vision.toNormalized(back.x, back.y);
+                ctx.tap(n.x, n.y) catch {};
+                self.sleep(700);
+            }
             return false;
         }
         return true;
@@ -646,6 +697,14 @@ const Runner = struct {
     fn fightAndSettle(self: *Runner) FightOutcome {
         const ctx = self.ctx;
         if (!self.refresh()) return .failed;
+        // 若停在敌方「状态变化详细」弹窗，先关掉再判断当前处于战斗/结算哪一步。
+        if (self.detect.findEnemyStatusClose()) |xp| {
+            ctx.log("warn", "接管战斗前先关闭敌方状态变化详细弹窗");
+            const n = vision.toNormalized(xp.x, xp.y);
+            ctx.tap(n.x, n.y) catch {};
+            self.sleep(250);
+            if (!self.refresh()) return .failed;
+        }
         if (isInSettle(ctx, &self.detect)) {
             return if (self.finishSettlement(0)) .won else .failed;
         }
@@ -673,7 +732,9 @@ const Runner = struct {
                 }
                 // 进入队伍确认页后可能新弹出「编制限制 / 自动编成执行确认 / 先发成员不足」，须先清理再缓存编队与点开战。
                 if (!self.clearDialogs()) return .failed;
-                if (!self.handleRestrictedFormation()) return .failed;
+                if (!self.handleRestrictedFormation()) {
+                return if (self.skip_current) .skipped else .failed;
+            }
                 if (!self.refresh()) return .failed;
                 support_mod.cacheFormation(ctx, &self.detect);
                 if (self.detect.isTurnBegin()) break;
@@ -722,7 +783,9 @@ const Runner = struct {
                     }
                     if (il.hasRestriction(ctx)) {
                         saw_restriction = true;
-                        if (!self.handleRestrictedFormation()) return .failed;
+                        if (!self.handleRestrictedFormation()) {
+                            return if (self.skip_current) .skipped else .failed;
+                        }
                         continue;
                     }
                     if (il.hasAnyText(ctx, il.popup_close, &.{ "退出", "关闭", "返回" })) {
@@ -1181,7 +1244,9 @@ pub fn run(ctx: *context.Context, opts_in: task_farm.FarmOptions, progress: task
         // 启动时已选好关卡或已在战斗/结算：只接管这一关（也计入上限）。
         selected_at_start = true;
     } else {
-        r.reentered_at = 0;
+        // 不在启动时预置 reentered_at=0：首场战斗胜利时 completed 仍为 0，
+        // 会让 backToList 的 reentered_at==completed 守卫误判为「已重试过」直接停机。
+        // Runner 初值为 -1，保证结算后至少有一次重进列表的机会。
         if (!r.reenterFromHome(true)) return false;
     }
 
@@ -1219,13 +1284,27 @@ pub fn run(ctx: *context.Context, opts_in: task_farm.FarmOptions, progress: task
         var retreated = false;
         if (enter_battle) {
             if (!r.clearDialogs()) break;
-            if (!r.handleRestrictedFormation()) break;
+            if (!r.handleRestrictedFormation()) {
+                if (r.skip_current) {
+                    r.skip_current = false;
+                    ctx.log("info", "跳过受限幕间，继续刷下一个");
+                    if (!r.reenterFromHome(true)) break;
+                    continue;
+                }
+                break;
+            }
             switch (r.fightAndSettle()) {
                 .failed => break,
                 .retreated => {
                     retreated = true;
                     progress.set(progress.ptr, "败北撤退跳过中", r.completed);
                     if (!r.exitToInterludeListAfterRetreat()) break;
+                },
+                .skipped => {
+                    r.skip_current = false;
+                    retreated = true; // 复用「回到列表后 continue」的收尾逻辑
+                    ctx.log("info", "跳过受限幕间，继续刷下一个");
+                    if (!r.reenterFromHome(true)) break;
                 },
                 .won => {
                     r.battles += 1;

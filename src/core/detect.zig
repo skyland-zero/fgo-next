@@ -212,6 +212,20 @@ pub const Detect = struct {
     }
 
     /// 检测「战斗菜单」弹窗是否已打开，确认标题含「战斗/菜单/Battle」后返回右上角叉号中心点。
+    /// 敌方「状态变化详细」弹窗：标题 OCR 确认 + 右上 cross 模板定位关闭点。
+    /// 该弹窗由技能选目标时误触敌人详情按钮打开，旧代码不识别，会白等选卡约 20s。
+    pub fn findEnemyStatusClose(self: *const Detect) ?HitPoint {
+        // 弹窗标题从 933x525 截图换算到 1280x720 约在 y=158..206，
+        // 原先 ROI 只到 y=165 会漏掉，故放大到 y=45..240。
+        const title = self.ctx.ocrText(rr(120, 45, 820, 240)) catch return null;
+        defer self.ctx.deps.allocator.free(title);
+        if (std.mem.indexOf(u8, title, "状态变化详细") == null and
+            std.mem.indexOf(u8, title, "状态变化") == null and
+            std.mem.indexOf(u8, title, "副属性") == null) return null;
+        return self.find("cross", rr(970, 30, 1150, 150), 0.08) orelse
+            self.find("close", rr(970, 30, 1150, 150), 0.12);
+    }
+
     pub fn findBattleMenuClose(self: *const Detect) ?HitPoint {
         const xp = self.find("cross", rr(1120, 70, 1240, 170), 0.08) orelse return null;
         const title = self.ctx.ocrText(rr(510, 100, 770, 175)) catch return null;

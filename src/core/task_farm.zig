@@ -163,9 +163,23 @@ pub fn settleBattle(ctx: *context.Context) void {
             continue;
         }
         // 4) 「请点击游戏界面」→ 点提示中心推进。
-        if (tapTmpl(ctx, "settle/tap_hint", .{ .x = 350, .y = 580, .w = 580, .h = 120 }, 0.15)) {
+        //    模板只覆盖带蓝色箭头条的旧版样式；国服部分结算页是纯文字（暗底白字），
+        //    模板分数 > 0.15 不匹配。必须 OCR 兜底，否则 isSettling 一直为真、
+        //    idle_ticks 被反复清零，空转满 80 轮（实测每关多耗约 40s）。
+        const tap_roi = vision.Rect{ .x = 350, .y = 580, .w = 580, .h = 120 };
+        if (tapTmpl(ctx, "settle/tap_hint", tap_roi, 0.15)) {
             saw_settle = true;
             idle_ticks = 0;
+            _ = ctx.sleepMs(120);
+            continue;
+        }
+        if (hasOcr(ctx, tap_roi, "请点击游戏界面") or
+            hasOcr(ctx, tap_roi, "点击游戏界面") or
+            hasOcr(ctx, tap_roi, "点击屏幕"))
+        {
+            saw_settle = true;
+            idle_ticks = 0;
+            keys.tapCenter(ctx, tap_roi);
             _ = ctx.sleepMs(120);
             continue;
         }
@@ -187,7 +201,10 @@ pub fn settleBattle(ctx: *context.Context) void {
         }
         if (isSettling(ctx)) {
             saw_settle = true;
-            idle_ticks = 0;
+            // 仍停留在结算界面且上面所有可行动作都没命中：计入空转，
+            // 有界退出让上层 finishSettlement 的 OCR 分支接管，避免 80 轮空转。
+            idle_ticks += 1;
+            if (idle_ticks >= 30) break;
         } else if (saw_settle) {
             idle_ticks += 1;
             // 「战斗结果 -> 获得的战利品」等界面切换黑屏/淡入约 1.0-1.3s，22 轮(~1.6s)防止切屏中途早退。

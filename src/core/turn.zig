@@ -306,11 +306,28 @@ fn waitCommandCardsWithTries(ctx: *context.Context, detect: *detect_mod.Detect, 
     const poll: u64 = if (profile == .fast) 55 else 110;
     var tries: usize = 0;
     var visible = false;
+    var attack_retaps: usize = 0;
     while (tries < 24 and !ctx.isCancelled()) : (tries += 1) {
         refreshOrLog(ctx);
         if (detect.areCommandCardsVisible()) {
             visible = true;
             break;
+        }
+        // 攻击点击偶尔被动画吞掉：仍停在回合开始界面时重点，避免干等 20s。
+        if (tries >= 6 and tries % 6 == 0 and attack_retaps < 2 and detect.isTurnBegin()) {
+            ctx.log("warn", "等待选卡期间仍在回合开始界面，重点攻击");
+            tapAttack(ctx, detect);
+            attack_retaps += 1;
+        }
+        // 选目标时误触敌人详情按钮会弹「状态变化详细」，挡住选卡界面；
+        // 每隔几次轮询检查并关闭，避免白等约 20s。
+        if (tries % 4 == 0) {
+            if (detect.findEnemyStatusClose()) |xp| {
+                ctx.log("warn", "检测到敌方状态变化详细弹窗，关闭后继续等选卡");
+                tapPoint(ctx, xp);
+                _ = ctx.sleepMs(120);
+                continue;
+            }
         }
         _ = ctx.sleepMs(poll);
     }

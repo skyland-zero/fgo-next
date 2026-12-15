@@ -231,6 +231,14 @@ pub const Battle = struct {
                 card_stall_ticks = 0;
                 unknown_ticks += 1;
                 if (unknown_ticks >= 8) {
+                    if (self.detect.findEnemyStatusClose()) |xp| {
+                        ctx.log("warn", "战斗中检测到敌方状态变化详细弹窗，关闭");
+                        const n = vision.toNormalized(xp.x, xp.y);
+                        ctx.tap(n.x, n.y) catch {};
+                        unknown_ticks = 0;
+                        _ = ctx.sleepMs(200);
+                        continue;
+                    }
                     if (self.detect.findSkillModalClose()) |xp| {
                         ctx.log("warn", "战斗中检测到详情/弹窗遮罩，点击右上角关闭");
                         const n = vision.toNormalized(xp.x, xp.y);
