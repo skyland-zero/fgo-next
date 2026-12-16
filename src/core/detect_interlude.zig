@@ -20,6 +20,12 @@ pub const list_title = Rect{ .x = 1000, .y = 0, .w = 280, .h = 90 };
 pub const list_close = Rect{ .x = 0, .y = 0, .w = 175, .h = 90 };
 pub const row = Rect{ .x = 624, .y = 95, .w = 610, .h = 615 };
 pub const back = Rect{ .x = 0, .y = 0, .w = 230, .h = 100 };
+/// 活动/公告类弹窗右上角关闭叉号搜索区（cross 模板：弹窗实测 0.075，非弹窗画面 >=0.31）。
+pub const top_close = Rect{ .x = 1130, .y = 0, .w = 150, .h = 120 };
+/// 弹窗底部居中的「关闭/退出」胶囊按钮搜索区（活动公告、支援角色不存在等提示）。
+pub const center_close_btn = Rect{ .x = 450, .y = 480, .w = 380, .h = 200 };
+/// 教学说明遮罩右下角的「前进/下一步」按钮搜索区。
+pub const tutorial_advance_roi = Rect{ .x = 950, .y = 600, .w = 330, .h = 120 };
 /// 地图顶层左上角「管理室」按钮（关闭任务抽屉后显示，点回主界面）。
 pub const terminal_btn = Rect{ .x = 10, .y = 12, .w = 165, .h = 58 };
 pub const restriction = Rect{ .x = 360, .y = 55, .w = 620, .h = 110 };
@@ -621,6 +627,40 @@ pub fn hasBack(ctx: *const context.Context) bool {
     return findBack(ctx).found;
 }
 
+/// 活动/公告类弹窗的右上角关闭叉号（cross 模板命中中心，1280×720 坐标）。
+/// 仅命中时返回；无命中返回 null，调用方不点击。
+pub fn findTopRightClose(ctx: *const context.Context) ?context.MatchHit {
+    // 帮助/教程弹窗右上角关闭叉号（实拍 0.002；非弹窗画面 >=0.14）。
+    const help_hit = ctx.match("lottery/draw100_help_close_cn", top_close, 0.08);
+    if (help_hit.found) return help_hit;
+    const hit = ctx.match("cross", top_close, 0.10);
+    if (!hit.found) return null;
+    return hit;
+}
+
+/// 通用居中「关闭/退出」胶囊按钮（活动弹窗/支援角色不存在等提示）：模板命中中心，未命中不点。
+pub fn findCenterClose(ctx: *const context.Context) ?context.MatchHit {
+    const hit = ctx.match("enhance/close_btn", center_close_btn, 0.08);
+    if (hit.found) return hit;
+    const hit2 = ctx.match("settle/continue_close", center_close_btn, 0.08);
+    if (hit2.found) return hit2;
+    return null;
+}
+
+/// 教学/说明遮罩右下角「前进」按钮：实拍模板优先，OCR 文字兜底（按钮区域中心）。
+pub fn findTutorialAdvance(ctx: *const context.Context) ?context.MatchHit {
+    const hit = ctx.match("tutorial_advance", tutorial_advance_roi, 0.08);
+    if (hit.found) return hit;
+    if (hasAnyText(ctx, tutorial_advance_roi, &.{ "前进", "下一步", "知道了" })) {
+        return .{
+            .found = true,
+            .x = tutorial_advance_roi.x + @divTrunc(tutorial_advance_roi.w, 2),
+            .y = tutorial_advance_roi.y + @divTrunc(tutorial_advance_roi.h, 2),
+        };
+    }
+    return null;
+}
+
 /// 迦勒底之门页：标题 OCR +（后退按钮或主界面页签）双证据。
 pub fn isGatePage(ctx: *const context.Context) bool {
     return hasText(ctx, gate_title, "迦勒底之门") and
@@ -652,7 +692,11 @@ pub fn isOnMap(ctx: *const context.Context, detect: *const detect_mod.Detect) bo
 }
 
 pub fn hasRestriction(ctx: *const context.Context) bool {
-    return hasText(ctx, restriction, "先发成员不足") and hasText(ctx, popup_close, "关闭");
+    // 两种队伍限制弹窗：先发成员不足 / 编成条件（如需要编入 2 骑从者）。
+    if (!hasText(ctx, restriction, "先发成员不足") and !hasText(ctx, restriction, "编成条件")) return false;
+    // 标题 OCR 为强证据；关闭按钮同时支持 OCR 与白色胶囊模板（实拍 OCR 偶尔读空）。
+    return hasText(ctx, popup_close, "关闭") or
+        ctx.match("enhance/close_btn", center_close_btn, 0.08).found;
 }
 
 /// 队伍确认页「编制限制」弹窗：标题 + 窄 ROI 的「关闭」（宽 ROI 会把「关闭」压成单字「关」）。
@@ -898,8 +942,8 @@ pub fn hasTapHint(ctx: *const context.Context) bool {
     const needles = [_][]const u8{ "请点击游戏界面", "点击游戏界面", "点击屏幕", "点击继续" };
     if (hasAnyText(ctx, tap_hint_low, &needles)) return true;
     if (hasAnyText(ctx, tap_hint, &needles)) return true;
-    return (hasAnyText(ctx, reward_title, &.{ "获得报酬", "任务完成", "从者强化", "宝具强化", "技能强化", "牵绊等级提升" }) or
-        hasAnyText(ctx, power_up_title, &.{ "宝具获得强化", "技能获得强化", "宝具强化", "技能强化", "从者强化", "牵绊等级提升" }) or
+    return (hasAnyText(ctx, reward_title, &.{ "获得报酬", "任务完成", "从者强化", "宝具强化", "技能强化", "牵绊等级提升", "羁绊等级提升", "牵绊等级提", "羁绊等级提", "从者的资料已更新", "从者币" }) or
+        hasAnyText(ctx, power_up_title, &.{ "宝具获得强化", "技能获得强化", "宝具强化", "技能强化", "从者强化", "牵绊等级提升", "羁绊等级提升", "牵绊等级提", "羁绊等级提" }) or
         hasAnyText(ctx, power_up_subtitle, &.{ "POWER UP", "RANK UP" })) and
         !isInterludeList(ctx) and !hasBack(ctx);
 }

@@ -858,7 +858,62 @@ pub const Context = struct {
         self.match_memo_next = 0;
     }
 
-    fn rawTemplate(self: *const Context, tmpl: *const vision.Template, region: vision.Rect, cacheable: bool) CachedMatch {
+    /// 图像识别日志（仅技术文件）：记录查询区域、实际命中位置/分数与耗时，供后续收缩识别区域分析。
+    fn logMatchEvent(
+        self: *const Context,
+        op: []const u8,
+        name: []const u8,
+        region: vision.Rect,
+        thr: f64,
+        score: f64,
+        x: i32,
+        y: i32,
+        tw: u32,
+        th: u32,
+        hit_flag: u8,
+        calc: usize,
+        total: usize,
+        ms: f64,
+    ) void {
+        const area: i64 = @as(i64, @max(region.w, 0)) * @as(i64, @max(region.h, 0));
+        const full: u8 = if (region.x == 0 and region.y == 0 and
+            region.w >= @as(i32, @intCast(vision.standard_width)) and
+            region.h >= @as(i32, @intCast(vision.standard_height))) 1 else 0;
+        const cx = x + @divTrunc(@as(i32, @intCast(tw)), 2);
+        const cy = y + @divTrunc(@as(i32, @intCast(th)), 2);
+        const nm = if (name.len > 0) name else "-";
+        self.techLogf(
+            "info",
+            "[match] op={s} fg={d} name={s} r={d},{d},{d},{d} ra={d} full={d} thr={d:.3} sc={d:.4} hit={d} tl={d},{d} ts={d},{d} ctr={d},{d} calc={d} n={d} ms={d:.2}",
+            .{ op, self.frame_gen, nm, region.x, region.y, region.w, region.h, area, full, thr, score, hit_flag, x, y, tw, th, cx, cy, calc, total, ms },
+        );
+    }
+
+    /// OCR 识别日志（仅技术文件）：记录 ROI、识别文本与耗时。
+    fn logOcrEvent(self: *const Context, op: []const u8, region: vision.Rect, raw_text: []const u8, src: []const u8, ms: f64) void {
+        var clean: [120]u8 = undefined;
+        var n: usize = 0;
+        for (raw_text) |ch| {
+            if (n >= clean.len) break;
+            clean[n] = switch (ch) {
+                '\n', '\r', '\t' => ' ',
+                '"' => '\'',
+                else => if (ch < 0x20) ' ' else ch,
+            };
+            n += 1;
+        }
+        const area: i64 = @as(i64, @max(region.w, 0)) * @as(i64, @max(region.h, 0));
+        const full: u8 = if (region.x == 0 and region.y == 0 and
+            region.w >= @as(i32, @intCast(vision.standard_width)) and
+            region.h >= @as(i32, @intCast(vision.standard_height))) 1 else 0;
+        self.techLogf(
+            "info",
+            "[ocr] op={s} fg={d} r={d},{d},{d},{d} ra={d} full={d} src={s} len={d} ms={d:.2} text=\"{s}\"",
+            .{ op, self.frame_gen, region.x, region.y, region.w, region.h, area, full, src, raw_text.len, ms, clean[0..n] },
+        );
+    }
+
+    fn rawTemplate(self: *const Context, tmpl: *const vision.Template, region: vision.Rect, cacheable: bool, log_op: []const u8, log_thr: f64) CachedMatch {
         const ctx = @constCast(self);
         var fp: ?u64 = null;
         if (cacheable) {
@@ -878,13 +933,17 @@ pub const Context = struct {
             }
         }
         const m = self.ocvReady() orelse return .{ .tmpl = tmpl, .region = region };
+        const t0 = nowNs(self.deps.io);
         m.prepareTemplate(tmpl);
         const r = m.match(tmpl, region);
+        const ms: f64 = @as(f64, @floatFromInt(@max(0, nowNs(self.deps.io) - t0))) / 1_000_000.0;
         const score = if (std.math.isFinite(r.score)) r.score else 2.0;
         if (cacheable) {
             self.cache.putMatch(tmpl, region, score, r.x, r.y);
             if (fp) |h| ctx.matchMemoPut(tmpl, region, h, score, r.x, r.y);
         }
+        const hit_flag: u8 = if (log_thr > 0) (if (score < log_thr) 1 else 0) else 2;
+        self.logMatchEvent(log_op, tmpl.name, region, log_thr, score, r.x, r.y, tmpl.width, tmpl.height, hit_flag, 1, 1, ms);
         return .{ .tmpl = tmpl, .region = region, .score = score, .x = r.x, .y = r.y };
     }
 
@@ -917,7 +976,7 @@ pub const Context = struct {
             if (log_missing) self.logf("warn", "模板 {s} 不可用", .{name});
             return .{};
         };
-        const c = self.rawTemplate(tmpl, region, true);
+        const c = self.rawTemplate(tmpl, region, true, "m", thr);
         return infoFromCached(tmpl, c, thr);
     }
 
@@ -955,7 +1014,7 @@ pub const Context = struct {
         if (tmpl.prepared == null) {
             if (self.ocvReady()) |m| m.prepareTemplate(tmpl);
         }
-        const c = self.rawTemplate(tmpl, region, true);
+        const c = self.rawTemplate(tmpl, region, true, "mt", thr);
         return infoFromCached(tmpl, c, thr);
     }
 
@@ -967,7 +1026,7 @@ pub const Context = struct {
     /// 临时模板（本帧裁剪生成后立即释放）匹配：不进帧缓存，避免指针复用串值。
     pub fn matchEphemeralTemplate(self: *const Context, tmpl: *const vision.Template, region: vision.Rect) f64 {
         _ = self.frame() orelse return 2.0;
-        const c = self.rawTemplate(tmpl, region, false);
+        const c = self.rawTemplate(tmpl, region, false, "me", 0.0);
         return c.score;
     }
 
@@ -1026,6 +1085,7 @@ pub const Context = struct {
         const n = names.len;
         if (n == 0) return null;
         _ = self.frame() orelse return null;
+        const t_start = nowNs(self.deps.io);
         if (self.deps.perf) |p| _ = p.batch_count.fetchAdd(1, .monotonic);
         const thr: f64 = if (threshold <= 0) 0.05 else threshold;
         const store = self.deps.templates orelse return null;
@@ -1085,11 +1145,23 @@ pub const Context = struct {
                 best_idx = i;
             }
         }
+        const ms: f64 = @as(f64, @floatFromInt(@max(0, nowNs(self.deps.io) - t_start))) / 1_000_000.0;
+        if (best_idx) |bi| {
+            var tw: u32 = 0;
+            var th: u32 = 0;
+            if (tmpls[bi]) |t| {
+                tw = t.width;
+                th = t.height;
+            }
+            self.logMatchEvent("mb", names[bi], region, thr, best, xs[bi], ys[bi], tw, th, if (best < thr) 1 else 0, need_count, n, ms);
+        } else {
+            self.logMatchEvent("mb", "-", region, thr, 2.0, 0, 0, 0, 0, 0, need_count, n, ms);
+        }
         if (best_idx == null or best >= thr) return null;
         return best_idx;
     }
 
-    pub const EarlyBest = struct { index: ?usize = null, score: f64 = std.math.inf(f64) };
+    pub const EarlyBest = struct { index: ?usize = null, score: f64 = std.math.inf(f64), x: i32 = 0, y: i32 = 0 };
 
     fn foldEarly(scores: []const f64, early_stop: f64) EarlyBest {
         var best_idx: ?usize = null;
@@ -1111,6 +1183,7 @@ pub const Context = struct {
         const n = names.len;
         if (n == 0) return .{};
         _ = self.frame() orelse return .{};
+        const t_start = nowNs(self.deps.io);
         if (self.deps.perf) |p| _ = p.batch_count.fetchAdd(1, .monotonic);
         const thr: f64 = if (threshold <= 0) 0.05 else threshold;
         const store = self.deps.templates orelse return .{};
@@ -1121,15 +1194,19 @@ pub const Context = struct {
         if (n > 64) {
             var best: f64 = std.math.inf(f64);
             var best_idx: ?usize = null;
+            var best_x: i32 = 0;
+            var best_y: i32 = 0;
             for (names, 0..) |name, i| {
-                const s = self.matchInfoInnerEx(name, region, thr, false).score;
-                if (s < best) {
-                    best = s;
+                const d = self.matchInfoInnerEx(name, region, thr, false);
+                if (d.score < best) {
+                    best = d.score;
                     best_idx = i;
+                    best_x = d.x;
+                    best_y = d.y;
                     if (early_stop > 0 and best < early_stop) break;
                 }
             }
-            return .{ .index = best_idx, .score = best };
+            return .{ .index = best_idx, .score = best, .x = best_x, .y = best_y };
         }
         var scores: [64]f64 = @splat(2.0);
         var xs: [64]i32 = @splat(0);
@@ -1159,30 +1236,50 @@ pub const Context = struct {
                 self.cache.putMatch(tmpls[i].?, region, scores[i], xs[i], ys[i]);
             }
         }
-        return foldEarly(scores[0..n], early_stop);
+        var res = foldEarly(scores[0..n], early_stop);
+        const ms: f64 = @as(f64, @floatFromInt(@max(0, nowNs(self.deps.io) - t_start))) / 1_000_000.0;
+        if (res.index) |idx| {
+            res.x = xs[idx];
+            res.y = ys[idx];
+            var tw: u32 = 0;
+            var th: u32 = 0;
+            if (tmpls[idx]) |t| {
+                tw = t.width;
+                th = t.height;
+            }
+            self.logMatchEvent("sbe", names[idx], region, thr, res.score, res.x, res.y, tw, th, if (res.score < thr) 1 else 0, need_count, n, ms);
+        } else {
+            self.logMatchEvent("sbe", "-", region, thr, 2.0, 0, 0, 0, 0, 0, need_count, n, ms);
+        }
+        return res;
     }
 
     /// 已持有稳定模板指针数组时的 selectBestEarly（如 Detect 职阶缓存 75%/95%/100%/125%）。
     pub fn selectBestTemplateEarly(self: *const Context, tmpls: []const ?*const vision.Template, region: vision.Rect, threshold: f64, early_stop: f64) EarlyBest {
-        _ = threshold;
+        const thr: f64 = if (threshold <= 0) 0.05 else threshold;
         const n = tmpls.len;
         if (n == 0) return .{};
         _ = self.frame() orelse return .{};
+        const t_start = nowNs(self.deps.io);
         if (self.deps.perf) |p| _ = p.batch_count.fetchAdd(1, .monotonic);
         const m = self.ocvReady() orelse return .{};
         if (n > 64) {
             var best: f64 = std.math.inf(f64);
             var best_idx: ?usize = null;
+            var best_x: i32 = 0;
+            var best_y: i32 = 0;
             for (tmpls, 0..) |ot, i| {
                 const t = ot orelse continue;
-                const s = self.matchScoreTemplate(t, region);
-                if (s < best) {
-                    best = s;
+                const d = self.matchInfoTemplate(t, region, thr);
+                if (d.score < best) {
+                    best = d.score;
                     best_idx = i;
+                    best_x = d.x;
+                    best_y = d.y;
                     if (early_stop > 0 and best < early_stop) break;
                 }
             }
-            return .{ .index = best_idx, .score = best };
+            return .{ .index = best_idx, .score = best, .x = best_x, .y = best_y };
         }
         var scores: [64]f64 = @splat(2.0);
         var xs: [64]i32 = @splat(0);
@@ -1212,7 +1309,19 @@ pub const Context = struct {
                 self.cache.putMatch(local[i].?, region, scores[i], xs[i], ys[i]);
             }
         }
-        return foldEarly(scores[0..n], early_stop);
+        var res = foldEarly(scores[0..n], early_stop);
+        const ms: f64 = @as(f64, @floatFromInt(@max(0, nowNs(self.deps.io) - t_start))) / 1_000_000.0;
+        if (res.index) |idx| {
+            res.x = xs[idx];
+            res.y = ys[idx];
+            const name = if (local[idx]) |t| (if (t.name.len > 0) t.name else "-") else "-";
+            const tw: u32 = if (local[idx]) |t| t.width else 0;
+            const th: u32 = if (local[idx]) |t| t.height else 0;
+            self.logMatchEvent("sbt", name, region, thr, res.score, res.x, res.y, tw, th, if (res.score < thr) 1 else 0, need_count, n, ms);
+        } else {
+            self.logMatchEvent("sbt", "-", region, thr, 2.0, 0, 0, 0, 0, 0, need_count, n, ms);
+        }
+        return res;
     }
 
     /// 在多个模板里选分数最小的一个（低于阈值才算命中）；返回的名字是入参切片的借用。
@@ -1242,6 +1351,8 @@ pub const Context = struct {
             self.log("error", "OpenCV shim 不可用，识别 fail-closed");
             return null;
         };
+        const t_start = nowNs(self.deps.io);
+        var calc_total: usize = 0;
         var off: usize = 0;
         while (off < n) {
             const end = @min(off + self.match_workers, n);
@@ -1267,6 +1378,7 @@ pub const Context = struct {
                     }
                 }
             }
+            calc_total += need_count;
             if (need_count > 0) {
                 self.runBatch(m, tmpls[0..len], need[0..need_count], scores[0..len], xs[0..len], ys[0..len], region);
                 var k: usize = 0;
@@ -1276,10 +1388,17 @@ pub const Context = struct {
                 }
             }
             for (0..len) |i| {
-                if (tmpls[i] != null and scores[i] < thr) return names[off + i];
+                if (tmpls[i] != null and scores[i] < thr) {
+                    const tm = tmpls[i].?;
+                    const ms: f64 = @as(f64, @floatFromInt(@max(0, nowNs(self.deps.io) - t_start))) / 1_000_000.0;
+                    self.logMatchEvent("fh", names[off + i], region, thr, scores[i], xs[i], ys[i], tm.width, tm.height, 1, calc_total, n, ms);
+                    return names[off + i];
+                }
             }
             off = end;
         }
+        const ms: f64 = @as(f64, @floatFromInt(@max(0, nowNs(self.deps.io) - t_start))) / 1_000_000.0;
+        self.logMatchEvent("fh", "-", region, thr, 2.0, 0, 0, 0, 0, 0, calc_total, n, ms);
         return null;
     }
 
@@ -1323,7 +1442,7 @@ pub const Context = struct {
         defer img.deinit(self.deps.allocator);
         var small = opencv_shim.resizeRgba(api, self.deps.allocator, &img, w, h) catch return null;
         defer small.deinit(self.deps.allocator);
-        const tmpl = vision.makeTemplate(self.deps.allocator, &small, "") catch return null;
+        const tmpl = vision.makeTemplate(self.deps.allocator, &small, base.name) catch return null;
         var evicted = false;
         if (self.resized.put(base, w, h, tmpl, &evicted)) |t| {
             // 被淘汰的旧缩放模板指针可能仍在帧缓存/跨帧备忘录里；清掉避免地址复用串值。
@@ -1406,6 +1525,8 @@ pub const Context = struct {
         const t0 = nowNs(self.deps.io);
         defer self.recordOcr(t0, 1);
         const res = o.text(self.deps.allocator, img, r) catch |e| return @errorCast(e);
+        const dt_ms: f64 = @as(f64, @floatFromInt(@max(0, nowNs(self.deps.io) - t0))) / 1_000_000.0;
+        self.logOcrEvent("single", r, res.text, "ocr", dt_ms);
         self.cache.putText(self.deps.allocator, r, res.text);
         if (fp) |h| @constCast(self).ocrMemoPut(r, h, res.text);
         return @constCast(res.text);
@@ -1478,6 +1599,8 @@ pub const Context = struct {
         if (miss_n == 1) {
             const r0 = miss_rois.items[0];
             const res = o.text(alloc, img, r0) catch |e| return @errorCast(e);
+            const dt_ms: f64 = @as(f64, @floatFromInt(@max(0, nowNs(self.deps.io) - t0))) / 1_000_000.0;
+            self.logOcrEvent("single", r0, res.text, "batch", dt_ms);
             self.cache.putText(alloc, r0, res.text);
             if (miss_fps.items[0]) |fp| @constCast(self).ocrMemoPut(r0, fp, res.text);
             out[miss_pos.items[0]] = @constCast(res.text);
@@ -1489,9 +1612,11 @@ pub const Context = struct {
             _ = p.ocr_batch_rois.fetchAdd(@intCast(miss_n), .monotonic);
         }
         const results = o.textBatch(alloc, img, miss_rois.items) catch |e| return @errorCast(e);
+        const dt_ms: f64 = @as(f64, @floatFromInt(@max(0, nowNs(self.deps.io) - t0))) / 1_000_000.0;
         // results 与 miss_rois 等长；把每个 text 所有权转交 out，并在缓存中保存副本。
         for (results, 0..) |res, k| {
             const r = miss_rois.items[k];
+            self.logOcrEvent("batch", r, res.text, "batch", dt_ms);
             self.cache.putText(alloc, r, res.text);
             if (miss_fps.items[k]) |fp| @constCast(self).ocrMemoPut(r, fp, res.text);
             out[miss_pos.items[k]] = @constCast(res.text);

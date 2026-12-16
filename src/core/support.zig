@@ -20,6 +20,8 @@ pub const Config = struct {
     template: []u8 = &.{},
     /// 刷新次数上限（无好友可用时刷新，超过即失败）。
     max_refresh: u32 = 3,
+    /// 强制优先选择剧情固定 NPC/客将从者助战（规则指定时）。
+    force_npc: bool = false,
 
     pub fn deinit(self: *Config, allocator: std.mem.Allocator) void {
         if (self.template.len > 0) allocator.free(self.template);
@@ -63,13 +65,26 @@ fn fieldInt(obj: []const u8, key: []const u8, fallback: i32) i32 {
     return std.fmt.parseInt(i32, obj[begin..i], 10) catch fallback;
 }
 
-/// 解析助战配置 JSON（字段：servant_id / template / max_refresh）；空串返回默认配置。
+fn fieldBool(obj: []const u8, key: []const u8, fallback: bool) bool {
+    var pat_buf: [40]u8 = undefined;
+    const pat = std.fmt.bufPrint(&pat_buf, "\"{s}\"", .{key}) catch return fallback;
+    const ki = std.mem.indexOf(u8, obj, pat) orelse return fallback;
+    var i = skipWs(obj, ki + pat.len);
+    if (i >= obj.len or obj[i] != ':') return fallback;
+    i = skipWs(obj, i + 1);
+    if (std.mem.startsWith(u8, obj[i..], "true")) return true;
+    if (std.mem.startsWith(u8, obj[i..], "false")) return false;
+    return fallback;
+}
+
+/// 解析助战配置 JSON（字段：servant_id / template / max_refresh / force_npc）；空串返回默认配置。
 pub fn parseConfig(allocator: std.mem.Allocator, json: []const u8) ParseError!Config {
     if (std.mem.trim(u8, json, " \t\r\n").len == 0) return .{};
     return .{
         .servant_id = fieldInt(json, "servant_id", 0),
         .template = try fieldString(allocator, json, "template"),
         .max_refresh = @intCast(std.math.clamp(fieldInt(json, "max_refresh", 3), 0, 99)),
+        .force_npc = fieldBool(json, "force_npc", false),
     };
 }
 
@@ -300,8 +315,10 @@ pub fn cacheFormation(ctx: *context.Context, detect: *detect_mod.Detect) void {
     const same_team = keep_battle and prof.team_index == ctx.team_cache.team_index;
     var decks: [6][3]u8 = @splat(.{ 0, 0, 0 });
     var kept_battle_ids = false;
+    var own_present = false;
     for (0..6) |i| {
         if (slots[i].is_support) prof.support_slot = @intCast(i);
+        if (!slots[i].is_support and slots[i].class_id >= 0) own_present = true;
         prof.servant_classes[i] = slots[i].class_id;
         prof.servant_np_lvs[i] = slots[i].np_lv;
         prof.servant_skill_lvs[i] = slots[i].skill_lvs;
@@ -316,6 +333,12 @@ pub fn cacheFormation(ctx: *context.Context, detect: *detect_mod.Detect) void {
             prof.servant_ids[i] = slots[i].servant_id;
         }
         decks[i] = .{ slots[i].quick, slots[i].arts, slots[i].buster };
+    }
+    // 「客将从者/剧情固定 NPC」只代表助战位固定，不代表整队都是 NPC。
+    // 只要确认编队里仍有己方从者，就撤销 forced_npc，避免普通幕间被降级成 safe + 通用 fail_safe。
+    if (prof.forced_npc and own_present) {
+        prof.forced_npc = false;
+        ctx.techLog("debug", "编队含己方从者，取消剧情固定NPC标记（仅固定助战）");
     }
     prof.from_battle = kept_battle_ids;
     finalizeTeamProfile(&prof, srows, mrows, decks);
@@ -1372,6 +1395,21 @@ pub fn choose(ctx: *context.Context, detect: *detect_mod.Detect, cfg: *const Con
             continue;
         }
         if (detect.isChooseFriend()) {
+            // 0) 规则要求强制剧情固定 NPC/客将从者：优先直接定位该类条目
+            if (cfg.force_npc) {
+                if (detect.find("support/npc", .{ .x = 40, .y = 160, .w = 1200, .h = 560 }, 0.08)) |p| {
+                    ctx.log("info", "规则要求NPC助战：检测到剧情固定 NPC，直接点击");
+                    ctx.team_cache.forced_npc = true;
+                    return tapHit(ctx, p);
+                }
+                if (findGuestNpcCard(ctx)) |card_rect| {
+                    ctx.log("info", "规则要求NPC助战：检测到剧情固定「客将从者」，直接点击");
+                    ctx.team_cache.forced_npc = true;
+                    keys.tapCenter(ctx, card_rect);
+                    return true;
+                }
+                ctx.log("warn", "规则要求NPC助战但未定位到固定条目，回落普通助战选择");
+            }
             // 1) 指定模板名 / 指定从者 ID
             if (cfg.template.len > 0) {
                 if (detect.findFriend(cfg.template)) |p| return tapHit(ctx, p);

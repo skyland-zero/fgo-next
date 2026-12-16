@@ -21,6 +21,10 @@ const BOOL_FIELDS = [
   "prefer_same_color_chain",
   "protect_support",
   "avoid_buff_skills",
+  "disable_master_skills",
+  "buff_remove_on_boss",
+  "sync_buff_with_np",
+  "support_force_npc",
 ];
 const U8_FIELDS = ["max_skills_per_turn", "hold_np_turns"];
 
@@ -129,10 +133,24 @@ function main() {
       }
     }
 
-    for (const f of ["source", "notes"]) {
+    for (const f of ["source", "notes", "card_combo", "limited_mystic_code", "support_template"]) {
       if (rule[f] !== undefined && typeof rule[f] !== "string") {
         errors.push(`${where} ${f} 必须是字符串`);
       }
+    }
+    if (rule.name_priority !== undefined) {
+      if (!Array.isArray(rule.name_priority) || rule.name_priority.some((s) => typeof s !== "string" || s.length === 0)) {
+        errors.push(`${where} name_priority 必须是非空字符串数组`);
+      }
+    }
+    if (rule.support_servant_id !== undefined && (!Number.isInteger(rule.support_servant_id) || rule.support_servant_id < 0)) {
+      errors.push(`${where} support_servant_id 必须是 >=0 整数`);
+    }
+    if (rule.card_combo !== undefined && rule.card_combo !== "" && !/^[0-2]{3}$/.test(rule.card_combo)) {
+      errors.push(`${where} card_combo 必须是 3 位 0..2 色序或空串，当前为 ${JSON.stringify(rule.card_combo)}`);
+    }
+    if (rule.limited_mystic_code !== undefined && rule.limited_mystic_code !== "" && rule.limited_mystic_code !== "ares") {
+      errors.push(`${where} limited_mystic_code 仅支持 "ares" 或空串`);
     }
     if (status === "" || (typeof rule.source === "string" && rule.source.trim() === "")) {
       warnings.push(`${where} 缺少 status 或 source`);
@@ -146,6 +164,78 @@ function main() {
     for (const f of U8_FIELDS) {
       if (rule[f] !== undefined && !isIntInRange(rule[f], 0, 255)) {
         errors.push(`${where} ${f} 必须是 0..255 整数，当前为 ${JSON.stringify(rule[f])}`);
+      }
+    }
+
+    if (rule.formation !== undefined) {
+      if (!isPlainObject(rule.formation)) {
+        errors.push(`${where} formation 必须是对象`);
+      } else {
+        const formation = rule.formation;
+        const fw = `${where}.formation`;
+        for (const [field, required] of [["servants", true], ["equips", false]]) {
+          const arr = formation[field];
+          if (arr === undefined) {
+            if (required) errors.push(`${fw} ${field} 必须是最多 5 个 ID 的数组`);
+            continue;
+          }
+          if (!Array.isArray(arr)) {
+            errors.push(`${fw} ${field} 必须是数组`);
+            continue;
+          }
+          if (arr.length > 5) {
+            errors.push(`${fw} ${field} 最多 5 个 ID，当前为 ${arr.length}`);
+          }
+          arr.forEach((id, k) => {
+            if (typeof id !== "string") {
+              errors.push(`${fw} ${field}[${k}] 必须是字符串，当前为 ${JSON.stringify(id)}`);
+            } else if (id.length === 0) {
+              errors.push(`${fw} ${field}[${k}] 不能为空字符串`);
+            } else if (id.length > 24 || !/^[0-9]+$/.test(id)) {
+              errors.push(`${fw} ${field}[${k}] 必须是 1..24 位纯数字 ID，当前为 ${JSON.stringify(id)}`);
+            }
+          });
+        }
+      }
+    }
+
+    if (rule.variants !== undefined) {
+      if (!Array.isArray(rule.variants)) {
+        errors.push(`${where} variants 必须是数组`);
+      } else {
+        rule.variants.forEach((v, j) => {
+          const vw = `${where}.variants[${j}]`;
+          if (!isPlainObject(v)) {
+            errors.push(`${vw} 必须是对象`);
+            return;
+          }
+          for (const f of ["min_enemy_hp", "max_enemy_hp"]) {
+            if (v[f] !== undefined && (!Number.isInteger(v[f]) || v[f] < 0)) {
+              errors.push(`${vw} ${f} 必须是 >=0 整数`);
+            }
+          }
+          for (const f of ["min_enemies", "max_enemies"]) {
+            if (v[f] !== undefined && !isIntInRange(v[f], 0, 6)) {
+              errors.push(`${vw} ${f} 必须是 0..6 整数`);
+            }
+          }
+          if (v.target_mode !== undefined && (typeof v.target_mode !== "string" || !TARGET_MODES.has(v.target_mode))) {
+            errors.push(`${vw} target_mode 非法`);
+          }
+          for (const f of BOOL_FIELDS) {
+            if (v[f] !== undefined && v[f] !== null && typeof v[f] !== "boolean") {
+              errors.push(`${vw} ${f} 必须是 bool 或 null`);
+            }
+          }
+          for (const f of U8_FIELDS) {
+            if (v[f] !== undefined && v[f] !== null && !isIntInRange(v[f], 0, 255)) {
+              errors.push(`${vw} ${f} 必须是 0..255 整数或 null`);
+            }
+          }
+          for (const f of ["card_combo", "limited_mystic_code", "name"]) {
+            if (v[f] !== undefined && typeof v[f] !== "string") errors.push(`${vw} ${f} 必须是字符串`);
+          }
+        });
       }
     }
 
@@ -179,6 +269,9 @@ function main() {
             if (ov[f] !== undefined && ov[f] !== null && !isIntInRange(ov[f], 0, 255)) {
               errors.push(`${ow} ${f} 必须是 0..255 整数或 null`);
             }
+          }
+          if (ov.card_combo !== undefined && ov.card_combo !== null && typeof ov.card_combo !== "string") {
+            errors.push(`${ow} card_combo 必须是字符串或 null`);
           }
         });
       }

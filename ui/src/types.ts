@@ -46,6 +46,68 @@ export interface TaskDef {
 }
 
 /** SSE 事件的 data 负荷（kind 未知时 UI 忽略）。 */
+/** 编队卡位（与 src/formations.zig 镜像；助战位 servant_id/equip_id 为空）。 */
+export interface FormationSlot {
+  servant_id: string;
+  equip_id: string;
+  support: boolean;
+}
+
+/** 单个编队（slot 1..9 用户编队，slot 10 智能编队保留）。 */
+export interface Formation {
+  slot: number;
+  name: string;
+  slots: FormationSlot[];
+}
+
+/** 个人从者/礼装库存状态。 */
+export interface FormationInventoryStatus {
+  servants_ready: boolean;
+  equips_ready: boolean;
+  servants_complete: boolean;
+  equips_complete: boolean;
+  servants_count: number;
+  equips_count: number;
+  servants_path: string;
+  equips_path: string;
+}
+
+/** GET /api/formations 响应。 */
+export interface FormationsResponse {
+  ok: boolean;
+  version: number;
+  formations: Formation[];
+  inventory: FormationInventoryStatus;
+}
+
+/** POST /api/formations 请求体。 */
+export interface SaveFormationsRequest {
+  version: number;
+  formations: Formation[];
+}
+
+/** GET /api/catalog/servants 条目。 */
+export interface ServantCatalogItem {
+  id: string;
+  name: string;
+  class: string;
+  rarity: number;
+  collection_no: number;
+  image: string;
+  owned: boolean;
+}
+
+/** GET /api/catalog/equips 条目。 */
+export interface EquipCatalogItem {
+  id: string;
+  name: string;
+  rarity: number;
+  collection_no: number;
+  filter_tag: string;
+  image: string;
+  owned: boolean;
+}
+
 /** 通知渠道配置（与 src/api.zig 镜像；Secret 在 GET 时置空，has_* 表示已保存）。 */
 export interface NotifyChannelConfig {
   id: string;

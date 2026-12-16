@@ -8,11 +8,15 @@
 
 import type {
   DeviceInfo,
+  EquipCatalogItem,
   FgoEvent,
+  Formation,
+  FormationsResponse,
   NotifyConfig,
   NotifyRegisterBegin,
   NotifyRegisterPoll,
   NotifyStatus,
+  ServantCatalogItem,
   Status,
   TaskDef,
   VersionInfo,
@@ -190,6 +194,64 @@ export function reloadTemplates(
     { templates: true },
     token,
   );
+}
+
+// ---------------------------------------------------------------- 编队 / 目录
+
+/** 读取编队配置与个人从者/礼装库存状态。 */
+export function fetchFormations(
+  baseUrl: string = DEFAULT_BASE_URL,
+  token?: string,
+): Promise<FormationsResponse> {
+  return getJson<FormationsResponse>(baseUrl, "/api/formations", token);
+}
+
+/** 保存编队配置（全量提交 10 个编队）。 */
+export function saveFormations(
+  version: number,
+  formations: Formation[],
+  baseUrl: string = DEFAULT_BASE_URL,
+  token?: string,
+): Promise<{ ok: boolean }> {
+  return postJson<{ ok: boolean }>(
+    baseUrl,
+    "/api/formations",
+    { version, formations },
+    token,
+  );
+}
+
+/** 从者图鉴目录（含个人库存 owned 标记）。 */
+export function fetchServantCatalog(
+  baseUrl: string = DEFAULT_BASE_URL,
+  token?: string,
+): Promise<ServantCatalogItem[]> {
+  return getJson<ServantCatalogItem[]>(baseUrl, "/api/catalog/servants", token);
+}
+
+/** 礼装图鉴目录（含个人库存 owned 标记）。 */
+export function fetchEquipCatalog(
+  baseUrl: string = DEFAULT_BASE_URL,
+  token?: string,
+): Promise<EquipCatalogItem[]> {
+  return getJson<EquipCatalogItem[]>(baseUrl, "/api/catalog/equips", token);
+}
+
+/** 目录头像/图标 URL（PNG 字节；供 <Image src> 直接使用）。 */
+export function catalogImageUrl(
+  baseUrl: string,
+  kind: "servant" | "equip",
+  id: string,
+): string {
+  return `${baseUrl}/api/catalog/image?kind=${kind}&id=${encodeURIComponent(id)}`;
+}
+
+/** 启动「从游戏读取编队」任务（task_id = formation-import）。 */
+export function startFormationImport(
+  baseUrl: string = DEFAULT_BASE_URL,
+  token?: string,
+): Promise<{ ok: boolean }> {
+  return startTask("formation-import", {}, baseUrl, token);
 }
 
 // ---------------------------------------------------------------- 通知渠道

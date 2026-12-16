@@ -1,6 +1,7 @@
 import { createMotion, Easing, effect, mount, Text, View, windowSize } from "nsh";
 import { ResizablePanel, ResizablePanelGroup, Tab, Tabs } from "nsh/base";
 import { isAvailable as desktopAvailable, Window } from "nsh/desktop";
+import { FormationPage } from "./src/components/FormationPage";
 import { HomeOverview } from "./src/components/HomeOverview";
 import { MonitorPane } from "./src/components/MonitorPane";
 import { SettingsDialog } from "./src/components/SettingsDialog";
@@ -61,54 +62,58 @@ function WorkbenchShell() {
             <If
               when={activePage() === "home"}
               else={
-                <View class="flex-1 flex-col">
-                  {/* 窄窗任务页：单张纯白画布内 Tab 切换任务配置与实时监控 */}
-                  <View class="px-4 pt-2.5">
-                    <Tabs
-                      orientation="horizontal"
-                      class="flex-row gap-5"
-                      indicatorClass="bottom-0 h-[2px] bg-primary rounded-full"
-                      accessibilityLabel="工作区视图切换"
-                    >
-                      <Tab
-                        selected={compactTab() === "config"}
-                        onPress={() => compactTab.set("config")}
-                        class="pb-2 px-0.5 transition-opacity duration-150"
+                <If when={activePage() === "formation"} else={
+                  <View class="flex-1 flex-col">
+                    {/* 窄窗任务页：单张纯白画布内 Tab 切换任务配置与实时监控 */}
+                    <View class="px-4 pt-2.5">
+                      <Tabs
+                        orientation="horizontal"
+                        class="flex-row gap-5"
+                        indicatorClass="bottom-0 h-[2px] bg-primary rounded-full"
+                        accessibilityLabel="工作区视图切换"
                       >
-                        <Text
-                          class={`text-[13px] transition-colors duration-150 ${
-                            compactTab() === "config"
-                              ? "font-semibold text-foreground"
-                              : "font-medium text-muted-foreground"
-                          }`}
+                        <Tab
+                          selected={compactTab() === "config"}
+                          onPress={() => compactTab.set("config")}
+                          class="pb-2 px-0.5 transition-opacity duration-150"
                         >
-                          任务配置
-                        </Text>
-                      </Tab>
-                      <Tab
-                        selected={compactTab() === "monitor"}
-                        onPress={() => compactTab.set("monitor")}
-                        class="pb-2 px-0.5 transition-opacity duration-150"
-                      >
-                        <Text
-                          class={`text-[13px] transition-colors duration-150 ${
-                            compactTab() === "monitor"
-                              ? "font-semibold text-foreground"
-                              : "font-medium text-muted-foreground"
-                          }`}
+                          <Text
+                            class={`text-[13px] transition-colors duration-150 ${
+                              compactTab() === "config"
+                                ? "font-semibold text-foreground"
+                                : "font-medium text-muted-foreground"
+                            }`}
+                          >
+                            任务配置
+                          </Text>
+                        </Tab>
+                        <Tab
+                          selected={compactTab() === "monitor"}
+                          onPress={() => compactTab.set("monitor")}
+                          class="pb-2 px-0.5 transition-opacity duration-150"
                         >
-                          画面与日志
-                        </Text>
-                      </Tab>
-                    </Tabs>
-                  </View>
+                          <Text
+                            class={`text-[13px] transition-colors duration-150 ${
+                              compactTab() === "monitor"
+                                ? "font-semibold text-foreground"
+                                : "font-medium text-muted-foreground"
+                            }`}
+                          >
+                            画面与日志
+                          </Text>
+                        </Tab>
+                      </Tabs>
+                    </View>
 
-                  <View style={tabMotion.style} class="flex-1">
-                    <If when={compactTab() === "config"} else={<MonitorPane />}>
-                      <TaskWorkbench />
-                    </If>
+                    <View style={tabMotion.style} class="flex-1">
+                      <If when={compactTab() === "config"} else={<MonitorPane />}>
+                        <TaskWorkbench />
+                      </If>
+                    </View>
                   </View>
-                </View>
+                }>
+                  <FormationPage />
+                </If>
               }
             >
               <HomeOverview />
@@ -130,27 +135,31 @@ function WorkbenchShell() {
             <If
               when={activePage() === "home"}
               else={
-                <ResizablePanelGroup
-                  axis="horizontal"
-                  handleClass="w-[4px] bg-transparent group-hover:bg-primary/25 transition-colors"
-                  onResize={(e) => {
-                    if (e.sizes.length >= 2) {
-                      updatePanelSizes(undefined, e.sizes[1], undefined);
-                    }
-                  }}
-                >
-                  <ResizablePanel minSize={270}>
-                    <TaskWorkbench />
-                  </ResizablePanel>
-
-                  <ResizablePanel
-                    size={monitorWidth()}
-                    minSize={164}
-                    maxSize={340}
+                <If when={activePage() === "formation"} else={
+                  <ResizablePanelGroup
+                    axis="horizontal"
+                    handleClass="w-[4px] bg-transparent group-hover:bg-primary/25 transition-colors"
+                    onResize={(e) => {
+                      if (e.sizes.length >= 2) {
+                        updatePanelSizes(undefined, e.sizes[1], undefined);
+                      }
+                    }}
                   >
-                    <MonitorPane />
-                  </ResizablePanel>
-                </ResizablePanelGroup>
+                    <ResizablePanel minSize={270}>
+                      <TaskWorkbench />
+                    </ResizablePanel>
+
+                    <ResizablePanel
+                      size={monitorWidth()}
+                      minSize={164}
+                      maxSize={340}
+                    >
+                      <MonitorPane />
+                    </ResizablePanel>
+                  </ResizablePanelGroup>
+                }>
+                  <FormationPage />
+                </If>
               }
             >
               <HomeOverview />

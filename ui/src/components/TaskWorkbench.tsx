@@ -28,6 +28,10 @@ import {
 } from "../store";
 import type { OptionDef } from "../types";
 import {
+  FormationSettingsBlock,
+  isFormationTask,
+} from "./FormationSettingsBlock";
+import {
   ActionButton,
   FieldInput,
   SectionBlock,
@@ -268,6 +272,18 @@ function FarmForm(props: {
             disabled={props.disabled()}
           />
         ) : null}
+      </SectionBlock>
+
+      {/* 编队设置 */}
+      <SectionBlock>
+        <Text class="text-[11.5px] font-normal text-muted-foreground">
+          编队设置
+        </Text>
+        <FormationSettingsBlock
+          taskId="farm"
+          opts={props.opts}
+          disabled={props.disabled}
+        />
       </SectionBlock>
 
       {/* 2. 体力与结算 */}
@@ -672,6 +688,17 @@ function DailyForm(props: {
           />
         ) : null}
       </SectionBlock>
+
+      <SectionBlock>
+        <Text class="text-[11.5px] font-normal text-muted-foreground">
+          编队设置
+        </Text>
+        <FormationSettingsBlock
+          taskId="daily"
+          opts={props.opts}
+          disabled={props.disabled}
+        />
+      </SectionBlock>
     </View>
   );
 }
@@ -681,6 +708,14 @@ export function TaskWorkbench() {
   const opts = currentTaskOpts;
   const isThisRunning = () => status().task_id === task().id;
   const hasOptions = () => (task().options?.length ?? 0) > 0;
+  const genericOptions = () =>
+    (task().options ?? []).filter(
+      (o) =>
+        !(
+          isFormationTask(task().id) &&
+          (o.key === "formation_mode" || o.key === "formation_id")
+        ),
+    );
 
   const contentMotion = createMotion();
   let prevTaskId = task().id;
@@ -817,17 +852,36 @@ export function TaskWorkbench() {
 
         <If
           when={
+            isFormationTask(task().id) &&
+            task().id !== "farm" &&
+            task().id !== "daily"
+          }
+        >
+          <SectionBlock>
+            <Text class="text-[11.5px] font-normal text-muted-foreground">
+              编队设置
+            </Text>
+            <FormationSettingsBlock
+              taskId={task().id}
+              opts={opts}
+              disabled={isRunning}
+            />
+          </SectionBlock>
+        </If>
+
+        <If
+          when={
             task().id !== "farm" &&
             task().id !== "mail" &&
             task().id !== "daily" &&
-            hasOptions()
+            genericOptions().length > 0
           }
         >
           <SectionBlock>
             <Text class="text-[11.5px] font-normal text-muted-foreground">
               参数配置
             </Text>
-            <Each of={task().options ?? []} key={(o) => `${task().id}-${o.key}`}>
+            <Each of={genericOptions()} key={(o) => `${task().id}-${o.key}`}>
               {(opt) => (
                 <OptionField
                   taskId={task().id}

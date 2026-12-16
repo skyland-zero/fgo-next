@@ -32,4 +32,7 @@
   来自 **MaaFgo**（AGPL-3.0）`assets/resource/cn/image/battle/digits/`，逐字节复制。图标为纯绿 `#00FF00` 背景（无 alpha），匹配时须按 MaaFramework `green_mask` 语义排除纯绿像素；用于战斗御主技能 1..3 的 CD 数字识别。打包分发需保留 AGPL-3.0 声明。
 - `battle/master_skill_open.png`:
   来自 **MaaFgo**（AGPL-3.0）`assets/resource/cn/image/御主技能开启.png`，逐字节复制。纯绿背景，匹配时排除纯绿像素；用于战斗御主技能菜单展开态（御主技能按钮蓝色高亮轮廓）探测。打包分发需保留 AGPL-3.0 声明。
+- `NarrowFigures/`（2070 个 PNG，`f_*.png`，185×184）与 `EquipFaces/team/`（1248 个 PNG，`f_*.png`，152×86）:
+  来自 **MaaFgo**（AGPL-3.0）`assets/resource/base/image/NarrowFigures/` 与 `assets/resource/base/image/EquipFaces/team/`，逐字节复制。
+  用于编队界面从者槽位（NarrowFigures，配合 `tables/servantlist.tsv` 的 `images` stem 做库存候选收窄）与概念礼装槽位（EquipFaces/team，配合 `tables/equiplist.tsv`）识别/导入与写入后复核；打包分发需保留 AGPL-3.0 声明。
 

@@ -13,6 +13,7 @@ const task_farm = @import("core/task_farm.zig");
 const notify_mod = @import("notify.zig");
 const notify_feishu = @import("notify_feishu.zig");
 const ui_ws = @import("ui_ws.zig");
+const formations_mod = @import("formations.zig");
 
 pub const Config = struct {
     engine: *engine_mod.Engine,
@@ -56,6 +57,29 @@ fn respondError(req: *std.http.Server.Request, alloc: std.mem.Allocator, status:
     const eb = errorBody(alloc, msg);
     defer alloc.free(eb);
     jsonResponse(req, status, eb);
+}
+
+fn binaryPngResponse(req: *std.http.Server.Request, body: []const u8) void {
+    const headers = [_]std.http.Header{
+        .{ .name = "content-type", .value = "image/png" },
+        .{ .name = "cache-control", .value = "public, max-age=3600" },
+        .{ .name = "access-control-allow-origin", .value = "*" },
+    };
+    req.respond(body, .{
+        .status = .ok,
+        .keep_alive = false,
+        .extra_headers = &headers,
+    }) catch {};
+}
+
+fn queryParam(target: []const u8, name: []const u8) ?[]const u8 {
+    const qpos = std.mem.indexOfScalar(u8, target, '?') orelse return null;
+    var it = std.mem.splitScalar(u8, target[qpos + 1 ..], '&');
+    while (it.next()) |pair| {
+        const eq = std.mem.indexOfScalar(u8, pair, '=') orelse continue;
+        if (std.mem.eql(u8, pair[0..eq], name)) return pair[eq + 1 ..];
+    }
+    return null;
 }
 
 fn binaryJpegResponse(req: *std.http.Server.Request, body: []const u8, seq_str: []const u8) void {
@@ -330,6 +354,57 @@ pub fn handleConnection(ctx: *ConnectionContext) void {
         };
         defer alloc.free(body);
         jsonResponse(&req, .ok, body);
+    } else if (method == .GET and std.mem.eql(u8, path, api.formations_route)) {
+        const body = formations_mod.configResponseJson(alloc, ctx.io, null) catch {
+            respondError(&req, alloc, .internal_server_error, "编队配置读取失败");
+            return;
+        };
+        defer alloc.free(body);
+        jsonResponse(&req, .ok, body);
+    } else if (method == .POST and std.mem.eql(u8, path, api.formations_route)) {
+        const body = readRequestBody(&req, alloc) catch {
+            respondError(&req, alloc, .bad_request, "请求体读取失败");
+            return;
+        };
+        defer alloc.free(body);
+        formations_mod.saveConfigRaw(alloc, ctx.io, null, body) catch |err| {
+            const msg = std.fmt.allocPrint(alloc, "编队配置无效: {s}", .{@errorName(err)}) catch alloc.dupe(u8, "编队配置无效") catch {
+                respondError(&req, alloc, .internal_server_error, "编队配置无效");
+                return;
+            };
+            defer alloc.free(msg);
+            respondError(&req, alloc, .bad_request, msg);
+            return;
+        };
+        jsonResponse(&req, .ok, "{\"ok\":true}\n");
+    } else if (method == .GET and std.mem.eql(u8, path, api.catalog_servants_route)) {
+        const body = formations_mod.servantsCatalogJson(alloc, ctx.io) catch {
+            respondError(&req, alloc, .internal_server_error, "从者目录读取失败");
+            return;
+        };
+        defer alloc.free(body);
+        jsonResponse(&req, .ok, body);
+    } else if (method == .GET and std.mem.eql(u8, path, api.catalog_equips_route)) {
+        const body = formations_mod.equipsCatalogJson(alloc, ctx.io) catch {
+            respondError(&req, alloc, .internal_server_error, "礼装目录读取失败");
+            return;
+        };
+        defer alloc.free(body);
+        jsonResponse(&req, .ok, body);
+    } else if (method == .GET and std.mem.eql(u8, path, api.catalog_image_route)) {
+        const kind = queryParam(target, "kind") orelse "";
+        const id = queryParam(target, "id") orelse "";
+        const tmpl_name = formations_mod.templateNameForCatalogId(alloc, kind, id) orelse {
+            respondError(&req, alloc, .not_found, "未找到图像");
+            return;
+        };
+        defer alloc.free(tmpl_name);
+        const bytes = ctx.cfg.engine.templates.readRaw(tmpl_name) catch {
+            respondError(&req, alloc, .not_found, "图像文件缺失");
+            return;
+        };
+        defer alloc.free(bytes);
+        binaryPngResponse(&req, bytes);
     } else if (method == .GET and std.mem.eql(u8, path, api.screenshot_route)) {
         var seq: u64 = 0;
         const jpg = ctx.cfg.engine.captureFresh(&seq) catch |err| {
@@ -472,6 +547,10 @@ pub fn handleConnection(ctx: *ConnectionContext) void {
         defer if (equip_filter.len > 0) alloc.free(equip_filter);
         const servant_id = extractStringField(alloc, body, "servant_id") catch "";
         defer if (servant_id.len > 0) alloc.free(servant_id);
+        const formation_mode = extractStringField(alloc, body, "formation_mode") catch "";
+        defer if (formation_mode.len > 0) alloc.free(formation_mode);
+        const formation_id = extractStringField(alloc, body, "formation_id") catch "";
+        defer if (formation_id.len > 0) alloc.free(formation_id);
         const farm_opts = task_farm.FarmOptions{
             .times = optInt(alloc, body, "times", 1),
             .max_turn = optInt(alloc, body, "max_turn", 40),
@@ -496,6 +575,8 @@ pub fn handleConnection(ctx: *ConnectionContext) void {
             .apples = optInt(alloc, body, "apples", 0),
             .apple_kind = optInt(alloc, body, "apple_kind", 0),
             .auto_formation = optInt(alloc, body, "auto_formation", 0) != 0,
+            .formation_mode = formation_mode,
+            .formation_id = formation_id,
             // 幕间任务选项（farm 等任务忽略这些通用字段）。
             .max_challenges = optInt(alloc, body, "max_challenges", 10),
             .skip_story = optBool(alloc, body, "skip_story", true),

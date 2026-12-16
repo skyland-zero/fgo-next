@@ -83,10 +83,11 @@ pub fn enemyClickRectGrid0(pos: usize) Rect {
     return around(p[0], p[1], 8, 8);
 }
 /// 敌方职阶图标点击矩形（6 敌两行；MaaFgo 双排选择敌人N 点位）。
+/// 顺序必须与 getEnemyClass/getEnemyHp/HP 矩形一致：0..2 上排，3..5 下排。
 pub fn enemyClickRectGrid2(pos: usize) Rect {
     const pts = [_][2]i32{
+        .{ 142, 31 },  .{ 342, 31 },  .{ 542, 31 },
         .{ 42, 130 }, .{ 242, 130 }, .{ 442, 130 },
-        .{ 142, 31 }, .{ 342, 31 },  .{ 542, 31 },
     };
     const p = pts[@min(5, pos)];
     return around(p[0], p[1], 8, 8);

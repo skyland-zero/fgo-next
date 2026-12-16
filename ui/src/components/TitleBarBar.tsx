@@ -11,6 +11,7 @@ import {
   isRunning,
   refreshDevices,
   reloadTemplates,
+  selectFormation,
   selectHome,
   selectedTaskId,
   selectTask,
@@ -52,6 +53,7 @@ export function TitleBarBar(props: {
 
   const taskSelectItems = () => [
     { value: "__home__", title: "首页 · 账号概览", group: "概览" },
+    { value: "__formation__", title: "编队", group: "概览" },
     ...tasks().map((t) => ({
       value: t.id,
       title: `${t.name} (${t.implemented ? "已就绪" : "骨架"})`,
@@ -97,8 +99,20 @@ export function TitleBarBar(props: {
             testID="titlebar-task-select"
             accessibilityLabel="切换当前页面或任务"
             items={taskSelectItems()}
-            value={activePage() === "home" ? "__home__" : selectedTaskId()}
-            onChange={(id) => (id === "__home__" ? selectHome() : selectTask(id))}
+            value={
+              activePage() === "home"
+                ? "__home__"
+                : activePage() === "formation"
+                  ? "__formation__"
+                  : selectedTaskId()
+            }
+            onChange={(id) =>
+              id === "__home__"
+                ? selectHome()
+                : id === "__formation__"
+                  ? selectFormation()
+                  : selectTask(id)
+            }
             triggerClass="w-[136px] h-[24px]"
           />
         </If>

@@ -56,8 +56,10 @@ pub const SkillBits = struct {
     pub const debuff: u32 = 1 << 16;
     /// 131072: breakAvoidance（必中）/ detail 必中
     pub const sure_hit: u32 = 1 << 17;
-    /// 262144: 保留未用。
-    pub const reserved_unused: u32 = 1 << 18;
+    /// 262144: 对敌强化解除（敌方 buff 清除，如伊凡幕间魔导书结界）。
+    pub const enemy_buff_remove: u32 = 1 << 18;
+    /// 保留未用。
+    pub const reserved_unused: u32 = 1 << 19;
 };
 
 /// 宝具 np_flags 位掩码。
@@ -106,6 +108,24 @@ pub const MysticCodeMeta = struct {
     male_icon: []const u8,
     female_icon: []const u8,
     skills: [3]SkillBattleMeta,
+};
+
+/// 凯妮斯幕间 2/2 限定御主礼装「战神阿瑞斯 ARES」（静态技能表，不依赖图标模板）。
+pub const ares_id: i32 = 9001;
+pub const ares_mystic_code: MysticCodeMeta = .{
+    .id = ares_id,
+    .name = "战神阿瑞斯 ARES",
+    .order_change = false,
+    .male_icon = "",
+    .female_icon = "",
+    .skills = .{
+        // 军神之剑：对敌单体 10,000 + 切上一个部件 + 宙斯全体降防 100%(3T)，CD5
+        .{ .tags = SkillBits.atk_up | SkillBits.debuff, .charge_np = 0, .cd = 5, .target_kind = 2, .turns = 3 },
+        // 鲜红的一击：对敌单体 10,000 + 切下一个部件 + 宙斯全体充能 -2，CD5
+        .{ .tags = SkillBits.enemy_charge_down, .charge_np = 0, .cd = 5, .target_kind = 2, .turns = 0 },
+        // 军神的咆哮：解除宙斯全体强化 + 己方攻击 +50%(1T) + 己方全体 NP+20%，CD8
+        .{ .tags = SkillBits.enemy_buff_remove | SkillBits.atk_up | SkillBits.np_charge, .charge_np = 20, .cd = 8, .target_kind = 0, .turns = 1 },
+    },
 };
 
 fn nextField(fields: anytype) ![]const u8 {

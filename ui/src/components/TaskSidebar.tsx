@@ -5,6 +5,7 @@ import {
   activePage,
   collapsedGroups,
   searchQuery,
+  selectFormation,
   selectHome,
   selectedTaskId,
   selectTask,
@@ -67,7 +68,7 @@ function TaskNavRow(props: { task: MockTaskMeta; testPrefix?: string }) {
   );
 }
 
-type NavGlyphKind = "home" | "pinned" | "battle" | "daily" | "flow" | "other";
+type NavGlyphKind = "home" | "pinned" | "formation" | "battle" | "daily" | "flow" | "other";
 
 const GROUP_GLYPH: Record<string, NavGlyphKind> = {
   战斗相关: "battle",
@@ -111,6 +112,17 @@ function NavGlyph(props: { kind: NavGlyphKind; active?: boolean }) {
               else cx.lineTo(x, y);
             }
             cx.closePath();
+            cx.stroke();
+          } else if (props.kind === "formation") {
+            // 三张并排卡位 + 底栏（编队确认页意象）
+            cx.beginPath();
+            cx.roundRect(1.6, 2.2, 3.1, 6.4, 0.7);
+            cx.roundRect(5.45, 2.2, 3.1, 6.4, 0.7);
+            cx.roundRect(9.3, 2.2, 3.1, 6.4, 0.7);
+            cx.stroke();
+            cx.beginPath();
+            cx.moveTo(2.6, 11.4);
+            cx.lineTo(11.4, 11.4);
             cx.stroke();
           } else if (props.kind === "battle") {
             cx.beginPath();
@@ -204,9 +216,14 @@ export function TaskSidebar() {
 
   const readyCount = () => tasks().filter((t) => t.implemented).length;
   const isHomeSelected = () => activePage() === "home";
+  const isFormationSelected = () => activePage() === "formation";
   const showHomeNav = () => {
     const q = searchQuery().trim().toLowerCase();
     return !q || ["首页", "home", "账号", "御主", "概览"].some((k) => k.includes(q));
+  };
+  const showFormationNav = () => {
+    const q = searchQuery().trim().toLowerCase();
+    return !q || ["编队", "formation", "队伍", "阵容", "助战"].some((k) => k.includes(q));
   };
 
   return (
@@ -306,6 +323,41 @@ export function TaskSidebar() {
           </Button>
         </If>
 
+        <If when={showFormationNav()}>
+          <Button
+            testID="nav-formation-btn"
+            accessibilityLabel="编队"
+            selected={isFormationSelected()}
+            onPress={() => selectFormation()}
+            class={`relative w-full min-h-[29px] pl-[7px] pr-1.5 py-0.5 rounded-[6px] border flex-row items-center justify-between gap-1 transition-all duration-150 ease-out active:scale-[0.985] ${
+              isFormationSelected()
+                ? "bg-white/95 dark:bg-white/12 border-black/[0.05]"
+                : "bg-transparent border-transparent hover:bg-white/55 dark:hover:bg-white/[0.06]"
+            }`}
+          >
+            <View
+              class={`absolute left-[2px] top-[8px] w-[3px] h-[12px] rounded-full transition-all duration-150 ease-out ${
+                isFormationSelected()
+                  ? "bg-primary scale-y-100 opacity-100"
+                  : "bg-transparent scale-y-50 opacity-0"
+              }`}
+            />
+            <View class="flex-1 flex-row items-center gap-1.5">
+              <NavGlyph kind="formation" active={isFormationSelected()} />
+              <Text
+                class={`text-[12.5px] font-medium flex-1 ${
+                  isFormationSelected()
+                    ? "text-foreground"
+                    : "text-[#4B5563] dark:text-foreground/85"
+                }`}
+                style={{ numberOfLines: 1 }}
+              >
+                编队
+              </Text>
+            </View>
+          </Button>
+        </If>
+
         <If when={pinnedTasks().length > 0}>
           <View class="gap-1">
             <Button
@@ -392,7 +444,7 @@ export function TaskSidebar() {
           }}
         </Each>
 
-        <If when={!showHomeNav() && filteredTasks().length === 0}>
+        <If when={!showHomeNav() && !showFormationNav() && filteredTasks().length === 0}>
           <View class="py-8 px-3 items-center justify-center">
             <Text class="text-[13px] text-muted-foreground">
               没有匹配的任务

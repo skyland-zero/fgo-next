@@ -29,7 +29,7 @@
 //   bit15  32768   enemy_charge_down   delayNpturn（对敌）/ detail 充能减少
 //   bit16  65536   debuff             对敌任意 down* / 控制 / 即死 / 灼烧/毒/诅咒/魅惑/封印等
 //   bit17  131072  sure_hit           breakAvoidance（必中）/ detail 必中
-//   bit18  262144  （保留未用）
+//   bit18  262144  enemy_buff_remove  对敌强化解除：detail 敌方上下文的“解除强化状态/解除...强化”
 //
 // 宝具 np_flags 位掩码：
 //   bit0 1 = 有伤害宝具（damageNp / damageNpPierce / damageNpIndividual 或 detail 明确攻击）
@@ -75,6 +75,7 @@ const BITS = {
   enemy_charge_down: 1 << 15,
   debuff: 1 << 16,
   sure_hit: 1 << 17,
+  enemy_buff_remove: 1 << 18,
 };
 
 const NP_FLAG = { damage: 1, ally_buff: 2, enemy_debuff: 4 };
@@ -435,6 +436,14 @@ function analyzeSkill(variant) {
     const hasOne = /[(（][^)）]*?(?<!\d)1\s*(?:回合|ターン)/.test(detail);
     const hasMany = /[(（][^)）]*?(?:[2-9]|\d{2,})\s*(?:回合|ターン)/.test(detail);
     if (hasOne && !hasMany) add(BITS.short_1t);
+  }
+
+  // enemy_buff_remove：对敌强化解除（排除己方“解除自身强化”和“强化解除耐性”）
+  const enemyBuffRemoveRe = /解除[^，。＆＋\n]{0,24}?强化(?:状态|状態)?(?!耐性)|(?:强化|強化)(?:状态|状態)?[^，。＆＋\n]{0,4}?解除(?!耐性)/;
+  const enemyTargetSkill = targetKind === 2 || isEnemyTarget(v.target);
+  if (detailEnemyContextMatch(detail, enemyBuffRemoveRe) ||
+      (enemyTargetSkill && enemyBuffRemoveRe.test(detail) && !/自身|己方|我方|味方/.test(detail))) {
+    add(BITS.enemy_buff_remove);
   }
 
   // pierce_invincible / ignore_defence / sure_hit

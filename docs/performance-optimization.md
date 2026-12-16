@@ -333,4 +333,22 @@ MaaFgo 空闲拆分：`MaaFgo.exe` 150.9MB / 116.5MB（工作集/私有）、Web
 
 **验证**：`zig build -Doptimize=ReleaseFast --prefix <临时目录>`、Debug 构建、`nsh check`、`nsh build App.tsx` 通过；启动临时 server 验证日志文件写入、10MB 预置文件启动轮转（生成 `.1`）、WS `set_log` 默认开启补发 200 条/关闭返回成功；按纪律未运行 `zig build test`；未连接真机/UI 实测。
 
+### 7.11 已落地记录（2026-12-15，识别区域与命中位置日志）
+
+为后续收缩识别 ROI、消除全屏匹配，`Context` 在技术日志文件里记录每次实际 OpenCV 匹配/OCR 调用（缓存命中不重复记，避免刷屏）：
+
+- **模板匹配**（`src/core/context.zig` `logMatchEvent`）：
+  `[match] op=<m|mt|me|mb|sbe|sbt|fh> fg=<frame_gen> name=<template> r=x,y,w,h ra=<area> full=<0/1> thr=<阈值> sc=<分数> hit=<0/1/2> tl=x,y ts=w,h ctr=cx,cy calc=<本次实际算的模板数> n=<候选总数> ms=<耗时ms>`
+  - 单模板真正调用 OpenCV 时记一行（`op=m` 命名匹配/`mt` 模板对象/`me` 临时模板），`tl` 为命中最优左上角，`ctr` 为中心点，`ts` 为模板尺寸；
+  - 多模板批量（`mb` bestMatchIndex、`sbe` selectBestEarly、`sbt` selectBestTemplateEarly、`fh` firstHit）每次查询记一行摘要，`calc` 为未命中缓存实际计算的模板数；`hit=2` 表示只取分数的临时模板；
+  - 敌方充能连通域计数（`src/core/detect.zig`）记 `[match] op=cc ... cnt=<连通域数> ms=..`。
+- **OCR**（`logOcrEvent`）：
+  `[ocr] op=<single|batch> fg=.. r=x,y,w,h ra=.. full=.. src=<ocr|batch> len=.. ms=.. text="<截断到120字节且控制字符清洗>"`
+  - 只记实际执行 OCR 的调用；批量 OCR 每个 ROI 一行，`ms` 为该批总耗时。
+- `matchResized` 的缩放模板保留基础模板名，日志可对应到源模板名。
+
+分析建议：按 `name`/区域聚类统计 `full=1`、`ra` 过大的调用与 `ra >= 模板面积*N` 的比例；结合 `hit=1` 的 `ctr` 与 ROI 边界距离，把 ROIs 收缩到命中区域加边距；用 `ms` 排序优先处理大区域/高频模板。
+
+**验证**：`zig build -Doptimize=ReleaseFast --prefix <临时目录>` 双目标通过；未运行 `zig build test`；需真机跑一段任务后分析 `logs/fgo-server.log`。
+
 > 验证建议：实测前在 `Context`/`battle` 的 `[perf]` 日志补充分项计时（`getEnemyNp`、`roiFingerprint`、OCR 预处理、JPEG 编码、编队 OCR），在 ReleaseFast + MuMu `mumu:0` 上做 0 AP 幕间/战斗对照，保持现有 `PerfSnapshot` 字段只增不改。

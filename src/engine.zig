@@ -31,6 +31,8 @@ const task_login = @import("core/task_login.zig");
 const task_story = @import("core/task_story.zig");
 const navigate = @import("core/navigate.zig");
 const interlude_strategy = @import("core/interlude_strategy.zig");
+const formation_ui = @import("core/formation_ui.zig");
+const formations_mod = @import("formations.zig");
 const notify_mod = @import("notify.zig");
 
 /// SSE 环形缓冲中的一条事件（data 由 engine 持有）。
@@ -120,6 +122,8 @@ pub const Engine = struct {
     farm_preset: []u8 = &.{},
     farm_strategy: []u8 = &.{},
     farm_battle_profile: []u8 = &.{},
+    farm_formation_mode: []u8 = &.{},
+    farm_formation_id: []u8 = &.{},
     task_output: []u8 = &.{},
     task_inventory_scope: []u8 = &.{},
     task_inventory_equip_filter: []u8 = &.{},
@@ -204,6 +208,8 @@ pub const Engine = struct {
         if (self.farm_preset.len > 0) self.allocator.free(self.farm_preset);
         if (self.farm_strategy.len > 0) self.allocator.free(self.farm_strategy);
         if (self.farm_battle_profile.len > 0) self.allocator.free(self.farm_battle_profile);
+        if (self.farm_formation_mode.len > 0) self.allocator.free(self.farm_formation_mode);
+        if (self.farm_formation_id.len > 0) self.allocator.free(self.farm_formation_id);
         if (self.task_output.len > 0) self.allocator.free(self.task_output);
         if (self.task_inventory_scope.len > 0) self.allocator.free(self.task_inventory_scope);
         if (self.task_inventory_equip_filter.len > 0) self.allocator.free(self.task_inventory_equip_filter);
@@ -1194,6 +1200,8 @@ pub const Engine = struct {
             farm_opts.preset = self.replaceOwned(&self.farm_preset, farm.preset);
             farm_opts.config = self.replaceOwned(&self.task_config, farm.config);
             farm_opts.battle_profile = self.replaceOwned(&self.farm_battle_profile, if (farm.battle_profile.len > 0) farm.battle_profile else "fast");
+            farm_opts.formation_mode = self.replaceOwned(&self.farm_formation_mode, farm.formation_mode);
+            farm_opts.formation_id = self.replaceOwned(&self.farm_formation_id, farm.formation_id);
         } else if (std.mem.eql(u8, def.def.id, "map-nav")) {
             // 地图导航目标：chapter/quest 两条字符串都要活到任务线程结束。
             farm_opts.chapter = self.replaceOwned(&self.farm_chapter, farm.chapter);
@@ -1218,6 +1226,8 @@ pub const Engine = struct {
             farm_opts.max_turn = farm.max_turn;
             farm_opts.timeout_ms = farm.timeout_ms;
             farm_opts.pkg = self.replaceOwned(&self.task_pkg, farm.pkg);
+            farm_opts.formation_mode = self.replaceOwned(&self.farm_formation_mode, farm.formation_mode);
+            farm_opts.formation_id = self.replaceOwned(&self.farm_formation_id, farm.formation_id);
         } else if (std.mem.eql(u8, def.def.id, "login")) {
             farm_opts.pkg = self.replaceOwned(&self.task_pkg, farm.pkg);
             farm_opts.timeout_ms = farm.timeout_ms;
@@ -1251,6 +1261,8 @@ pub const Engine = struct {
             std.Thread.spawn(.{}, enhanceLoop, .{ self, farm_opts, task_enhance.Mode.append_skill })
         else if (std.mem.eql(u8, def.def.id, "bond-fill"))
             std.Thread.spawn(.{}, bondFillLoop, .{ self, farm_opts })
+        else if (std.mem.eql(u8, def.def.id, "formation-import"))
+            std.Thread.spawn(.{}, formationImportLoop, .{ self })
         else if (std.mem.eql(u8, def.def.id, "daily"))
             std.Thread.spawn(.{}, dailyLoop, .{ self, farm_opts })
         else if (std.mem.eql(u8, def.def.id, "login"))
@@ -1433,6 +1445,25 @@ pub const Engine = struct {
         }
     }
 
+    /// 读取游戏内已有编队（只读）并保存到本地编队配置。
+    fn formationImportLoop(self: *Engine) void {
+        defer finishTask(self, "读取游戏编队");
+        var ctx = self.createContext();
+        defer ctx.deinit();
+        var cfg = formations_mod.Config.initDefault();
+        if (!formation_ui.importFromGame(&ctx, &cfg)) {
+            self.publishLog("error", "读取游戏编队失败（未覆盖本地编队配置，见上条日志）");
+            return;
+        }
+        formations_mod.saveConfig(self.allocator, self.io, null, &cfg) catch |err| {
+            const m = std.fmt.allocPrint(self.allocator, "保存编队配置失败: {s}", .{@errorName(err)}) catch "保存编队配置失败";
+            defer self.allocator.free(m);
+            self.publishLog("error", m);
+            return;
+        };
+        self.publishLog("info", "游戏内编队已读取并保存到本地编队配置");
+    }
+
     /// 一键日常任务体（Phase 4）：读取 daily.json，按清单执行登录/召唤/日常战斗。
     fn dailyLoop(self: *Engine, opts: task_farm.FarmOptions) void {
         defer finishTask(self, "一键日常");
@@ -1446,6 +1477,8 @@ pub const Engine = struct {
             .max_turn = opts.max_turn,
             .pkg = opts.pkg,
             .timeout_ms = opts.timeout_ms,
+            .formation_mode = opts.formation_mode,
+            .formation_id = opts.formation_id,
         });
         if (!ok) self.publishLog("error", "一键日常失败（见上条日志）");
     }

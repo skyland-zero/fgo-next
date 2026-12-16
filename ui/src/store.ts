@@ -45,7 +45,7 @@ export interface LogEntry {
   message: string;
 }
 
-export type NavPage = "home" | "task";
+export type NavPage = "home" | "task" | "formation";
 export type ColorSchemePref = "light" | "dark" | "system";
 export type TaskFilterMode = "all" | "ready";
 export type GroupFilterMode = "all" | "战斗相关" | "日常行为" | "基础流程" | "其他";
@@ -1061,8 +1061,16 @@ export function updatePanelSizes(
   savePrefsNow();
 }
 
+export function selectPage(page: NavPage): void {
+  activePage.set(page);
+}
+
 export function selectHome(): void {
-  activePage.set("home");
+  selectPage("home");
+}
+
+export function selectFormation(): void {
+  selectPage("formation");
 }
 
 export function selectTask(id: string): void {

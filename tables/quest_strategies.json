@@ -206,15 +206,28 @@
         "由人编织",
         "回归泥土"
       ],
-      "name": "恩奇都II幕间：敌方恩奇都首管41万血击破即结束（莫德雷德为限定助战）",
+      "name": "恩奇都II幕间：敌方恩奇都首管41万血击破即结束（莫德雷德为限定助战；单挑用BAB Brave+魔力放出）",
       "target_mode": "rush_break",
       "force_safe": true,
       "prefer_arts_charge": true,
       "no_wave_hold": true,
       "focus_danger_np": true,
-      "status": "auto",
-      "source": "Mooncell",
-      "notes": "恩奇都II幕间：敌方恩奇都首管41万血击破即结束（莫德雷德为限定助战）"
+      "status": "partial",
+      "source": "Mooncell/Kamigame",
+      "notes": "恩奇都II幕间 1/3：限定NPC莫德雷德单挑，常驻攻UP+防DOWN，首管41万血击破结束；推荐BAB(Buster-Arts-Buster) Brave链，NP满后魔力放出+宝具BB。同名I/II及其他进行度按基础规则走；用开场敌方最大HP>=40万且单敌匹配1/3变体。",
+      "variants": [
+        {
+          "min_enemy_hp": 400000,
+          "max_enemies": 1,
+          "name": "恩奇都II 1/3 单挑莫德雷德",
+          "target_mode": "rush_break",
+          "force_safe": true,
+          "prefer_arts_charge": false,
+          "no_wave_hold": true,
+          "card_combo": "202",
+          "sync_buff_with_np": true
+        }
+      ]
     },
     {
       "category": "interlude",
@@ -380,6 +393,53 @@
     {
       "category": "interlude",
       "keys": [
+        "伟大的亚历山大恐怖的伊凡",
+        "呜呼，伟大的亚历山大",
+        "呜呼,伟大的亚历山大",
+        "鸣呼,伟大的亚历山大",
+        "恐怖的伊凡"
+      ],
+      "name": "伊凡雷帝幕间：强化解除有效；先拆4本咒书解除60%特殊耐性/战续，再打读书达人",
+      "target_mode": "adds_first",
+      "force_safe": false,
+      "prefer_arts_charge": false,
+      "no_wave_hold": true,
+      "allow_support_np": true,
+      "detect_immortal_boss": false,
+      "focus_danger_np": false,
+      "avoid_aoe_when_adds": false,
+      "buff_remove_on_boss": true,
+      "name_priority": [
+        "疾风",
+        "雷电",
+        "火焰",
+        "冰雪"
+      ],
+      "status": "partial",
+      "source": "Mooncell/Kamigame",
+      "notes": "4本咒书各约5万HP，每存活1本给读书达人+15%特殊耐性(共60%)；强化解除有效；风/雷书带1次战续(回复1.5万)，Boss每回合给无战续的书补战续；绿书(风/疾风)每回合回全体1万、雷书加伤害、红书灼伤、蓝书掉星，杀掉对应书停用技能；先对Boss用强化解除或按名字优先级(疾风→雷电→火焰→冰雪)清书；限定助战伊斯坎达尔。"
+    },
+    {
+      "category": "interlude",
+      "keys": [
+        "致不灭之物",
+        "君士坦丁堡的亡灵"
+      ],
+      "name": "君士坦丁十一世幕间：两管血Boss(232138/241066)，rush_break留NP；破条扣50%NP，带君士坦丁十一世触发专属强化",
+      "target_mode": "rush_break",
+      "force_safe": false,
+      "prefer_arts_charge": false,
+      "no_wave_hold": true,
+      "allow_support_np": true,
+      "detect_immortal_boss": false,
+      "focus_danger_np": false,
+      "status": "partial",
+      "source": "Mooncell/Kamigame",
+      "notes": "1/3选渡边纲助战并放前排(双数回合即死敌方单体)；2/3首选项悄悄隐匿潜入敌人更少；3/3亡灵开战降攻30%/3T、破条扣我方全体50%NP+自身降防20%，君士坦丁十一世在场会触发解弱化+每回合25%NP+减伤1200；旧代码无规则时误套通用fail_safe被保守拖输。"
+    },
+    {
+      "category": "interlude",
+      "keys": [
         "鬼灯之朱夏"
       ],
       "name": "宇津见绘里世幕间：限编机制续航",
@@ -397,13 +457,26 @@
         "间隙中窥见",
         "过去之碎片"
       ],
-      "name": "凯妮斯幕间：限编高压机制安全策略",
+      "name": "凯妮斯幕间：前半阿周那高压宝具，后半宙斯三部件轮转+限定御主礼装ARES",
       "target_mode": "auto",
       "force_safe": true,
       "prefer_arts_charge": true,
+      "no_wave_hold": true,
       "status": "partial",
-      "source": "Mooncell",
-      "notes": "凯妮斯幕间：限编高压机制安全策略"
+      "source": "Mooncell/Kamigame",
+      "notes": "1/2 阿周那Alter三管血315483/325169/360453；开场充能+3，一破攻/暴击UP，二破宝具威力UP+充能+3，最坏T2放全体宝具，优先无敌/回避/魅惑/眩晕/宝具封印。2/2 宙斯三部件(宙斯92380/97814/108682、乌拉诺斯28326、盖亚31308)仅高亮部件可选中；推荐乌拉诺斯→盖亚→宙斯，ARES技能可切换部件；开场最大HP<=15万时切ares礼装表并启用其技能。",
+      "variants": [
+        {
+          "max_enemy_hp": 150000,
+          "name": "凯妮斯2/2 宙斯三部件/ARES",
+          "target_mode": "auto",
+          "force_safe": true,
+          "prefer_arts_charge": false,
+          "no_wave_hold": true,
+          "limited_mystic_code": "ares",
+          "disable_master_skills": false
+        }
+      ]
     },
     {
       "category": "interlude",

@@ -119,6 +119,8 @@ const Runner = struct {
                         .config = self.opts.config,
                         .quest_title = self.active_title orelse "",
                         .auto_formation = self.opts.auto_formation,
+                        .formation_mode = self.opts.formation_mode,
+                        .formation_id = self.opts.formation_id,
                     }, self.progress);
                     self.battles += 1;
                     self.route.markBattleCompleted();

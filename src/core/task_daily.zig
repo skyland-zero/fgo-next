@@ -50,6 +50,9 @@ pub const RunOptions = struct {
     max_turn: i64 = 40,
     pkg: []const u8 = "",
     timeout_ms: i64 = 90_000,
+    /// 日常战斗的编队设置（透传给 farm 战斗环）。
+    formation_mode: []const u8 = "",
+    formation_id: []const u8 = "",
 };
 
 const Tap = struct { x: i32, y: i32 };
@@ -458,7 +461,7 @@ fn stepSelected(opts: RunOptions, task_id: []const u8) bool {
 
 fn noopProgress(_: *anyopaque, _: []const u8, _: i64) void {}
 
-fn runBattleStep(ctx: *context.Context, times: i64, max_turn: i64) bool {
+fn runBattleStep(ctx: *context.Context, times: i64, max_turn: i64, formation_mode: []const u8, formation_id: []const u8) bool {
     if (times <= 0) return true;
     var i: i64 = 0;
     while (i < times) : (i += 1) {
@@ -472,6 +475,8 @@ fn runBattleStep(ctx: *context.Context, times: i64, max_turn: i64) bool {
             .times = 1,
             .max_turn = max_turn,
             .strategy = "auto",
+            .formation_mode = formation_mode,
+            .formation_id = formation_id,
         }, .{ .ptr = ctx, .set = noopProgress });
     }
     return true;
@@ -492,7 +497,7 @@ fn runOneStep(ctx: *context.Context, step: daily_mod.Step, opts: RunOptions) boo
         return runDailyStory(ctx);
     } else if (std.mem.eql(u8, step.task, "daily-battle")) {
         const times = if (opts.battle_times > 0) opts.battle_times else step.times;
-        return runBattleStep(ctx, times, opts.max_turn);
+        return runBattleStep(ctx, times, opts.max_turn, opts.formation_mode, opts.formation_id);
     } else if (std.mem.eql(u8, step.task, "fp")) {
         return runFp(ctx);
     } else if (std.mem.eql(u8, step.task, "talisman")) {

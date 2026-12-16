@@ -229,6 +229,11 @@ pub const TemplateStore = struct {
         return out.toOwnedSlice(self.allocator);
     }
 
+    /// 读取模板 PNG 原始字节（编队页缩略图接口直接返回原始 PNG）。
+    pub fn readRaw(self: *TemplateStore, name: []const u8) ![]u8 {
+        return self.readTemplateBytes(name);
+    }
+
     /// 读取模板 PNG 原始字节：dir 优先（区服子目录 → 基底），再 fallback 同序。
     fn readTemplateBytes(self: *TemplateStore, name: []const u8) ![]u8 {
         const roots = [_]?[]const u8{ self.dir, self.fallback };

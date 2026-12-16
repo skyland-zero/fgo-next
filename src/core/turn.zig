@@ -1158,6 +1158,8 @@ pub const Turn = struct {
     stage_turn: i64 = 0,
     stage_total: i64 = 0,
     enemy_hp: [6]i64 = @splat(0),
+    enemy_name_buf: [6][64]u8 = @splat(@splat(0)),
+    enemy_name_len: [6]usize = @splat(0),
     target: usize = 2,
     countdown_s: [3][3]i32 = .{ .{ 0, 0, 0 }, .{ 0, 0, 0 }, .{ 0, 0, 0 } },
     main_carry: usize = 0,
@@ -1174,6 +1176,7 @@ pub const Turn = struct {
     /// 基础攻略指令（阶段覆盖前）；波次切换时从它恢复，避免覆盖字段跨波次泄漏。
     base_directive: interlude_strategy.BattleDirective = .{},
     directive_initialized: bool = false,
+    variant_resolved: bool = false,
     /// 单/双骑限编自适应：需跨回合保留，不能被波次覆盖重置丢失。
     limited_adaptive: bool = false,
     belief: battle_belief.BattleBelief = .{},
@@ -1211,10 +1214,22 @@ pub const Turn = struct {
         first_buster: bool = false,
         /// 同色三连携优先（邪龙小姐测验逐色解除耐性）。
         prefer_same_color_chain: bool = false,
+        /// 指定三卡色序（如 .{2,0,2} = Buster-Arts-Buster Brave 链）。
+        preferred_combo: ?[3]u8 = null,
         servant_atk: [3]i32 = .{ 10000, 10000, 10000 },
         /// 终波/残血低血收尾：提高 Buster/暴击权重。
         finish_low_hp: bool = false,
     };
+
+    fn parseCardCombo(raw: []const u8) ?[3]u8 {
+        if (raw.len != 3) return null;
+        var out: [3]u8 = .{ 0, 0, 0 };
+        for (raw, 0..) |c, i| {
+            if (c < '0' or c > '2') return null;
+            out[i] = c - '0';
+        }
+        return out;
+    }
 
     pub fn init(ctx: *context.Context) Turn {
         return .{ .detect = detect_mod.Detect.init(ctx) };
@@ -1260,6 +1275,7 @@ pub const Turn = struct {
     }
 
     fn currentMysticCode(self: *const Turn) ?*const battlemeta.MysticCodeMeta {
+        if (std.mem.eql(u8, self.directive.limited_mystic_code, "ares")) return &battlemeta.ares_mystic_code;
         const mc_id = self.detect.ctx.team_cache.mystic_code_id;
         if (mc_id <= 0 or self.mc_rows.len == 0) return null;
         return battlemeta.findMysticCode(self.mc_rows, mc_id);
@@ -1326,6 +1342,10 @@ pub const Turn = struct {
             if (o.max_skills_per_turn) |v| self.directive.max_skills_per_turn = v;
             if (o.hold_np_turns) |v| self.directive.hold_np_turns = v;
             if (o.avoid_buff_skills) |v| self.directive.avoid_buff_skills = v;
+            if (o.disable_master_skills) |v| self.directive.disable_master_skills = v;
+            if (o.buff_remove_on_boss) |v| self.directive.buff_remove_on_boss = v;
+            if (o.sync_buff_with_np) |v| self.directive.sync_buff_with_np = v;
+            if (o.card_combo) |v| self.directive.card_combo = v;
             applied = true;
             break;
         }
@@ -1345,6 +1365,119 @@ pub const Turn = struct {
                     self.stage, @tagName(self.directive.target_mode), self.directive.guide_name,
                 });
             }
+        }
+    }
+
+    fn applyVariantOverrides(self: *Turn, v: interlude_strategy.RuleVariant) void {
+        if (v.target_mode) |x| self.base_directive.target_mode = x;
+        if (v.force_safe) |x| self.base_directive.force_safe = x;
+        if (v.prefer_arts_charge) |x| self.base_directive.prefer_arts_charge = x;
+        if (v.no_wave_hold) |x| self.base_directive.no_wave_hold = x;
+        if (v.allow_support_np) |x| self.base_directive.allow_support_np = x;
+        if (v.detect_immortal_boss) |x| self.base_directive.detect_immortal_boss = x;
+        if (v.focus_danger_np) |x| self.base_directive.focus_danger_np = x;
+        if (v.avoid_aoe_when_adds) |x| self.base_directive.avoid_aoe_when_adds = x;
+        if (v.focus_immortal_for_guts) |x| self.base_directive.focus_immortal_for_guts = x;
+        if (v.prefer_same_color_chain) |x| self.base_directive.prefer_same_color_chain = x;
+        if (v.protect_support) |x| self.base_directive.protect_support = x;
+        if (v.max_skills_per_turn) |x| self.base_directive.max_skills_per_turn = x;
+        if (v.hold_np_turns) |x| self.base_directive.hold_np_turns = x;
+        if (v.avoid_buff_skills) |x| self.base_directive.avoid_buff_skills = x;
+        if (v.disable_master_skills) |x| self.base_directive.disable_master_skills = x;
+        if (v.buff_remove_on_boss) |x| self.base_directive.buff_remove_on_boss = x;
+        if (v.sync_buff_with_np) |x| self.base_directive.sync_buff_with_np = x;
+        if (v.card_combo) |x| self.base_directive.card_combo = x;
+        if (v.limited_mystic_code) |x| self.base_directive.limited_mystic_code = x;
+    }
+
+    fn enemyNameSlotRoi(self: *const Turn, pos: usize) vision.Rect {
+        if (self.detect.enemy_grid == 2) {
+            // 双排 6 敌：名字位于血条上方、职阶图标右侧；与 HP ROI (x=190.., y=28..) 对齐推导，待真机双排截图复核。
+            const col: i32 = @intCast(pos % 3);
+            const row: i32 = @intCast(pos / 3);
+            const x = 162 + col * 200 - row * 100;
+            const y = 2 + row * 99;
+            return .{ .x = x, .y = y, .w = 170, .h = 26 };
+        }
+        // 单排 3 敌：真机 1280x720 校准（backend_now4 / live_now），名字区 x≈70..512 / 320..512 / 570..700, y≈12..42。
+        const x = 70 + @as(i32, @intCast(@min(pos, 2))) * 250;
+        return .{ .x = x, .y = 10, .w = 200, .h = 34 };
+    }
+
+    fn refreshEnemyNames(self: *Turn) void {
+        const ctx = self.detect.ctx;
+        if (self.directive.name_priority.len == 0) {
+            self.enemy_name_len = @splat(0);
+            return;
+        }
+        const max_slots: usize = if (self.detect.enemy_grid == 2) 6 else 3;
+        for (0..max_slots) |pos| {
+            if (self.enemy_hp[pos] <= 0) {
+                self.enemy_name_len[pos] = 0;
+                continue;
+            }
+            const roi = self.enemyNameSlotRoi(pos);
+            const txt = ctx.ocrText(roi) catch {
+                self.enemy_name_len[pos] = 0;
+                continue;
+            };
+            defer if (txt.len > 0) ctx.deps.allocator.free(txt);
+            const trimmed = std.mem.trim(u8, txt, " \t\r\n");
+            if (trimmed.len == 0) {
+                self.enemy_name_len[pos] = 0;
+                continue;
+            }
+            const n = @min(trimmed.len, self.enemy_name_buf[pos].len);
+            const changed = self.enemy_name_len[pos] != n or
+                !std.mem.eql(u8, self.enemy_name_buf[pos][0..self.enemy_name_len[pos]], trimmed[0..n]);
+            if (changed) {
+                @memcpy(self.enemy_name_buf[pos][0..n], trimmed[0..n]);
+                self.enemy_name_len[pos] = n;
+                ctx.techLogf("info", "敌方名字: 位{d} '{s}' (roi={d},{d},{d},{d})", .{ pos + 1, self.enemy_name_buf[pos][0..n], roi.x, roi.y, roi.w, roi.h });
+            }
+        }
+    }
+
+    fn enemyNamePriorityBonus(self: *const Turn, pos: usize) f64 {
+        if (self.directive.name_priority.len == 0 or self.enemy_name_len[pos] == 0) return 0;
+        const nm = self.enemy_name_buf[pos][0..self.enemy_name_len[pos]];
+        for (self.directive.name_priority, 0..) |key, i| {
+            if (key.len == 0) continue;
+            if (std.mem.indexOf(u8, nm, key) != null) {
+                return 120.0 - @as(f64, @floatFromInt(@min(i, 8))) * 10.0;
+            }
+        }
+        return 0;
+    }
+
+    fn resolveVariant(self: *Turn) void {
+        if (self.variant_resolved) return;
+        if (self.base_directive.variants.len == 0) {
+            self.variant_resolved = true;
+            return;
+        }
+        var alive: usize = 0;
+        var max_hp: i64 = 0;
+        for (self.enemy_hp) |hp| {
+            if (hp > 0) {
+                alive += 1;
+                max_hp = @max(max_hp, hp);
+            }
+        }
+        if (alive == 0) return; // 开场 HP 尚未读到，下回合再试
+        self.variant_resolved = true;
+        for (self.base_directive.variants) |v| {
+            if (v.min_enemy_hp > 0 and max_hp < v.min_enemy_hp) continue;
+            if (v.max_enemy_hp > 0 and max_hp > v.max_enemy_hp) continue;
+            if (v.min_enemies > 0 and alive < v.min_enemies) continue;
+            if (v.max_enemies > 0 and alive > v.max_enemies) continue;
+            self.applyVariantOverrides(v);
+            self.applyStageDirective();
+            const nm = if (v.name.len > 0) v.name else (if (self.base_directive.guide_name.len > 0) self.base_directive.guide_name else "-");
+            self.detect.ctx.techLogf("info", "战斗变体命中: {s} (hp_max={d} alive={d} mode={s} mc={s})", .{
+                nm, max_hp, alive, @tagName(self.base_directive.target_mode), if (self.base_directive.limited_mystic_code.len > 0) self.base_directive.limited_mystic_code else "-",
+            });
+            return;
         }
     }
 
@@ -1411,6 +1544,10 @@ pub const Turn = struct {
                 self.enemy_class[i] = self.detect.getEnemyClass(i) orelse -1;
             }
         }
+        self.enemy_hp = self.detect.getEnemyHpAll();
+        self.resolveVariant();
+        // 敌方后补/替换会改变同槽位名字（伊凡幕间 5 敌依次入场），每回合刷新名字缓存；不改则静默复用日志。
+        self.refreshEnemyNames();
         if (turn_no == 1) {
             var friend_b = [_]bool{ false, false, false };
             for (&friend_b, 0..) |*f, i| f.* = self.detect.isServantFriend(i);
@@ -1434,7 +1571,6 @@ pub const Turn = struct {
                 ctx.techLogf("info", "检测到前排仅 {d} 名从者，自动切换稳健续航", .{active_front});
             }
         }
-        self.enemy_hp = self.detect.getEnemyHpAll();
         // 无限战续启发式：仅显式规则启用；连续 2 回合对同一目标攻击后 HP 未下降才标记，
         // 排除 Break 后新血条满血造成的单次 cur_hp >= prev_hp 误判。HP 一下降立即清除。
         if (self.directive.detect_immortal_boss and self.stage_turn > 1) {
@@ -1764,14 +1900,73 @@ pub const Turn = struct {
         return .{ .slot = best_slot, .hp = best_hp };
     }
 
+    const master_menu_sig_gw: usize = 16;
+    const master_menu_sig_gh: usize = 9;
+
+    /// 采集御主技能菜单展开时三枚技能按钮所在区域（1280x720: x=840..1136, y=260..368）的亮度缩略签名。
+    fn captureMasterMenuSig(self: *const Turn, out: *[master_menu_sig_gw * master_menu_sig_gh]f32) bool {
+        const img = self.detect.ctx.frame() orelse return false;
+        const w: usize = img.width;
+        const h: usize = img.height;
+        if (w < 1140 or h < 372) return false;
+        const rx: usize = 840;
+        const ry: usize = 260;
+        const rw: usize = 296;
+        const rh: usize = 108;
+        for (0..master_menu_sig_gh) |j| {
+            const y0 = ry + j * rh / master_menu_sig_gh;
+            const y1 = ry + (j + 1) * rh / master_menu_sig_gh;
+            for (0..master_menu_sig_gw) |i| {
+                const x0 = rx + i * rw / master_menu_sig_gw;
+                const x1 = rx + (i + 1) * rw / master_menu_sig_gw;
+                var sum: f32 = 0;
+                var n: usize = 0;
+                var y = y0;
+                while (y < y1 and y < h) : (y += 1) {
+                    var x = x0;
+                    while (x < x1 and x < w) : (x += 1) {
+                        const p = (y * w + x) * 4;
+                        const r: f32 = @floatFromInt(img.pix[p]);
+                        const g: f32 = @floatFromInt(img.pix[p + 1]);
+                        const b: f32 = @floatFromInt(img.pix[p + 2]);
+                        sum += 0.299 * r + 0.587 * g + 0.114 * b;
+                        n += 1;
+                    }
+                }
+                out[j * master_menu_sig_gw + i] = if (n > 0) sum / @as(f32, @floatFromInt(n)) else 0;
+            }
+        }
+        return true;
+    }
+
     fn openMasterMenu(self: *Turn) bool {
         const ctx = self.detect.ctx;
-        // 点击主界面御主技能按钮展开菜单，再用 CN 高亮模板确认展开态（实测展开约 0.005，
-        // 收起战斗界面约 0.235，非战斗界面约 0.64，阈值 0.15 可区分）。
+        // 点击主界面御主技能按钮展开菜单：
+        // 1) CN 高亮模板适用于常规「御主技能」按钮；
+        // 2) 凯妮斯幕间后半的限定礼装 ARES 会把按钮文字/图标换成「アレススキル/阿瑞斯技能」，
+        //    master_skill_open 模板不命中但展开后同样出现三枚技能按钮，所以再用点击前后
+        //    技能按钮区域的画面亮度差兜底（实测展开约 30，静止背景动画 <4，阈值 10）。
+        var before: [master_menu_sig_gw * master_menu_sig_gh]f32 = undefined;
+        const have_before = self.captureMasterMenuSig(&before);
         keys.tapCenter(ctx, keys.masterSkillRect(0));
-        _ = ctx.sleepMs(if (self.profile == .fast) 180 else 280);
+        _ = ctx.sleepMs(if (self.profile == .fast) 220 else 320);
         refreshOrLog(ctx);
-        if (mystic_code.detectMasterMenuOpen(ctx)) |open| return open;
+        if (mystic_code.detectMasterMenuOpen(ctx)) |open| {
+            if (open) return true;
+        }
+        if (have_before) {
+            var after: [master_menu_sig_gw * master_menu_sig_gh]f32 = undefined;
+            if (self.captureMasterMenuSig(&after)) {
+                var diff_sum: f32 = 0;
+                for (0..before.len) |i| diff_sum += @abs(after[i] - before[i]);
+                const diff = diff_sum / @as(f32, @floatFromInt(before.len));
+                if (diff >= 10.0) {
+                    ctx.techLogf("info", "御主技能菜单已展开（画面变化 diff={d:.1}）", .{diff});
+                    return true;
+                }
+                ctx.techLogf("debug", "御主技能菜单未展开（画面变化 diff={d:.1}）", .{diff});
+            }
+        }
         return false;
     }
 
@@ -1866,9 +2061,72 @@ pub const Turn = struct {
         return true;
     }
 
+    /// 限定礼装 ARES：同回合最多 3 个技能；技3 解强化+加攻+充NP，技1 降防+切换部件，技2 满充能时压充能。
+    fn dispatchAresMasterSkills(self: *Turn, st: *TurnState) usize {
+        const ctx = self.detect.ctx;
+        const mc = &battlemeta.ares_mystic_code;
+        var casts: usize = 0;
+        while (casts < 3 and !ctx.isCancelled()) {
+            if (!self.openMasterMenu()) break;
+            var ready = [_]bool{ false, false, false };
+            for (0..3) |idx| {
+                if (self.master_used_turn[idx] == self.total_turn) continue;
+                if (mystic_code.isMasterSkillOnCooldown(ctx, idx)) |is_cd| ready[idx] = !is_cd;
+            }
+            var pick: ?usize = null;
+            if (ready[2]) {
+                pick = 2;
+            } else if (ready[0]) {
+                pick = 0;
+            } else if (ready[1]) {
+                self.ensureEnemyNpFull(st);
+                if (st.enemy_np_full) pick = 1;
+            }
+            const idx = pick orelse {
+                keys.tapCenter(ctx, keys.masterSkillRect(0));
+                _ = ctx.sleepMs(80);
+                break;
+            };
+            const sm = mc.skills[idx];
+            ctx.techLogf("info", "ARES 御主技能：技能{d} -> 目标敌位{d} (CD{d})", .{ idx + 1, self.target + 1, sm.cd });
+            keys.tapCenter(ctx, keys.masterSkillRect(idx + 1));
+            _ = ctx.sleepMs(if (self.profile == .fast) 110 else 200);
+            refreshOrLog(ctx);
+            if (handleSkillModalOrFailure(ctx, &self.detect, self.profile, 9, idx, null)) {
+                keys.tapCenter(ctx, keys.masterSkillRect(0));
+                _ = ctx.sleepMs(80);
+                break;
+            }
+            if (sm.target_kind == 2) {
+                const danger = self.enemyDangerRatings(self.enemy_hp);
+                const desired = self.bestTargetSlot(self.enemy_hp, null, danger);
+                if (closeEnemyStatusPopup(ctx, &self.detect)) refreshOrLog(ctx);
+                if (self.detect.hasSkillSelectionOverlay()) {
+                    _ = ensureEnemyTargeted(ctx, &self.detect, desired);
+                    _ = ctx.sleepMs(if (self.profile == .fast) 80 else 160);
+                }
+            }
+            self.master_used_turn[idx] = self.total_turn;
+            self.belief.recordCast(self.total_turn, 7, 20 + idx, self.target, idx == 2 or idx == 0, sm.turns);
+            accelerateSkillAnim(ctx, self.profile);
+            waitTurnBeginFast(ctx, &self.detect, self.profile);
+            casts += 1;
+            // ARES 技1/2 会切换高亮部件：刷新敌方 HP/目标与回合态，避免继续按旧目标。
+            refreshOrLog(ctx);
+            self.enemy_hp = self.detect.getEnemyHpAll();
+            st.* = self.captureTurnState();
+            self.updateTeamPlan(st);
+        }
+        return casts;
+    }
+
     /// 御主技能与自动换人（Smart 模式）。返回本回合御主侧动作次数。
     fn dispatchMasterSkills(self: *Turn, st: *TurnState, turn_no: i64) usize {
         _ = turn_no;
+        if (self.directive.disable_master_skills) return 0;
+        if (std.mem.eql(u8, self.directive.limited_mystic_code, "ares")) {
+            return self.dispatchAresMasterSkills(st);
+        }
         const mc = self.currentMysticCode() orelse return 0;
         if (self.belief.castsOnTurn(self.total_turn) >= 24) return 0;
         if (!self.openMasterMenu()) return 0;
@@ -2143,6 +2401,23 @@ pub const Turn = struct {
         const opt_slot: usize = @intCast(std.math.clamp(m.np_color, 0, 2));
         const extra_tags: u32 = if (self.battleMetaOf(pos)) |bm| bm.skills[skill].tags else 0;
 
+        // 1T 增伤/充能类技能与伤害宝具同步：规则要求时，无可用攻击宝具的回合先留手。
+        if (self.directive.sync_buff_with_np and !final_sweep_easy and !self.hasReadyAttackNp(st) and
+            smeta.has(tables.SkillTag.short_1t) and
+            (smeta.has(tables.SkillTag.offense) or smeta.has(tables.SkillTag.np_charge)))
+        {
+            return null;
+        }
+
+        // 伊凡类 Boss：规则要求时先对 Boss 施放敌方强化解除技能（削魔导书结界/可解除 Buff）。
+        if (self.directive.buff_remove_on_boss and
+            (extra_tags & battlemeta.SkillBits.enemy_buff_remove) != 0 and
+            smeta.target_kind == 2 and !final_sweep_easy and
+            (st.is_final_wave or is_boss_wave or st.enemy_hp_max >= 30000))
+        {
+            return .{ .target_slot = self.main_carry, .prio = 8, .untargeted_known = false, .enemy_target = self.main_carry };
+        }
+
         // 法规之城类：主动增益会触发惩罚，避免使用纯增伤/产星回收类 Buff 技能。
         if (self.directive.avoid_buff_skills and smeta.has(tables.SkillTag.offense)) return null;
 
@@ -2245,6 +2520,7 @@ pub const Turn = struct {
             if (self.directive.avoid_buff_skills) return null;
             if (final_sweep_easy) return null;
             const is_1t = smeta.has(tables.SkillTag.short_1t);
+            if (self.directive.sync_buff_with_np and is_1t and !self.hasReadyAttackNp(st)) return null;
             if (is_1t) {
                 if (no_hold) {
                     // 限编/竞速破条不留 1T 爆发技能
@@ -2534,6 +2810,26 @@ pub const Turn = struct {
         if (code == 3) score += 2.2;
         // 同色三连携优先（邪龙小姐测验类逐色解除耐性机制）。
         if (eval_ctx.prefer_same_color_chain and code >= 0 and code <= 2) score += 3.5;
+        if (eval_ctx.preferred_combo) |pat| {
+            if (picks[0] < 5 and picks[1] < 5 and picks[2] < 5 and
+                color8[picks[0]] == pat[0] and color8[picks[1]] == pat[1] and color8[picks[2]] == pat[2])
+            {
+                score += 8.0;
+            }
+            // 宝具回合：优先宝具 + 两张 Buster（如莫德雷德宝具BB）。
+            var has_np = false;
+            var card_colors: [2]u8 = undefined;
+            var card_n: usize = 0;
+            for (picks) |p| {
+                if (p >= 5) {
+                    has_np = true;
+                } else if (card_n < 2) {
+                    card_colors[card_n] = color8[p];
+                    card_n += 1;
+                }
+            }
+            if (has_np and card_n == 2 and card_colors[0] == 2 and card_colors[1] == 2) score += 6.0;
+        }
 
         var same_group = true;
         for (picks[1..]) |p| {
@@ -2669,6 +2965,7 @@ pub const Turn = struct {
                 .rush_break => 46.0 * carry_adv + hp_ratio * 42.0 + danger_bonus * 0.7,
                 else => 35.0 * carry_adv + 12.0 * avg_adv + 24.0 * (1.0 - hp_ratio) + danger_bonus,
             };
+            sc += self.enemyNamePriorityBonus(e);
             // 帕里斯类关卡：通关条件是触发敌方战续，优先打疑似无限战续目标直到触发。
             if (self.directive.focus_immortal_for_guts and self.immortal_mask[e]) sc += 120.0;
             if (sc > best_sc) {
@@ -2999,6 +3296,7 @@ pub const Turn = struct {
                 .prefers_np_recharge = (self.directive.prefer_arts_charge or (!is_final) or (hp_readable and max_hp >= 75000)) and self.anyDpsStillCharging(&ready),
                 .first_buster = self.profile == .fast and multi_kill,
                 .prefer_same_color_chain = self.directive.prefer_same_color_chain,
+                .preferred_combo = parseCardCombo(self.directive.card_combo),
                 .servant_atk = .{ self.atkOf(0), self.atkOf(1), self.atkOf(2) },
                 .finish_low_hp = is_final and hp_readable and max_hp <= 18000,
             };

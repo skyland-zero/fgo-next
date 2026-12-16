@@ -259,6 +259,20 @@ pub const Battle = struct {
                             _ = ctx.sleepMs(200);
                             continue;
                         }
+                        if (il_mod.findTutorialAdvance(ctx)) |tp| {
+                            ctx.log("warn", "战斗中检测到教学说明遮罩，点击前进");
+                            const n = vision.toNormalized(tp.x, tp.y);
+                            ctx.tap(n.x, n.y) catch {};
+                            unknown_ticks = 0;
+                            _ = ctx.sleepMs(300);
+                            continue;
+                        }
+                        // 幕间战斗结束后的收尾剧情可能直接回到幕间列表/地图；按战斗结束返回，避免外层空等。
+                        if (il_mod.isInterludeList(ctx) or il_mod.isOnMap(ctx, &self.detect) or il_mod.isGatePage(ctx)) {
+                            ctx.log("info", "已返回幕间列表/地图，战斗流程结束");
+                            result.won = true;
+                            return result;
+                        }
                     }
                     if (self.opts.skip_story and unknown_ticks >= 14 and unknown_ticks % 6 == 0) {
                         const story_cue = il_mod.hasConfirmYes(ctx) or
@@ -274,6 +288,10 @@ pub const Battle = struct {
                     if (self.detect.findScreenAdvanceHint()) |hp| {
                         unknown_ticks = 0;
                         keys.tapCenter(ctx, .{ .x = hp.x, .y = hp.y, .w = 1, .h = 1 });
+                    } else if (il_mod.hasTapHint(ctx)) {
+                        // 战斗胜利后的「牵绊等级提升」等全屏结果插页：模板不一定命中，用 OCR 兜底点提示区。
+                        unknown_ticks = 0;
+                        keys.tapCenter(ctx, il_mod.tap_hint);
                     }
                 }
             }

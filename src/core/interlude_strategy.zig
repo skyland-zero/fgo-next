@@ -44,6 +44,44 @@ pub const StageOverride = struct {
     hold_np_turns: ?u8 = null,
     /// 关卡惩罚主动增益（如法规之城）时避免使用以增益为主的技能。
     avoid_buff_skills: ?bool = null,
+    /// 禁用御主技能（限定/未知御主礼装，如凯妮斯宙斯战的 ARES，避免按普通礼装误点/卡选目标）。
+    disable_master_skills: ?bool = null,
+    /// 对 Boss 优先施放敌方强化解除技能（如伊凡幕间魔导书结界）。
+    buff_remove_on_boss: ?bool = null,
+    /// 1T 增伤类技能留到有伤害宝具可放的回合再施放（如恩奇都 II 单挑莫德雷德）。
+    sync_buff_with_np: ?bool = null,
+    /// 选卡色序偏好（如 "202" = Buster-Arts-Buster Brave 链）。
+    card_combo: ?[]const u8 = null,
+};
+
+/// 战斗内按开场敌方 HP/数量选择变体（同名多阶段/同名幕间区分）。
+pub const RuleVariant = struct {
+    /// 匹配条件：0 表示不限制；enemy_hp 取开场存活敌人的最大 HP。
+    min_enemy_hp: i64 = 0,
+    max_enemy_hp: i64 = 0,
+    min_enemies: u8 = 0,
+    max_enemies: u8 = 0,
+    // 覆盖项（null = 继承基础规则）
+    target_mode: ?TargetMode = null,
+    force_safe: ?bool = null,
+    prefer_arts_charge: ?bool = null,
+    no_wave_hold: ?bool = null,
+    allow_support_np: ?bool = null,
+    detect_immortal_boss: ?bool = null,
+    focus_danger_np: ?bool = null,
+    avoid_aoe_when_adds: ?bool = null,
+    focus_immortal_for_guts: ?bool = null,
+    prefer_same_color_chain: ?bool = null,
+    protect_support: ?bool = null,
+    max_skills_per_turn: ?u8 = null,
+    hold_np_turns: ?u8 = null,
+    avoid_buff_skills: ?bool = null,
+    disable_master_skills: ?bool = null,
+    buff_remove_on_boss: ?bool = null,
+    sync_buff_with_np: ?bool = null,
+    card_combo: ?[]const u8 = null,
+    limited_mystic_code: ?[]const u8 = null,
+    name: []const u8 = "",
 };
 
 pub const BattleDirective = struct {
@@ -67,6 +105,20 @@ pub const BattleDirective = struct {
     hold_np_turns: u8 = 0,
     /// 关卡惩罚主动增益（如法规之城）时避免使用以增益为主的技能。
     avoid_buff_skills: bool = false,
+    /// 禁用御主技能（限定/未知御主礼装）。
+    disable_master_skills: bool = false,
+    /// 对 Boss 优先施放敌方强化解除技能。
+    buff_remove_on_boss: bool = false,
+    /// 1T 增伤技能同步到有伤害宝具的回合。
+    sync_buff_with_np: bool = false,
+    /// 选卡色序偏好（"202" 等）。
+    card_combo: []const u8 = "",
+    /// 敌方名字优先级（按子串匹配，越靠前越优先；如伊凡四书）。
+    name_priority: []const []const u8 = &.{},
+    /// 指定本场御主礼装（"ares" = 凯妮斯宙斯战限定礼装）；空=按编队页识别。
+    limited_mystic_code: []const u8 = "",
+    /// 战斗开场按观察到的敌方 HP/数量选择变体。
+    variants: []const RuleVariant = &.{},
     /// 按波次覆盖指令（同一标题下不同波机制不同）。
     stage_overrides: []const StageOverride = &.{},
     guide_category: []const u8 = "",
@@ -74,6 +126,12 @@ pub const BattleDirective = struct {
     guide_status: []const u8 = "",
     guide_source: []const u8 = "",
     guide_notes: []const u8 = "",
+};
+
+/// 攻略规则可选推荐的智能编队槽位配置：servant/equip ID 为 tables/servantlist.tsv / equiplist.tsv 中的纯数字字符串。
+pub const SmartFormation = struct {
+    servants: []const []const u8 = &.{},
+    equips: []const []const u8 = &.{},
 };
 
 pub const QuestRule = struct {
@@ -94,7 +152,19 @@ pub const QuestRule = struct {
     max_skills_per_turn: u8 = 0,
     hold_np_turns: u8 = 0,
     avoid_buff_skills: bool = false,
+    disable_master_skills: bool = false,
+    buff_remove_on_boss: bool = false,
+    sync_buff_with_np: bool = false,
+    card_combo: []const u8 = "",
+    limited_mystic_code: []const u8 = "",
+    name_priority: []const []const u8 = &.{},
+    support_servant_id: i32 = 0,
+    support_template: []const u8 = "",
+    support_force_npc: bool = false,
+    variants: []const RuleVariant = &.{},
     stage_overrides: []const StageOverride = &.{},
+    /// 可选推荐智能编队（预留智能编队槽位；缺省为空）。
+    formation: SmartFormation = .{},
     /// 攻略可靠度分级："auto" / "partial" / "fail_safe" / ""。
     status: []const u8 = "",
     source: []const u8 = "",
@@ -117,6 +187,42 @@ const JsonStageOverride = struct {
     max_skills_per_turn: ?u8 = null,
     hold_np_turns: ?u8 = null,
     avoid_buff_skills: ?bool = null,
+    disable_master_skills: ?bool = null,
+    buff_remove_on_boss: ?bool = null,
+    sync_buff_with_np: ?bool = null,
+    card_combo: ?[]const u8 = null,
+};
+
+const JsonVariant = struct {
+    min_enemy_hp: i64 = 0,
+    max_enemy_hp: i64 = 0,
+    min_enemies: u8 = 0,
+    max_enemies: u8 = 0,
+    target_mode: ?[]const u8 = null,
+    force_safe: ?bool = null,
+    prefer_arts_charge: ?bool = null,
+    no_wave_hold: ?bool = null,
+    allow_support_np: ?bool = null,
+    detect_immortal_boss: ?bool = null,
+    focus_danger_np: ?bool = null,
+    avoid_aoe_when_adds: ?bool = null,
+    focus_immortal_for_guts: ?bool = null,
+    prefer_same_color_chain: ?bool = null,
+    protect_support: ?bool = null,
+    max_skills_per_turn: ?u8 = null,
+    hold_np_turns: ?u8 = null,
+    avoid_buff_skills: ?bool = null,
+    disable_master_skills: ?bool = null,
+    buff_remove_on_boss: ?bool = null,
+    sync_buff_with_np: ?bool = null,
+    card_combo: ?[]const u8 = null,
+    limited_mystic_code: ?[]const u8 = null,
+    name: []const u8 = "",
+};
+
+const JsonFormation = struct {
+    servants: ?[]const []const u8 = null,
+    equips: []const []const u8 = &.{},
 };
 
 const JsonRule = struct {
@@ -137,7 +243,18 @@ const JsonRule = struct {
     max_skills_per_turn: u8 = 0,
     hold_np_turns: u8 = 0,
     avoid_buff_skills: bool = false,
+    disable_master_skills: bool = false,
+    buff_remove_on_boss: bool = false,
+    sync_buff_with_np: bool = false,
+    card_combo: []const u8 = "",
+    limited_mystic_code: []const u8 = "",
+    name_priority: []const []const u8 = &.{},
+    support_servant_id: i32 = 0,
+    support_template: []const u8 = "",
+    support_force_npc: bool = false,
+    variants: []const JsonVariant = &.{},
     stage_overrides: []const JsonStageOverride = &.{},
+    formation: ?JsonFormation = null,
     status: []const u8 = "",
     source: []const u8 = "",
     notes: []const u8 = "",
@@ -202,6 +319,41 @@ fn parseTargetMode(raw: []const u8) ParseError!TargetMode {
     return std.meta.stringToEnum(TargetMode, raw) orelse return error.InvalidStrategyConfig;
 }
 
+fn parseOptTargetMode(raw: ?[]const u8) ParseError!?TargetMode {
+    const s = raw orelse return null;
+    if (s.len == 0) return null;
+    return try parseTargetMode(s);
+}
+
+const max_formation_slots: usize = 5;
+const max_formation_id_len: usize = 24;
+
+fn isValidFormationId(id: []const u8) bool {
+    if (id.len == 0 or id.len > max_formation_id_len) return false;
+    for (id) |c| {
+        if (c < '0' or c > '9') return false;
+    }
+    return true;
+}
+
+fn parseFormation(jf_opt: ?JsonFormation) ParseError!SmartFormation {
+    const jf = jf_opt orelse return .{};
+    const servants = jf.servants orelse return error.InvalidStrategyConfig;
+    if (servants.len > max_formation_slots or jf.equips.len > max_formation_slots) {
+        return error.InvalidStrategyConfig;
+    }
+    for (servants) |id| {
+        if (!isValidFormationId(id)) return error.InvalidStrategyConfig;
+    }
+    for (jf.equips) |id| {
+        if (!isValidFormationId(id)) return error.InvalidStrategyConfig;
+    }
+    return .{
+        .servants = servants,
+        .equips = jf.equips,
+    };
+}
+
 /// 解析攻略 JSON；字符串/规则切片连同原始字节副本由 Arena 持有。
 pub fn parse(allocator: std.mem.Allocator, text: []const u8, source_path: []const u8, from_disk: bool) ParseError!Loaded {
     var arena = std.heap.ArenaAllocator.init(allocator);
@@ -249,8 +401,42 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8, source_path: []cons
                 .max_skills_per_turn = jo.max_skills_per_turn,
                 .hold_np_turns = jo.hold_np_turns,
                 .avoid_buff_skills = jo.avoid_buff_skills,
+                .disable_master_skills = jo.disable_master_skills,
+                .buff_remove_on_boss = jo.buff_remove_on_boss,
+                .sync_buff_with_np = jo.sync_buff_with_np,
+                .card_combo = jo.card_combo,
             };
         }
+        const variants = try aa.alloc(RuleVariant, jr.variants.len);
+        for (jr.variants, 0..) |jv, k| {
+            variants[k] = .{
+                .min_enemy_hp = @max(0, jv.min_enemy_hp),
+                .max_enemy_hp = @max(0, jv.max_enemy_hp),
+                .min_enemies = jv.min_enemies,
+                .max_enemies = jv.max_enemies,
+                .target_mode = try parseOptTargetMode(jv.target_mode),
+                .force_safe = jv.force_safe,
+                .prefer_arts_charge = jv.prefer_arts_charge,
+                .no_wave_hold = jv.no_wave_hold,
+                .allow_support_np = jv.allow_support_np,
+                .detect_immortal_boss = jv.detect_immortal_boss,
+                .focus_danger_np = jv.focus_danger_np,
+                .avoid_aoe_when_adds = jv.avoid_aoe_when_adds,
+                .focus_immortal_for_guts = jv.focus_immortal_for_guts,
+                .prefer_same_color_chain = jv.prefer_same_color_chain,
+                .protect_support = jv.protect_support,
+                .max_skills_per_turn = jv.max_skills_per_turn,
+                .hold_np_turns = jv.hold_np_turns,
+                .avoid_buff_skills = jv.avoid_buff_skills,
+                .disable_master_skills = jv.disable_master_skills,
+                .buff_remove_on_boss = jv.buff_remove_on_boss,
+                .sync_buff_with_np = jv.sync_buff_with_np,
+                .card_combo = jv.card_combo,
+                .limited_mystic_code = jv.limited_mystic_code,
+                .name = jv.name,
+            };
+        }
+        const formation = try parseFormation(jr.formation);
         out[i] = .{
             .category = if (jr.category.len > 0) jr.category else "general",
             .keys = jr.keys,
@@ -269,7 +455,18 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8, source_path: []cons
             .max_skills_per_turn = jr.max_skills_per_turn,
             .hold_np_turns = jr.hold_np_turns,
             .avoid_buff_skills = jr.avoid_buff_skills,
+            .disable_master_skills = jr.disable_master_skills,
+            .buff_remove_on_boss = jr.buff_remove_on_boss,
+            .sync_buff_with_np = jr.sync_buff_with_np,
+            .card_combo = jr.card_combo,
+            .limited_mystic_code = jr.limited_mystic_code,
+            .name_priority = jr.name_priority,
+            .support_servant_id = jr.support_servant_id,
+            .support_template = jr.support_template,
+            .support_force_npc = jr.support_force_npc,
+            .variants = variants,
             .stage_overrides = overrides,
+            .formation = formation,
             .status = jr.status,
             .source = jr.source,
             .notes = jr.notes,
@@ -460,6 +657,13 @@ pub fn directiveFor(rule: ?QuestRule, is_forced_npc: bool) BattleDirective {
             .max_skills_per_turn = r.max_skills_per_turn,
             .hold_np_turns = r.hold_np_turns,
             .avoid_buff_skills = r.avoid_buff_skills,
+            .disable_master_skills = r.disable_master_skills,
+            .buff_remove_on_boss = r.buff_remove_on_boss,
+            .sync_buff_with_np = r.sync_buff_with_np,
+            .card_combo = r.card_combo,
+            .limited_mystic_code = r.limited_mystic_code,
+            .name_priority = r.name_priority,
+            .variants = r.variants,
             .stage_overrides = r.stage_overrides,
             .guide_category = r.category,
             .guide_name = r.name,

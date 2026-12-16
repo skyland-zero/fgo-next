@@ -179,12 +179,15 @@ pub const Detect = struct {
     pub fn areCommandCardsVisible(self: *const Detect) bool {
         const img = self.frame() orelse return false;
         const colors = [_][]const u8{ "arts", "quick", "buster" };
-        var hits: usize = 0;
-        if (self.anyMatch(img, &colors, rr(80, 537, 80 + 51, 581), 0.2)) hits += 1;
-        if (self.anyMatch(img, &colors, rr(80 + 257 * 2, 537, 80 + 257 * 2 + 51, 581), 0.2)) hits += 1;
-        if (hits >= 2) return true;
-        if (hits == 0) return false;
-        return self.anyMatch(img, &colors, rr(80 + 257 * 4, 537, 80 + 257 * 4 + 51, 581), 0.2);
+        // 五个卡位任意一位还能识别出卡色即认为仍在选卡界面。
+        // 已选卡的行动标签会遮住该位卡色；旧逻辑只查 1/3/5 位且前两位都没命中就返回 false，
+        // 导致「已选 2 张等第 3 张」被当未知界面干等，无法触发选卡停滞补选。
+        var i: usize = 0;
+        while (i < 5) : (i += 1) {
+            const x = 80 + 257 * @as(i32, @intCast(i));
+            if (self.anyMatch(img, &colors, rr(x, 537, x + 51, 581), 0.2)) return true;
+        }
+        return false;
     }
 
     /// 战斗速度图标区域：只框右上角三角图标，避开下方「战斗速度」文字。
@@ -896,13 +899,15 @@ pub const Detect = struct {
         .{ .top = .{ .x = 524, .y = 0, .w = 40, .h = 17 }, .left = .{ .x = 495, .y = 29, .w = 26, .h = 29 }, .min_hits = 30 },
     };
     /// 双排 6 敌：各位置独立标定 ROI（MaaFgo 双排敌人N_选中 同款区域）。
+    /// 顺序与 getEnemyClass/getEnemyHp/enemyClickRectGrid2 对齐：0..2 上排，3..5 下排。
+    /// 旧表是下排在前、上排在后，导致选目标点到另一排（HP 读上排、点击下排）。
     const double_row_target_rois = [_]EnemyTargetRois{
-        .{ .top = .{ .x = 31, .y = 100, .w = 23, .h = 14 }, .left = .{ .x = 4, .y = 120, .w = 17, .h = 22 }, .min_hits = 15 },
-        .{ .top = .{ .x = 231, .y = 100, .w = 23, .h = 14 }, .left = .{ .x = 204, .y = 120, .w = 17, .h = 22 }, .min_hits = 15 },
-        .{ .top = .{ .x = 431, .y = 100, .w = 23, .h = 14 }, .left = .{ .x = 404, .y = 120, .w = 17, .h = 22 }, .min_hits = 15 },
         .{ .top = .{ .x = 131, .y = 1, .w = 23, .h = 14 }, .left = .{ .x = 104, .y = 21, .w = 17, .h = 22 }, .min_hits = 15 },
         .{ .top = .{ .x = 331, .y = 1, .w = 23, .h = 14 }, .left = .{ .x = 304, .y = 21, .w = 17, .h = 22 }, .min_hits = 15 },
         .{ .top = .{ .x = 531, .y = 1, .w = 23, .h = 14 }, .left = .{ .x = 504, .y = 21, .w = 17, .h = 22 }, .min_hits = 15 },
+        .{ .top = .{ .x = 31, .y = 100, .w = 23, .h = 14 }, .left = .{ .x = 4, .y = 120, .w = 17, .h = 22 }, .min_hits = 15 },
+        .{ .top = .{ .x = 231, .y = 100, .w = 23, .h = 14 }, .left = .{ .x = 204, .y = 120, .w = 17, .h = 22 }, .min_hits = 15 },
+        .{ .top = .{ .x = 431, .y = 100, .w = 23, .h = 14 }, .left = .{ .x = 404, .y = 120, .w = 17, .h = 22 }, .min_hits = 15 },
     };
 
     pub const EnemyTargetProbe = struct {
@@ -1083,6 +1088,9 @@ pub const Detect = struct {
 
     /// 阵型判定：先测与 6 敌区几何完全无重叠的 3 敌第 0 槽 (5..97, 2..76)；
     /// 高置信命中 (<0.05) 直判 grid=0，未命中的 3 敌也会把 slot0 结果缓存，消除 getEnemyClass(0) 二次扫描。
+    /// 6 敌小图模板必须高置信命中（实测真匹配 0.013~0.035，相邻误类 >=0.14）；旧 0.18 阈值会把
+    /// 兽阶/特殊单 Boss（x=5 不识别）的 0.17 弱匹配误判成 grid=2，随后 getEnemyHpAll 用错 ROI
+    /// 把 30 万血 Boss 读成 2,000~23,000，AI 误以为残血而放弃宝具。低置信一律回退 3 敌布局。
     pub fn setupEnemyGrid(self: *Detect) u8 {
         self.prefetched_enemy0_valid = false;
         self.prefetched_enemy0_cls = null;
@@ -1095,7 +1103,8 @@ pub const Detect = struct {
         }
         for (0..3) |i| {
             const x = 110 + 200 * @as(i32, @intCast(i));
-            if (self.selectClass(.s75, rr(x, 1, x + 63, 48)) != null) {
+            const g2 = self.selectClassScore(.s75, rr(x, 1, x + 63, 48), 0.08);
+            if (g2.cls != null) {
                 self.enemy_grid = 2;
                 return self.enemy_grid;
             }
@@ -1185,10 +1194,19 @@ pub const Detect = struct {
         _ = img;
         if (tmpl.width == 0 or region.w < @as(i32, @intCast(tmpl.width)) or region.h < @as(i32, @intCast(tmpl.height))) return 0;
         const m = self.ctx.ocvReady() orelse return 0;
+        const t0 = std.Io.Timestamp.now(self.ctx.deps.io, .awake).toNanoseconds();
         // ABI v4：一次 matchTemplate 得到整区结果矩阵，C++ 侧统计阈值连通域；
         // 旧 DLL（缺 ocv_count_components）或区域越界时回退逐点 scoreAt。
-        if (m.countComponents(tmpl, region, 0.1)) |cnt| return cnt;
-        return self.countComponentsSlow(m, tmpl, region);
+        const cnt = m.countComponents(tmpl, region, 0.1) orelse self.countComponentsSlow(m, tmpl, region);
+        const ms: f64 = @as(f64, @floatFromInt(@max(0, std.Io.Timestamp.now(self.ctx.deps.io, .awake).toNanoseconds() - t0))) / 1_000_000.0;
+        const area: i64 = @as(i64, @max(region.w, 0)) * @as(i64, @max(region.h, 0));
+        const nm = if (tmpl.name.len > 0) tmpl.name else "charge_small";
+        self.ctx.techLogf(
+            "info",
+            "[match] op=cc fg={d} name={s} r={d},{d},{d},{d} ra={d} full=0 thr=0.100 sc=- hit={d} cnt={d} calc=1 n=1 ms={d:.2}",
+            .{ self.ctx.frame_gen, nm, region.x, region.y, region.w, region.h, area, if (cnt > 0) @as(u8, 1) else 0, cnt, ms },
+        );
+        return cnt;
     }
 
     fn countComponentsSlow(self: *const Detect, m: *opencv_shim.Matcher, tmpl: *const vision.Template, region: Rect) usize {

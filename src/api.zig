@@ -27,6 +27,12 @@ pub const reload_route = "/api/admin/reload";
 /// UI WebSocket 主通道（复用 60715 HTTP Upgrade）。
 pub const ui_ws_route = "/ws/ui";
 
+// 编队配置 / 从者礼装目录（编队页使用）。
+pub const formations_route = "/api/formations";
+pub const catalog_servants_route = "/api/catalog/servants";
+pub const catalog_equips_route = "/api/catalog/equips";
+pub const catalog_image_route = "/api/catalog/image";
+
 // 通知面（可插拔渠道：飞书为第一个实现，后续可加钉钉/Telegram 等）。
 pub const notify_config_route = "/api/notify/config";
 pub const notify_status_route = "/api/notify/status";

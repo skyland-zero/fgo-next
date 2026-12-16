@@ -19,6 +19,7 @@ const plan_mod = @import("plan.zig");
 const presets_mod = @import("presets.zig");
 const support_mod = @import("support.zig");
 const interlude_strategy = @import("interlude_strategy.zig");
+const formation_mod = @import("formation.zig");
 
 pub const FarmOptions = struct {
     times: i64 = 1, // 0=无限（直到取消/AP 空无苹果）
@@ -42,6 +43,10 @@ pub const FarmOptions = struct {
     apples: i64 = 0,
     apple_kind: i64 = 0,
     auto_formation: bool = false,
+    /// 新编队设置："":沿用旧 team/当前编队；"specified":指定编队；"auto":自动编队；"smart":攻略智能编队。
+    formation_mode: []const u8 = "",
+    /// 指定编队槽位号（1..9 字符串）或编队名称对应的 slot 字符串。
+    formation_id: []const u8 = "",
     // 通用任务选项（截图任务输出目录 / 关闭游戏包名 / 一键日常）。
     output: []const u8 = "",
     pkg: []const u8 = "",
@@ -290,6 +295,29 @@ pub fn eatApple(ctx: *context.Context, left: *i64, kind: i64) bool {
     return true;
 }
 
+fn smartSpecFromRule(rule: interlude_strategy.QuestRule) ?formation_mod.SmartSpec {
+    const f = rule.formation;
+    if (f.servants.len == 0) return null;
+    return .{ .servants = f.servants, .equips = f.equips };
+}
+
+/// 在队伍确认页按任务新编队设置（formation_mode）准备编队；空模式直接返回 true（旧行为）。
+fn prepareFormationForBattle(
+    ctx: *context.Context,
+    detect: *detect_mod.Detect,
+    strategies: *?interlude_strategy.Loaded,
+    opts: FarmOptions,
+) bool {
+    if (opts.formation_mode.len == 0) return true;
+    var smart: ?formation_mod.SmartSpec = null;
+    const primary = if (opts.quest_title.len > 0) opts.quest_title else opts.quest;
+    const secondary = if (opts.chapter.len > 0) opts.chapter else opts.quest;
+    if (strategies.*) |*s| {
+        if (s.matchQuest(primary, secondary)) |rule| smart = smartSpecFromRule(rule);
+    }
+    return formation_mod.prepareAtFormationPage(ctx, detect, opts.formation_mode, opts.formation_id, smart);
+}
+
 fn waitFormation(ctx: *context.Context, detect: *detect_mod.Detect, settle_ms: i64) bool {
     const start = nowMs(ctx);
     while (!ctx.isCancelled()) {
@@ -489,6 +517,7 @@ pub fn run(ctx: *context.Context, opts_in: FarmOptions, progress: Progress) void
                 if (!waitFormation(ctx, &detect, opts.settle_ms)) break :outer;
                 saw_formation = true;
                 _ = refreshOrLog(ctx);
+                if (!prepareFormationForBattle(ctx, &detect, &strategies, opts)) break :outer;
                 support_mod.cacheFormation(ctx, &detect);
                 if (detect.find("battlebegin", vision.Rect{ .x = 1070, .y = 632, .w = 200, .h = 78 }, 0.05)) |p| {
                     const n = vision.toNormalized(p.x, p.y);
@@ -524,7 +553,7 @@ pub fn run(ctx: *context.Context, opts_in: FarmOptions, progress: Progress) void
                 if (!support_mod.choose(ctx, &detect, &support_cfg, opts.settle_ms)) break :outer;
                 if (!waitFormation(ctx, &detect, opts.settle_ms)) break :outer;
                 saw_formation = true;
-                if (opts.team > 0) {
+                if (opts.formation_mode.len == 0 and opts.team > 0) {
                     const cur = detect.getTeamIndex() orelse -1;
                     if (cur + 1 != opts.team) {
                         keys.tapCenter(ctx, keys.teamTabRect(@intCast(@max(0, @min(14, opts.team - 1)))));
@@ -533,6 +562,7 @@ pub fn run(ctx: *context.Context, opts_in: FarmOptions, progress: Progress) void
                 }
                 // 编队开始：模板命中中心点击（battlebegin 即开始战斗按钮），无命中回落空格键位。
                 _ = refreshOrLog(ctx);
+                if (!prepareFormationForBattle(ctx, &detect, &strategies, opts)) break :outer;
                 support_mod.cacheFormation(ctx, &detect);
                 if (detect.find("battlebegin", vision.Rect{ .x = 1070, .y = 632, .w = 200, .h = 78 }, 0.05)) |p| {
                     const n = vision.toNormalized(p.x, p.y);
@@ -567,6 +597,8 @@ pub fn run(ctx: *context.Context, opts_in: FarmOptions, progress: Progress) void
                     break :outer;
                 }
                 saw_formation = true;
+                _ = refreshOrLog(ctx);
+                if (!prepareFormationForBattle(ctx, &detect, &strategies, opts)) break :outer;
                 support_mod.cacheFormation(ctx, &detect);
                 if (detect.find("battlebegin", vision.Rect{ .x = 1070, .y = 632, .w = 200, .h = 78 }, 0.05)) |p| {
                     const n = vision.toNormalized(p.x, p.y);
