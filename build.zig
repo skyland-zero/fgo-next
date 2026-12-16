@@ -108,6 +108,29 @@ pub fn build(b: *std.Build) void {
     });
     b.installArtifact(mcp_exe);
 
+    // 离线性能基准工具（合成帧驱动真实管线，见 dev/bench_perf.zig 头注释）。
+    const perf_bench_exe = b.addExecutable(.{
+        .name = "fgo-perf-bench",
+        .use_llvm = if (use_self_hosted) false else null,
+        .use_lld = if (use_self_hosted) false else null,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("dev/bench_perf.zig"),
+            .target = target,
+            .optimize = optimize,
+            .strip = strip,
+            .imports = &.{
+                .{ .name = "fgo_next", .module = mod },
+            },
+        }),
+    });
+    b.installArtifact(perf_bench_exe);
+
+    const perf_bench_step = b.step("perf-bench", "Run offline perf bench (dev/bench_perf.zig)");
+    const perf_bench_cmd = b.addRunArtifact(perf_bench_exe);
+    perf_bench_step.dependOn(&perf_bench_cmd.step);
+    perf_bench_cmd.step.dependOn(b.getInstallStep());
+    perf_bench_cmd.addPassthruArgs();
+
     if (enable_opencv) {
         const install_shim = b.addInstallFile(
             b.path("third_party/opencv-shim/prebuilt/fgo_opencv_shim.dll"),

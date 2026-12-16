@@ -693,6 +693,44 @@ pub const Detect = struct {
         const x = 220 + 317 * @as(i32, @intCast(pos));
         return self.ocrIntOr(rr(x, 655, x + 51, 680), -1);
     }
+    /// 批量读取场上从者 HP（仅 positions 里的槽位走一次批 OCR；语义与逐个单条版一致）。
+    pub fn getFieldServantHpList(self: *const Detect, positions: []const usize) [3]i64 {
+        return self.fieldStatList(positions, .hp);
+    }
+    /// 批量读取场上从者 NP 充能（仅 positions 里的槽位走一次批 OCR；批失败逐个回退，失败记 -1）。
+    pub fn getFieldServantNpList(self: *const Detect, positions: []const usize) [3]i64 {
+        return self.fieldStatList(positions, .np);
+    }
+
+    const FieldStat = enum { hp, np };
+
+    fn fieldStatList(self: *const Detect, positions: []const usize, kind: FieldStat) [3]i64 {
+        const fallback: i64 = if (kind == .hp) 0 else -1;
+        var out: [3]i64 = @splat(fallback);
+        const rn = @min(positions.len, 3);
+        if (rn == 0) return out;
+        var rois: [3]vision.Rect = undefined;
+        for (positions[0..rn], 0..) |pos, k| {
+            const p: i32 = @intCast(pos);
+            rois[k] = switch (kind) {
+                .hp => rr(200 + 317 * p, 620, 293 + 317 * p, 644),
+                .np => rr(220 + 317 * p, 655, 271 + 317 * p, 680),
+            };
+        }
+        const alloc = self.ctx.deps.allocator;
+        if (self.ctx.ocrTextBatch(rois[0..rn])) |texts| {
+            defer {
+                for (texts) |t| {
+                    if (t.len > 0) alloc.free(t);
+                }
+                alloc.free(texts);
+            }
+            for (texts, 0..) |t, k| out[positions[k]] = ocr_mod.parseDigits(t);
+        } else |_| {
+            for (0..rn) |k| out[positions[k]] = self.ocrIntOr(rois[k], fallback);
+        }
+        return out;
+    }
 
     // ---- 卡牌感知 ----
 

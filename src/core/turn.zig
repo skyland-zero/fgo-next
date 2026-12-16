@@ -1725,11 +1725,16 @@ pub const Turn = struct {
 
     fn captureTurnState(self: *const Turn) TurnState {
         var st = TurnState{};
+        var np_pos: [3]usize = undefined;
+        var np_n: usize = 0;
         for (0..3) |i| {
             if (self.slotActive(i)) {
-                st.np[i] = self.detect.getFieldServantNp(i);
+                np_pos[np_n] = i;
+                np_n += 1;
             }
         }
+        const np_all = self.detect.getFieldServantNpList(np_pos[0..np_n]);
+        for (np_pos[0..np_n]) |i| st.np[i] = np_all[i];
         for (self.enemy_hp) |hp| {
             st.enemy_hp_sum += hp;
             if (hp > 0) st.enemy_alive += 1;
@@ -1751,9 +1756,16 @@ pub const Turn = struct {
     fn ensureServantHp(self: *const Turn, st: *TurnState) void {
         if (st.hp_scanned) return;
         st.hp_scanned = true;
+        var hp_pos: [3]usize = undefined;
+        var hp_n: usize = 0;
         for (0..3) |i| {
-            if (self.slotActive(i)) st.hp[i] = self.detect.getFieldServantHp(i);
+            if (self.slotActive(i)) {
+                hp_pos[hp_n] = i;
+                hp_n += 1;
+            }
         }
+        const hp_all = self.detect.getFieldServantHpList(hp_pos[0..hp_n]);
+        for (hp_pos[0..hp_n]) |i| st.hp[i] = hp_all[i];
     }
 
     fn ensureEnemyNpFull(self: *Turn, st: *TurnState) void {
@@ -2980,11 +2992,16 @@ pub const Turn = struct {
     fn chooseTacticalTarget(self: *Turn, st: *TurnState, skills_cast: bool) void {
         if (!st.hp_readable or st.enemy_alive == 0) return;
         if (skills_cast) {
+            var np_pos: [3]usize = undefined;
+            var np_n: usize = 0;
             for (0..3) |i| {
                 if (self.slotActive(i) and st.np[i] < 100 and self.npTypeOf(i) == 0) {
-                    st.np[i] = self.detect.getFieldServantNp(i);
+                    np_pos[np_n] = i;
+                    np_n += 1;
                 }
             }
+            const np_all = self.detect.getFieldServantNpList(np_pos[0..np_n]);
+            for (np_pos[0..np_n]) |i| st.np[i] = np_all[i];
         }
         var st_carrier: ?usize = null;
         var st_atk: i64 = -1;

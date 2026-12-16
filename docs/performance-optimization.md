@@ -360,3 +360,12 @@ MaaFgo 空闲拆分：`MaaFgo.exe` 150.9MB / 116.5MB（工作集/私有）、Web
   2. detect_interlude.zig：hasTapHintBottom 只做模板 + 底部两路 OCR；hasTapHint 保留 3 路标题/副标题 OCR 兜底。
   3. battle.zig：提示探测按帧序号去重；低运动帧 350ms 间隔全量探测，高运动动画帧 fast 800ms / safe 1100ms 只查底部提示，每 3s 一次完整标题 OCR 兜底。
 - 实测：绝望性的过去与希望性的未来（113.6s/3 回合）ocr=502/6253ms，提示探测 85 次命中 1 次；随后 109.2s/3 回合 ocr=518/6825ms、87 次命中 0；引导期进程 CPU 约 0.135~0.153 核。zig build -Doptimize=ReleaseFast 通过。
+
+## 8. 2026-12-16 离线基准工具与场上 HP/NP 批 OCR
+
+- 新增 `dev/bench_perf.zig` + `build.zig` 的 `perf-bench` 步骤（产物 `fgo-perf-bench.exe`，不进正式发布包）：合成帧假设备驱动真实 `Context`/`Detect`/OpenCV shim/ORT 管线，不依赖真机。运行：`zig build -Doptimize=ReleaseFast perf-bench -- --templates assets/templates --ocr <ocr目录> [--frame <1280x720 RGBA raw>] [--reps n]`。输出 `BENCH <name> median_ms=.. mean_ms=.. min_ms=.. reps=..`（ocr_serial3/batch3 另含 `cpu_per_rep_ms`，经 GetProcessTimes 计 user+kernel）。
+- 基线结论（ReleaseFast）：refresh 约 0.19ms、小 ROI 匹配（含整帧转 RGB）约 0.39ms、战斗轮询链约 1.15ms/拍，均非热点；全帧匹配约 112ms（生产轮询不走全帧）、纯 Zig 全帧约 8.6~10.8s（运行时已 fail-closed，不在路径上）。OCR 单条约 12~13ms（宽 ROI 28ms），且 bench_ocr 拆分显示预处理 0.05~0.5ms、CTC 解码 0.16~0.8ms，耗时几乎全在 ORT 推理本身，故 fillQuad/CTC 微优化上限 <3%，本轮未做。
+- 优化：`Detect` 新增 `getFieldServantHpList`/`getFieldServantNpList`（只读 positions 里的槽位、一次批 OCR、批失败逐个回退，HP 回退 0 / NP 回退 -1 与单条版一致，解析同走 parseDigits）；`Turn` 的 `captureTurnState`/`ensureServantHp`/`chooseTacticalTarget` 改为批量读取。ROI、解析、回退、同一帧读取语义与单条版逐项对齐，任务流程/点击/等待未动。
+- 对比（同一轮、同一图、3 个 HP ROI）：串行墙钟 36.8ms / 总 CPU 65.6ms → 批处理 30.7ms（-17%）/ 53.1ms（-19%）。批处理省的是单次 Run 的线程唤醒/张量创建等固定开销，计算量不变，故墙钟与总 CPU 同降。
+- 验证：ReleaseFast 全量构建（双目标 + perf-bench）通过；bench_perf 前后两轮 + CPU 复测一致；未跑 `zig build test`（按单元测试纪律）；未实机跑战斗复测（离线口径，批/串行文本一致）。
+
