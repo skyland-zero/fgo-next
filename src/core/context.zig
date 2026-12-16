@@ -1591,6 +1591,19 @@ pub const Context = struct {
     /// 先逐 ROI 查帧缓存，只把未命中的 ROI 一次交给 OCR 后端批推理（OrtOcr
     /// 按相近宽度分组、每组最多 4 个一次 rec）；返回数组与入参等长，
     /// 每个字符串和返回的外层切片都由调用方用 deps.allocator 释放。
+    /// 裁剪区域放大后 OCR（小字检测不稳时用，如从者名；返回内存归调用方释放）。
+    pub fn ocrTextUpscaled(self: *const Context, r: vision.Rect, scale: u32) CtxError![]const u8 {
+        const alloc = self.deps.allocator;
+        const img = self.frame() orelse return error.NoFrame;
+        const o = self.deps.ocr orelse return error.OcrUnavailable;
+        var cropped = vision.crop(alloc, img, r) catch return error.OutOfMemory;
+        defer cropped.deinit(alloc);
+        var big = vision.resize(alloc, &cropped, cropped.width * scale, cropped.height * scale) catch return error.OutOfMemory;
+        defer big.deinit(alloc);
+        const res = o.text(alloc, &big, .{ .x = 0, .y = 0, .w = @intCast(big.width), .h = @intCast(big.height) }) catch |e| return @errorCast(e);
+        return res.text;
+    }
+
     pub fn ocrTextBatch(self: *const Context, rois: []const vision.Rect) CtxError![][]u8 {
         const alloc = self.deps.allocator;
         const out = alloc.alloc([]u8, rois.len) catch return error.OutOfMemory;
@@ -1748,7 +1761,7 @@ pub const Context = struct {
     /// 调用方须已确认停留在选择列表页；按钮状态无法确认时返回 false（不盲点）。
     pub fn ensureDenseList(self: *Context) bool {
         const zoom_roi = vision.Rect{ .x = 2, .y = 598, .w = 110, .h = 122 };
-        const zoom_btn = vision.Rect{ .x = 19, .y = 670, .w = 11, .h = 10 };
+        const zoom_btn = vision.Rect{ .x = 25, .y = 668, .w = 16, .h = 16 };
         var neither_streak: usize = 0;
         for (0..8) |_| {
             if (self.isCancelled()) return false;

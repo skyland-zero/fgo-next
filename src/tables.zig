@@ -12,6 +12,7 @@ const std = @import("std");
 const servantdata_tsv = @embedFile("servantdata_tsv");
 const skillmeta_tsv = @embedFile("skillmeta_tsv");
 const servantlist_tsv = @embedFile("servantlist_tsv");
+const servantstats_tsv = @embedFile("servantstats_tsv");
 const equiplist_tsv = @embedFile("equiplist_tsv");
 
 pub const SkillTag = struct {
@@ -197,6 +198,50 @@ pub fn loadServantList(allocator: std.mem.Allocator) ![]ServantListRow {
 pub fn findServantListById(rows: []const ServantListRow, id: []const u8) ?*const ServantListRow {
     for (rows) |*r| {
         if (std.mem.eql(u8, r.id, id)) return r;
+    }
+    return null;
+}
+
+/// 从者数值成长表（Atlas Academy nice 的 atkGrowth/hpGrowth 每级绝对值，dev/gen_servantstats.mjs 生成）。
+/// atk_raw/hp_raw 为逗号分隔的每级数值（下标 = 等级-1），仅供选人身份核验。
+pub const ServantStatsRow = struct {
+    id: []const u8,
+    atk_raw: []const u8,
+    hp_raw: []const u8,
+};
+
+pub fn loadServantStats(allocator: std.mem.Allocator) ![]ServantStatsRow {
+    var rows: std.ArrayList(ServantStatsRow) = .empty;
+    errdefer rows.deinit(allocator);
+    var lines = std.mem.splitScalar(u8, servantstats_tsv, '\n');
+    _ = lines.next();
+    while (lines.next()) |line| {
+        const trimmed = std.mem.trim(u8, line, "\r");
+        if (trimmed.len == 0) continue;
+        var fields = std.mem.splitScalar(u8, trimmed, '\t');
+        const id = fields.next() orelse continue;
+        const atk_raw = fields.next() orelse continue;
+        const hp_raw = fields.next() orelse continue;
+        try rows.append(allocator, .{ .id = id, .atk_raw = atk_raw, .hp_raw = hp_raw });
+    }
+    return rows.toOwnedSlice(allocator);
+}
+
+pub fn findServantStats(rows: []const ServantStatsRow, id: []const u8) ?*const ServantStatsRow {
+    for (rows) |*r| {
+        if (std.mem.eql(u8, r.id, id)) return r;
+    }
+    return null;
+}
+
+/// 取等级（1 起）的数值；越界返回 null。
+pub fn statAtLevel(raw: []const u8, level: i64) ?i64 {
+    if (level < 1) return null;
+    var it = std.mem.splitScalar(u8, raw, ',');
+    var cur: i64 = 1;
+    while (it.next()) |part| {
+        if (cur == level) return std.fmt.parseInt(i64, part, 10) catch return null;
+        cur += 1;
     }
     return null;
 }

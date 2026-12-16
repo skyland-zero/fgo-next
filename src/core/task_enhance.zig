@@ -96,8 +96,28 @@ fn refreshOk(ctx: *context.Context) bool {
     return true;
 }
 
+fn parseFirstInt(text: []const u8) ?i64 {
+    var value: i64 = -1;
+    var digits_seen = false;
+    for (text) |c| {
+        if (c >= '0' and c <= '9') {
+            if (value < 0) value = 0;
+            value = value * 10 + (c - '0');
+            digits_seen = true;
+            if (value > 1_000_000) return null;
+        } else if (digits_seen and c != ',' and c != '.') {
+            break;
+        }
+    }
+    if (!digits_seen) return null;
+    return value;
+}
+
 fn ocrLevel(ctx: *context.Context, roi: Rect) ?i64 {
-    const v = ctx.ocrInt(roi) catch return null;
+    const text = ctx.ocrText(roi) catch return null;
+    defer ctx.deps.allocator.free(text);
+    // OCR 原文形如「1/50」「等级1/50」：取第一段整数（跳过千分位逗号），整串转整数会失败。
+    const v = parseFirstInt(text) orelse return null;
     if (v < 1 or v > 120) return null;
     return v;
 }
@@ -119,7 +139,10 @@ fn matchResized(ctx: *context.Context, name: []const u8, w: u32, h: u32, roi: Re
 }
 
 fn onEnhancePage(ctx: *context.Context) bool {
-    return hit(ctx, "enhance/interface_mark", enhance_mark_roi) or hit(ctx, "enhance/interface_judge", full);
+    // 覆盖三种页面：顶层菜单（judge）、未选人强化页（mark/+）、已选人强化页（标题模板）。
+    return hit(ctx, "enhance/interface_mark", enhance_mark_roi) or
+        ctx.matchInfoQuiet("enhance/interface_judge", full, 0.08).hit.found or
+        ctx.matchInfoQuiet("enhance/page_title_servant", full, 0.02).hit.found;
 }
 
 /// 从主界面导航到从者强化界面（MaaFgo `强化从者-导航到强化界面`）。
@@ -128,7 +151,40 @@ fn navigateToEnhance(ctx: *context.Context) bool {
     const start = std.Io.Timestamp.now(ctx.deps.io, .awake).toMilliseconds();
     while (!ctx.isCancelled()) {
         if (!refreshOk(ctx)) return false;
+        // deadline 检查必须在 tapHit 分支之前：命中分支会 continue，绕过则永不超时。
+        {
+            const now = std.Io.Timestamp.now(ctx.deps.io, .awake).toMilliseconds();
+            if (now - start > deadline_ms) {
+                ctx.log("error", "未能进入从者强化界面，停机保留现场");
+                return false;
+            }
+        }
+        if (ctx.matchInfoQuiet("enhance/overflow_close", Rect{ .x = 480, .y = 520, .w = 360, .h = 140 }, 0.05).hit.found) {
+            _ = tapHit(ctx, "enhance/overflow_close", Rect{ .x = 480, .y = 520, .w = 360, .h = 140 }, "关闭溢出提示");
+            _ = ctx.sleepMs(800);
+            continue;
+        }
+        // 残留素材选择页：先点左上「关闭」退回强化页（clear_all 模板命中为据）。
+        if (ctx.matchInfoQuiet("enhance/clear_all", clear_all_roi, 0.30).hit.found) {
+            _ = tapHit(ctx, "enhance/close_btn", Rect{ .x = 0, .y = 0, .w = 220, .h = 110 }, "关闭素材页");
+            _ = ctx.sleepMs(1000);
+            continue;
+        }
+        // 残留在结果页：点掉「请点击游戏界面」区回到强化页。
+        if (hasAnyText(ctx, result_touch_roi, &.{ "请点击", "タッチ", "タップ" })) {
+            tapRect(ctx, result_touch_roi, "跳过结果演出");
+            _ = ctx.sleepMs(800);
+            continue;
+        }
         if (onEnhancePage(ctx)) return true;
+        // 再临页回强化页：横幅点不动，走左上「返回强化菜单」回顶层菜单（下一轮迭代再进强化页）。
+        if (ctx.matchInfoQuiet("enhance/goto_enhance_btn", full, 0.05).hit.found) {
+            if (!tapHit(ctx, "enhance/back_menu_btn", Rect{ .x = 0, .y = 0, .w = 220, .h = 110 }, "返回强化菜单")) {
+                _ = tapHit(ctx, "enhance/goto_enhance_btn", full, "前往强化从者");
+            }
+            _ = ctx.sleepMs(1200);
+            continue;
+        }
         if (tapHit(ctx, "inventory/menu", menu_roi, "打开 MENU")) {
             _ = ctx.sleepMs(800);
             continue;
@@ -153,62 +209,231 @@ fn selectServant(ctx: *context.Context, catalog: []const tables.ServantListRow, 
         ctx.logf("error", "图鉴表中没有从者 id {s}，停机", .{id});
         return false;
     };
-    if (!ctx.ensureDenseList()) {
+    const stats_rows = tables.loadServantStats(ctx.deps.allocator) catch &.{};
+    defer {
+        if (stats_rows.len > 0) ctx.deps.allocator.free(stats_rows);
+    }
+    // 残留在素材选择页时先退出回强化页。
+    if (ctx.matchInfoQuiet("enhance/clear_all", clear_all_roi, 0.30).hit.found) {
+        _ = tapHit(ctx, "enhance/close_btn", Rect{ .x = 0, .y = 0, .w = 220, .h = 110 }, "关闭素材页");
+        _ = ctx.sleepMs(1200);
+        if (!refreshOk(ctx)) return false;
+    }
+    // 打开从者选择列表（模板优先，OCR 仅兜底）：强化页选择框「+」模板 → 顶层菜单「从者强化」条 → OCR 面板证据。
+    {
+        const zoom_roi = Rect{ .x = 2, .y = 598, .w = 110, .h = 122 };
+        const panel_roi = Rect{ .x = 0, .y = 80, .w = 430, .h = 630 };
+        _ = refreshOk(ctx);
+        const list_open = ctx.matchInfoQuiet("bond_fill/icon_scale_dense", zoom_roi, 0.14).hit.found or
+            ctx.matchInfoQuiet("bond_fill/icon_scale_large", zoom_roi, 0.14).hit.found or
+            ctx.matchInfoQuiet("inventory/icon_scale_small", zoom_roi, 0.14).hit.found;
+        if (!list_open) {
+            var opened = false;
+            // 第一优先：强化页左侧选择框「+」模板。
+            if (hit(ctx, "enhance/servant_select_plus", panel_roi)) {
+                opened = tapHit(ctx, "enhance/servant_select_plus", panel_roi, "打开从者选择列表");
+            }
+            // 顶层菜单：先点「从者强化」条进强化页，再点「+」。仅当顶层菜单判据命中时才点条目（防强化页页眉误匹配）。
+            if (!opened and ctx.matchInfoQuiet("enhance/servant_up_bar", full, 0.02).hit.found) {
+                _ = tapHit(ctx, "enhance/servant_up_bar", full, "进入从者强化页");
+                _ = ctx.sleepMs(1500);
+                if (!refreshOk(ctx)) return false;
+                if (hit(ctx, "enhance/servant_select_plus", panel_roi)) {
+                    opened = tapHit(ctx, "enhance/servant_select_plus", panel_roi, "打开从者选择列表");
+                }
+            }
+            // 兜底（慢）：OCR 面板「点击选择」/ 已选人页「重新选择从者」证据驱动。
+            if (!opened) {
+                const ocr_panel_roi = Rect{ .x = 10, .y = 100, .w = 360, .h = 600 };
+                if (ctx.ocrText(ocr_panel_roi)) |t| {
+                    defer ctx.deps.allocator.free(t);
+                    if (std.mem.indexOf(u8, t, "点击选择") != null) {
+                        tapRect(ctx, ocr_panel_roi, "打开从者选择列表");
+                        opened = true;
+                    }
+                } else |_| {}
+            }
+            // 已选人页：点「重新选择从者」按钮（模板优先，OCR 仅兜底）。
+            if (!opened) {
+                const reselect_roi = Rect{ .x = 170, .y = 8, .w = 170, .h = 80 };
+                if (hit(ctx, "enhance/reselect_btn", reselect_roi)) {
+                    opened = tapHit(ctx, "enhance/reselect_btn", reselect_roi, "重新选择从者");
+                }
+            }
+            if (!opened) {
+                const reselect_roi = Rect{ .x = 170, .y = 8, .w = 170, .h = 80 };
+                if (ctx.ocrText(reselect_roi)) |t2| {
+                    defer ctx.deps.allocator.free(t2);
+                    if (std.mem.indexOf(u8, t2, "重新选择") != null) {
+                        tapRect(ctx, reselect_roi, "重新选择从者");
+                        opened = true;
+                    }
+                } else |_| {}
+            }
+            if (!opened) {
+                ctx.log("error", "未能打开从者选择列表（「+」模板/从者强化条均未命中，停机保留现场）");
+                return false;
+            }
+            _ = ctx.sleepMs(1500);
+            if (!refreshOk(ctx)) return false;
+        }
+    }    if (!ctx.ensureDenseList()) {
         ctx.log("error", "从者选择列表未能切到密排，停机保留现场（请确认停留在从者选择列表后重试）");
         return false;
     }
-    var images = std.mem.splitScalar(u8, row.images_raw, ',');
-    while (images.next()) |stem| {
-        if (stem.len == 0) continue;
-        const name = std.fmt.allocPrint(ctx.deps.allocator, "servant_face/{s}", .{stem}) catch continue;
-        defer ctx.deps.allocator.free(name);
-        var round: usize = 0;
-        while (round < 80 and !ctx.isCancelled()) : (round += 1) {
-            if (!refreshOk(ctx)) return false;
-            const hit_point = matchResized(ctx, name, 96, 96, list_roi, face_th) orelse
-                matchResized(ctx, name, 118, 118, list_roi, face_th) orelse
-                matchResized(ctx, name, 158, 158, list_roi, face_th);
-            if (hit_point) |c| {
-                var allowed = true;
-                if (exp_bonus) {
-                    // 活动加成：只点选头像旁带「获得EXP」字样的同名卡（闪烁字样可能晚几帧出现）。
-                    const cell_roi = Rect{ .x = @max(0, c.x - 70), .y = @max(0, c.y + 30), .w = 140, .h = 44 };
-                    if (ctx.ocrText(cell_roi)) |text| {
-                        defer ctx.deps.allocator.free(text);
-                        allowed = std.mem.indexOf(u8, text, "EXP") != null or
-                            std.mem.indexOf(u8, text, "Exp") != null or
-                            std.mem.indexOf(u8, text, "获得") != null;
-                    } else |_| {
-                        allowed = false;
-                    }
-                }
-                if (allowed) {
-                    tapDerived(ctx, .{ .x = c.x, .y = c.y, .w = 1, .h = 1 }, 0, 0, "选中目标从者");
-                    _ = ctx.sleepMs(1200);
-                    if (!refreshOk(ctx)) return false;
-                    if (ocrLevel(ctx, level_number_roi) != null or hit(ctx, "enhance/complete_mark", full)) {
-                        ctx.logf("info", "已选中目标从者 {s}（模板 {s}）", .{ row.name, stem });
-                        return true;
-                    }
-                }
-            }
-            if (exp_bonus) _ = ctx.sleepMs(300);
-            const s = vision.toNormalized(600, 560);
-            const e = vision.toNormalized(600, 200);
-            ctx.swipe(s.x, s.y, e.x, e.y, 400) catch {};
-            _ = ctx.sleepMs(400);
+    // 全 stem 每轮同扫取全局最优（只按 stem 顺序耗尽轮次会让错误灵基图标先空转数分钟）。
+    var stem_names: [8][]u8 = .{ "", "", "", "", "", "", "", "" };
+    var stem_count: usize = 0;
+    {
+        var images = std.mem.splitScalar(u8, row.images_raw, ',');
+        while (images.next()) |stem| {
+            if (stem.len == 0 or stem_count >= stem_names.len) continue;
+            stem_names[stem_count] = std.fmt.allocPrint(ctx.deps.allocator, "servant_face/{s}", .{stem}) catch continue;
+            stem_count += 1;
         }
     }
-    ctx.log("error", "列表翻页 80 轮仍未定位到目标从者，停机保留现场");
+    defer {
+        for (stem_names[0..stem_count]) |nm| ctx.deps.allocator.free(nm);
+    }
+    const Banned = struct { stem_idx: usize, x: i32, y: i32 };
+    var banned: [8]Banned = .{ .{ .stem_idx = 9999, .x = -9999, .y = -9999 }, .{ .stem_idx = 9999, .x = -9999, .y = -9999 }, .{ .stem_idx = 9999, .x = -9999, .y = -9999 }, .{ .stem_idx = 9999, .x = -9999, .y = -9999 }, .{ .stem_idx = 9999, .x = -9999, .y = -9999 }, .{ .stem_idx = 9999, .x = -9999, .y = -9999 }, .{ .stem_idx = 9999, .x = -9999, .y = -9999 }, .{ .stem_idx = 9999, .x = -9999, .y = -9999 } };
+    var banned_count: usize = 0;
+    var round: usize = 0;
+    while (round < 80 and !ctx.isCancelled()) : (round += 1) {
+        if (!refreshOk(ctx)) return false;
+        var hit_point: ?Point = null;
+        var hit_stem: usize = 0;
+        var best_score: f64 = 2.0;
+        for (stem_names[0..stem_count], 0..) |name, stem_idx| {
+            for ([_]u32{ 72, 84, 96, 104, 118, 132, 158 }) |sz| {
+                const info = ctx.matchResizedInfo(name, sz, sz, list_roi, 0.14);
+                if (!info.hit.found or info.score >= best_score) continue;
+                var is_banned = false;
+                for (banned[0..banned_count]) |b| {
+                    if (b.stem_idx == stem_idx and @abs(b.x - info.hit.x) <= 20 and @abs(b.y - info.hit.y) <= 20) {
+                        is_banned = true;
+                        break;
+                    }
+                }
+                if (is_banned) continue;
+                best_score = info.score;
+                hit_point = .{ .x = info.hit.x, .y = info.hit.y };
+                hit_stem = stem_idx;
+            }
+        }
+        if (hit_point) |c| {
+            const stem = stem_names[hit_stem];
+            var allowed = true;
+            if (exp_bonus) {
+                const cell_roi = Rect{ .x = @max(0, c.x - 70), .y = @max(0, c.y + 30), .w = 140, .h = 44 };
+                if (ctx.ocrText(cell_roi)) |text| {
+                    defer ctx.deps.allocator.free(text);
+                    allowed = std.mem.indexOf(u8, text, "EXP") != null or
+                        std.mem.indexOf(u8, text, "Exp") != null or
+                        std.mem.indexOf(u8, text, "获得") != null;
+                } else |_| {
+                    allowed = false;
+                }
+            }
+            ctx.logf("debug", "face candidate stem={s} score={d:.3} at ({d},{d})", .{ stem, best_score, c.x, c.y });
+            if (allowed) {
+                tapDerived(ctx, .{ .x = c.x, .y = c.y, .w = 1, .h = 1 }, 0, 0, "选中目标从者");
+                _ = ctx.sleepMs(1200);
+                if (!refreshOk(ctx)) return false;
+                const level_ok = ocrLevel(ctx, level_number_roi) != null or hit(ctx, "enhance/complete_mark", full);
+                // 已选中页无「+」选择框；未选人页有。点格子若把已选中的目标卸掉，等级区仍可能假阳性，须两者一起判。
+                const plus_present = hit(ctx, "enhance/servant_select_plus", Rect{ .x = 0, .y = 80, .w = 430, .h = 630 });
+                    // 身份核验：选中页 HP/攻击力（宽区域放大 OCR、只保留数字后双子串匹配）与数值表比对；无表行则回落等级证据。
+                    const lvl_now = ocrLevel(ctx, level_number_roi) orelse 0;
+                    const stats_ok = blk: {
+                        if (lvl_now < 1) break :blk false;
+                        const srow = tables.findServantStats(stats_rows, row.id) orelse break :blk true;
+                        const hp_exp = tables.statAtLevel(srow.hp_raw, lvl_now) orelse break :blk true;
+                        const atk_exp = tables.statAtLevel(srow.atk_raw, lvl_now) orelse break :blk true;
+                        var hp_buf: [32]u8 = undefined;
+                        var atk_buf: [32]u8 = undefined;
+                        const hp_need = std.fmt.bufPrint(&hp_buf, "{d}", .{hp_exp}) catch break :blk true;
+                        const atk_need = std.fmt.bufPrint(&atk_buf, "{d}", .{atk_exp}) catch break :blk true;
+                        var ok = false;
+                        var attempt: usize = 0;
+                        while (attempt < 3 and !ok) : (attempt += 1) {
+                            if (attempt > 0) {
+                                _ = ctx.sleepMs(500);
+                                if (!refreshOk(ctx)) break;
+                            }
+                            const t = ctx.ocrTextUpscaled(Rect{ .x = 400, .y = 530, .w = 400, .h = 50 }, 3) catch break;
+                            defer ctx.deps.allocator.free(t);
+                            const digits = ctx.deps.allocator.alloc(u8, t.len) catch break;
+                            defer ctx.deps.allocator.free(digits);
+                            var dn: usize = 0;
+                            for (t) |ch| {
+                                if (ch >= '0' and ch <= '9') {
+                                    digits[dn] = ch;
+                                    dn += 1;
+                                }
+                            }
+                            const dview = digits[0..dn];
+                            ctx.logf("debug", "verify stats lv={d} hp_exp={d} atk_exp={d} ocr=[{s}] digits=[{s}]", .{ lvl_now, hp_exp, atk_exp, t, dview });
+                            ok = std.mem.indexOf(u8, dview, hp_need) != null and std.mem.indexOf(u8, dview, atk_need) != null;
+                        }
+                        break :blk ok;
+                    };
+                    if (level_ok and !plus_present and stats_ok) {
+                    ctx.logf("info", "已选中目标从者 {s}（模板 {s}，分数 {d:.3}）", .{ row.name, stem, best_score });
+                    return true;
+                }
+                // 核验失败：记下该候选坐标避免重复误点，回列表继续下一轮。
+                if (banned_count < banned.len) {
+                    banned[banned_count] = .{ .stem_idx = hit_stem, .x = c.x, .y = c.y };
+                    banned_count += 1;
+                }
+                if (hit(ctx, "enhance/page_title_servant", full)) {
+                    const reselect_roi = Rect{ .x = 170, .y = 8, .w = 170, .h = 80 };
+                    if (hit(ctx, "enhance/reselect_btn", reselect_roi)) {
+                        _ = tapHit(ctx, "enhance/reselect_btn", reselect_roi, "重新选择从者");
+                        _ = ctx.sleepMs(1200);
+                        if (!refreshOk(ctx)) return false;
+                        continue;
+                    }
+                    if (plus_present and tapHit(ctx, "enhance/servant_select_plus", Rect{ .x = 0, .y = 80, .w = 430, .h = 630 }, "打开从者选择列表")) {
+                        _ = ctx.sleepMs(1200);
+                        if (!refreshOk(ctx)) return false;
+                        continue;
+                    }
+                    ctx.log("error", "无法重新打开列表，停机保留现场");
+                    return false;
+                }
+            }
+        }
+        if (exp_bonus) _ = ctx.sleepMs(300);
+        const s = vision.toNormalized(600, 560);
+        const e = vision.toNormalized(600, 200);
+        ctx.swipe(s.x, s.y, e.x, e.y, 400) catch {};
+        _ = ctx.sleepMs(400);
+    }    ctx.log("error", "列表翻页 80 轮仍未定位到目标从者，停机保留现场");
     return false;
 }
 
 fn skipResult(ctx: *context.Context) void {
-    for (0..12) |_| {
+    // 结果动画期间先等回强化页（空槽 slot_mark 命中 = 已落回），期间见「请点击」就点掉（含溢出提示弹窗）。
+    var i: usize = 0;
+    while (i < 48) : (i += 1) {
+        _ = ctx.sleepMs(500);
         if (!refreshOk(ctx)) return;
-        if (!hasAnyText(ctx, result_touch_roi, &.{ "请点击", "タッチ", "タップ" })) return;
+        if (ctx.matchInfoQuiet("enhance/overflow_close", Rect{ .x = 480, .y = 520, .w = 360, .h = 140 }, 0.05).hit.found) {
+            _ = tapHit(ctx, "enhance/overflow_close", Rect{ .x = 480, .y = 520, .w = 360, .h = 140 }, "关闭溢出提示");
+            continue;
+        }
+        if (ctx.matchInfoQuiet("enhance/detail_close", Rect{ .x = 180, .y = 520, .w = 480, .h = 140 }, 0.05).hit.found) {
+            _ = tapHit(ctx, "enhance/detail_close", Rect{ .x = 180, .y = 520, .w = 480, .h = 140 }, "关闭详情更新提示");
+            continue;
+        }
+        if (i >= 8 and hit(ctx, "enhance/slot_mark", slot_roi) and hit(ctx, "enhance/page_title_servant", full)) return;
+        if (i >= 8 and ctx.matchInfoQuiet("enhance/goto_enhance_btn", full, 0.05).hit.found) return; // 再临结果页（下一步点「前往强化从者」回强化页）
+        if (i >= 8 and ctx.matchInfoQuiet("enhance/skill_interface", full, 0.08).hit.found and
+            !hasAnyText(ctx, result_touch_roi, &.{"请点击", "タッチ", "タップ"})) return; // 已落回技能页（结果页同区域无此文字）
+        // 结果动画/结果页无「请点击」文字时也每轮轻点结果区推进（动画可跳过、结果页点任意处继续）。
         tapRect(ctx, result_touch_roi, "跳过结果演出");
-        _ = ctx.sleepMs(400);
     }
 }
 
@@ -228,6 +453,16 @@ fn materialStop(ctx: *context.Context, mode: Mode) ?StopReason {
     return null;
 }
 
+fn ascendCaps(rarity: i32) [5]i64 {
+    return switch (rarity) {
+        5 => .{ 50, 60, 70, 80, 90 },
+        4 => .{ 40, 50, 60, 70, 80 },
+        3 => .{ 30, 40, 50, 60, 70 },
+        2 => .{ 25, 35, 45, 55, 65 },
+        1 => .{ 20, 30, 40, 50, 60 },
+        else => .{ 60, 60, 60, 60, 60 },
+    };
+}
 fn rarityCap(rarity: i32) i64 {
     return switch (rarity) {
         0 => 60,
@@ -296,9 +531,15 @@ fn openMaterialScreen(ctx: *context.Context) bool {
     } else {
         tapRect(ctx, slot_roi, "打开素材选择(空槽)");
     }
-    _ = ctx.sleepMs(1000);
-    if (!refreshOk(ctx)) return false;
-    return selectedCount(ctx) != null or hit(ctx, "enhance/clear_all", clear_all_roi);
+    // 页面打开有动画过渡：轮询等待「清除全部选择」模板命中（优先）或已选计数可读（兜底）。
+    var attempt: usize = 0;
+    while (attempt < 7) : (attempt += 1) {
+        _ = ctx.sleepMs(800);
+        if (!refreshOk(ctx)) return false;
+        if (hit(ctx, "enhance/clear_all", clear_all_roi)) return true;
+        if (selectedCount(ctx) != null) return true;
+    }
+    return false;
 }
 
 /// 清空预选素材并确认槽位为空（对齐 MaaFgo：清不掉就停机让用户手动清）。
@@ -320,10 +561,18 @@ fn clearPreselected(ctx: *context.Context) bool {
             }
         }
     }
-    _ = tapHit(ctx, "enhance/confirm_btn", full, "清除后决定");
+    if (!tapHit(ctx, "enhance/confirm_btn", full, "清除后决定")) {
+        // 无预选时「决定」置灰不命中模板：点左上「关闭」退出素材页。
+        _ = tapHit(ctx, "enhance/close_btn", Rect{ .x = 0, .y = 0, .w = 220, .h = 110 }, "关闭素材页");
+    }
     _ = ctx.sleepMs(1000);
     if (!refreshOk(ctx)) return false;
-    return !hit(ctx, "enhance/slot_mark", slot_roi);
+    if (hit(ctx, "enhance/clear_all", clear_all_roi)) {
+        ctx.log("error", "清除后仍停留在素材选择页，停机保留现场");
+        return false;
+    }
+    // slot_mark 匹配的是空槽位「+」，回到强化页必然命中，不能用作已清空判据；以强化页标题命中为准。
+    return hit(ctx, "enhance/page_title_servant", full);
 }
 
 const FeedOutcome = enum { ok, empty, failed };
@@ -415,7 +664,15 @@ fn upgradeOnce(ctx: *context.Context, mode: Mode) StopReason {
         return .failed;
     }
     _ = ctx.sleepMs(1000);
-    if (!tapHit(ctx, "enhance/confirm_btn", full, "强化决定")) return .failed;
+    var confirmed = false;
+    var confirm_try: usize = 0;
+    while (confirm_try < 6 and !confirmed) : (confirm_try += 1) {
+        if (!refreshOk(ctx)) return .failed;
+        confirmed = tapHit(ctx, "enhance/confirm_btn", full, "强化决定");
+        if (!confirmed) _ = ctx.sleepMs(700);
+    }
+    if (!confirmed) confirmed = ctx.matchInfoQuiet("enhance/confirm_btn_wide", full, 0.08).hit.found and tapHit(ctx, "enhance/confirm_btn_wide", full, "强化决定宽");
+    if (!confirmed) return .failed;
     _ = ctx.sleepMs(1200);
     // 限时从者等二次确认框（仅 enhance 有）。
     if (mode == .enhance) {
@@ -423,11 +680,11 @@ fn upgradeOnce(ctx: *context.Context, mode: Mode) StopReason {
     }
     skipResult(ctx);
     if (!refreshOk(ctx)) return .failed;
-    if (hit(ctx, "enhance/all_done", full)) return .all_done;
+    if (ctx.matchInfoQuiet("enhance/all_done", full, 0.08).hit.found) return .all_done;
     if (anyHit(ctx, &.{ "enhance/complete_mark", "enhance/breakthrough_done" })) return .reached;
     if (materialStop(ctx, mode)) |why| return why;
-    if (hit(ctx, "summon/network_error", full)) {
-        _ = tapHit(ctx, "summon/network_error", full, "断网重连");
+    if (ctx.matchInfoQuiet("summon/network_error", full, 0.03).hit.found) {
+        ctx.log("warn", "疑似断网弹窗（严格阈值命中），停机保留现场");
         return .failed;
     }
     return .none;
@@ -502,20 +759,16 @@ fn runSkillLike(ctx: *context.Context, opts: task_farm.FarmOptions, progress: ta
         var miss: usize = 0;
         while (actions < cap and !ctx.isCancelled()) {
             if (!refreshOk(ctx)) return false;
-            if (hit(ctx, "enhance/all_done", full)) {
+            if (ctx.matchInfoQuiet("enhance/all_done", full, 0.08).hit.found) {
                 reason = "all_done";
                 stop_all = true;
                 break;
             }
-            if (materialStop(ctx, mode)) |why| {
-                reason = @tagName(why);
-                stop_all = true;
-                break;
-            }
+            // 注：不在循环开头查 materialStop——no_material 模板匹配置灰按钮本身，开头查必然误判；缺素材由升级后判定处理。
             const level_opt = ocrLevel(ctx, roi);
             const level = level_opt orelse {
                 miss += 1;
-                if (miss >= 4) {
+                if (miss >= 10) {
                     reason = "unread";
                     break;
                 }
@@ -532,6 +785,9 @@ fn runSkillLike(ctx: *context.Context, opts: task_farm.FarmOptions, progress: ta
 
             // 由已识别的等级 ROI 中心派生技能头像点击点（不写死全屏坐标）。
             tapDerived(ctx, roi, off[0], off[1], "选择技能");
+            // 选中渲染未完成时点「强化」会误命中别处：等页面刷新出已选状态。
+            _ = ctx.sleepMs(900);
+            if (!refreshOk(ctx)) return false;
 
             if (mode == .append_skill and hit(ctx, "enhance/unlock_btn", full)) {
                 if (unlock_allowed) {
@@ -549,12 +805,21 @@ fn runSkillLike(ctx: *context.Context, opts: task_farm.FarmOptions, progress: ta
             actions += 1;
             progress.set(progress.ptr, "强化技能中", actions);
             switch (upgradeOnce(ctx, mode)) {
-                .none => {
-                    // 每升一级必须恰好 +1（FGA-Modified 式校验），否则停该槽不再猜。
+                .none, .reached => {
+                    // 每升一级必须恰好 +1（FGA-Modified 式校验），否则停该槽不再猜。complete_mark 在技能页假命中，不得当作完成。
                     if (ocrLevel(ctx, roi)) |after| {
                         last_level = after;
-                        if (after - before != 1) {
-                            ctx.logf("warn", "{s}{d} 升级后等级 {d}→{d} 非恰好 +1，停该槽", .{ slot_label, slot_i + 1, before, after });
+                        // 动画未稳时可能读到旧等级：值未变则复读几次再判（真未升级时循环顶部会再升一级）。
+                        var stable = after;
+                        var retry: usize = 0;
+                        while (stable == before and retry < 5) : (retry += 1) {
+                            _ = ctx.sleepMs(600);
+                            if (!refreshOk(ctx)) break;
+                            if (ocrLevel(ctx, roi)) |v| stable = v;
+                        }
+                        last_level = stable;
+                        if (stable - before != 1) {
+                            ctx.logf("warn", "{s}{d} 升级后等级 {d}→{d} 非恰好 +1，停该槽", .{ slot_label, slot_i + 1, before, stable });
                             reason = "no_plus1";
                             break;
                         }
@@ -562,10 +827,6 @@ fn runSkillLike(ctx: *context.Context, opts: task_farm.FarmOptions, progress: ta
                         ctx.logf("warn", "{s}{d} 升级后等级未读出，继续下一轮复读", .{ slot_label, slot_i + 1 });
                     }
                     continue;
-                },
-                .reached => {
-                    reason = "reached";
-                    break;
                 },
                 .all_done => {
                     reason = "all_done";
@@ -602,6 +863,10 @@ fn runSkillLike(ctx: *context.Context, opts: task_farm.FarmOptions, progress: ta
 
 fn runEnhance(ctx: *context.Context, opts: task_farm.FarmOptions, progress: task_farm.Progress) bool {
     var catalog: []tables.ServantListRow = &.{};
+    // defer 必须在函数作用域：若写在 if 块内，块退出即释放 catalog，选人时会读已释放内存（实测 0xAA 毒化）。
+    defer {
+        if (catalog.len > 0) ctx.deps.allocator.free(catalog);
+    }
     var row: ?*const tables.ServantListRow = null;
     const need_catalog = opts.enhance_servant_id.len > 0 or opts.enhance_servant_mode != .current;
     if (need_catalog) {
@@ -609,12 +874,11 @@ fn runEnhance(ctx: *context.Context, opts: task_farm.FarmOptions, progress: task
             ctx.log("error", "从者图鉴表加载失败，停机");
             return false;
         };
-        defer ctx.deps.allocator.free(catalog);
         if (opts.enhance_servant_id.len > 0) row = tables.findServantListById(catalog, opts.enhance_servant_id);
     }
     const use_id = opts.enhance_servant_mode != .current and opts.enhance_servant_id.len > 0;
     if (!refreshOk(ctx)) return false;
-    if (!onEnhancePage(ctx) and !navigateToEnhance(ctx)) return false;
+    if (!navigateToEnhance(ctx)) return false;
     if (use_id and !selectServant(ctx, catalog, opts.enhance_servant_id, opts.enhance_exp_bonus)) return false;
     if (!clearPreselected(ctx)) return false;
 
@@ -632,10 +896,7 @@ fn runEnhance(ctx: *context.Context, opts: task_farm.FarmOptions, progress: task
 
     while (actions < cap and !ctx.isCancelled()) {
         if (!refreshOk(ctx)) return false;
-        if (materialStop(ctx, .enhance)) |why| {
-            ctx.logf("info", "强化停止：{s}", .{@tagName(why)});
-            break;
-        }
+        // 注：不在循环开头查 materialStop——no_material 模板匹配的是未选素材时置灰的「强化」按钮本身，开头查必然误判；缺素材由升级后判定与狗粮耗尽流程处理。
         const level_opt = ocrLevel(ctx, level_number_roi) orelse ocrLevel(ctx, level_roi);
         const level = level_opt orelse {
             level_misses += 1;
@@ -653,6 +914,52 @@ fn runEnhance(ctx: *context.Context, opts: task_farm.FarmOptions, progress: task
             break;
         }
 
+        // 满级未达目标：走灵基再临（强化页「前往灵基再临」按钮仅在等级上限时出现）。
+        const at_cap = blk: {
+            if (row == null) break :blk false;
+            const caps = ascendCaps(row.?.rarity);
+            break :blk std.mem.indexOfScalar(i64, &caps, level) != null and level < target;
+        };
+        if (at_cap and hit(ctx, "enhance/ascend_btn", full)) {
+            if (opts.enhance_stop_at_cap) {
+                ctx.log("info", "已达当前再临阶段上限，按设置停机（stop_at_cap）");
+                break;
+            }
+            if (!tapHit(ctx, "enhance/ascend_btn", full, "前往灵基再临")) break;
+            _ = ctx.sleepMs(1500);
+            if (!refreshOk(ctx)) return false;
+            if (!tapHit(ctx, "enhance/upgrade_btn", full, "再临强化") and
+                !tapHit(ctx, "enhance/upgrade_btn2", full, "再临强化2"))
+            {
+                ctx.log("error", "再临页未找到「强化」按钮（素材不足？），停机保留现场");
+                return false;
+            }
+            _ = ctx.sleepMs(1000);
+            var asc_confirmed = false;
+            var asc_try: usize = 0;
+            while (asc_try < 6 and !asc_confirmed) : (asc_try += 1) {
+                if (!refreshOk(ctx)) return false;
+                asc_confirmed = tapHit(ctx, "enhance/confirm_btn", full, "再临决定");
+                if (!asc_confirmed) _ = ctx.sleepMs(700);
+            }
+            if (!asc_confirmed) asc_confirmed = ctx.matchInfoQuiet("enhance/confirm_btn_wide", full, 0.08).hit.found and tapHit(ctx, "enhance/confirm_btn_wide", full, "再临决定宽");
+            if (!asc_confirmed) {
+                ctx.log("error", "再临确认未命中「决定」，停机保留现场");
+                return false;
+            }
+            _ = ctx.sleepMs(1500);
+            skipResult(ctx);
+            if (ctx.matchInfoQuiet("enhance/goto_enhance_btn", full, 0.05).hit.found) {
+                // 「前往强化从者」横幅点不动（装饰）：走左上「返回强化菜单」回顶层菜单，再由导航进强化页。
+                if (!tapHit(ctx, "enhance/back_menu_btn", Rect{ .x = 0, .y = 0, .w = 220, .h = 110 }, "返回强化菜单")) {
+                    _ = tapHit(ctx, "enhance/goto_enhance_btn", full, "前往强化从者");
+                }
+                _ = ctx.sleepMs(1500);
+                if (!refreshOk(ctx)) return false;
+                if (!navigateToEnhance(ctx)) return false;
+            }
+            continue;
+        }
         var dogfood_empty = false;
         if (opts.enhance_material_mode == .manual) {
             switch (selectMaterialsManual(ctx, opts)) {
@@ -661,22 +968,30 @@ fn runEnhance(ctx: *context.Context, opts: task_farm.FarmOptions, progress: task
                 .failed => return false,
             }
         } else {
-            // 自动填充狗粮：未选中态模板命中 → 点中心 → 选中态出现后点「决定」。
-            if (hit(ctx, "enhance/auto_fill_off", full)) {
-                _ = tapHit(ctx, "enhance/auto_fill_off", full, "自动填充狗粮");
-                _ = ctx.sleepMs(600);
-                if (!refreshOk(ctx)) return false;
-                if (hit(ctx, "enhance/auto_fill_on", full)) {
-                    _ = tapHit(ctx, "enhance/confirm_btn", full, "填充决定");
-                    _ = ctx.sleepMs(800);
+            // 自动填充：空槽（slot_mark「+」）时走「推荐选择」对话框：开自动配置（关→开）→执行填充（模板优先，实机校准）。
+            if (hit(ctx, "enhance/slot_mark", slot_roi)) {
+                const recommend_roi = Rect{ .x = 1000, .y = 110, .w = 170, .h = 70 };
+                if (tapHit(ctx, "enhance/recommend_btn", recommend_roi, "打开推荐选择")) {
+                    _ = ctx.sleepMs(1200);
+                    if (!refreshOk(ctx)) return false;
+                    const toggle_roi = Rect{ .x = 750, .y = 390, .w = 110, .h = 100 };
+                    if (hit(ctx, "enhance/auto_toggle_off", toggle_roi)) {
+                        _ = tapHit(ctx, "enhance/auto_toggle_off", toggle_roi, "开启自动配置");
+                        _ = ctx.sleepMs(700);
+                        if (!refreshOk(ctx)) return false;
+                    }
+                    if (hit(ctx, "enhance/recommend_execute", full)) {
+                        _ = tapHit(ctx, "enhance/recommend_execute", full, "执行推荐填充");
+                        _ = ctx.sleepMs(1200);
+                        if (!refreshOk(ctx)) return false;
+                    }
                 }
             }
             if (!refreshOk(ctx)) return false;
-            if (hit(ctx, "enhance/slot_mark", slot_roi) and !hit(ctx, "enhance/auto_fill_on", full)) {
+            if (hit(ctx, "enhance/slot_mark", slot_roi)) {
                 dogfood_empty = true;
             }
         }
-
         if (dogfood_empty) {
             if (opts.enhance_tidy_giftbox and refill_cycles < 10) {
                 refill_cycles += 1;

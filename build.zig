@@ -65,6 +65,7 @@ pub fn build(b: *std.Build) void {
     mod.addAnonymousImport("servantdata_tsv", .{ .root_source_file = b.path("tables/servantdata.tsv") });
     mod.addAnonymousImport("skillmeta_tsv", .{ .root_source_file = b.path("tables/skillmeta.tsv") });
     mod.addAnonymousImport("servantlist_tsv", .{ .root_source_file = b.path("tables/servantlist.tsv") });
+    mod.addAnonymousImport("servantstats_tsv", .{ .root_source_file = b.path("tables/servantstats.tsv") });
     mod.addAnonymousImport("equiplist_tsv", .{ .root_source_file = b.path("tables/equiplist.tsv") });
     mod.addAnonymousImport("places_tsv", .{ .root_source_file = b.path("tables/places.tsv") });
     mod.addAnonymousImport("builtin_presets", .{ .root_source_file = b.path("tables/presets.json") });
@@ -176,6 +177,7 @@ pub fn build(b: *std.Build) void {
     battle_test_mod.addAnonymousImport("servantdata_tsv", .{ .root_source_file = b.path("tables/servantdata.tsv") });
     battle_test_mod.addAnonymousImport("skillmeta_tsv", .{ .root_source_file = b.path("tables/skillmeta.tsv") });
     battle_test_mod.addAnonymousImport("servantlist_tsv", .{ .root_source_file = b.path("tables/servantlist.tsv") });
+    battle_test_mod.addAnonymousImport("servantstats_tsv", .{ .root_source_file = b.path("tables/servantstats.tsv") });
     battle_test_mod.addAnonymousImport("equiplist_tsv", .{ .root_source_file = b.path("tables/equiplist.tsv") });
     battle_test_mod.addAnonymousImport("places_tsv", .{ .root_source_file = b.path("tables/places.tsv") });
     battle_test_mod.addAnonymousImport("builtin_presets", .{ .root_source_file = b.path("tables/presets.json") });

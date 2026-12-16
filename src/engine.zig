@@ -507,6 +507,13 @@ pub const Engine = struct {
         // 小字 OCR 单次检测有波动：最多轮询 3 轮补缺（每轮重取帧，只重试未命中的那段）。
         var round: usize = 0;
         while (round < 3 and (ap_cur < 0 or lvl < 0)) : (round += 1) {
+            {
+                // 任务已启动则立即放弃本轮探测，避免与任务线程并发抓帧互踩。
+                self.mutex.lockUncancelable(self.io);
+                const busy = self.task_id.len > 0;
+                self.mutex.unlock(self.io);
+                if (busy) return;
+            }
             if (round > 0) frame = ctx.refresh() catch break;
             if (ap_cur < 0) {
                 const bar_rects = [_]struct { r: vision_mod.Rect, scale: u32 }{
@@ -580,6 +587,11 @@ pub const Engine = struct {
     }
 
     fn spawnHudProbe(self: *Engine) void {
+        // 任务运行中不启动 HUD 探测：探测线程与任务线程并发抓帧/OCR 会互相踩共享帧缓冲。
+        self.mutex.lockUncancelable(self.io);
+        const busy = self.task_id.len > 0;
+        self.mutex.unlock(self.io);
+        if (busy) return;
         const th = std.Thread.spawn(.{}, probeHudThread, .{self}) catch return;
         th.detach();
     }
