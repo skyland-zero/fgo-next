@@ -21,6 +21,13 @@ const support_mod = @import("support.zig");
 const interlude_strategy = @import("interlude_strategy.zig");
 const formation_mod = @import("formation.zig");
 
+/// 强化从者选人方式（对齐 MaaFgo）：link=星级/职介/名联动，all=全表搜索，current=当前已选。
+pub const ServantMode = enum { link, all, current };
+/// 强化素材选择方式：auto=游戏自动填充，manual=手动筛选种火（可选芙芙）。
+pub const MaterialMode = enum { auto, manual };
+/// 技能/追加技能强化模式：all=全部到目标等级，custom=逐槽位目标。
+pub const SlotMode = enum { all, custom };
+
 pub const FarmOptions = struct {
     times: i64 = 1, // 0=无限（直到取消/AP 空无苹果）
     max_turn: i64 = 40,
@@ -83,9 +90,26 @@ pub const FarmOptions = struct {
     inventory_equip_filter: []const u8 = "all",
     // 强化类三任务复用（farm 等任务忽略）：目标从者/目标等级/轮次上限/追加技能解锁。
     enhance_servant_id: []const u8 = "",
-    enhance_target_level: i64 = 90,
+    /// 0=按所选从者稀有度满级（无从者时 90），>=1=显式目标等级。
+    enhance_target_level: i64 = 0,
     enhance_max_rounds: i64 = 120,
     enhance_unlock_skills: bool = false,
+    enhance_servant_mode: ServantMode = .link,
+    enhance_exp_bonus: bool = false,
+    enhance_tidy_giftbox: bool = false,
+    enhance_stop_at_cap: bool = false,
+    enhance_material_mode: MaterialMode = .auto,
+    enhance_use_star1: bool = false,
+    enhance_use_star2: bool = false,
+    enhance_use_star3: bool = true,
+    enhance_use_star4: bool = true,
+    enhance_use_star5: bool = true,
+    enhance_include_fou: bool = false,
+    skill_mode: SlotMode = .all,
+    append_mode: SlotMode = .all,
+    skill_targets: [3]i64 = .{ 10, 10, 10 },
+    append_targets: [5]i64 = .{ 10, 10, 10, 10, 10 },
+    enhance_check_only: bool = false,
     // 羁绊补齐任务复用（farm 等任务忽略）：是否重配已有礼装 / 最多填空数。
     bond_fill_replace_existing: bool = false,
     bond_fill_max_fills: i64 = 5,
@@ -279,6 +303,21 @@ fn refreshOrLog(ctx: *context.Context) bool {
 }
 
 /// 吃苹果（幕间任务复用，行为不变）；left==0 时点「无苹果」确认并返回 false。
+fn firstIntIn(text: []const u8) ?i64 {
+    var i: usize = 0;
+    while (i < text.len) : (i += 1) {
+        if (text[i] >= '0' and text[i] <= '9') {
+            var v: i64 = 0;
+            while (i < text.len and text[i] >= '0' and text[i] <= '9') : (i += 1) {
+                v = v * 10 + @as(i64, @intCast(text[i] - '0'));
+                if (v > 99999) return null;
+            }
+            return v;
+        }
+    }
+    return null;
+}
+
 pub fn eatApple(ctx: *context.Context, left: *i64, kind: i64) bool {
     if (left.* == 0) {
         // 源语义：无苹果额度时点确认钮（弹 AP 恢复窗）后由调用方停机。
@@ -292,6 +331,11 @@ pub fn eatApple(ctx: *context.Context, left: *i64, kind: i64) bool {
     }
     keys.tapCenter(ctx, keys.appleRect(kind_clamped));
     _ = ctx.sleepMs(200);
+    // 顺读选中道具持有数量存引擎缓存（区域借自 MaaFgo 苹果接续弹窗，待真机校准）。
+    if (ctx.ocrText(.{ .x = 775, .y = 120, .w = 200, .h = 47 })) |txt| {
+        defer ctx.deps.allocator.free(txt);
+        if (firstIntIn(txt)) |n| ctx.noteAppleCount(kind_clamped, n);
+    } else |_| {}
     keys.tapCenter(ctx, keys.appleConfirmRect());
     _ = ctx.sleepMs(450);
     left.* -= 1;

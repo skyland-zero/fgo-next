@@ -15,6 +15,13 @@ export interface Status {
   stage: string;
   turn: number;
   progress: string;
+  ap_current: number;
+  ap_max: number;
+  master_level: number;
+  apples_gold: number;
+  apples_silver: number;
+  apples_copper: number;
+  apples_blue: number;
   updated_at: string;
 }
 

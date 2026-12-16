@@ -120,6 +120,8 @@ pub const TeamFn = *const fn (*anyopaque, *const TeamProfile) void;
 fn noopLog(_: *anyopaque, _: []const u8, _: []const u8) void {}
 fn noopFrame(_: *anyopaque, _: *const vision.RgbaImage) void {}
 fn noopTeam(_: *anyopaque, _: *const TeamProfile) void {}
+pub const AppleFn = *const fn (ptr: *anyopaque, kind: usize, count: i64) void;
+fn noopApple(_: *anyopaque, _: usize, _: i64) void {}
 
 /// 构造 Context 需要的依赖（设备/模板/OCR 可缺，缺失走与旧版一致的错误语义）。
 pub const Deps = struct {
@@ -140,6 +142,8 @@ pub const Deps = struct {
     initial_team: TeamProfile = .{},
     on_team_fn: TeamFn = noopTeam,
     on_team_ptr: *anyopaque = undefined,
+    on_apple_fn: AppleFn = noopApple,
+    on_apple_ptr: *anyopaque = undefined,
     perf: ?*PerfCounters = null,
     /// 采样节拍下限（识别太密没意义，也浪费电），0 时用默认 300ms。
     interval_ms: u64 = 0,
@@ -1524,6 +1528,11 @@ pub const Context = struct {
     }
 
     /// 数字 OCR：统一复用 ocrText 的文本缓存（int 由文本提取数字，同 ROI 不重跑 rec）。
+    /// 上报苹果弹窗中当前选中道具的持有数量（引擎缓存供首页果实库存展示）。
+    pub fn noteAppleCount(self: *const Context, kind: usize, count: i64) void {
+        self.deps.on_apple_fn(self.deps.on_apple_ptr, kind, count);
+    }
+
     pub fn ocrInt(self: *const Context, r: vision.Rect) CtxError!i64 {
         const raw_text = try self.ocrText(r);
         defer if (raw_text.len > 0) self.deps.allocator.free(raw_text);
@@ -1733,6 +1742,38 @@ pub const Context = struct {
     /// 等待 ms 毫秒；返回 true 表示被取消（提前返回）。
     pub fn sleepMs(self: *const Context, ms: u64) bool {
         return self.deps.token.sleepMs(self.deps.io, ms);
+    }
+
+    /// 确保当前选择列表处于密排（4x4 小图标）模式：左下角图标大小按钮切换。
+    /// 调用方须已确认停留在选择列表页；按钮状态无法确认时返回 false（不盲点）。
+    pub fn ensureDenseList(self: *Context) bool {
+        const zoom_roi = vision.Rect{ .x = 2, .y = 598, .w = 110, .h = 122 };
+        const zoom_btn = vision.Rect{ .x = 19, .y = 670, .w = 11, .h = 10 };
+        var neither_streak: usize = 0;
+        for (0..8) |_| {
+            if (self.isCancelled()) return false;
+            _ = self.refresh() catch return false;
+            const dense = self.matchInfoQuiet("bond_fill/icon_scale_dense", zoom_roi, 0.14).hit.found or
+                self.matchInfoQuiet("inventory/icon_scale_small", zoom_roi, 0.14).hit.found;
+            if (dense) return true;
+            const large = self.matchInfoQuiet("bond_fill/icon_scale_large", zoom_roi, 0.14).hit.found;
+            if (!large) {
+                neither_streak += 1;
+                if (neither_streak >= 2) {
+                    self.log("warn", "列表图标大小按钮状态无法确认（密排/大图模板均未命中），按非密排继续");
+                    return false;
+                }
+                _ = self.sleepMs(500);
+                continue;
+            }
+            neither_streak = 0;
+            const c = zoom_btn.center();
+            const n = vision.toNormalized(c.x, c.y);
+            self.tap(n.x, n.y) catch return false;
+            _ = self.sleepMs(900);
+        }
+        return self.matchInfoQuiet("bond_fill/icon_scale_dense", zoom_roi, 0.14).hit.found or
+            self.matchInfoQuiet("inventory/icon_scale_small", zoom_roi, 0.14).hit.found;
     }
 
     /// 轮询直到 cond 为真；每轮自动 Refresh（截图失败算这一轮没看见）。

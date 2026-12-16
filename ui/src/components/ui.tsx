@@ -1,4 +1,4 @@
-import { createMotion, Easing, effect, Text, View, type JSX } from "nsh";
+import { createMotion, Easing, effect, Image, signal, Text, View, type JSX } from "nsh";
 import {
   Button,
   Dialog,
@@ -334,6 +334,46 @@ export function SwitchRow(props: {
   );
 }
 
+/** 目录图片：主图加载失败先回退 fallbackSrc（立绘→脸图），再回退名字首字占位，不破坏布局。 */
+export function SafeImage(props: {
+  src: string;
+  label: string;
+  class: string;
+  fallbackSrc?: string;
+}) {
+  const stage = signal(0); // 0=主图 1=回退图 2=占位字
+  let prevKey = "";
+  effect(() => {
+    const key = props.src + "|" + (props.fallbackSrc ?? "");
+    if (key !== prevKey) {
+      prevKey = key;
+      stage.set(0);
+    }
+  });
+  const currentSrc = () =>
+    stage() === 0 ? props.src : stage() === 1 ? (props.fallbackSrc ?? "") : "";
+  return (
+    <View
+      class={`relative items-center justify-center overflow-hidden bg-[#DCEAF9] dark:bg-[#1B2634] ${props.class}`}
+    >
+      <Text class="text-[13px] font-medium text-[#2F6EA8] dark:text-[#9CC4EC]">
+        {props.label.slice(0, 2) || "?"}
+      </Text>
+      <If when={Boolean(currentSrc())}>
+        <View class="absolute inset-0 bg-[#DCEAF9] dark:bg-[#1B2634]">
+          <Image
+            src={currentSrc()}
+            class="w-full h-full"
+            style={{ objectFit: "cover" }}
+            fadeDuration={0}
+            onError={() => stage.set(props.fallbackSrc && stage() === 0 ? 1 : 2)}
+          />
+        </View>
+      </If>
+    </View>
+  );
+}
+
 /** 居中模态弹框基础壳：保证桌面/Web 所有自定义 Dialog 在视口正中显示并带点击遮罩关闭。 */
 export function CenteredDialog(props: {
   open: boolean;
@@ -372,7 +412,7 @@ export function CenteredDialog(props: {
       accessibilityLabel={props.accessibilityLabel}
       onOpenChange={props.onOpenChange}
       backdropClass="bg-black/25 transition-opacity duration-150 ease-out"
-      class={`m-auto w-[420px] max-w-[92%] bg-card border border-border rounded-[10px] shadow-xl overflow-hidden ${props.class ?? ""}`}
+      class={`m-auto max-w-[92%] ${(props.class ?? "").includes("w-[") ? props.class : "w-[420px] " + (props.class ?? "")} bg-card border border-border rounded-[10px] shadow-xl overflow-hidden`}
     >
       <View testID={props.panelTestID} style={panelMotion.style}>
         {props.children}

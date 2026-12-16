@@ -1,11 +1,14 @@
 import { Clipboard, computed, setColorScheme, signal, Storage } from "nsh";
 import { AlertDialog } from "nsh/base";
+import { isAvailable as desktopAvailable } from "nsh/desktop";
+import { spawn as spawnProcess, type ChildProcess, type ExitResult } from "process";
 import {
   DEFAULT_BASE_URL,
   connectDevice as apiConnectDevice,
   fetchDevices as apiFetchDevices,
   fetchNotifyConfig,
   fetchScreenshotInfo,
+  fetchServantCatalog,
   fetchStatus as apiFetchStatus,
   fetchTasks as apiFetchTasks,
   reloadTemplates as apiReloadTemplates,
@@ -142,6 +145,22 @@ export const accountProfile = signal<AccountProfile>({
 export const profileDialogOpen = signal<boolean>(false);
 export const uidMasked = signal<boolean>(true);
 export const todayRuns = signal<number>(12);
+
+/** 真实模式下图鉴已拥有计数（接 /api/catalog/servants 的 owned 标记）；Mock 时为 null。 */
+export const catalogOwned = signal<{ owned: number; total: number } | null>(null);
+let catalogOwnedLoading = false;
+export function refreshCatalogOwned(): void {
+  if (catalogOwnedLoading) return;
+  catalogOwnedLoading = true;
+  fetchServantCatalog(backendBaseUrl(), backendToken() || undefined)
+    .then((list) => {
+      if (Array.isArray(list)) {
+        catalogOwned.set({ owned: list.filter((s) => s.owned).length, total: list.length });
+      }
+    })
+    .catch(() => {})
+    .finally(() => { catalogOwnedLoading = false; });
+}
 export const lastTaskSummary = signal<string>("上次：自动刷本 · 已完成");
 export const taskFilter = signal<TaskFilterMode>("all");
 export const groupFilter = signal<GroupFilterMode>("all");
@@ -167,6 +186,13 @@ export const status = signal<Status>({
   stage: "待命",
   turn: 0,
   progress: "",
+  ap_current: -1,
+  ap_max: -1,
+  master_level: -1,
+  apples_gold: -1,
+  apples_silver: -1,
+  apples_copper: -1,
+  apples_blue: -1,
   updated_at: nowTimeStr(),
 });
 
@@ -243,7 +269,7 @@ export const logs = signal<LogEntry[]>([
     id: 3,
     time: nowTimeStr(),
     level: "info",
-    message: "已载入 23 项任务定义（11 项已接真 / 12 项 Phase 4 骨架）",
+    message: "已载入 24 项任务定义（24 项已接真）",
   },
 ]);
 
@@ -544,8 +570,24 @@ function extractLogTime(raw: unknown): string | undefined {
   return m ? m[1] : undefined;
 }
 
+let prevRealTaskId = "";
+let prevRealTaskName = "";
+
 function applyRealStatus(incoming: Status | undefined): void {
   if (!incoming || typeof incoming !== "object") return;
+  // 真实任务结束沿（task_id 由有到无）计入今日挂机与上次任务小结。
+  if (incoming.task_id) {
+    prevRealTaskId = incoming.task_id;
+    prevRealTaskName = incoming.task_name || incoming.task_id;
+  } else if (prevRealTaskId) {
+    const wasName = prevRealTaskName;
+    prevRealTaskId = "";
+    prevRealTaskName = "";
+    todayRuns.update((n) => n + 1);
+    const stopped = (incoming.stage || "").includes("停止");
+    lastTaskSummary.set(`上次：${wasName} · ${stopped ? "已停止" : "已完成"}`);
+    refreshCatalogOwned();
+  }
   status.update((prev) => ({ ...prev, ...incoming }));
   if (!incoming.task_id) taskProgressRatio.set(null);
 }
@@ -666,10 +708,20 @@ function setHttpFrame(url: string, seq: number): void {
   }
 }
 
+let realEnteredOnce = false;
+
 function enterRealMode(reason: string): void {
   if (backendMode() === "real") return;
   backendMode.set("real");
   logs.set([]);
+  if (!realEnteredOnce) {
+    realEnteredOnce = true;
+    // 进入真实模式后今日挂机/上次任务从真实事件起算，不沿用 Mock 初值。
+    todayRuns.set(0);
+    lastTaskSummary.set("暂无完成记录");
+    refreshCatalogOwned();
+    probeAp();
+  }
   appendLog("info", reason);
 }
 
@@ -719,10 +771,127 @@ async function runRealCommand(
   return await restFallback();
 }
 
+// ---------------------------------------------------------------------------
+// 后端自动拉起（PLAN 3.3 spawn 模式）：先探测 /api/status，不可达且为桌面运行时才
+// spawn 本机 fgo-server.exe（-addr/-templates/-ocr 传绝对路径），其 stdout 打印
+// 实际监听端口后与 UI 配置对齐。探测可达则 attach 手动启动的后端；spawn 失败仅
+// 告警并停留在 Mock/手动模式。EXE 路径为本机 zig build 产出（zig-out/bin），
+// capabilities.process.execute 中有同路径授权。
+// ---------------------------------------------------------------------------
+
+const BACKEND_EXE = "D:\\Coding\\fgo-next\\zig-out\\bin\\fgo-server.exe";
+const BACKEND_REPO_ROOT = "D:\\Coding\\fgo-next";
+const BACKEND_TEMPLATES = "D:\\Coding\\fgo-next\\assets\\templates";
+const BACKEND_OCR = "D:\\Coding\\fgo-next\\assets\\ocr";
+
+let backendSpawnAttempted = false;
+let backendChild: ChildProcess | null = null;
+
+async function probeBackendReachable(): Promise<boolean> {
+  const base = backendBaseUrl();
+  const token = backendToken();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 900);
+  try {
+    const res = await fetch(base + "/api/status", {
+      headers: token ? { "X-Fgo-Token": token } : undefined,
+      signal: controller.signal,
+    });
+    return res.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function alignBackendPort(line: string): void {
+  const m = /listening\s+(\S+):(\d+)/.exec(line);
+  if (!m) return;
+  const want = "http://" + m[1] + ":" + m[2];
+  if (backendBaseUrl() !== want) {
+    appendLog("info", "后端已启动，实际监听 " + want + "，UI 已对齐");
+    backendBaseUrl.set(want);
+    reconnectBackend();
+  }
+  // 端口不变时 WS 重连会自行接上；同时主动刷新 REST 数据，尽快切真实模式。
+  void refreshRealData();
+}
+
+/** 探测后端不可达时拉起 fgo-server（仅桌面运行时、仅尝试一次）。 */
+export function ensureBackendSpawned(): void {
+  if (!desktopAvailable || backendSpawnAttempted) return;
+  backendSpawnAttempted = true;
+  void (async () => {
+    if (await probeBackendReachable()) {
+      appendLog("info", "已连接手动启动的后端（attach 模式）");
+      return;
+    }
+    const base = backendBaseUrl();
+    let addr = "127.0.0.1:60715";
+    try {
+      addr = new URL(base).host;
+    } catch {
+      // 地址不可解析时沿用默认正式端口。
+    }
+    const args = [
+      "-addr", addr,
+      "-templates", BACKEND_TEMPLATES,
+      "-ocr", BACKEND_OCR,
+    ];
+    let child: ChildProcess;
+    try {
+      try {
+        child = spawnProcess(BACKEND_EXE, args, { cwd: BACKEND_REPO_ROOT, lines: true });
+      } catch {
+        child = spawnProcess(BACKEND_EXE, args, { lines: true });
+      }
+    } catch (err) {
+      appendLog("warn", "未能自动拉起后端（可手动启动 fgo-server 后重连）：" + (err instanceof Error ? err.message : String(err)));
+      return;
+    }
+    backendChild = child;
+    appendLog("info", "已由 UI 拉起后端 fgo-server（pid " + child.pid + "）");
+    child.on("stdout", (line: string) => alignBackendPort(line));
+    child.on("stderr", (line: string) => {
+      if (line.trim()) appendLog("warn", "[后端] " + line.trim());
+    });
+    child.on("exit", (result: ExitResult) => {
+      appendLog("warn", "后端进程已退出（code " + String(result.code ?? "null") + "）");
+      backendChild = null;
+    });
+  })();
+}
+/** 触发后端探测终端体力/御主等级（仅真实模式；无设备或不在终端画面时后端静默保持原值）。 */
+export function probeAp(): void {
+  if (backendMode() !== "real") return;
+  void (async () => {
+    try {
+      const res = (await runRealCommand("probe_ap", undefined, async () => null)) as
+        | { data?: { ap_current?: number; ap_max?: number; master_level?: number } }
+        | null;
+      const d = res?.data;
+      if (d && typeof d.ap_current === "number" && d.ap_current >= 0) {
+        status.update((s) => ({
+          ...s,
+          ap_current: d.ap_current as number,
+          ap_max: typeof d.ap_max === "number" ? d.ap_max : s.ap_max,
+          master_level:
+            typeof d.master_level === "number" && d.master_level >= 0
+              ? d.master_level
+              : s.master_level,
+        }));
+      }
+    } catch {}
+    void refreshRealData();
+  })();
+}
+
 /** 启动后台 WebSocket 主通道（幂等；App 启动时调用一次）。 */
 export function initBackendConnection(): void {
   if (backendInitStarted) return;
   backendInitStarted = true;
+  ensureBackendSpawned();
   void refreshRealData();
   const sock = new UiSocket(backendBaseUrl(), backendToken());
   uiSocket = sock;

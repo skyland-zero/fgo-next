@@ -3,7 +3,8 @@
 import { effect, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import type { EquipCatalogItem, FormationSlot, ServantCatalogItem } from "../types";
-import { ActionButton, CenteredDialog, FieldInput, StatusBadge } from "./ui";
+import { ActionButton, CenteredDialog, FieldInput, SafeImage, StatusBadge } from "./ui";
+import { catalogImageUrl } from "../api";
 import { POSITION_LABELS, starText } from "./formationShared";
 
 function ownedBadge(item: { owned: boolean }) {
@@ -243,11 +244,11 @@ export function FormationPicker(props: {
                       } disabled:opacity-50`}
                     >
                       <View class="flex-1 min-w-0 flex-row items-center gap-1.5">
-                        <View class="w-[22px] h-[22px] rounded-[4px] bg-[#DCEAF9] dark:bg-[#1B2634] items-center justify-center shrink-0">
-                          <Text class="text-[10px] font-medium text-[#2F6EA8] dark:text-[#9CC4EC]">
-                            {s().name.slice(0, 1)}
-                          </Text>
-                        </View>
+                        <SafeImage
+                          src={s().image ? catalogImageUrl(props.baseUrl(), "servant", s().id) : ""}
+                          label={s().name}
+                          class="w-[34px] h-[34px] rounded-[5px] shrink-0"
+                        />
                         <View class="flex-1 min-w-0 gap-0.5">
                           <Text
                             class="text-[11.5px] font-medium text-foreground"
@@ -352,11 +353,11 @@ export function FormationPicker(props: {
                       }`}
                     >
                       <View class="flex-1 min-w-0 flex-row items-center gap-1.5">
-                        <View class="w-[22px] h-[22px] rounded-[4px] bg-[#F4ECDD] dark:bg-[#2E281C] items-center justify-center shrink-0">
-                          <Text class="text-[10px] font-medium text-[#B7812A] dark:text-[#F0C36A]">
-                            礼
-                          </Text>
-                        </View>
+                        <SafeImage
+                          src={e().image ? catalogImageUrl(props.baseUrl(), "equip", e().id) : ""}
+                          label={e().name}
+                          class="w-[34px] h-[34px] rounded-[5px] shrink-0"
+                        />
                         <View class="flex-1 min-w-0 gap-0.5">
                           <Text
                             class="text-[11.5px] font-medium text-foreground"

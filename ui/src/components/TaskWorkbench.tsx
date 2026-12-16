@@ -6,6 +6,7 @@ import {
   AccordionPanel,
   AccordionTrigger,
   Progress,
+  Button,
 } from "nsh/base";
 import {
   APPLE_KIND_CHOICES,
@@ -25,15 +26,21 @@ import {
   status,
   stopTask,
   taskProgressRatio,
+  backendBaseUrl,
+  backendToken,
 } from "../store";
-import type { OptionDef } from "../types";
+import { catalogImageUrl, fetchServantCatalog } from "../api";
+import type { OptionDef, ServantCatalogItem } from "../types";
+import { starText } from "./formationShared";
 import {
   FormationSettingsBlock,
   isFormationTask,
 } from "./FormationSettingsBlock";
 import {
   ActionButton,
+  CenteredDialog,
   FieldInput,
+  SafeImage,
   SectionBlock,
   SegmentedRow,
   SelectBox,
@@ -703,6 +710,338 @@ function DailyForm(props: {
   );
 }
 
+
+const ENHANCE_CLASS_LABELS: Record<string, string> = {
+  saber: "剑", archer: "弓", lancer: "枪", rider: "骑", caster: "术", assassin: "杀",
+  berserker: "狂", shielder: "盾", ruler: "尺", avenger: "仇", moonCancer: "月",
+  alterEgo: "他", foreigner: "降", pretender: "伪", beast: "兽",
+};
+
+function rarityCapLevel(rarity: number): string {
+  switch (rarity) {
+    case 0: return "60";
+    case 1: return "65";
+    case 2: return "70";
+    case 5: return "90";
+    default: return "80";
+  }
+}
+
+/** 强化从者选人：弹框选人（脸图网格 + 点选看立绘预览），确认后自动填满级目标。 */
+function EnhanceServantPicker(props: { disabled: () => boolean }) {
+  const catalog = signal<ServantCatalogItem[]>([]);
+  const query = signal("");
+  const raritySel = signal("all");
+  const classSel = signal("all");
+  const ownedSel = signal("all");
+  const open = signal(false);
+  const previewId = signal("");
+  const loadState = signal<"idle" | "loading" | "error" | "done">("idle");
+  effect(() => {
+    if (loadState() !== "idle") return;
+    loadState.set("loading");
+    fetchServantCatalog(backendBaseUrl(), backendToken() || undefined)
+      .then((v) => {
+        catalog.set(Array.isArray(v) ? v : []);
+        loadState.set("done");
+      })
+      .catch(() => loadState.set("error"));
+  });
+  const selectedId = () => currentTaskOpts()["servant_id"] ?? "";
+  const selectedItem = () => catalog().find((s) => s.id === selectedId());
+  const metaOf = (s: ServantCatalogItem) =>
+    (ENHANCE_CLASS_LABELS[s.class] ?? s.class) +
+    " · #" +
+    s.collection_no +
+    " · " +
+    starText(s.rarity);
+  const classOptions = () => {
+    const keys = Array.from(new Set(catalog().map((s) => s.class))).sort();
+    return [
+      { value: "all", title: "全部职介" },
+      ...keys.map((c) => ({ value: c, title: ENHANCE_CLASS_LABELS[c] ?? c })),
+    ];
+  };
+  const filtered = () => {
+    const q = query().trim().toLowerCase();
+    return catalog()
+      .filter(
+        (s) =>
+          (raritySel() === "all" || s.rarity === Number(raritySel())) &&
+          (classSel() === "all" || s.class === classSel()) &&
+          (ownedSel() === "all" || (ownedSel() === "owned" ? s.owned : !s.owned)) &&
+          (q === "" ||
+            s.name.toLowerCase().includes(q) ||
+            s.id.includes(q) ||
+            String(s.collection_no) === q),
+      )
+      .slice(0, 96);
+  };
+  const preview = () =>
+    catalog().find((s) => s.id === previewId()) ?? selectedItem() ?? filtered()[0];
+  const faceUrl = (s: ServantCatalogItem) =>
+    catalogImageUrl(backendBaseUrl(), "servant", s.id);
+  const cardUrl = (s: ServantCatalogItem) =>
+    catalogImageUrl(backendBaseUrl(), "servant_card", s.id);
+  const selFace = () => {
+    const it = selectedItem();
+    return it?.image ? faceUrl(it) : "";
+  };
+  const selMeta = () => {
+    const it = selectedItem();
+    return it ? metaOf(it) : "点击选择要强化的从者";
+  };
+  const previewFace = () => {
+    const p = preview();
+    return p?.image ? faceUrl(p) : "";
+  };
+  const previewCard = () => {
+    const p = preview();
+    return p ? cardUrl(p) : "";
+  };
+  const previewMeta = () => {
+    const p = preview();
+    return p ? metaOf(p) : "";
+  };
+  const pick = (s: ServantCatalogItem) => {
+    setTaskOption("enhance", "servant_id", s.id);
+    setTaskOption("enhance", "target_level", rarityCapLevel(s.rarity));
+    open.set(false);
+    query.set("");
+  };
+  const openPicker = () => {
+    previewId.set(selectedId());
+    open.set(true);
+  };
+  return (
+    <SectionBlock>
+      <View class="flex-row items-center justify-between gap-2">
+        <Text class="text-[11.5px] font-normal text-muted-foreground">从者选择</Text>
+        <Text class="text-[11px] text-muted-foreground" style={{ numberOfLines: 1 }}>
+          {selectedItem()
+            ? selectedItem()?.name + "（ID " + selectedId() + "）"
+            : selectedId()
+              ? "ID " + selectedId()
+              : "未选择"}
+        </Text>
+      </View>
+      <If when={catalog().length > 0}>
+        <Button
+          testID="enhance-servant-open"
+          accessibilityLabel="打开从者选择器"
+          disabled={props.disabled()}
+          onPress={openPicker}
+          class="w-full px-2 py-1.5 rounded-[6px] flex-row items-center gap-2 border border-border bg-card"
+        >
+          <SafeImage
+            src={selFace()}
+            label={selectedItem()?.name ?? "未选"}
+            class="w-[40px] h-[40px] rounded-[6px] shrink-0"
+          />
+          <View class="flex-1 min-w-0 gap-0.5">
+            <Text class="text-[12px] font-medium text-foreground" style={{ numberOfLines: 1 }}>
+              {selectedItem()?.name ?? (selectedId() ? "ID " + selectedId() : "未选择从者")}
+            </Text>
+            <Text class="text-[10.5px] text-muted-foreground" style={{ numberOfLines: 1 }}>
+              {selMeta()}
+            </Text>
+          </View>
+          <Text class="text-[11px] text-muted-foreground shrink-0">点击选择</Text>
+        </Button>
+      </If>
+      <CenteredDialog
+        open={open()}
+        onOpenChange={(e) => {
+          if (!e.open) open.set(false);
+        }}
+        testID="enhance-servant-dialog"
+        panelTestID="enhance-servant-panel"
+        accessibilityLabel="选择从者"
+        class="w-[680px]"
+      >
+        <View class="flex-col gap-2 p-3">
+          <View class="flex-row items-center justify-between gap-2">
+            <Text class="text-[14px] font-medium text-foreground">选择强化目标从者</Text>
+            <ActionButton
+              testID="enhance-servant-close"
+              label="关闭"
+              size="xs"
+              variant="ghost"
+              onPress={() => open.set(false)}
+            />
+          </View>
+          <FieldInput
+            testID="enhance-servant-search"
+            accessibilityLabel="搜索从者"
+            value={query()}
+            placeholder="搜索从者（名称 / 编号 / ID）"
+            disabled={props.disabled()}
+            onChange={(v) => query.set(v)}
+          />
+          <View class="flex-row gap-1.5">
+            <SelectBox
+              testID="enhance-servant-rarity"
+              accessibilityLabel="星级过滤"
+              items={[
+                { value: "all", title: "全部星级" },
+                { value: "5", title: "5星" },
+                { value: "4", title: "4星" },
+                { value: "3", title: "3星" },
+                { value: "2", title: "2星" },
+                { value: "1", title: "1星" },
+                { value: "0", title: "0星" },
+              ]}
+              value={raritySel()}
+              disabled={props.disabled()}
+              onChange={(v) => raritySel.set(v)}
+            />
+            <SelectBox
+              testID="enhance-servant-class"
+              accessibilityLabel="职介过滤"
+              items={classOptions()}
+              value={classSel()}
+              disabled={props.disabled()}
+              onChange={(v) => classSel.set(v)}
+            />
+            <SelectBox
+              testID="enhance-servant-owned"
+              accessibilityLabel="拥有状态过滤"
+              items={[
+                { value: "all", title: "全部" },
+                { value: "owned", title: "已拥有" },
+                { value: "not", title: "未拥有" },
+              ]}
+              value={ownedSel()}
+              disabled={props.disabled()}
+              onChange={(v) => ownedSel.set(v)}
+            />
+          </View>
+          <View class="flex-row gap-2">
+            <Scroll
+              scrollbar={false}
+              class="flex-1 h-[372px] rounded-[6px] border border-border bg-card"
+              contentClass="p-1.5"
+            >
+              <View class="flex-row flex-wrap gap-1.5">
+                <Each of={filtered()} key={(s) => s.id}>
+                  {(item) => {
+                    const s = () => item();
+                    const isPreview = () => preview()?.id === s().id;
+                    const isCurrent = () => selectedId() === s().id;
+                    return (
+                      <Button
+                        testID={"enhance-servant-" + s().id}
+                        accessibilityLabel={"预览从者 " + s().name}
+                        disabled={props.disabled()}
+                        onPress={() => previewId.set(s().id)}
+                        class={
+                          "w-[76px] px-1 py-1.5 rounded-[6px] items-center gap-1 border " +
+                          (isPreview()
+                            ? "bg-accent border-primary/40"
+                            : isCurrent()
+                              ? "bg-transparent border-primary/30"
+                              : "bg-transparent border-transparent")
+                        }
+                      >
+                        <SafeImage
+                          src={s().image ? faceUrl(s()) : ""}
+                          label={s().name}
+                          class="w-[58px] h-[58px] rounded-[6px]"
+                        />
+                        <Text
+                          class="text-[10.5px] font-medium text-foreground"
+                          style={{ numberOfLines: 1 }}
+                        >
+                          {s().name}
+                        </Text>
+                        <Text
+                          class="text-[9px] text-[#C9971C] dark:text-[#F0C36A]"
+                          style={{ numberOfLines: 1 }}
+                        >
+                          {starText(s().rarity)}
+                        </Text>
+                        <Text
+                          class={
+                            "text-[9px] " +
+                            (s().owned
+                              ? "text-green-600 dark:text-green-400"
+                              : "text-muted-foreground")
+                          }
+                          style={{ numberOfLines: 1 }}
+                        >
+                          {s().owned ? "已拥有" : "未拥有"}
+                        </Text>
+                      </Button>
+                    );
+                  }}
+                </Each>
+              </View>
+              <If when={filtered().length === 0}>
+                <View class="py-8 items-center justify-center">
+                  <Text class="text-[11.5px] text-muted-foreground">没有匹配的从者</Text>
+                </View>
+              </If>
+            </Scroll>
+            <View class="w-[188px] shrink-0 gap-1.5">
+              <SafeImage
+                src={previewCard()}
+                fallbackSrc={previewFace()}
+                label={preview()?.name ?? "?"}
+                class="w-full h-[268px] rounded-[8px]"
+              />
+              <View class="gap-0.5">
+                <Text class="text-[13px] font-medium text-foreground" style={{ numberOfLines: 1 }}>
+                  {preview()?.name ?? "未选择"}
+                </Text>
+                <Text class="text-[10.5px] text-muted-foreground" style={{ numberOfLines: 1 }}>
+                  {previewMeta()}
+                </Text>
+                <Text class="text-[10px] text-muted-foreground">{preview()?.id ? "ID " + preview()?.id : ""}</Text>
+              </View>
+              <StatusBadge
+                text={preview()?.owned ? "已拥有" : "未拥有"}
+                tone={preview()?.owned ? "ok" : "neutral"}
+                class="px-1 py-0"
+              />
+              <ActionButton
+                testID="enhance-servant-confirm"
+                label="选择此从者"
+                variant="primary"
+                disabled={props.disabled() || !preview()}
+                onPress={() => {
+                  const p = preview();
+                  if (p) pick(p);
+                }}
+              />
+            </View>
+          </View>
+          <If when={catalog().length > filtered().length}>
+            <Text class="text-[10px] text-muted-foreground">
+              仅显示前 {filtered().length} / {catalog().length} 项，输入关键词或过滤可缩小范围
+            </Text>
+          </If>
+        </View>
+      </CenteredDialog>
+      <If when={catalog().length === 0}>
+        <View class="flex-row items-baseline justify-between gap-2">
+          <Text class="text-[12px] font-normal text-muted-foreground">目标从者ID</Text>
+          <Text class="text-[10.5px] text-muted-foreground">
+            {loadState() === "loading" ? "目录加载中…" : loadState() === "error" ? "目录加载失败，可手填 ID" : "手填图鉴 ID"}
+          </Text>
+        </View>
+        <FieldInput
+          testID="enhance-servant-id-manual"
+          accessibilityLabel="目标从者ID"
+          value={selectedId()}
+          placeholder="如 1100100"
+          monospace
+          disabled={props.disabled()}
+          onChange={(v) => setTaskOption("enhance", "servant_id", v)}
+        />
+      </If>
+    </SectionBlock>
+  );
+}
 export function TaskWorkbench() {
   const task = currentTask;
   const opts = currentTaskOpts;
@@ -717,7 +1056,8 @@ export function TaskWorkbench() {
             o.key === "formation_id" ||
             o.key === "formation_fallback_auto" ||
             o.key === "formation_fallback_builtin")
-        ),
+        ) &&
+        !(task().id === "enhance" && o.key === "servant_id"),
     );
 
   const contentMotion = createMotion();
@@ -870,6 +1210,15 @@ export function TaskWorkbench() {
               disabled={isRunning}
             />
           </SectionBlock>
+        </If>
+
+        <If
+          when={
+            task().id === "enhance" &&
+            (opts()["servant_mode"] ?? "link") !== "current"
+          }
+        >
+          <EnhanceServantPicker disabled={isRunning} />
         </If>
 
         <If

@@ -704,6 +704,11 @@ pub fn run(ctx: *context.Context, opts_in: task_farm.FarmOptions, progress: task
         if (opts.mail_all) "all" else "stack", opts.mail_max_stack, opts.mail_max_select,
     });
     if (!r.navigateGiftbox()) return false;
+    // 礼物盒列表同样有左下角图标大小切换：尽量切密排（状态无法确认时仅告警，
+    // 本任务 OCR 列位按既有校准布局，密排适配待真机复核后收紧为强制）。
+    if (!ctx.ensureDenseList()) {
+        ctx.log("warn", "礼物盒列表未能确认密排（图标缩放按钮未识别），按当前布局继续（待真机校准）");
+    }
     if (!r.applyFilter()) return false;
     if (opts.mail_all) r.runAll() else r.runStack();
     progress.set(progress.ptr, "已停止", r.result.claimed_stacks);

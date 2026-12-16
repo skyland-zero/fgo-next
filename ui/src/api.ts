@@ -240,7 +240,7 @@ export function fetchEquipCatalog(
 /** 目录头像/图标 URL（PNG 字节；供 <Image src> 直接使用）。 */
 export function catalogImageUrl(
   baseUrl: string,
-  kind: "servant" | "equip",
+  kind: "servant" | "equip" | "servant_card",
   id: string,
 ): string {
   return `${baseUrl}/api/catalog/image?kind=${kind}&id=${encodeURIComponent(id)}`;

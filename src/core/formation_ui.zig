@@ -285,6 +285,8 @@ fn scrollListToTop(ctx: *context.Context) bool {
 }
 
 fn ensureListReady(ctx: *context.Context, want_large: bool) bool {
+    // 密排（4x4）走共享 helper；大图标为旧路径（装备列表等按大图模板匹配时用）。
+    if (!want_large) return ctx.ensureDenseList();
     // 选择列表中：大图标模式左下角是 2x2 图标（bond_fill/icon_scale_large），
     // 小图标模式是 3x3 图标（不匹配大图标模板，也不等同灵基一览的 4x4 模板）。
     const zoom_roi = Rect{ .x = 2, .y = 598, .w = 110, .h = 122 };
@@ -310,8 +312,8 @@ fn returnFromSelection(ctx: *context.Context) void {
 
 /// 在选择列表中按模板定位并点选（有界滑动）。
 fn chooseFromListByTemplate(ctx: *context.Context, tpl_name: []const u8, equip: bool, max_swipes: usize) bool {
-    // 从者选择与概念礼装选择均使用大图标模式（EquipFaces/list 模板按大图卡片布局匹配）。
-    if (!ensureListReady(ctx, true)) return false;
+    // 从者/礼装选择统一密排（4x4）减少翻页；模板匹配先试密排尺寸再回退大图尺寸。
+    if (!ensureListReady(ctx, false)) return false;
     // 选择列表会保留上次滚动位置（可能停在列表底部）；滑回顶部再从头查找。
     if (!scrollListToTop(ctx)) return false;
     const roi = if (equip) equip_list_roi else list_roi;
@@ -320,10 +322,14 @@ fn chooseFromListByTemplate(ctx: *context.Context, tpl_name: []const u8, equip: 
     var same_streak: usize = 0;
     while (swipes <= max_swipes and !ctx.isCancelled()) : (swipes += 1) {
         if (!refreshOk(ctx)) return false;
-        const hit = if (equip)
-            matchResizedPoint(ctx, tpl_name, 110, 42, roi, equip_th)
-        else
-            matchResizedPoint(ctx, tpl_name, 158, 158, roi, face_th);
+        const hit = blk: {
+            if (equip) {
+                if (matchResizedPoint(ctx, tpl_name, 68, 26, roi, equip_th)) |p| break :blk p;
+                break :blk matchResizedPoint(ctx, tpl_name, 110, 42, roi, equip_th);
+            }
+            if (matchResizedPoint(ctx, tpl_name, 96, 96, roi, face_th)) |p| break :blk p;
+            break :blk matchResizedPoint(ctx, tpl_name, 158, 158, roi, face_th);
+        };
         if (hit) |p| {
             const n = vision.toNormalized(p.x, p.y);
             ctx.tap(n.x, n.y) catch return false;
@@ -751,7 +757,7 @@ fn clearExistingEquipSlot(ctx: *context.Context, slot: Rect) bool {
 
 /// 从者选择列表：遍历该从者全部头像模板（灵基肖像/再临阶段可能是任意变体），从列表顶部向下按页查找。
 fn chooseServantFromList(ctx: *context.Context, images_raw: []const u8, max_swipes: usize) bool {
-    if (!ensureListReady(ctx, true)) return false;
+    if (!ensureListReady(ctx, false)) return false;
     if (!scrollListToTop(ctx)) return false;
     const alloc = ctx.deps.allocator;
     var names: std.ArrayList([]u8) = .empty;
@@ -777,7 +783,11 @@ fn chooseServantFromList(ctx: *context.Context, images_raw: []const u8, max_swip
             var best_x: i32 = 0;
             var best_y: i32 = 0;
             for (names.items, 0..) |name, idx| {
-                const info = ctx.matchResizedInfo(name, 158, 158, list_roi, face_th);
+                var info = ctx.matchResizedInfo(name, 96, 96, list_roi, face_th);
+                if (info.score >= face_th) {
+                    const info_large = ctx.matchResizedInfo(name, 158, 158, list_roi, face_th);
+                    if (info_large.score < info.score) info = info_large;
+                }
                 if (info.score < best_score) {
                     best_score = info.score;
                     best_x = info.hit.x;

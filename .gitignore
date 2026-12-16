@@ -5,3 +5,6 @@ debug/
 *.log
 third_party/opencv-shim/work/
 logs/
+assets/cards/
+assets/cards-src/
+assets/cards-missing.txt

@@ -15,11 +15,14 @@ import { SERVER_CHOICES, type AccountProfile } from "../mockData";
 import {
   accountProfile,
   backendBaseUrl,
+  backendMode,
+  catalogOwned,
   copyUidToClipboard,
   currentDevice,
   devicePopoverOpen,
   isRunning,
   lastTaskSummary,
+  probeAp,
   profileDialogOpen,
   selectTask,
   status,
@@ -466,8 +469,25 @@ export function HomeOverview() {
     profileDialogOpen.set(false);
   };
 
-  const curAp = () => Math.max(0, Number(profile().apCurrent) || 0);
-  const maxAp = () => Math.max(1, Number(profile().apMax) || 144);
+  const realAp = () => {
+    const s = status();
+    const c = s.ap_current ?? -1;
+    return c >= 0 ? { cur: c, max: s.ap_max ?? -1 } : null;
+  };
+  const curAp = () => realAp()?.cur ?? Math.max(0, Number(profile().apCurrent) || 0);
+  const ownedInfo = () => (backendMode() === "real" ? catalogOwned() : null);
+  const servantDisplay = () => {
+    const o = ownedInfo();
+    return o ? String(o.owned) : profile().servantCount;
+  };
+  const fruitDisplay = (realVal: number | undefined, manual: string) => {
+    const v = realVal ?? -1;
+    return v >= 0 ? String(v) : manual;
+  };
+  const maxAp = () => {
+    const r = realAp();
+    return r && r.max > 0 ? r.max : Math.max(1, Number(profile().apMax) || 144);
+  };
   const apRatio = () => Math.min(100, Math.round((curAp() / maxAp()) * 100));
 
   const farmSummary = () => {
@@ -543,7 +563,7 @@ export function HomeOverview() {
                           class="text-[11px] font-normal text-[#005A9E] dark:text-[#93C5FD]"
                           style={{ fontVariant: ["tabular-nums"] }}
                         >
-                          Lv.{profile().level}
+                          Lv.{(status().master_level ?? -1) >= 0 ? status().master_level : profile().level}
                         </Text>
                       </View>
                     </View>
@@ -620,9 +640,20 @@ export function HomeOverview() {
                   <Text class="text-[11.5px] font-normal text-muted-foreground">
                     当前体力 AP
                   </Text>
-                  <Text class="text-[10.5px] font-normal text-[#949CA6]">
-                    Mock
-                  </Text>
+                  <View class="flex-row items-center gap-1">
+                    <Text class="text-[10.5px] font-normal text-[#949CA6]">
+                      {realAp() ? "实时" : backendMode() === "real" ? "手动资料" : "Mock"}
+                    </Text>
+                    <If when={backendMode() === "real"}>
+                      <Button
+                        accessibilityLabel="刷新体力与等级"
+                        onPress={() => probeAp()}
+                        class="px-1 py-0.5 rounded-[4px] hover:bg-black/[0.04] transition-colors"
+                      >
+                        <Text class="text-[10.5px] font-normal text-primary">刷新</Text>
+                      </Button>
+                    </If>
+                  </View>
                 </View>
                 <View class="flex-row items-baseline gap-1">
                   <Text
@@ -674,7 +705,7 @@ export function HomeOverview() {
                   class="text-[10.5px] font-normal text-[#8B949E] flex-1"
                   style={{ numberOfLines: 1 }}
                 >
-                  Mock · {backendBaseUrl().replace(/^https?:\/\//, "")}
+                  {backendMode() === "real" ? "后端" : "Mock"} · {backendBaseUrl().replace(/^https?:\/\//, "")}
                 </Text>
                 <Button
                   accessibilityLabel="切换设备"
@@ -704,7 +735,7 @@ export function HomeOverview() {
                       class="text-[12px] font-normal text-foreground"
                       style={{ fontVariant: ["tabular-nums"] }}
                     >
-                      金 {profile().applesGold}
+                      金 {fruitDisplay(status().apples_gold, profile().applesGold)}
                     </Text>
                   </View>
                   <View class="flex-1 flex-row items-center gap-1.5">
@@ -713,7 +744,7 @@ export function HomeOverview() {
                       class="text-[12px] font-normal text-foreground"
                       style={{ fontVariant: ["tabular-nums"] }}
                     >
-                      银 {profile().applesSilver}
+                      银 {fruitDisplay(status().apples_silver, profile().applesSilver)}
                     </Text>
                   </View>
                 </View>
@@ -724,7 +755,7 @@ export function HomeOverview() {
                       class="text-[12px] font-normal text-foreground"
                       style={{ fontVariant: ["tabular-nums"] }}
                     >
-                      铜 {profile().applesBronze}
+                      铜 {fruitDisplay(status().apples_copper, profile().applesBronze)}
                     </Text>
                   </View>
                   <View class="flex-1 flex-row items-center gap-1.5">
@@ -733,7 +764,7 @@ export function HomeOverview() {
                       class="text-[12px] font-normal text-foreground"
                       style={{ fontVariant: ["tabular-nums"] }}
                     >
-                      青 {profile().applesBlue}
+                      青 {fruitDisplay(status().apples_blue, profile().applesBlue)}
                     </Text>
                   </View>
                 </View>
@@ -762,14 +793,14 @@ export function HomeOverview() {
                   class="text-[21px] font-medium text-foreground leading-[1.1]"
                   style={{ fontVariant: ["tabular-nums"] }}
                 >
-                  {profile().servantCount}
+                  {servantDisplay()}
                 </Text>
                 <Text class="text-[11.5px] font-normal text-muted-foreground">
                   骑
                 </Text>
               </View>
               <Text class="text-[10.5px] font-normal text-[#949CA6]">
-                已收录图鉴档案
+                {ownedInfo() ? `图鉴已拥有 · 共 ${ownedInfo()?.total} 骑` : "已收录图鉴档案"}
               </Text>
             </View>
 

@@ -3,6 +3,7 @@ import { Button, Popover, TitleBar } from "nsh/base";
 import { isAvailable as desktopAvailable } from "nsh/desktop";
 import {
   activePage,
+  backendMode,
   captureFrame,
   connectDevice,
   currentDevice,
@@ -91,7 +92,7 @@ export function TitleBarBar(props: {
           <Text class="text-[13.5px] font-medium text-foreground">
             fgo-next
           </Text>
-          <StatusBadge text="Mock" tone="neutral" />
+          <StatusBadge text={backendMode() === "real" ? "实时" : "Mock"} tone={backendMode() === "real" ? "ok" : "neutral"} />
         </View>
 
         <If when={props.compactSidebar() || sidebarCollapsed()}>

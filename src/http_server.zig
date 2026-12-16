@@ -72,6 +72,19 @@ fn binaryPngResponse(req: *std.http.Server.Request, body: []const u8) void {
     }) catch {};
 }
 
+fn binaryImageResponse(req: *std.http.Server.Request, body: []const u8, content_type: []const u8) void {
+    const headers = [_]std.http.Header{
+        .{ .name = "content-type", .value = content_type },
+        .{ .name = "cache-control", .value = "public, max-age=3600" },
+        .{ .name = "access-control-allow-origin", .value = "*" },
+    };
+    req.respond(body, .{
+        .status = .ok,
+        .keep_alive = false,
+        .extra_headers = &headers,
+    }) catch {};
+}
+
 fn queryParam(target: []const u8, name: []const u8) ?[]const u8 {
     const qpos = std.mem.indexOfScalar(u8, target, '?') orelse return null;
     var it = std.mem.splitScalar(u8, target[qpos + 1 ..], '&');
@@ -403,6 +416,15 @@ pub fn handleConnection(ctx: *ConnectionContext) void {
     } else if (method == .GET and std.mem.eql(u8, path, api.catalog_image_route)) {
         const kind = queryParam(target, "kind") orelse "";
         const id = queryParam(target, "id") orelse "";
+        if (std.mem.eql(u8, kind, "servant_card")) {
+            const bytes = formations_mod.servantCardBytes(alloc, ctx.io, ctx.cfg.engine.templates.dir, id) catch {
+                respondError(&req, alloc, .not_found, "立绘未下载");
+                return;
+            };
+            defer alloc.free(bytes);
+            binaryImageResponse(&req, bytes, "image/jpeg");
+            return;
+        }
         const tmpl_name = formations_mod.templateNameForCatalogId(alloc, kind, id) orelse {
             respondError(&req, alloc, .not_found, "未找到图像");
             return;
@@ -556,6 +578,22 @@ pub fn handleConnection(ctx: *ConnectionContext) void {
         defer if (equip_filter.len > 0) alloc.free(equip_filter);
         const servant_id = extractStringField(alloc, body, "servant_id") catch "";
         defer if (servant_id.len > 0) alloc.free(servant_id);
+        const servant_mode_raw = extractStringField(alloc, body, "servant_mode") catch "";
+        defer if (servant_mode_raw.len > 0) alloc.free(servant_mode_raw);
+        const enhance_servant_mode: task_farm.ServantMode = if (servant_mode_raw.len == 0)
+            (if (servant_id.len > 0) .all else .current)
+        else if (std.mem.eql(u8, servant_mode_raw, "current"))
+            .current
+        else if (std.mem.eql(u8, servant_mode_raw, "all"))
+            .all
+        else
+            .link;
+        const material_mode_raw = extractStringField(alloc, body, "material_mode") catch "";
+        defer if (material_mode_raw.len > 0) alloc.free(material_mode_raw);
+        const mail_mode2 = extractStringField(alloc, body, "mail_mode") catch "";
+        defer if (mail_mode2.len > 0) alloc.free(mail_mode2);
+        const slot_mode_raw = mail_mode;
+        const slot_mode: task_farm.SlotMode = if (std.mem.eql(u8, slot_mode_raw, "custom")) .custom else .all;
         // 编队选项默认：智能编队 + 回退指定编队 1 + 关闭自动/内置回退（缺失字段时）；显式空串表示沿用旧设置。
         const formation_mode_present = hasJsonField(body, "formation_mode");
         const formation_mode_raw = extractStringField(alloc, body, "formation_mode") catch "";
@@ -600,7 +638,7 @@ pub fn handleConnection(ctx: *ConnectionContext) void {
             .skip_story = optBool(alloc, body, "skip_story", true),
             .auto_handle_restrictions = optBool(alloc, body, "auto_handle_restrictions", true),
             // 整理礼物盒选项（其他任务忽略）。
-            .mail_all = std.mem.eql(u8, mail_mode, "all"),
+            .mail_all = std.mem.eql(u8, if (mail_mode2.len > 0) mail_mode2 else mail_mode, "all"),
             .mail_max_stack = optInt(alloc, body, "max_stack", 10),
             .mail_max_select = optInt(alloc, body, "max_select", 99),
             .mail_star3 = optBool(alloc, body, "star3", true),
@@ -614,9 +652,35 @@ pub fn handleConnection(ctx: *ConnectionContext) void {
             .inventory_scope = if (inventory_scope.len > 0) inventory_scope else "both",
             .inventory_equip_filter = if (equip_filter.len > 0) equip_filter else "all",
             .enhance_servant_id = servant_id,
-            .enhance_target_level = optInt(alloc, body, "target_level", 90),
+            .enhance_target_level = optInt(alloc, body, "target_level", 0),
             .enhance_max_rounds = optInt(alloc, body, "max_upgrades", 120),
             .enhance_unlock_skills = optBool(alloc, body, "unlock_skills", false),
+            .enhance_servant_mode = enhance_servant_mode,
+            .enhance_exp_bonus = optBool(alloc, body, "exp_bonus", false),
+            .enhance_tidy_giftbox = optBool(alloc, body, "tidy_giftbox", false),
+            .enhance_stop_at_cap = optBool(alloc, body, "stop_at_cap", false),
+            .enhance_material_mode = if (std.mem.eql(u8, material_mode_raw, "manual")) .manual else .auto,
+            .enhance_use_star1 = optBool(alloc, body, "use_star1", false),
+            .enhance_use_star2 = optBool(alloc, body, "use_star2", false),
+            .enhance_use_star3 = optBool(alloc, body, "use_star3", true),
+            .enhance_use_star4 = optBool(alloc, body, "use_star4", true),
+            .enhance_use_star5 = optBool(alloc, body, "use_star5", true),
+            .enhance_include_fou = optBool(alloc, body, "include_fou", false),
+            .skill_mode = slot_mode,
+            .append_mode = slot_mode,
+            .skill_targets = .{
+                optInt(alloc, body, "skill1_level", 10),
+                optInt(alloc, body, "skill2_level", 10),
+                optInt(alloc, body, "skill3_level", 10),
+            },
+            .append_targets = .{
+                optInt(alloc, body, "append1_level", 10),
+                optInt(alloc, body, "append2_level", 10),
+                optInt(alloc, body, "append3_level", 10),
+                optInt(alloc, body, "append4_level", 10),
+                optInt(alloc, body, "append5_level", 10),
+            },
+            .enhance_check_only = optBool(alloc, body, "check_only", false),
             .bond_fill_replace_existing = optBool(alloc, body, "replace_existing", false),
             .bond_fill_max_fills = optInt(alloc, body, "max_fills", 5),
         };

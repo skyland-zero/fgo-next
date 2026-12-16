@@ -49,6 +49,14 @@ pub const Status = struct {
     stage: []const u8 = "",
     turn: i64 = 0,
     progress: []const u8 = "",
+    /// 终端 HUD 探测缓存（-1=未知）：体力当前/上限、御主等级、四种果实持有数。
+    ap_current: i64 = -1,
+    ap_max: i64 = -1,
+    master_level: i64 = -1,
+    apples_gold: i64 = -1,
+    apples_silver: i64 = -1,
+    apples_copper: i64 = -1,
+    apples_blue: i64 = -1,
     updated_at: []const u8 = "",
 };
 

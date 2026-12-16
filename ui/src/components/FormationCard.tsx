@@ -1,43 +1,11 @@
 // 单个编队卡位卡片（先发/支援、蓝金卡头、头像与礼装图标、助战位占位）。
 
-import { effect, Image, signal, Text, View, windowSize } from "nsh";
+import { Text, View, windowSize } from "nsh";
 import { Button } from "nsh/base";
 import { catalogImageUrl } from "../api";
 import type { EquipCatalogItem, FormationSlot, ServantCatalogItem } from "../types";
 import { POSITION_LABELS, starText } from "./formationShared";
-
-/** 目录图片：加载失败或未提供时回退到名字首字占位，不破坏卡片布局。 */
-function SafeImage(props: { src: string; label: string; class: string }) {
-  const failed = signal(false);
-  let prevSrc = "";
-  effect(() => {
-    const s = props.src;
-    if (s !== prevSrc) {
-      prevSrc = s;
-      failed.set(false);
-    }
-  });
-  return (
-    <View
-      class={`relative items-center justify-center overflow-hidden bg-[#DCEAF9] dark:bg-[#1B2634] ${props.class}`}
-    >
-      <Text class="text-[13px] font-medium text-[#2F6EA8] dark:text-[#9CC4EC]">
-        {props.label.slice(0, 2) || "?"}
-      </Text>
-      <If when={Boolean(props.src) && !failed()}>
-        <View class="absolute inset-0 bg-[#DCEAF9] dark:bg-[#1B2634]">
-          <Image
-            src={props.src}
-            class="w-full h-full"
-            style={{ objectFit: "cover" }}
-            fadeDuration={0}
-            onError={() => failed.set(true)}
-          />
-        </View>
-      </If>
-    </View>
-  );
-}
+import { SafeImage } from "./ui";
 
 export function SlotCard(props: {
   index: number;

@@ -13,8 +13,8 @@ test("renders light desktop workbench with Home portal by default without monito
   expect(texts).toContain("Lv.162");
   expect(texts).toContain("当前体力 AP");
   expect(texts).toContain("快捷启动台");
-  expect(texts).toContain("全部 (23)");
-  expect(texts).toContain("已就绪 (12)");
+  expect(texts).toContain("全部 (24)");
+  expect(texts).toContain("已就绪 (24)");
   expect(texts).toContain("战斗相关");
   expect(texts).toContain("日常行为");
   expect(texts).toContain("基础流程");
@@ -82,7 +82,7 @@ test("filters tasks, switches task, and executes mock farm + preview + stop", as
   await app.press("id:task-item-mail");
   expect(app.texts()).toContain("整理礼物盒(狗粮)");
   expect(app.texts()).toContain("狗粮星级筛选");
-  expect(app.texts()).toContain("▶ 运行骨架");
+  expect(app.texts()).toContain("▶ 开始执行");
 
   // 抓一帧验证预览 seq 递增与日志输出。
   await app.press("id:capture-frame-btn");

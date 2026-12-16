@@ -146,7 +146,8 @@ fn eventLoop(session: *Session, start_seq: u64) void {
             }
         } else |_| {
             // 引擎关闭或事件等待失败：退出推送线程，读线程会因连接关闭自然结束。
-            break;
+            session.engine.io.sleep(.fromMilliseconds(200), .awake) catch {};
+            continue;
         }
         const now = nowMs(session.engine.io);
         if (now - last_heartbeat >= 5000) {
@@ -235,7 +236,10 @@ fn parseFarmOptions(args: ?*const std.json.ObjectMap) task_farm.FarmOptions {
         .max_challenges = optInt(o, "max_challenges", 10),
         .skip_story = optBool(o, "skip_story", true),
         .auto_handle_restrictions = optBool(o, "auto_handle_restrictions", true),
-        .mail_all = std.mem.eql(u8, optString(o, "mode", ""), "all"),
+        .mail_all = blk: {
+            const mm = optString(o, "mail_mode", "");
+            break :blk std.mem.eql(u8, if (mm.len > 0) mm else optString(o, "mode", ""), "all");
+        },
         .mail_max_stack = optInt(o, "max_stack", 10),
         .mail_max_select = optInt(o, "max_select", 99),
         .mail_star3 = optBool(o, "star3", true),
@@ -249,9 +253,41 @@ fn parseFarmOptions(args: ?*const std.json.ObjectMap) task_farm.FarmOptions {
         .inventory_scope = optString(o, "scope", "both"),
         .inventory_equip_filter = optString(o, "equip_filter", "all"),
         .enhance_servant_id = optString(o, "servant_id", ""),
-        .enhance_target_level = optInt(o, "target_level", 90),
+        .enhance_target_level = optInt(o, "target_level", 0),
         .enhance_max_rounds = optInt(o, "max_upgrades", 120),
         .enhance_unlock_skills = optBool(o, "unlock_skills", false),
+        .enhance_servant_mode = blk: {
+            const sm = optString(o, "servant_mode", "");
+            if (sm.len == 0) break :blk if (optString(o, "servant_id", "").len > 0) task_farm.ServantMode.all else .current;
+            if (std.mem.eql(u8, sm, "current")) break :blk task_farm.ServantMode.current;
+            if (std.mem.eql(u8, sm, "all")) break :blk task_farm.ServantMode.all;
+            break :blk task_farm.ServantMode.link;
+        },
+        .enhance_exp_bonus = optBool(o, "exp_bonus", false),
+        .enhance_tidy_giftbox = optBool(o, "tidy_giftbox", false),
+        .enhance_stop_at_cap = optBool(o, "stop_at_cap", false),
+        .enhance_material_mode = if (std.mem.eql(u8, optString(o, "material_mode", ""), "manual")) task_farm.MaterialMode.manual else .auto,
+        .enhance_use_star1 = optBool(o, "use_star1", false),
+        .enhance_use_star2 = optBool(o, "use_star2", false),
+        .enhance_use_star3 = optBool(o, "use_star3", true),
+        .enhance_use_star4 = optBool(o, "use_star4", true),
+        .enhance_use_star5 = optBool(o, "use_star5", true),
+        .enhance_include_fou = optBool(o, "include_fou", false),
+        .skill_mode = if (std.mem.eql(u8, optString(o, "mode", ""), "custom")) task_farm.SlotMode.custom else .all,
+        .append_mode = if (std.mem.eql(u8, optString(o, "mode", ""), "custom")) task_farm.SlotMode.custom else .all,
+        .skill_targets = .{
+            optInt(o, "skill1_level", 10),
+            optInt(o, "skill2_level", 10),
+            optInt(o, "skill3_level", 10),
+        },
+        .append_targets = .{
+            optInt(o, "append1_level", 10),
+            optInt(o, "append2_level", 10),
+            optInt(o, "append3_level", 10),
+            optInt(o, "append4_level", 10),
+            optInt(o, "append5_level", 10),
+        },
+        .enhance_check_only = optBool(o, "check_only", false),
         .bond_fill_replace_existing = optBool(o, "replace_existing", false),
         .bond_fill_max_fills = optInt(o, "max_fills", 5),
     };
@@ -421,7 +457,15 @@ fn handleText(session: *Session, text: []const u8) void {
         };
         defer alloc.free(raw);
         sendResultRaw(session, id, raw);
-    } else {
+        } else if (std.mem.eql(u8, cmd, "probe_ap")) {
+        session.engine.probeTerminalHud();
+        const snap = session.engine.snapshot();
+const raw = std.fmt.allocPrint(alloc, "{{\"ok\":true,\"ap_current\":{d},\"ap_max\":{d},\"master_level\":{d}}}", .{ snap.ap_current, snap.ap_max, snap.master_level }) catch {
+            sendResultError(session, id, "oom");
+            return;
+        };
+        defer alloc.free(raw);
+        sendResultRaw(session, id, raw);} else {
         sendResultError(session, id, "unknown cmd");
     }
 }

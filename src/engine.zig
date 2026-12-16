@@ -16,6 +16,7 @@ const tasks_mod = @import("core/tasks.zig");
 const ocr_mod = @import("ocr.zig");
 const ort_mod = @import("ort.zig");
 const vision_mod = @import("vision.zig");
+const opencv_shim = @import("opencv_shim.zig");
 const core_context = @import("core/context.zig");
 const task_farm = @import("core/task_farm.zig");
 const task_interlude = @import("core/task_interlude.zig");
@@ -84,6 +85,12 @@ pub const Engine = struct {
     stage: []const u8 = "未连接",
     turn: i64 = 0,
     progress: []const u8 = "",
+    /// 终端 HUD 探测缓存（-1=未知；apples 下标 0金 1银 2铜 3蓝 4彩）。
+    ap_current: i64 = -1,
+    ap_max: i64 = -1,
+    master_level: i64 = -1,
+    apples: [5]i64 = .{ -1, -1, -1, -1, -1 },
+    hud_probe_running: std.atomic.Value(bool) = .init(false),
     /// 最新一帧的序号，截图端点标注在 X-Frame-Seq 响应头。
     frame_seq: u64 = 0,
     latest_jpeg: []u8 = &.{},
@@ -263,6 +270,8 @@ pub const Engine = struct {
             .initial_team = init_team,
             .on_team_fn = teamAdapter,
             .on_team_ptr = self,
+            .on_apple_fn = appleAdapter,
+            .on_apple_ptr = self,
             .perf = &self.perf_counters,
         });
     }
@@ -290,6 +299,294 @@ pub const Engine = struct {
         eng.tryQueuePreviewFrame(img);
     }
 
+    fn appleAdapter(ptr: *anyopaque, kind: usize, count: i64) void {
+        const eng: *Engine = @ptrCast(@alignCast(ptr));
+        eng.setAppleCount(kind, count);
+    }
+
+    pub fn setAppleCount(self: *Engine, kind: usize, count: i64) void {
+        if (kind >= self.apples.len) return;
+        self.mutex.lockUncancelable(self.io);
+        self.apples[kind] = count;
+        self.mutex.unlock(self.io);
+        self.publishStatus();
+    }
+
+    fn fractionAfter(text: []const u8, start: usize) ?struct { a: i64, b: i64, end: usize } {
+        var i: usize = start;
+        while (i < text.len) : (i += 1) {
+            if (text[i] < '0' or text[i] > '9') continue;
+            var a: i64 = 0;
+            var da: usize = 0;
+            while (i < text.len and text[i] >= '0' and text[i] <= '9' and da < 5) : (i += 1) {
+                a = a * 10 + @as(i64, @intCast(text[i] - '0'));
+                da += 1;
+            }
+            var j = i;
+            while (j < text.len and text[j] == ' ') : (j += 1) {}
+            if (j >= text.len or text[j] != '/') continue;
+            j += 1;
+            while (j < text.len and text[j] == ' ') : (j += 1) {}
+            if (j >= text.len or text[j] < '0' or text[j] > '9') continue;
+            var b: i64 = 0;
+            var db: usize = 0;
+            while (j < text.len and text[j] >= '0' and text[j] <= '9' and db < 4) : (j += 1) {
+                b = b * 10 + @as(i64, @intCast(text[j] - '0'));
+                db += 1;
+            }
+            if (da > 0 and db > 0) return .{ .a = a, .b = b, .end = j };
+        }
+        return null;
+    }
+
+    /// 体力分数解析（区域与口径借鉴达芬奇工房终端 HUD，MIT）：优先带标签的分数，
+    /// 上限 20..400 过滤掉同条上的风暴罐分数（上限 <=9）。
+    /// 无斜杠数字串拆分回退（如 OCR 把 21/140 粘成 22140）：收集标签后数字，
+    /// 按 cur<=cap 与 cap 范围找拆分点，唯一解才采用。
+    fn digitSplit(text: []const u8, start: usize, cap_min: i64, cap_max: i64) ?[2]i64 {
+        var buf: [10]u8 = undefined;
+        var n: usize = 0;
+        var i: usize = start;
+        while (i < text.len and n < buf.len) : (i += 1) {
+            const c = text[i];
+            if (c >= '0' and c <= '9') {
+                buf[n] = c;
+                n += 1;
+            } else if (n > 0 and c >= 0x80) {
+                break;
+            }
+        }
+        if (n < 4) return null;
+        var found: ?[2]i64 = null;
+        var count: usize = 0;
+        var split: usize = 1;
+        while (split < n) : (split += 1) {
+            var cur: i64 = 0;
+            for (buf[0..split]) |c| cur = cur * 10 + @as(i64, @intCast(c - '0'));
+            var cap: i64 = 0;
+            for (buf[split..n]) |c| cap = cap * 10 + @as(i64, @intCast(c - '0'));
+            if (cap < cap_min or cap > cap_max) continue;
+            if (cur > cap) continue;
+            found = .{ cur, cap };
+            count += 1;
+        }
+        if (count == 1) return found;
+        return null;
+    }
+
+    fn parseApFraction(text: []const u8) ?[2]i64 {
+        const labels = [_][]const u8{ "行动力", "AP", "ap", "体力" };
+        for (labels) |lab| {
+            var from: usize = 0;
+            while (std.mem.indexOf(u8, text[from..], lab)) |hit| {
+                const at = from + hit + lab.len;
+                if (fractionAfter(text, at)) |f| {
+                    if (f.b >= 20 and f.b <= 400) return .{ f.a, f.b };
+                }
+                from = at;
+            }
+        }
+        var from: usize = 0;
+        while (fractionAfter(text, from)) |f| {
+            if (f.b >= 20 and f.b <= 400) return .{ f.a, f.b };
+            from = f.end;
+        }
+        for ([_][]const u8{ "行动力", "AP", "ap", "体力" }) |lab| {
+            var f2: usize = 0;
+            while (std.mem.indexOf(u8, text[f2..], lab)) |hit| {
+                const at = f2 + hit + lab.len;
+                if (digitSplit(text, at, 20, 400)) |f| return f;
+                f2 = at;
+            }
+        }
+        return null;
+    }
+
+    fn levelFractionOk(f: [2]i64) bool {
+        return f[1] >= 100 and f[1] <= 300 and f[0] >= 1 and f[0] <= f[1];
+    }
+
+    fn parseLevelFraction(text: []const u8) ?[2]i64 {
+        const labels = [_][]const u8{ "等级", "Lv", "LV" };
+        for (labels) |lab| {
+            var from: usize = 0;
+            while (std.mem.indexOf(u8, text[from..], lab)) |hit| {
+                const at = from + hit + lab.len;
+                if (fractionAfter(text, at)) |f| {
+                    const pair = [2]i64{ f.a, f.b };
+                    if (levelFractionOk(pair)) return pair;
+                }
+                from = at;
+            }
+        }
+        var from: usize = 0;
+        while (fractionAfter(text, from)) |f| {
+            const pair = [2]i64{ f.a, f.b };
+            if (levelFractionOk(pair)) return pair;
+            from = f.end;
+        }
+        for ([_][]const u8{ "等级", "Lv", "LV" }) |lab| {
+            var f2: usize = 0;
+            while (std.mem.indexOf(u8, text[f2..], lab)) |hit| {
+                const at = f2 + hit + lab.len;
+                if (digitSplit(text, at, 100, 300)) |f| {
+                    if (f[0] >= 1) return f;
+                }
+                f2 = at;
+            }
+        }
+        return null;
+    }
+
+    fn ocrUpscaled(ctx: *core_context.Context, frame: *const vision_mod.RgbaImage, r: vision_mod.Rect, scale: u32) ?[]const u8 {
+        const alloc = ctx.deps.allocator;
+        var cropped = vision_mod.crop(alloc, frame, r) catch |e| {
+            var bbuf: [128]u8 = undefined;
+            const m = std.fmt.bufPrint(&bbuf, "HUD crop fail {s}", .{@errorName(e)}) catch "HUD crop fail";
+            ctx.log("debug", m);
+            return null;
+        };
+        defer cropped.deinit(alloc);
+        const shim_api = opencv_shim.load(ctx.deps.io, alloc, null) catch |e| {
+            var bbuf: [128]u8 = undefined;
+            const m = std.fmt.bufPrint(&bbuf, "HUD shim load fail {s}", .{@errorName(e)}) catch "HUD shim load fail";
+            ctx.log("debug", m);
+            return null;
+        };
+        var big = vision_mod.RgbaImage{ .width = 0, .height = 0, .pix = &.{} };
+        opencv_shim.resizeRgbaInto(shim_api, alloc, &cropped, cropped.width * scale, cropped.height * scale, &big) catch |e| {
+            var bbuf: [128]u8 = undefined;
+            const m = std.fmt.bufPrint(&bbuf, "HUD resize fail {s}", .{@errorName(e)}) catch "HUD resize fail";
+            ctx.log("debug", m);
+            return null;
+        };
+        defer big.deinit(alloc);
+        const ocr_iface = ctx.deps.ocr orelse {
+            ctx.log("debug", "HUD ocr unavailable");
+            return null;
+        };
+        const res = ocr_iface.text(alloc, &big, .{ .x = 0, .y = 0, .w = @intCast(big.width), .h = @intCast(big.height) }) catch |e| {
+            var bbuf: [128]u8 = undefined;
+            const m = std.fmt.bufPrint(&bbuf, "HUD ocr fail {s}", .{@errorName(e)}) catch "HUD ocr fail";
+            ctx.log("debug", m);
+            return null;
+        };
+        return res.text;
+    }
+    fn logHudDebug(self: *Engine, tag: []const u8, txt: []const u8) void {
+        if (std.fmt.allocPrint(self.allocator, "{s}: {s}", .{ tag, txt })) |m| {
+            defer self.allocator.free(m);
+            self.publishTechLog("debug", m);
+        } else |_| {}
+    }
+
+    /// 终端 HUD 探测：左下角体力条读「当前/上限」、上方读御主等级分数（区域按达芬奇工房
+    /// cn_terminal_hud 比例换算并收窄至体力段；小字区域裁剪后放大再 OCR，达芬奇同法）。
+    /// 仅当读到合法分数才更新缓存（fail-closed）。
+    pub fn probeTerminalHud(self: *Engine) void {
+        if (self.hud_probe_running.swap(true, .acq_rel)) return;
+        defer _ = self.hud_probe_running.store(false, .release);
+        {
+            self.mutex.lockUncancelable(self.io);
+            const has_dev = self.device_obj != null;
+            self.mutex.unlock(self.io);
+            if (!has_dev) return;
+        }
+        var ctx = self.createContext();
+        defer ctx.deinit();
+        ctx.log("debug", "HUD probe start");
+        var frame = ctx.refresh() catch |e| {
+            var bbuf: [128]u8 = undefined;
+            const m = std.fmt.bufPrint(&bbuf, "HUD refresh fail {s}", .{@errorName(e)}) catch "HUD refresh fail";
+            ctx.log("debug", m);
+            return;
+        };
+        var ap_cur: i64 = -1;
+        var ap_max: i64 = -1;
+        var lvl: i64 = -1;
+        // 小字 OCR 单次检测有波动：最多轮询 3 轮补缺（每轮重取帧，只重试未命中的那段）。
+        var round: usize = 0;
+        while (round < 3 and (ap_cur < 0 or lvl < 0)) : (round += 1) {
+            if (round > 0) frame = ctx.refresh() catch break;
+            if (ap_cur < 0) {
+                const bar_rects = [_]struct { r: vision_mod.Rect, scale: u32 }{
+                    .{ .r = .{ .x = 88, .y = 648, .w = 262, .h = 44 }, .scale = 3 },
+                    .{ .r = .{ .x = 88, .y = 648, .w = 262, .h = 44 }, .scale = 2 },
+                    .{ .r = .{ .x = 88, .y = 648, .w = 262, .h = 44 }, .scale = 4 },
+                    .{ .r = .{ .x = 166, .y = 644, .w = 256, .h = 54 }, .scale = 1 },
+                };
+                for (bar_rects) |att| {
+                    if (ap_cur >= 0) break;
+                    const txt: ?[]const u8 = if (att.scale == 1)
+                        (ctx.ocrText(att.r) catch null)
+                    else
+                        ocrUpscaled(&ctx, frame, att.r, att.scale);
+                    if (txt) |t| {
+                        defer ctx.deps.allocator.free(t);
+                        if (parseApFraction(t)) |f| {
+                            ap_cur = f[0];
+                            ap_max = f[1];
+                        } else {
+                            self.logHudDebug("HUD bar ocr 未解析", t);
+                        }
+                    }
+                }
+            }            if (lvl < 0) {
+                const lvl_rects = [_]struct { r: vision_mod.Rect, scale: u32 }{
+                    .{ .r = .{ .x = 205, .y = 601, .w = 192, .h = 49 }, .scale = 1 },
+                    .{ .r = .{ .x = 140, .y = 602, .w = 190, .h = 44 }, .scale = 2 },
+                    .{ .r = .{ .x = 120, .y = 595, .w = 230, .h = 56 }, .scale = 3 },
+                    .{ .r = .{ .x = 80, .y = 590, .w = 340, .h = 110 }, .scale = 2 },
+                };
+                for (lvl_rects) |att| {
+                    if (lvl >= 0) break;
+                    const txt: ?[]const u8 = if (att.scale == 1)
+                        (ctx.ocrText(att.r) catch null)
+                    else
+                        ocrUpscaled(&ctx, frame, att.r, att.scale);
+                    if (txt) |t| {
+                        defer ctx.deps.allocator.free(t);
+                        if (parseLevelFraction(t)) |f| {
+                            lvl = f[0];
+                        } else {
+                            self.logHudDebug("HUD level ocr 未解析", t);
+                        }
+                    }
+                }
+            }
+        }        if (ap_cur < 0 and lvl < 0) return;
+        {
+            self.mutex.lockUncancelable(self.io);
+            if (ap_cur >= 0) {
+                self.ap_current = ap_cur;
+                self.ap_max = ap_max;
+            }
+            if (lvl >= 0) self.master_level = lvl;
+            self.mutex.unlock(self.io);
+        }
+        if (ap_cur >= 0) {
+            if (std.fmt.allocPrint(self.allocator, "终端体力 AP {d}/{d}", .{ ap_cur, ap_max })) |m| {
+                defer self.allocator.free(m);
+                self.publishLog("info", m);
+            } else |_| {}
+        }
+        if (lvl >= 0) {
+            if (std.fmt.allocPrint(self.allocator, "御主等级 {d}", .{lvl})) |m| {
+                defer self.allocator.free(m);
+                self.publishLog("info", m);
+            } else |_| {}
+        }
+        self.publishStatus();
+    }
+
+    fn spawnHudProbe(self: *Engine) void {
+        const th = std.Thread.spawn(.{}, probeHudThread, .{self}) catch return;
+        th.detach();
+    }
+
+    fn probeHudThread(self: *Engine) void {
+        self.probeTerminalHud();
+    }
     fn previewNowMs(self: *Engine) i64 {
         return @intCast(@divTrunc(std.Io.Timestamp.now(self.io, .awake).toNanoseconds(), 1_000_000));
     }
@@ -500,6 +797,13 @@ pub const Engine = struct {
             .stage = self.stage,
             .turn = self.turn,
             .progress = self.progress,
+            .ap_current = self.ap_current,
+            .ap_max = self.ap_max,
+            .master_level = self.master_level,
+            .apples_gold = self.apples[0],
+            .apples_silver = self.apples[1],
+            .apples_copper = self.apples[2],
+            .apples_blue = self.apples[3],
         };
     }
 
@@ -525,6 +829,7 @@ pub const Engine = struct {
         try api.writeJsonStringContent(w, self.stage);
         try w.print("\",\"turn\":{d},\"progress\":\"", .{self.turn});
         try api.writeJsonStringContent(w, self.progress);
+try w.print("\",\"ap_current\":{d},\"ap_max\":{d},\"master_level\":{d},\"apples_gold\":{d},\"apples_silver\":{d},\"apples_copper\":{d},\"apples_blue\":{d}", .{ self.ap_current, self.ap_max, self.master_level, self.apples[0], self.apples[1], self.apples[2], self.apples[3] });
         try w.writeAll("\",\"updated_at\":\"");
         try w.writeAll(now);
         try w.writeAll("\"}");
@@ -1111,6 +1416,7 @@ pub const Engine = struct {
         if (old_jpeg.len > 0) self.allocator.free(old_jpeg);
 
         std.debug.print("[info] 已连接设备 {s} ({d}x{d})\n", .{ serial, img.width, img.height });
+        self.spawnHudProbe();
     }
 
     // ------------------------------------------------------------ 任务循环
@@ -1555,6 +1861,7 @@ pub const Engine = struct {
         self.task_name = "";
         self.stage = "已停止";
         self.task_thread = null;
+        const was_connected = self.connected;
         self.mutex.unlock(self.io);
         // 任务结束后释放 OCR 临时缓冲；下次首次 OCR 按需重建，不影响任务内速度。
         if (self.ocr_ort) |o| o.trimBuffers();
@@ -1564,6 +1871,7 @@ pub const Engine = struct {
             self.notifyEvent(.stop, m);
         } else |_| {}
         self.publishStatus();
+        if (was_connected) self.spawnHudProbe();
     }
 
     /// 骨架桩任务体：告警尚未实现后立即收尾（任务位已在注册表与 core 模块中定好）。

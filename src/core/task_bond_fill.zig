@@ -207,12 +207,8 @@ fn lessCandidate(_: void, a: Candidate, b: Candidate) bool {
 }
 
 fn ensureListReady(ctx: *context.Context, category_needed: bool) bool {
-    if (!ctx.match("bond_fill/icon_scale_large", Rect{ .x = 2, .y = 598, .w = 110, .h = 122 }, th).found and
-        !ctx.match("inventory/icon_scale_small", Rect{ .x = 2, .y = 598, .w = 110, .h = 122 }, th).found)
-    {
-        tapRect(ctx, zoom_button, "切换列表图标大小");
-        _ = ctx.sleepMs(1000);
-    }
+    // 选择列表统一密排（4x4），减少翻页；状态确认不了按共享 helper 的结论停机。
+    if (!ctx.ensureDenseList()) return false;
     if (!refreshOk(ctx)) return false;
     const all_ready = ctx.match("inventory/filter_all", filter_all_roi, th).found or
         ctx.match("inventory/filter_all_inventory", filter_all_roi, th).found or
@@ -253,10 +249,14 @@ fn chooseCandidate(ctx: *context.Context, candidates: []const Candidate, equip: 
         var swipes: usize = 0;
         while (swipes <= max_swipes and !ctx.isCancelled()) : (swipes += 1) {
             if (!refreshOk(ctx)) return null;
-            const hit = if (equip)
-                matchResized(ctx, name, 110, 42, list_roi, equip_th)
-            else
-                matchResized(ctx, name, 158, 158, list_roi, face_th);
+            const hit = blk: {
+                if (equip) {
+                    if (matchResized(ctx, name, 68, 26, list_roi, equip_th)) |p| break :blk p;
+                    break :blk matchResized(ctx, name, 110, 42, list_roi, equip_th);
+                }
+                if (matchResized(ctx, name, 96, 96, list_roi, face_th)) |p| break :blk p;
+                break :blk matchResized(ctx, name, 158, 158, list_roi, face_th);
+            };
             if (hit) |p| {
                 const n = vision.toNormalized(p.x, p.y);
                 ctx.tap(n.x, n.y) catch return null;
