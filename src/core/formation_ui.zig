@@ -15,7 +15,9 @@ const tables = @import("../tables.zig");
 const Rect = vision.Rect;
 const full = Rect{ .x = 0, .y = 0, .w = 1280, .h = 720 };
 
-const th: f64 = 0.14;
+// 编队页关键按钮（决定/配置变更/卸下等）真匹配约 0.002~0.017；0.14 过松会把
+// 礼装选择页的其它蓝色按钮（约 0.12）误判为编辑页「决定」，收紧到 0.06。
+const th: f64 = 0.06;
 const face_th: f64 = 0.20;
 const equip_th: f64 = 0.16;
 
@@ -38,6 +40,11 @@ const equip_slots = [_]Rect{
 };
 
 const list_roi = Rect{ .x = 70, .y = 165, .w = 1160, .h = 530 };
+// 概念礼装选择页顶部固定信息面板约占 y<355，卡片可见区在其下方。
+const equip_list_roi = Rect{ .x = 70, .y = 355, .w = 1160, .h = 340 };
+const equip_confirm_roi = Rect{ .x = 1020, .y = 250, .w = 230, .h = 110 };
+const cancel_restore_roi = Rect{ .x = 680, .y = 580, .w = 340, .h = 120 };
+const unequip_roi = Rect{ .x = 30, .y = 350, .w = 1220, .h = 365 };
 const cost_roi = Rect{ .x = 915, .y = 671, .w = 154, .h = 43 };
 const filter_toggle = Rect{ .x = 972, .y = 122, .w = 19, .h = 10 };
 const filter_panel_top = Rect{ .x = 1135, .y = 99, .w = 1, .h = 1 };
@@ -148,63 +155,154 @@ fn readCost(ctx: *context.Context) ?struct { used: i64, max: i64 } {
     return .{ .used = used, .max = max };
 }
 
+// 确认页「变更配置」与编辑页「决定」限定在底部按钮区匹配，避免全屏搜索误命中顶部「关闭」等按钮。
+const confirm_btn_roi = Rect{ .x = 160, .y = 640, .w = 125, .h = 75 };
+const decide_btn_roi = Rect{ .x = 1070, .y = 620, .w = 200, .h = 95 };
+
 fn onConfirmPage(ctx: *context.Context) bool {
-    return ctx.match("bond_fill/config_change", full, th).found;
+    return ctx.match("bond_fill/config_change", confirm_btn_roi, th).found;
 }
 
 fn onEditPage(ctx: *context.Context) bool {
-    return ctx.match("bond_fill/formation_confirm", full, th).found;
+    return ctx.match("bond_fill/formation_confirm", decide_btn_roi, th).found;
 }
 
 fn abortSafely(ctx: *context.Context) void {
     ctx.log("warn", "编队应用放弃本次变更（未提交）");
-    for (0..3) |_| {
+    for (0..4) |_| {
         _ = ctx.refresh() catch {};
         if (onConfirmPage(ctx)) return;
         ctx.key(111) catch {};
         _ = ctx.sleepMs(800);
+        _ = ctx.refresh() catch {};
+        if (onConfirmPage(ctx)) return;
+        // 编辑页取消会弹出「取消队伍编制」确认框：识别并点「决定」恢复变更前阵容。
+        if (tapHit(ctx, "bond_fill/cancel_restore_confirm", cancel_restore_roi, "确认取消编制")) {
+            _ = ctx.sleepMs(1000);
+            _ = ctx.refresh() catch {};
+            if (onConfirmPage(ctx)) return;
+        }
     }
 }
 
-fn ensureListReady(ctx: *context.Context, category_needed: bool) bool {
-    if (!ctx.match("bond_fill/icon_scale_large", Rect{ .x = 2, .y = 598, .w = 110, .h = 122 }, th).found and
-        !ctx.match("inventory/icon_scale_small", Rect{ .x = 2, .y = 598, .w = 110, .h = 122 }, th).found)
-    {
-        tapRect(ctx, zoom_button, "切换列表图标大小");
-        _ = ctx.sleepMs(1000);
+/// 选择列表可见区灰度采样签名（16x6），用于判断列表是否已到底/未移动。
+fn listSig(ctx: *context.Context) ?[96]u8 {
+    const img = ctx.frame() orelse return null;
+    var out: [96]u8 = undefined;
+    var i: usize = 0;
+    for (0..6) |ry| {
+        for (0..16) |rx| {
+            const x: i32 = 100 + @as(i32, @intCast(rx)) * 70;
+            const y: i32 = 370 + @as(i32, @intCast(ry)) * 52;
+            if (x >= @as(i32, @intCast(img.width)) or y >= @as(i32, @intCast(img.height))) {
+                out[i] = 0;
+                i += 1;
+                continue;
+            }
+            const off = (@as(usize, @intCast(y)) * img.width + @as(usize, @intCast(x))) * 4;
+            out[i] = @intCast((@as(u32, img.pix[off]) + img.pix[off + 1] + img.pix[off + 2]) / 3);
+            i += 1;
+        }
     }
+    return out;
+}
+
+fn sigSame(a: [96]u8, b: [96]u8) bool {
+    var sum: u32 = 0;
+    for (a, b) |x, y| sum += @intCast(@abs(@as(i32, x) - @as(i32, y)));
+    return sum < 96 * 2;
+}
+
+/// 选择列表右侧滚动条滑块中心 y（亮滑块，x≈1240，y 340..715）；找不到返回 null。
+fn listThumbCenter(ctx: *context.Context) ?i32 {
+    const img = ctx.frame() orelse return null;
+    const h: i32 = @min(@as(i32, @intCast(img.height)), 715);
+    if (img.width <= 1252 or h <= 360) return null;
+    var found = false;
+    var found_center: i32 = 0;
+    var best_len: i32 = 0;
+    for ([2]i32{ 1240, 1244 }) |x| {
+        var cur_start: i32 = -1;
+        var y: i32 = 340;
+        while (y < h) : (y += 1) {
+            const off = (@as(usize, @intCast(y)) * img.width + @as(usize, @intCast(x))) * 4;
+            const lum = (@as(u32, img.pix[off]) + img.pix[off + 1] + img.pix[off + 2]) / 3;
+            if (lum >= 190) {
+                if (cur_start < 0) cur_start = y;
+            } else if (cur_start >= 0) {
+                if (y - cur_start > best_len) {
+                    best_len = y - cur_start;
+                    found = true;
+                    found_center = cur_start + @divTrunc(y - cur_start, 2);
+                }
+                cur_start = -1;
+            }
+        }
+        if (cur_start >= 0 and h - cur_start > best_len) {
+            best_len = h - cur_start;
+            found = true;
+            found_center = cur_start + @divTrunc(h - cur_start, 2);
+        }
+    }
+    if (!found or best_len < 14) return null;
+    return found_center;
+}
+
+fn scrollListToTop(ctx: *context.Context) bool {
     if (!refreshOk(ctx)) return false;
-    const all_ready = ctx.match("inventory/filter_all", filter_all_roi, th).found or
-        ctx.match("inventory/filter_all_inventory", filter_all_roi, th).found or
-        hasText(ctx, filter_all_roi, &.{ "ALL", "all", "全部" });
-    if (!all_ready) {
-        for (0..5) |_| {
-            tapRect(ctx, activity_chip, "移除活动筛选");
-            _ = ctx.sleepMs(800);
-            if (!refreshOk(ctx)) return false;
-            const now_all = ctx.match("inventory/filter_all", filter_all_roi, th).found or
-                ctx.match("inventory/filter_all_inventory", filter_all_roi, th).found or
-                hasText(ctx, filter_all_roi, &.{ "ALL", "all", "全部" });
-            if (now_all) break;
-        }
+    // 优先拖动右侧滚动条滑块回顶（快速且不受列表长度影响）。
+    for (0..3) |_| {
+        const cy = listThumbCenter(ctx) orelse break;
+        if (cy <= 396) return true;
+        const n = vision.toNormalized(1240, cy);
+        const t = vision.toNormalized(1240, 320);
+        ctx.swipe(n.x, n.y, t.x, t.y, 700) catch break;
+        _ = ctx.sleepMs(700);
+        if (!refreshOk(ctx)) return false;
     }
-    if (category_needed) {
-        if (!ctx.match("inventory/filter_servant_unselected", category_roi, th).found) {
-            tapRect(ctx, filter_toggle, "打开筛选面板");
-            _ = ctx.sleepMs(1000);
-            tapRect(ctx, filter_panel_top, "筛选回顶");
-            _ = ctx.sleepMs(500);
-            _ = tapHit(ctx, "inventory/filter_confirm", full, "筛选决定");
-            _ = ctx.sleepMs(800);
-        }
+    if (listThumbCenter(ctx)) |cy| {
+        if (cy <= 400) return true;
     }
-    tapRect(ctx, list_reset, "列表复位顶部");
-    _ = ctx.sleepMs(1200);
+    // 兜底：快速下滑（内容向下 = 列表回顶），带签名静止提前结束。
+    var prev: ?[96]u8 = null;
+    var stable: usize = 0;
+    for (0..40) |_| {
+        const ds = vision.toNormalized(600, 430);
+        const de = vision.toNormalized(600, 660);
+        ctx.swipe(ds.x, ds.y, de.x, de.y, 140) catch {};
+        _ = ctx.sleepMs(110);
+        if (!refreshOk(ctx)) return false;
+        const sig = listSig(ctx) orelse break;
+        if (prev) |p| {
+            if (sigSame(p, sig)) {
+                stable += 1;
+                if (stable >= 2) break;
+            } else stable = 0;
+        }
+        prev = sig;
+    }
     return refreshOk(ctx);
 }
 
+fn ensureListReady(ctx: *context.Context, want_large: bool) bool {
+    // 选择列表中：大图标模式左下角是 2x2 图标（bond_fill/icon_scale_large），
+    // 小图标模式是 3x3 图标（不匹配大图标模板，也不等同灵基一览的 4x4 模板）。
+    const zoom_roi = Rect{ .x = 2, .y = 598, .w = 110, .h = 122 };
+    for (0..4) |_| {
+        if (!refreshOk(ctx)) return false;
+        const is_large = ctx.match("bond_fill/icon_scale_large", zoom_roi, th).found;
+        if (is_large == want_large) return true;
+        tapRect(ctx, zoom_button, "切换列表图标大小");
+        _ = ctx.sleepMs(1000);
+    }
+    return refreshOk(ctx);
+}
+
+const back_roi = Rect{ .x = 0, .y = 0, .w = 300, .h = 140 };
+
 fn returnFromSelection(ctx: *context.Context) void {
-    if (!tapHit(ctx, "summon/back", full, "从选择页返回")) {
+    if (!refreshOk(ctx) or onEditPage(ctx)) return;
+    if (!tapHit(ctx, "summon/back", back_roi, "从选择页返回")) {
         ctx.key(111) catch {};
     }
     _ = ctx.sleepMs(1000);
@@ -212,24 +310,53 @@ fn returnFromSelection(ctx: *context.Context) void {
 
 /// 在选择列表中按模板定位并点选（有界滑动）。
 fn chooseFromListByTemplate(ctx: *context.Context, tpl_name: []const u8, equip: bool, max_swipes: usize) bool {
-    if (!ensureListReady(ctx, !equip)) return false;
+    // 从者选择与概念礼装选择均使用大图标模式（EquipFaces/list 模板按大图卡片布局匹配）。
+    if (!ensureListReady(ctx, true)) return false;
+    // 选择列表会保留上次滚动位置（可能停在列表底部）；滑回顶部再从头查找。
+    if (!scrollListToTop(ctx)) return false;
+    const roi = if (equip) equip_list_roi else list_roi;
     var swipes: usize = 0;
+    var prev_sig: ?[96]u8 = null;
+    var same_streak: usize = 0;
     while (swipes <= max_swipes and !ctx.isCancelled()) : (swipes += 1) {
         if (!refreshOk(ctx)) return false;
         const hit = if (equip)
-            matchResizedPoint(ctx, tpl_name, 110, 42, list_roi, equip_th)
+            matchResizedPoint(ctx, tpl_name, 110, 42, roi, equip_th)
         else
-            matchResizedPoint(ctx, tpl_name, 158, 158, list_roi, face_th);
+            matchResizedPoint(ctx, tpl_name, 158, 158, roi, face_th);
         if (hit) |p| {
             const n = vision.toNormalized(p.x, p.y);
             ctx.tap(n.x, n.y) catch return false;
-            _ = ctx.sleepMs(1000);
+            _ = ctx.sleepMs(700);
             return true;
         }
-        const s = vision.toNormalized(600, 560);
-        const e = vision.toNormalized(if (equip) @as(i32, 404) else @as(i32, 236), 560 - (if (equip) @as(i32, 156) else @as(i32, 324)));
-        ctx.swipe(s.x, s.y, e.x, e.y, 400) catch {};
-        _ = ctx.sleepMs(500);
+        if (equip) {
+            if (listThumbCenter(ctx)) |cy| {
+                if (swipes > 0 and swipes % 20 == 0) {
+                    ctx.logf("debug", "礼装列表扫描 第 {d} 步 thumb_y={d}", .{ swipes, cy });
+                }
+                // 当前帧已匹配过仍无目标，且滑块已在底部 -> 整表扫完未找到。
+                if (cy >= 652) {
+                    ctx.logf("debug", "礼装列表扫描到底（第 {d} 步）未命中", .{swipes});
+                    return false;
+                }
+            }
+        }
+        if (listSig(ctx)) |sig| {
+            if (prev_sig) |ps| {
+                if (sigSame(ps, sig)) {
+                    same_streak += 1;
+                    if (same_streak >= 2) return false; // 已滚动到底且未找到
+                } else same_streak = 0;
+            }
+            prev_sig = sig;
+        }
+        // 每次约 300px/350ms：帧间位移约 1.4 行（小于卡片在可见区内的匹配窗口），
+        // 相邻帧保持重叠不跳过目标行；兼顾长列表（大量重复卡）扫描速度。
+        const s = vision.toNormalized(600, 660);
+        const e = vision.toNormalized(600, 350);
+        ctx.swipe(s.x, s.y, e.x, e.y, 350) catch {};
+        _ = ctx.sleepMs(450);
     }
     return false;
 }
@@ -607,18 +734,81 @@ fn clearExistingEquipSlot(ctx: *context.Context, slot: Rect) bool {
     tapRect(ctx, slot, "点击已有礼装槽");
     _ = ctx.sleepMs(700);
     if (!refreshOk(ctx)) return false;
-    if (tapHit(ctx, "bond_fill/unequip", full, "卸下礼装")) {
+    if (tapHit(ctx, "bond_fill/unequip", unequip_roi, "卸下礼装")) {
         _ = ctx.sleepMs(400);
         _ = refreshOk(ctx);
-        _ = tapHit(ctx, "bond_fill/equip_confirm", full, "确认卸下");
+        _ = tapHit(ctx, "bond_fill/equip_confirm", equip_confirm_roi, "确认卸下");
         _ = ctx.sleepMs(900);
         _ = refreshOk(ctx);
         return true;
     }
-    // 可能是直接打开选择列表（空槽或已空）：返回编辑页
+    // 可能是直接打开选择列表（空槽或已空）：返回编辑页即视为无需卸下。
     if (onEditPage(ctx)) return true;
     returnFromSelection(ctx);
     _ = refreshOk(ctx);
+    return onEditPage(ctx);
+}
+
+/// 从者选择列表：遍历该从者全部头像模板（灵基肖像/再临阶段可能是任意变体），从列表顶部向下按页查找。
+fn chooseServantFromList(ctx: *context.Context, images_raw: []const u8, max_swipes: usize) bool {
+    if (!ensureListReady(ctx, true)) return false;
+    if (!scrollListToTop(ctx)) return false;
+    const alloc = ctx.deps.allocator;
+    var names: std.ArrayList([]u8) = .empty;
+    defer {
+        for (names.items) |n| alloc.free(n);
+        names.deinit(alloc);
+    }
+    var it = std.mem.splitScalar(u8, images_raw, ',');
+    while (it.next()) |stem| {
+        if (stem.len == 0) continue;
+        const name = std.fmt.allocPrint(alloc, "servant_face/{s}", .{stem}) catch continue;
+        names.append(alloc, name) catch alloc.free(name);
+    }
+    if (names.items.len == 0) return false;
+    var swipes: usize = 0;
+    while (swipes <= max_swipes and !ctx.isCancelled()) : (swipes += 1) {
+        if (!refreshOk(ctx)) return false;
+        // 同一帧内遍历全部变体取最低分（避免先命中的弱变体/近似卡面误点）：
+        // 若点选后未返回编辑页（例如点到「编成中」不可选卡片），再尝试次优候选。
+        while (names.items.len > 0 and !ctx.isCancelled()) {
+            var best_i: usize = 0;
+            var best_score: f64 = 2.0;
+            var best_x: i32 = 0;
+            var best_y: i32 = 0;
+            for (names.items, 0..) |name, idx| {
+                const info = ctx.matchResizedInfo(name, 158, 158, list_roi, face_th);
+                if (info.score < best_score) {
+                    best_score = info.score;
+                    best_x = info.hit.x;
+                    best_y = info.hit.y;
+                    best_i = idx;
+                }
+                if (best_score <= 0.13) break;
+            }
+            if (best_score >= face_th) break;
+            const picked = names.swapRemove(best_i);
+            defer alloc.free(picked);
+            const n = vision.toNormalized(best_x, best_y);
+            ctx.tap(n.x, n.y) catch return false;
+            // 点选后等待返回编辑页（淡出动画偶尔超过 700ms）。
+            for (0..10) |_| {
+                _ = ctx.sleepMs(300);
+                if (!refreshOk(ctx)) continue;
+                if (onEditPage(ctx)) {
+                    ctx.logf("info", "从者列表命中选择 {s} score={d:.3}", .{ picked, best_score });
+                    return true;
+                }
+            }
+            ctx.logf("warn", "点选从者 {s} (score={d:.3}) 后未返回编辑页，尝试其他候选", .{ picked, best_score });
+            if (!refreshOk(ctx)) return false;
+        }
+        if (ctx.isCancelled()) return false;
+        const s = vision.toNormalized(600, 660);
+        const e = vision.toNormalized(600, 350);
+        ctx.swipe(s.x, s.y, e.x, e.y, 350) catch {};
+        _ = ctx.sleepMs(450);
+    }
     return false;
 }
 
@@ -627,10 +817,7 @@ fn selectServantForSlot(ctx: *context.Context, srows: []const tables.ServantList
         ctx.logf("warn", "编队应用中槽位 {d} 从者 ID {s} 不在图鉴表", .{ slot_i + 1, servant_id });
         return false;
     };
-    const stem = firstTemplateStem(row.images_raw);
-    if (stem.len == 0) return false;
-    const tpl = std.fmt.allocPrint(ctx.deps.allocator, "servant_face/{s}", .{stem}) catch return false;
-    defer ctx.deps.allocator.free(tpl);
+    if (firstTemplateStem(row.images_raw).len == 0) return false;
     tapRect(ctx, slot_roi, "选择从者槽");
     _ = ctx.sleepMs(1000);
     if (!refreshOk(ctx)) return false;
@@ -639,7 +826,7 @@ fn selectServantForSlot(ctx: *context.Context, srows: []const tables.ServantList
         ctx.log("warn", "点击从者槽后未进入选择列表");
         return false;
     }
-    if (!chooseFromListByTemplate(ctx, tpl, false, 18)) {
+    if (!chooseServantFromList(ctx, row.images_raw, 60)) {
         ctx.logf("warn", "选择列表未找到目标从者 {s}", .{servant_id});
         returnFromSelection(ctx);
         return false;
@@ -657,22 +844,7 @@ fn selectEquipForSlot(ctx: *context.Context, erows: []const tables.EquipListRow,
     if (stem.len == 0) return false;
     const tpl = std.fmt.allocPrint(ctx.deps.allocator, "EquipFaces/list/{s}", .{stem}) catch return false;
     defer ctx.deps.allocator.free(tpl);
-    // 已有礼装先卸下
-    if (!slotEmpty(ctx, slot_roi, 35, 40)) {
-        tapRect(ctx, slot_roi, "点击已有礼装槽");
-        _ = ctx.sleepMs(700);
-        if (!refreshOk(ctx)) return false;
-        if (tapHit(ctx, "bond_fill/unequip", full, "卸下礼装")) {
-            _ = ctx.sleepMs(400);
-            _ = refreshOk(ctx);
-            _ = tapHit(ctx, "bond_fill/equip_confirm", full, "确认卸下");
-            _ = ctx.sleepMs(900);
-            _ = refreshOk(ctx);
-        } else if (!onEditPage(ctx)) {
-            returnFromSelection(ctx);
-            _ = refreshOk(ctx);
-        }
-    }
+    // 旧礼装已在 applyLineup 预清理阶段卸下；这里点槽进入概念礼装选择页，直接选目标礼装并点决定。
     tapRect(ctx, slot_roi, "选择礼装槽");
     _ = ctx.sleepMs(1000);
     if (!refreshOk(ctx)) return false;
@@ -680,13 +852,28 @@ fn selectEquipForSlot(ctx: *context.Context, erows: []const tables.EquipListRow,
         ctx.log("warn", "点击礼装槽后未进入选择列表");
         return false;
     }
-    if (!chooseFromListByTemplate(ctx, tpl, true, 22)) {
+    if (!chooseFromListByTemplate(ctx, tpl, true, 110)) {
         ctx.logf("warn", "选择列表未找到目标礼装 {s}", .{equip_id});
         returnFromSelection(ctx);
         return false;
     }
-    _ = refreshOk(ctx);
-    return onEditPage(ctx);
+    // 点选礼装后：部分界面直接装备并返回编辑页；否则需按信息面板「决定」按钮。
+    for (0..5) |_| {
+        _ = ctx.sleepMs(300);
+        if (!refreshOk(ctx)) return false;
+        if (onEditPage(ctx)) return true;
+    }
+    if (!tapHit(ctx, "bond_fill/equip_confirm", equip_confirm_roi, "确认装备礼装")) {
+        ctx.log("warn", "概念礼装选择页未找到决定按钮");
+        returnFromSelection(ctx);
+        return false;
+    }
+    for (0..8) |_| {
+        _ = ctx.sleepMs(300);
+        if (!refreshOk(ctx)) return false;
+        if (onEditPage(ctx)) return true;
+    }
+    return false;
 }
 
 /// 在队伍确认页切到目标编队栏并写入指定阵容（跳过助战位），核对 COST 后提交。
@@ -719,11 +906,29 @@ pub fn applyLineup(ctx: *context.Context, game_slot: u8, lineup: *const formatio
     }
 
     // 进入编辑页
-    if (!tapHit(ctx, "bond_fill/config_change", full, "配置变更")) return error.EditEnterFailed;
+    if (!tapHit(ctx, "bond_fill/config_change", confirm_btn_roi, "配置变更")) return error.EditEnterFailed;
     _ = ctx.sleepMs(1000);
     if (!refreshOk(ctx) or !onEditPage(ctx)) {
         ctx.log("error", "应用编队失败：未能进入编队编辑页");
         return error.EditEnterFailed;
+    }
+
+    // 先卸下本队非助战槽位的旧礼装，避免目标礼装仍被同队其他槽位占用（例如黄金相扑原来在 2 号位，
+    // 逐个槽位顺序替换时 1 号位在礼装选择列表里找不到它）。
+    for (0..formations.slot_count) |i| {
+        if (i == lineup_support) continue;
+        if (!refreshOk(ctx) or !onEditPage(ctx)) {
+            abortSafely(ctx);
+            return error.SlotReplaceFailed;
+        }
+        const e_slot = equip_slots[i];
+        if (!slotEmpty(ctx, e_slot, 35, 40)) {
+            if (!clearExistingEquipSlot(ctx, e_slot) or !refreshOk(ctx) or !onEditPage(ctx)) {
+                ctx.logf("warn", "预清理槽位 {d} 旧礼装失败", .{i + 1});
+                abortSafely(ctx);
+                return error.SlotReplaceFailed;
+            }
+        }
     }
 
     const alloc = ctx.deps.allocator;
@@ -733,6 +938,10 @@ pub fn applyLineup(ctx: *context.Context, game_slot: u8, lineup: *const formatio
     const erows_opt = tables.loadEquipList(alloc) catch null;
     defer if (erows_opt) |rows| alloc.free(rows);
     const erows: []const tables.EquipListRow = if (erows_opt) |rows| rows else &.{};
+    var inv = formations.loadInventory(alloc, ctx.deps.io);
+    defer inv.deinit();
+    var serv_feats = buildServantFeatures(alloc, ctx, srows, &inv);
+    defer serv_feats.deinit();
 
     for (0..formations.slot_count) |i| {
         if (ctx.isCancelled()) {
@@ -744,12 +953,22 @@ pub fn applyLineup(ctx: *context.Context, game_slot: u8, lineup: *const formatio
             abortSafely(ctx);
             return error.SlotReplaceFailed;
         }
-        // 从者位
+        // 从者位：当前槽位已是目标从者时跳过（该从者在选择列表中会显示「解除」覆盖层，模板匹配会失败）
         const s_slot = servant_slots[i];
         if (lineup.slots[i].servant_len > 0) {
-            if (!selectServantForSlot(ctx, srows, s_slot, i, lineup.slots[i].servant())) {
-                abortSafely(ctx);
-                return error.SlotReplaceFailed;
+            var already_target = false;
+            if (serv_feats.groups.items.len > 0) {
+                const cur = bestFeatureMatch(ctx, &serv_feats, servantCardCrop(s_slot), &servant_offsets);
+                if (cur.id.len > 0 and cur.score >= feature_threshold and cur.score - cur.second >= feature_margin and std.mem.eql(u8, cur.id, lineup.slots[i].servant())) {
+                    already_target = true;
+                    ctx.logf("info", "编队槽位 {d} 已是目标从者 {s}，跳过替换", .{ i + 1, cur.id });
+                }
+            }
+            if (!already_target) {
+                if (!selectServantForSlot(ctx, srows, s_slot, i, lineup.slots[i].servant())) {
+                    abortSafely(ctx);
+                    return error.SlotReplaceFailed;
+                }
             }
         } else {
             // 空槽配置：不替换已有从者（保持原样并警告）
@@ -759,19 +978,22 @@ pub fn applyLineup(ctx: *context.Context, game_slot: u8, lineup: *const formatio
             abortSafely(ctx);
             return error.SlotReplaceFailed;
         }
-        // 礼装位
+        // 礼装位（缺失/列表找不到礼装时按告警留空继续，不放弃整套编队）
         const e_slot = equip_slots[i];
         if (lineup.slots[i].equip_len > 0) {
             if (!selectEquipForSlot(ctx, erows, e_slot, i, lineup.slots[i].equip())) {
-                abortSafely(ctx);
-                return error.SlotReplaceFailed;
-            }
-        } else {
-            // 未配置礼装：若已有礼装则卸下（失败仅告警）
-            if (!slotEmpty(ctx, e_slot, 35, 40)) {
-                _ = clearExistingEquipSlot(ctx, e_slot);
+                ctx.logf("warn", "编队槽位 {d} 礼装 {s} 未能装备（可能未持有或选择列表未找到），留空继续", .{ i + 1, lineup.slots[i].equip() });
+                if (!refreshOk(ctx) or !onEditPage(ctx)) {
+                    returnFromSelection(ctx);
+                    _ = refreshOk(ctx);
+                    if (!onEditPage(ctx)) {
+                        abortSafely(ctx);
+                        return error.SlotReplaceFailed;
+                    }
+                }
             }
         }
+        // 目标礼装为空：预清理阶段已卸下旧礼装，保持空槽即可。
         if (!refreshOk(ctx) or !onEditPage(ctx)) {
             abortSafely(ctx);
             return error.SlotReplaceFailed;
@@ -795,7 +1017,7 @@ pub fn applyLineup(ctx: *context.Context, game_slot: u8, lineup: *const formatio
         abortSafely(ctx);
         return error.CostExceeded;
     }
-    if (!tapHit(ctx, "bond_fill/formation_confirm", full, "编队决定")) {
+    if (!tapHit(ctx, "bond_fill/formation_confirm", decide_btn_roi, "编队决定")) {
         abortSafely(ctx);
         return error.CommitFailed;
     }

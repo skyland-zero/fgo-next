@@ -47,6 +47,10 @@ pub const FarmOptions = struct {
     formation_mode: []const u8 = "",
     /// 指定编队槽位号（1..9 字符串）或编队名称对应的 slot 字符串。
     formation_id: []const u8 = "",
+    /// 智能编队回退开关：前序编队失败后是否尝试程序自动编队。
+    formation_fallback_auto: bool = false,
+    /// 智能/自动编队回退开关：前序编队失败后是否使用游戏内置自动编队（第 10 栏）。
+    formation_fallback_builtin: bool = false,
     // 通用任务选项（截图任务输出目录 / 关闭游戏包名 / 一键日常）。
     output: []const u8 = "",
     pkg: []const u8 = "",
@@ -297,8 +301,8 @@ pub fn eatApple(ctx: *context.Context, left: *i64, kind: i64) bool {
 
 fn smartSpecFromRule(rule: interlude_strategy.QuestRule) ?formation_mod.SmartSpec {
     const f = rule.formation;
-    if (f.servants.len == 0) return null;
-    return .{ .servants = f.servants, .equips = f.equips };
+    if (f.servants.len == 0 and !rule.formation_skip) return null;
+    return .{ .servants = f.servants, .equips = f.equips, .skip = rule.formation_skip };
 }
 
 /// 在队伍确认页按任务新编队设置（formation_mode）准备编队；空模式直接返回 true（旧行为）。
@@ -315,7 +319,7 @@ fn prepareFormationForBattle(
     if (strategies.*) |*s| {
         if (s.matchQuest(primary, secondary)) |rule| smart = smartSpecFromRule(rule);
     }
-    return formation_mod.prepareAtFormationPage(ctx, detect, opts.formation_mode, opts.formation_id, smart);
+    return formation_mod.prepareAtFormationPage(ctx, detect, opts.formation_mode, opts.formation_id, smart, opts.formation_fallback_auto, opts.formation_fallback_builtin);
 }
 
 fn waitFormation(ctx: *context.Context, detect: *detect_mod.Detect, settle_ms: i64) bool {

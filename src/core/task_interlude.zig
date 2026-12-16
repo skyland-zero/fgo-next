@@ -59,6 +59,9 @@ const Runner = struct {
     skip_next_reset: bool = false,
     /// 受限编队无法自动完成时置位，让调用方跳过该幕间而不是停机。
     skip_current: bool = false,
+    /// 本轮出击等待编队期间已处理过「编制限制 / 自动编成执行确认」，
+    /// 供后续判断跳过攻略编队写入（弹窗可能已在 waitFormation/clearDialogs 内被消费掉）。
+    restriction_seen: bool = false,
     last_list_title: [128]u8 = @splat(0),
     last_list_title_len: usize = 0,
     last_map_title: [128]u8 = @splat(0),
@@ -267,12 +270,14 @@ const Runner = struct {
             }
             if (il.hasFormationRestrictionPopup(self.ctx)) {
                 fade_waits = 0;
+                self.restriction_seen = true;
                 keys.tapCenter(self.ctx, il.restriction_close);
                 self.sleep(450);
                 continue;
             }
             if (self.opts.auto_handle_restrictions and il.hasAutoFormationConfirm(self.ctx)) {
                 fade_waits = 0;
+                self.restriction_seen = true;
                 self.tapAutoFormationConfirm();
                 self.sleep(650);
                 continue;
@@ -670,6 +675,7 @@ const Runner = struct {
             if (self.refresh() and self.detect.isBattleFormation()) return true;
             // 特殊关卡选完助战后可能直接弹「自动编成执行确认」，须先确认才能进入编队确认页。
             if (self.opts.auto_handle_restrictions and il.hasAutoFormationConfirm(ctx)) {
+                self.restriction_seen = true;
                 self.tapAutoFormationConfirm();
                 self.sleep(650);
                 continue;
@@ -822,6 +828,7 @@ const Runner = struct {
         }
         var saw_choose_friend = false;
         var saw_restriction = false;
+        self.restriction_seen = false;
         ctx.team_cache.forced_npc = false;
         self.refreshStrategies();
         const list_t = self.last_list_title[0..self.last_list_title_len];
@@ -849,7 +856,10 @@ const Runner = struct {
                     if (!support_mod.choose(ctx, &self.detect, &choose_cfg, self.opts.settle_ms)) return .failed;
                 }
                 if (!self.waitFormation()) return .failed;
-                if (il.hasFormationRestrictionPopup(ctx) or il.hasRestriction(ctx) or il.hasAutoFormationConfirm(ctx)) {
+                if (il.hasFormationRestrictionPopup(ctx) or il.hasRestriction(ctx) or
+                    il.hasAutoFormationConfirm(ctx) or il.hasRestrictedFormationBanner(ctx) or
+                    self.restriction_seen)
+                {
                     saw_restriction = true;
                 }
                 // 进入队伍确认页后可能新弹出「编制限制 / 自动编成执行确认 / 先发成员不足」，须先清理再缓存编队与点开战。
@@ -858,12 +868,16 @@ const Runner = struct {
                 return if (self.skip_current) .skipped else .failed;
             }
                 if (!self.refresh()) return .failed;
-                if (self.opts.formation_mode.len > 0) {
+                if (saw_restriction and self.opts.formation_mode.len > 0) {
+                    ctx.log("info", "受限编队/自动编成场景：跳过编队写入，沿用游戏当前编队");
+                } else if (self.opts.formation_mode.len > 0) {
                     var smart: ?formation_mod.SmartSpec = null;
                     if (rule) |r| {
-                        if (r.formation.servants.len > 0) smart = .{ .servants = r.formation.servants, .equips = r.formation.equips };
+                        if (r.formation.servants.len > 0 or r.formation_skip) {
+                            smart = .{ .servants = r.formation.servants, .equips = r.formation.equips, .skip = r.formation_skip };
+                        }
                     }
-                    if (!formation_mod.prepareAtFormationPage(ctx, &self.detect, self.opts.formation_mode, self.opts.formation_id, smart)) return .failed;
+                    if (!formation_mod.prepareAtFormationPage(ctx, &self.detect, self.opts.formation_mode, self.opts.formation_id, smart, self.opts.formation_fallback_auto, self.opts.formation_fallback_builtin)) return .failed;
                 }
                 support_mod.cacheFormation(ctx, &self.detect);
                 if (self.detect.isTurnBegin()) break;

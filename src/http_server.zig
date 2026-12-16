@@ -125,6 +125,15 @@ fn optBool(alloc: std.mem.Allocator, body: []const u8, field: []const u8, fallba
     return fallback;
 }
 
+fn hasJsonField(body: []const u8, field: []const u8) bool {
+    var key_buf: [96]u8 = undefined;
+    const key = std.fmt.bufPrint(&key_buf, "\"{s}\"", .{field}) catch return false;
+    const ki = std.mem.indexOf(u8, body, key) orelse return false;
+    var i: usize = ki + key.len;
+    while (i < body.len and (body[i] == ' ' or body[i] == '\t' or body[i] == '\n' or body[i] == '\r')) i += 1;
+    return i < body.len and body[i] == ':';
+}
+
 fn extractStringField(alloc: std.mem.Allocator, body: []const u8, field: []const u8) ![]u8 {
     var key_buf: [96]u8 = undefined;
     const key = std.fmt.bufPrint(&key_buf, "\"{s}\"", .{field}) catch return alloc.dupe(u8, "");
@@ -547,10 +556,17 @@ pub fn handleConnection(ctx: *ConnectionContext) void {
         defer if (equip_filter.len > 0) alloc.free(equip_filter);
         const servant_id = extractStringField(alloc, body, "servant_id") catch "";
         defer if (servant_id.len > 0) alloc.free(servant_id);
-        const formation_mode = extractStringField(alloc, body, "formation_mode") catch "";
-        defer if (formation_mode.len > 0) alloc.free(formation_mode);
-        const formation_id = extractStringField(alloc, body, "formation_id") catch "";
-        defer if (formation_id.len > 0) alloc.free(formation_id);
+        // 编队选项默认：智能编队 + 回退指定编队 1 + 关闭自动/内置回退（缺失字段时）；显式空串表示沿用旧设置。
+        const formation_mode_present = hasJsonField(body, "formation_mode");
+        const formation_mode_raw = extractStringField(alloc, body, "formation_mode") catch "";
+        defer if (formation_mode_raw.len > 0) alloc.free(formation_mode_raw);
+        const formation_mode: []const u8 = if (formation_mode_present) formation_mode_raw else "smart";
+        const formation_id_present = hasJsonField(body, "formation_id");
+        const formation_id_raw = extractStringField(alloc, body, "formation_id") catch "";
+        defer if (formation_id_raw.len > 0) alloc.free(formation_id_raw);
+        const formation_id: []const u8 = if (formation_id_present) formation_id_raw else "1";
+        const formation_fallback_auto = optBool(alloc, body, "formation_fallback_auto", false);
+        const formation_fallback_builtin = optBool(alloc, body, "formation_fallback_builtin", false);
         const farm_opts = task_farm.FarmOptions{
             .times = optInt(alloc, body, "times", 1),
             .max_turn = optInt(alloc, body, "max_turn", 40),
@@ -577,6 +593,8 @@ pub fn handleConnection(ctx: *ConnectionContext) void {
             .auto_formation = optInt(alloc, body, "auto_formation", 0) != 0,
             .formation_mode = formation_mode,
             .formation_id = formation_id,
+            .formation_fallback_auto = formation_fallback_auto,
+            .formation_fallback_builtin = formation_fallback_builtin,
             // 幕间任务选项（farm 等任务忽略这些通用字段）。
             .max_challenges = optInt(alloc, body, "max_challenges", 10),
             .skip_story = optBool(alloc, body, "skip_story", true),

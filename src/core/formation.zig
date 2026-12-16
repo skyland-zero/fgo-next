@@ -1,10 +1,12 @@
 //! 编队选择与开战前准备（指定/自动/智能 + 回退链 + 告警）。
 //!
-//! 规则（用户定版）：
-//!   - 指定编队：缺少配置的从者 -> error 停机告警；缺少礼装 -> warn 后留空继续。
-//!   - 智能编队：攻略编队 -> 指定编队 -> 自动编队（程序组队 -> 游戏内置自动编队）-> 停机告警。
-//!   - 自动编队：程序按库存+攻略组队 -> 失败/库存缺失 -> 游戏内置自动编队 -> 停机告警。
-//!   - 旧任务未设置 formation_mode 时走原逻辑，不进入本模块。
+//! 规则（2026-12-16 更新）：
+//!   - 指定编队：直接使用指定槽位；缺少配置从者 -> error 停机告警；缺少礼装 -> warn 后留空继续。
+//!   - 智能编队：攻略编队 -> 回退指定编队 -> 可选自动编队 -> 可选游戏内置自动编队 -> 停机告警。
+//!   - 自动编队：程序按库存+攻略组队 -> 可选游戏内置自动编队 -> 停机告警。
+//!   - 游戏内置自动编队：直接切第 10 栏执行游戏自动编成。
+//!   - 受限/单挑/强制编队幕间（rule.formation_skip）跳过编队写入。
+//!   - 旧任务未设置 formation_mode（空串）时仍走原逻辑，不进入本模块。
 //!
 //! 所有失败均通过 ctx.log("error", ...) 输出，Engine 的日志适配器会把它转成通知失败事件。
 
@@ -20,14 +22,17 @@ const formation_ui = @import("formation_ui.zig");
 pub const SmartSpec = struct {
     servants: []const []const u8 = &.{},
     equips: []const []const u8 = &.{},
+    /// 受限/单挑/强制编队关卡：跳过所有编队写入，沿用游戏处理。
+    skip: bool = false,
 };
 
-const Mode = enum { specified, auto, smart };
+const Mode = enum { specified, auto, smart, builtin };
 
 fn parseMode(raw: []const u8) ?Mode {
     if (std.mem.eql(u8, raw, "specified")) return .specified;
     if (std.mem.eql(u8, raw, "auto")) return .auto;
     if (std.mem.eql(u8, raw, "smart")) return .smart;
+    if (std.mem.eql(u8, raw, "builtin")) return .builtin;
     return null;
 }
 
@@ -386,53 +391,65 @@ fn trySpecified(
     return false;
 }
 
-fn tryAuto(
+fn tryProgramAuto(
     alloc: std.mem.Allocator,
     ctx: *context.Context,
-    detect: *detect_mod.Detect,
     cfg: *const formations.Config,
     inv: *const formations.Inventory,
     smart: ?SmartSpec,
     srows: []const tables.ServantListRow,
     erows: []const tables.EquipListRow,
 ) bool {
-    var lineup: formations.OwnedFormation = .{};
-    var built = false;
     if (!inv.servants_ready) {
-        ctx.log("warn", "本地从者库存未就绪（servant_inventory.json 缺失或 scan_complete=false），回退到游戏内置自动编队");
-    } else {
-        built = buildAutoLineup(alloc, cfg, inv, smart, srows, erows, &lineup);
-        if (!built) {
-            ctx.log("warn", "自动组队未找到可用阵容（库存从者不足或数据不可用），回退到游戏内置自动编队");
-        }
+        ctx.log("warn", "本地从者库存未就绪（servant_inventory.json 缺失或 scan_complete=false），无法程序自动组队");
+        return false;
     }
-    if (built) {
-        if (applyLineupLogged(ctx, formations.smart_slot, &lineup, false)) return true;
-        ctx.log("warn", "程序自动编队应用失败，继续回退到游戏内置自动编队");
+    var lineup: formations.OwnedFormation = .{};
+    if (!buildAutoLineup(alloc, cfg, inv, smart, srows, erows, &lineup)) {
+        ctx.log("warn", "自动组队未找到可用阵容（库存从者不足或数据不可用）");
+        return false;
     }
+    if (!applyLineupLogged(ctx, formations.smart_slot, &lineup, false)) {
+        ctx.log("warn", "程序自动编队应用失败");
+        return false;
+    }
+    return true;
+}
+
+fn tryBuiltinAuto(ctx: *context.Context, detect: *detect_mod.Detect) bool {
     return useBuiltinAuto(ctx, detect);
 }
 
 /// 在“队伍确认”页（已选好助战后）按任务编队设置准备本场编队。
 /// mode:
 ///   - ""         : 旧行为，直接返回 true（调用方处理旧 team 切换/当前编队）
-///   - "specified": 指定编队（缺从者 -> error 停机告警）
-///   - "auto"     : 自动编队（程序组队 -> 游戏内置自动编队 -> 停机告警）
-///   - "smart"    : 攻略编队 -> 指定编队 -> 自动编队 -> 停机告警
+///   - "specified": 直接指定编队（缺从者 -> error 停机告警）
+///   - "smart"    : 攻略编队 -> 回退指定编队 -> 可选自动编队 -> 可选游戏内置自动编队 -> 停机告警
+///   - "auto"     : 程序自动编队 -> 可选游戏内置自动编队 -> 停机告警
+///   - "builtin"  : 游戏内置自动编队（第 10 栏）-> 停机告警
 /// formation_id: 指定/回退编队槽位号 1..9（字符串）
-/// smart       : 当前关卡攻略推荐编队（可空）
+/// smart       : 当前关卡攻略推荐编队（可空；skip=true 时跳过编队写入）
+/// fallback_auto / fallback_builtin: 智能/自动链的可选回退开关
 pub fn prepareAtFormationPage(
     ctx: *context.Context,
     detect: *detect_mod.Detect,
     mode: []const u8,
     formation_id: []const u8,
     smart: ?SmartSpec,
+    fallback_auto: bool,
+    fallback_builtin: bool,
 ) bool {
     if (mode.len == 0) return true;
     const parsed_mode = parseMode(mode) orelse {
-        ctx.logf("error", "未知编队方式 '{s}'（支持 specified / auto / smart），停止任务并告警", .{mode});
+        ctx.logf("error", "未知编队方式 '{s}'（支持 specified / smart / auto / builtin），停止任务并告警", .{mode});
         return false;
     };
+    if (smart) |sp| {
+        if (sp.skip) {
+            ctx.log("info", "当前关卡为受限/单挑/强制编队幕间，跳过编队写入（沿用游戏编队）");
+            return true;
+        }
+    }
     const alloc = ctx.deps.allocator;
     const cfg = formations.loadConfig(alloc, ctx.deps.io, null);
     var inv = formations.loadInventory(alloc, ctx.deps.io);
@@ -447,18 +464,18 @@ pub fn prepareAtFormationPage(
     switch (parsed_mode) {
         .specified => {
             if (!trySpecified(ctx, detect, &cfg, &inv, srows, erows, formation_id, true)) {
-                // trySpecified 在 strict 模式已输出 error 日志；确保以 fail-closed 返回。
+                ctx.log("error", "指定编队不可用或应用失败，停止任务并告警");
                 return false;
             }
             return true;
         },
         .smart => {
-            // 1) 攻略智能编队（仅当库存就绪且所需从者全部拥有）
+            // 1) 攻略智能编队（仅在库存就绪且所需从者全部拥有时）
             if (smart) |sp| {
                 if (sp.servants.len == 0) {
-                    ctx.log("info", "当前关卡攻略未提供智能编队，按回退链尝试指定编队");
+                    ctx.log("info", "当前关卡攻略未提供智能编队，按回退链继续");
                 } else if (!inv.servants_ready) {
-                    ctx.log("warn", "本地从者库存未就绪，无法确认攻略智能编队从者，按回退链尝试指定编队");
+                    ctx.log("warn", "本地从者库存未就绪，无法确认攻略智能编队从者，按回退链继续");
                 } else {
                     var lineup: formations.OwnedFormation = .{};
                     var support_idx: usize = 2;
@@ -496,29 +513,56 @@ pub fn prepareAtFormationPage(
                     }
                     if (!missing) {
                         if (applyLineupLogged(ctx, formations.smart_slot, &lineup, false)) return true;
-                        ctx.log("warn", "攻略智能编队应用失败，继续按回退链尝试指定编队");
+                        ctx.log("warn", "攻略智能编队应用失败，继续按回退链尝试");
                     } else {
-                        ctx.log("warn", "攻略智能编队缺少对应从者，回退到指定编队");
+                        ctx.log("warn", "攻略智能编队缺少对应从者，继续按回退链尝试");
                     }
                 }
             } else {
-                ctx.log("info", "当前关卡无攻略智能编队，回退到指定编队");
+                ctx.log("info", "当前关卡无攻略智能编队，按回退链继续");
             }
-            // 2) 指定编队（失败时只告警并继续自动回退，不立刻停机）
+            // 2) 回退指定编队（失败不立刻停机，继续按开关尝试后续回退）
             if (formation_id.len > 0) {
                 if (parseSlotId(&cfg, formation_id) != null) {
                     if (trySpecified(ctx, detect, &cfg, &inv, srows, erows, formation_id, false)) return true;
+                    ctx.logf("warn", "回退指定编队 {s} 不可用或应用失败", .{formation_id});
                 } else {
-                    ctx.logf("warn", "指定回退编队无效（formation_id='{s}'），继续回退自动编队", .{formation_id});
+                    ctx.logf("warn", "回退指定编队无效（formation_id='{s}'），跳过", .{formation_id});
                 }
             } else {
-                ctx.log("warn", "未配置指定回退编队，继续回退自动编队");
+                ctx.log("warn", "未配置回退指定编队，跳过");
             }
-            // 3) 自动编队 -> 游戏内置自动编队 -> 停机告警
-            return tryAuto(alloc, ctx, detect, &cfg, &inv, smart, srows, erows);
+            // 3) 可选：程序自动编队
+            if (fallback_auto) {
+                if (tryProgramAuto(alloc, ctx, &cfg, &inv, smart, srows, erows)) return true;
+                ctx.log("warn", "回退自动编队失败，继续后续回退");
+            } else {
+                ctx.log("info", "自动编队回退未启用，跳过");
+            }
+            // 4) 可选：游戏内置自动编队（第 10 栏）
+            if (fallback_builtin) {
+                if (tryBuiltinAuto(ctx, detect)) return true;
+                ctx.log("warn", "游戏内置自动编队回退失败");
+            } else {
+                ctx.log("info", "游戏内置自动编队回退未启用，跳过");
+            }
+            ctx.log("error", "智能编队及已启用的回退均失败，停止任务并告警");
+            return false;
         },
         .auto => {
-            return tryAuto(alloc, ctx, detect, &cfg, &inv, smart, srows, erows);
+            if (tryProgramAuto(alloc, ctx, &cfg, &inv, smart, srows, erows)) return true;
+            if (fallback_builtin) {
+                if (tryBuiltinAuto(ctx, detect)) return true;
+                ctx.log("error", "自动编队失败且游戏内置自动编队回退失败，停止任务并告警");
+                return false;
+            }
+            ctx.log("error", "自动编队失败且未启用游戏内置自动编队回退，停止任务并告警");
+            return false;
+        },
+        .builtin => {
+            if (tryBuiltinAuto(ctx, detect)) return true;
+            ctx.log("error", "游戏内置自动编队失败，停止任务并告警");
+            return false;
         },
     }
 }

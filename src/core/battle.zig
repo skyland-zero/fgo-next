@@ -124,6 +124,12 @@ pub const Battle = struct {
         var card_recover_tries: usize = 0;
         var unknown_ticks: usize = 0;
         var story_blocked_tries: usize = 0;
+        var last_hint_probe_ms: i64 = 0;
+        var last_full_hint_probe_ms: i64 = 0;
+        var last_hint_probe_gen: u64 = 0;
+        var hint_probes: usize = 0;
+        var hint_full_probes: usize = 0;
+        var hint_probe_hits: usize = 0;
         var wait_start_ms = ctx.monoMs();
         var wait_polls: usize = 0;
         const battle_start_ms = wait_start_ms;
@@ -215,6 +221,7 @@ pub const Battle = struct {
                     "战斗胜利 [总={d}ms 回合={d} | 抓帧={d}/{d}ms ocr={d}/{d}ms 点击={d}]",
                     .{ tot_ms, result.turns, total_refresh, @divTrunc(total_refresh_ns, 1_000_000), total_ocr, @divTrunc(total_ocr_ns, 1_000_000), total_tap },
                 );
+                ctx.techLogf("info", "提示页探测统计: 次数={d} 完整={d} 命中={d}", .{ hint_probes, hint_full_probes, hint_probe_hits });
                 result.won = true;
                 return result;
             } else if (self.detect.isBattleDefeated()) {
@@ -284,14 +291,42 @@ pub const Battle = struct {
                         }
                     }
                 }
-                if (self.opts.profile == .fast) {
-                    if (self.detect.findScreenAdvanceHint()) |hp| {
-                        unknown_ticks = 0;
-                        keys.tapCenter(ctx, .{ .x = hp.x, .y = hp.y, .w = 1, .h = 1 });
-                    } else if (il_mod.hasTapHint(ctx)) {
-                        // 战斗胜利后的「牵绊等级提升」等全屏结果插页：模板不一定命中，用 OCR 兜底点提示区。
-                        unknown_ticks = 0;
-                        keys.tapCenter(ctx, il_mod.tap_hint);
+                // 胜利结算/「牵绊等级提升」等全屏结果插页：各难度档（含 force_safe 规则的 safe 档）
+                // 都需按已识别提示推进，否则 safe 档会卡在结算前（unknown 轮询到超时）。
+                // 门控：同一静止帧不重复探测（帧缓存/OCR 备忘录结果不变）；动画帧低频只查底部提示，
+                // 低运动/静止帧才做完整 5 路 OCR 兜底，避免普通演出每拍跑 5 次 OCR 吃满 CPU。
+                if (unknown_ticks >= 2) {
+                    const gen = ctx.frameGeneration();
+                    if (gen != last_hint_probe_gen) {
+                        const motion = ctx.frameMotionCells();
+                        const low_motion = motion == 0;
+                        const gap_ms: i64 = if (low_motion) 500 else 1200;
+                        const now = ctx.monoMs();
+                        if (last_hint_probe_ms == 0 or now - last_hint_probe_ms >= gap_ms) {
+                            last_hint_probe_gen = gen;
+                            last_hint_probe_ms = now;
+                            hint_probes += 1;
+                            if (self.detect.findScreenAdvanceHint()) |hp| {
+                                unknown_ticks = 0;
+                                hint_probe_hits += 1;
+                                keys.tapCenter(ctx, .{ .x = hp.x, .y = hp.y, .w = 1, .h = 1 });
+                            } else {
+                                // 高运动动画帧通常只查底部提示（2 次 OCR）；但「牵绊等级提升/强化」
+                                // 等标题页底部提示会被立绘遮挡，故每 3s 仍做一次完整标题 OCR 兜底。
+                                const do_full = low_motion or last_full_hint_probe_ms == 0 or
+                                    now - last_full_hint_probe_ms >= 3000;
+                                if (do_full) {
+                                    last_full_hint_probe_ms = now;
+                                    hint_full_probes += 1;
+                                }
+                                const hit = if (do_full) il_mod.hasTapHint(ctx) else il_mod.hasTapHintBottom(ctx);
+                                if (hit) {
+                                    unknown_ticks = 0;
+                                    hint_probe_hits += 1;
+                                    keys.tapCenter(ctx, il_mod.tap_hint);
+                                }
+                            }
+                        }
                     }
                 }
             }

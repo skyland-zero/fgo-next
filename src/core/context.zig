@@ -564,6 +564,11 @@ pub const Context = struct {
     /// 归一化帧的采样哈希：像素未变则复用上一帧与其 matcher/缓存。
     frame_hash: u64 = 0,
     frame_hash_valid: bool = false,
+    /// 新帧相对上一帧的采样运动量（16×9 网格中变化格数，0=静止；
+    /// 供战斗 unknown 分支只在静止/低频画面做全量提示页探测）。
+    frame_motion: u16 = 0,
+    /// 逐次 [match]/[ocr] 技术日志开关（FGO_RECOG_LOG=1 开启；默认关，只保留 per-battle 汇总）。
+    recog_log: bool = false,
     /// 跨帧 OCR 备忘录（固定容量，满时淘汰最旧项）。
     ocr_memo: [48]OcrMemoEntry = undefined,
     ocr_memo_count: usize = 0,
@@ -574,6 +579,20 @@ pub const Context = struct {
 
     pub fn monoMs(self: *const Context) i64 {
         return @intCast(@divTrunc(nowNs(self.deps.io), 1_000_000));
+    }
+
+    /// 当前帧相对上一帧的采样运动格数（16×9，0=画面静止）。
+    pub fn frameMotionCells(self: *const Context) u16 {
+        return self.frame_motion;
+    }
+
+    /// 帧序号（换帧递增；画面未变时不递增）。
+    pub fn frameGeneration(self: *const Context) u64 {
+        return self.frame_gen;
+    }
+
+    pub fn recogLogEnabled(self: *const Context) bool {
+        return self.recog_log;
     }
 
     pub fn takePerf(self: *const Context) PerfSnapshot {
@@ -602,10 +621,18 @@ pub const Context = struct {
             defer d.allocator.free(v);
             ocv_threads = std.fmt.parseInt(i32, v, 10) catch 1;
         }
+        var recog_log = false;
+        if (env.getAlloc(d.allocator, "FGO_RECOG_LOG")) |v| {
+            defer d.allocator.free(v);
+            recog_log = std.mem.eql(u8, v, "1") or
+                std.ascii.eqlIgnoreCase(v, "true") or
+                std.ascii.eqlIgnoreCase(v, "on");
+        }
         return .{
             .deps = d,
             .team_cache = d.initial_team,
             .cache = cache,
+            .recog_log = recog_log,
             .pool = MatchPool.init(d.allocator, d.io, if (workers > 1) workers - 1 else 0),
             .resized = ResizedCache.init(d.allocator),
             .match_workers = workers,
@@ -719,11 +746,13 @@ pub const Context = struct {
         {
             // 采样哈希先筛，整帧 memcmp 确认（避免小改动落在采样间隔外误跳过）。
             // 像素未变：保留旧帧、matcher 与帧内缓存；候选缓冲留作下次复写。
+            self.frame_motion = 0;
             if (self.deps.perf) |p| _ = p.frame_skip_count.fetchAdd(1, .monotonic);
             // 预览调度需要按时间节拍取当前帧（即使画面静止），回调内部先做零成本门控。
             self.deps.on_frame_fn(self.deps.on_frame_ptr, &self.frame_img.?);
             return &self.frame_img.?;
         }
+        const next_motion: u16 = if (self.frame_img) |*old| motionCellsBetween(old, cand) else 0;
         self.frame_hash = h;
         self.frame_hash_valid = true;
         // 双缓冲交换：候选帧进 frame_img，旧帧缓冲留作下一次抓帧/缩放暂存。
@@ -736,6 +765,7 @@ pub const Context = struct {
             cand.* = .{ .width = 0, .height = 0, .pix = &.{} };
         }
         self.frame_gen += 1;
+        self.frame_motion = next_motion;
         // 换帧：帧内识别缓存与同帧 ROI 指纹缓存立即失效（Maa InferenceCache 同款语义）。
         self.cache.clear(alloc);
         self.clearRoiFpCache();
@@ -875,6 +905,7 @@ pub const Context = struct {
         total: usize,
         ms: f64,
     ) void {
+        if (!self.recog_log) return;
         const area: i64 = @as(i64, @max(region.w, 0)) * @as(i64, @max(region.h, 0));
         const full: u8 = if (region.x == 0 and region.y == 0 and
             region.w >= @as(i32, @intCast(vision.standard_width)) and
@@ -891,6 +922,7 @@ pub const Context = struct {
 
     /// OCR 识别日志（仅技术文件）：记录 ROI、识别文本与耗时。
     fn logOcrEvent(self: *const Context, op: []const u8, region: vision.Rect, raw_text: []const u8, src: []const u8, ms: f64) void {
+        if (!self.recog_log) return;
         var clean: [120]u8 = undefined;
         var n: usize = 0;
         for (raw_text) |ch| {
@@ -1469,6 +1501,20 @@ pub const Context = struct {
         return self.matchInfoTemplate(tmpl, region, thr).hit;
     }
 
+    /// matchResized 的详情版：返回分数与命中中心（命中判定仍按 threshold）。
+    pub fn matchResizedInfo(
+        self: *const Context,
+        name: []const u8,
+        w: u32,
+        h: u32,
+        region: vision.Rect,
+        threshold: f64,
+    ) MatchInfo {
+        const thr: f64 = if (threshold <= 0) 0.05 else threshold;
+        const tmpl = self.resizedTemplate(name, w, h) orelse return .{};
+        return self.matchInfoTemplate(tmpl, region, thr);
+    }
+
     fn recordOcr(self: *const Context, t0: i128, count: usize) void {
         const dt: u64 = @intCast(@max(0, nowNs(self.deps.io) - t0));
         if (self.deps.perf) |p| {
@@ -1734,6 +1780,51 @@ pub const Context = struct {
 
 /// 廉价采样哈希：每 97 字节取一个字节做 FNV-1a。
 /// 只用于判断"像素是否变化"；哈希相同则识别结果必然相同，哈希不同一定重算。
+/// 两帧采样运动格数：16×9 网格每格取 4 个四分位采样点，任一采样点 RGB 绝对差
+/// 之和 >36 即视为该格变化（0..144）。共 576 次采样，成本可忽略；用于区分
+/// 战斗动画帧与静止的结算/提示插页（多点采样避免 65ms 快轮询下慢速移动漏检）。
+fn motionCellsBetween(a: *const vision.RgbaImage, b: *const vision.RgbaImage) u16 {
+    if (a.width != b.width or a.height != b.height or a.width == 0 or a.height == 0) return 9999;
+    const cols: u32 = 16;
+    const rows: u32 = 9;
+    var changed: u16 = 0;
+    var gy: u32 = 0;
+    while (gy < rows) : (gy += 1) {
+        const y0: u32 = (gy * b.height) / rows;
+        const y1: u32 = @min(b.height - 1, ((gy + 1) * b.height) / rows);
+        const ys = [2]u32{
+            @min(b.height - 1, y0 + (y1 - y0) / 4),
+            @min(b.height - 1, y0 + ((y1 - y0) * 3) / 4),
+        };
+        var gx: u32 = 0;
+        while (gx < cols) : (gx += 1) {
+            const x0: u32 = (gx * b.width) / cols;
+            const x1: u32 = @min(b.width - 1, ((gx + 1) * b.width) / cols);
+            const xs = [2]u32{
+                @min(b.width - 1, x0 + (x1 - x0) / 4),
+                @min(b.width - 1, x0 + ((x1 - x0) * 3) / 4),
+            };
+            var is_changed = false;
+            for (ys) |cy| {
+                for (xs) |cx| {
+                    const ia = (@as(usize, cy) * a.width + cx) * 4;
+                    const ib = (@as(usize, cy) * b.width + cx) * 4;
+                    const dr = @abs(@as(i32, a.pix[ia]) - @as(i32, b.pix[ib]));
+                    const dg = @abs(@as(i32, a.pix[ia + 1]) - @as(i32, b.pix[ib + 1]));
+                    const db = @abs(@as(i32, a.pix[ia + 2]) - @as(i32, b.pix[ib + 2]));
+                    if (dr + dg + db > 36) {
+                        is_changed = true;
+                        break;
+                    }
+                }
+                if (is_changed) break;
+            }
+            if (is_changed) changed += 1;
+        }
+    }
+    return changed;
+}
+
 fn frameHash(img: *const vision.RgbaImage) u64 {
     var h: u64 = 14695981039346656037;
     var i: usize = 0;

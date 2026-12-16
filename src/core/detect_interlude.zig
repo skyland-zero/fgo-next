@@ -699,6 +699,15 @@ pub fn hasRestriction(ctx: *const context.Context) bool {
         ctx.match("enhance/close_btn", center_close_btn, 0.08).found;
 }
 
+/// 受限关卡的在编队/队伍确认页标记（如「单骑出击」标题或卡位上的「编队限制」徽标）。
+/// 这类关卡不能用常规攻略编队写入（没有编队栏号，开关切栏会失败）。
+pub fn hasRestrictedFormationBanner(ctx: *const context.Context) bool {
+    const title_roi = Rect{ .x = 500, .y = 18, .w = 440, .h = 125 };
+    if (hasAnyText(ctx, title_roi, &.{ "单骑出击", "编制限制", "编成限制", "编队限制" })) return true;
+    const badge_roi = Rect{ .x = 55, .y = 360, .w = 190, .h = 90 };
+    return hasAnyText(ctx, badge_roi, &.{ "编队限制", "编成限制", "编制限制" });
+}
+
 /// 队伍确认页「编制限制」弹窗：标题 + 窄 ROI 的「关闭」（宽 ROI 会把「关闭」压成单字「关」）。
 pub fn hasFormationRestrictionPopup(ctx: *const context.Context) bool {
     return hasText(ctx, restriction_title, "编制限制") and hasText(ctx, restriction_close, "关闭");
@@ -936,12 +945,20 @@ pub fn hasInventoryFull(ctx: *const context.Context) bool {
     return hasAnyText(ctx, inventory_full_roi, &.{ "概念礼装数已超上限", "从者数已超上限", "无法执行任务出击", "否则无法执行任务" });
 }
 
-/// 奖励/强化/解锁全屏横幅底部「请点击游戏界面」（模板 + 收紧 OCR + 标题/副标题双证据）。
-pub fn hasTapHint(ctx: *const context.Context) bool {
+/// 奖励/强化/解锁全屏横幅底部「请点击游戏界面」（模板 + 底部收紧 OCR）。
+/// 拆分出来供战斗动画帧低频探测（只查底部提示，不做 3 个标题 OCR）。
+pub fn hasTapHintBottom(ctx: *const context.Context) bool {
     if (ctx.match("settle/tap_hint", tap_hint, 0.10).found) return true;
     const needles = [_][]const u8{ "请点击游戏界面", "点击游戏界面", "点击屏幕", "点击继续" };
     if (hasAnyText(ctx, tap_hint_low, &needles)) return true;
     if (hasAnyText(ctx, tap_hint, &needles)) return true;
+    return false;
+}
+
+/// 奖励/强化/解锁全屏横幅「请点击游戏界面」（模板 + 收紧 OCR + 标题/副标题双证据）。
+/// 标题/副标题 OCR 只在静止帧或常规等待循环中走全量路径（战斗动画帧用 hasTapHintBottom）。
+pub fn hasTapHint(ctx: *const context.Context) bool {
+    if (hasTapHintBottom(ctx)) return true;
     return (hasAnyText(ctx, reward_title, &.{ "获得报酬", "任务完成", "从者强化", "宝具强化", "技能强化", "牵绊等级提升", "羁绊等级提升", "牵绊等级提", "羁绊等级提", "从者的资料已更新", "从者币" }) or
         hasAnyText(ctx, power_up_title, &.{ "宝具获得强化", "技能获得强化", "宝具强化", "技能强化", "从者强化", "牵绊等级提升", "羁绊等级提升", "牵绊等级提", "羁绊等级提" }) or
         hasAnyText(ctx, power_up_subtitle, &.{ "POWER UP", "RANK UP" })) and

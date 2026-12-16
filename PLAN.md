@@ -498,6 +498,30 @@ data: {"kind":"frame","seq":77,"time":"…"}
   - **根因**：`turn.zig` 所有敌位点击走盲点 HP 栏中心，不识别蓝框选中态；`castServantSkillFast` 在覆盖层仍可见时会二次点击已选中敌人，且 `hasSkillSelectionOverlay` 的 cross 与状态详情弹窗关闭叉号同区；`chooseTacticalTarget` 每波首回合也会重点。
   - **改动**：`src/core/detect.zig` 新增 `probeEnemyTarget`/`isEnemyTargeted`（参考 MaaFgo `战斗_敌人N_选中`：单排 3 敌/双排 6 敌职阶框上尖+左尖亮蓝描边颜色匹配，阈值按 MuMu 1280x720 实拍校准 H170~230/S≥80/V≥150，双 ROI 同时 ≥30/15 像素）；`src/core/keys.zig` 新增职阶图标点击矩形（MaaFgo ENEMY_POINT/双排选择敌人点位）；`src/core/turn.zig` 以幂等 `ensureEnemyTargeted` 替换 `tapEnemyRect`：弹窗先关、蓝框已选中直接跳过、未选中才点一次并轮询蓝框确认、误触详情关闭且不重复点击，接入 ClassicTurn/PlanTurn/Turn 技能选敌、御主技能、战前预选与选卡换锁；`waitTurnBeginFast` 增加状态详情关闭；`src/mcp.zig` 新增只读 `enemy_target_probe` 校准工具（docs/mcp.md 同步）。
   - **验证**：Zig 0.17.1 `zig build` 双目标通过；按单元测试纪律未跑 `zig build test`；未连 MuMu 实机复测（留待设备空闲时用 `enemy_target_probe` 复核并跑多敌战斗日志）。
+- ✅ 编队方式与幕间智能编队（2026-12-16）：
+  - **编队模式扩展**：`formation_mode` 支持 `""`（沿用旧设置）/ `specified`（直接指定）/ `smart`（攻略优先，按开关回退）/ `auto` / `builtin`（第 10 栏游戏内置自动编队）；新增 `formation_fallback_auto`、`formation_fallback_builtin` 两个回退开关（`src/core/formation.zig`、`src/core/tasks.zig`、`src/http_server.zig`、`src/mcp.zig`、`task_farm/story/daily/interlude` 透传）。
+  - **默认值**：`farm` / `interlude` / `story-push` / `free-quest` / `daily` 重启任务默认 `formation_mode=smart`、`formation_id=1`、两个回退开关 `false`（有效顺序：攻略编队 → 回退编队 1 → 停机告警；HTTP/MCP 缺字段时同默认，显式空串仍为沿用旧设置）。
+  - **幕间智能编队数据**：`tables/quest_strategies.json` 34 条幕间规则补入 20 条 `formation` 推荐编队（复用 5 套现役从者/礼装模板：红卡泛用/蓝卡充能/绿卡单体/生存/单体 Boss）；14 条受限/单挑/强编规则标记 `formation_skip=true`，运行时受限编队/自动编成场景也跳过编队写入；`dev/validate_quest_strategies.mjs` 增加 `formation_skip` 布尔校验与从者/礼装 ID 存在性检查。
+  - **前端**：`FormationSettingsBlock` 提供 5 种编队方式、动态指定/回退标签、两个回退开关与有效顺序预览；`mockData`/任务选项同步默认值。
+  - **验证**：`node dev/validate_quest_strategies.mjs` 通过（139 条，0 错误/0 警告）；`zig build` 通过；`cd ui && nsh check` 通过；未跑单元测试（按纪律）；未做真机复测（需先生成真实库存 `inventory-scan`）。
+
+- ✅ 构建从者库实机跑通与库存生成（2026-12-16）：
+  - **修 bug**：`src/core/task_scan.zig` 的 `rowOrigins` 曾用 `defer` 释放返回的 origins 切片，导致 ReleaseFast 扫描崩溃 / Debug 识别 0 人（首屏未识别）；改为 `errdefer`。`prepareList` / `prepareEquipList` 适配当前国服筛选面板（打开面板后刷新帧再判定，重置后直接决定，去掉旧版「全部」筛选条/分类页签依赖）。
+  - **实机生成**：MuMu `mumu:0` 运行 `inventory-scan` 完成，输出 `servant_inventory.json`（139 名已识别从者，72 页，`scan_complete=true`）与 `servant_inventory_equips.json`（166 件礼装，86 页，`scan_complete=true`）；`/api/formations` 库存状态 `servants_ready/equips_ready=true`，编队与幕间攻略用到的 17 名从者/15 件礼装均在库。
+  - **状态**：ReleaseFast `fgo-server.exe` 运行中（60715，mumu:0，任务已停止，游戏回到 Ordeal Call 地图界面）；单元测试按纪律未跑；真实幕间智能编队战斗仍待验证。
+
+- ✅ 幕间智能编队实机验证与写入修复（2026-12-16）：
+  - **实机验证**：MuMu `mumu:0` 以默认 `smart`（回退指定编队 1）连续跑通「间隙中窥见的过去之碎片」「这不是迷路」「她眼中的世界」「能做到吗?」「此等辉煌为何人」等多场幕间（0 AP，战斗胜利并正常结算/自动撤退）；用临时调试规则触发「此等辉煌为何人」攻略智能编队，编队栏 10「智能编队」完整写入成功（`编队应用成功（COST 110/112）`/`编队已写入游戏编队栏 10`），并按攻略规则开战获胜（临时规则已还原，校验 139 条 0 警告）。
+  - **修 bug（`src/core/formation_ui.zig` / `context.zig`）**：① 从者列表改为同帧遍历全部 `servant_face` 变体取最低分，点选后未返回编辑页则尝试次优候选（604200 命中 f_6042003 score 0.088；玛修 800100 命中 f_8001600/f_8002000 score≈0.17，修复此前误点已编入卡/放弃整套编队）；② 列表回顶改为拖动右侧滚动条（滑块/签名兜底），扫描按滑块到底提前收口；③ 编队页按钮阈值 `th` 0.14→0.06，修复礼装选择页蓝色按钮（score≈0.12）被误判为编辑页「决定」导致放弃提交；④ 礼装找不到仍告警留空继续。
+  - **修 bug（`src/core/battle.zig`）**：`safe` 档（`force_safe` 规则默认）战斗胜利后遇「牵绊等级提升」全屏插页不点推进提示导致卡死；改为所有档位都按 `findScreenAdvanceHint`/`hasTapHint` 推进（新构建已含，待下次 safe 规则战斗实机复验）。
+  - **遗留**：礼装 `9403990`（名侦探芙尔摩斯）在编队 1/8/10 中持续告警留空——库存扫描在库，但当前账号礼装列表极长（约 70+ 屏），扫描已滚动到底仍未命中，疑在灵基保管室或因步长跳过，待查。
+
+- ✅ 战斗提示页探测降频与技术日志开关（2026-12-16，CPU 优化）：
+  - **定位**：单场 122s/4 回合战斗「战斗胜利 [总=122326ms 回合=4 | 抓帧=820/3610ms ocr=2752/47124ms 点击=161]」，其中 battle.zig unknown 分支每拍执行 hasTapHint()（1 模板 + 5 路 OCR：tap_hint_low/tap_hint/reward_title/power_up_title/power_up_subtitle）占 43.5s（占该场 OCR 92%）；普通演出帧每次探测约 94ms，2 线程 ORT 推理使 CPU 持续高占用；另每次 match/OCR 写一行 [match]/[ocr] 日志，普通战斗约 1.5 万行/10MB 并逐行 flush。
+  - **改动**：① context.zig refresh 新增 16×9 网格采样运动量 frame_motion（frameMotionCells/frameGeneration），供战斗区分静止插页与动画帧；逐次 [match]/[ocr] 日志默认关闭，FGO_RECOG_LOG=1 可恢复（detect.zig 充能连通域 match 日志同步门控）；② detect_interlude.zig 拆分 hasTapHintBottom（模板 + 底部 2 路 OCR）与 hasTapHint（含 3 路标题/副标题 OCR 兜底）；③ battle.zig unknown 分支提示探测改为门控：同一帧只探测一次；低运动/静止帧（≤4/144 格变化）350ms 间隔走完整探测；高运动动画帧 fast 800ms / safe 1100ms 仅查底部提示，每 3s 仍做一次完整标题 OCR 防「牵绊等级提升/强化」等底部被遮页漏检；战斗胜利后补「提示页探测统计: 次数/命中」日志。
+  - **实机验证（ReleaseFast，mumu:0，0 AP 幕间）**：绝望性的过去与希望性的未来 113.6s/3 回合战斗 ocr=502/6253ms（优化前同量级战斗 2000~4000 次 / 35~70s），提示页探测 85 次命中 1 次并正常推进结算；随后 109.2s/3 回合战斗 ocr=518/6825ms、探测 87 次命中 0，结算正常。战斗窗口进程 CPU 增量约 6.1s/45s ≈ 0.135 核（另 60s 窗口 9.2s ≈ 0.153 核）。
+  - **边界**：单测按纪律未跑；仅 zig build -Doptimize=ReleaseFast 编译验证；未改 UI；新增 FGO_RECOG_LOG 默认关闭（排查识别明细时显式开）。
+
 ## 5. 编译与资源纪律
 
 - 依赖预算：除 `third_party/` 的单头文件外零外部依赖；新增任何库先过

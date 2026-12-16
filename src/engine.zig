@@ -1479,6 +1479,8 @@ pub const Engine = struct {
             .timeout_ms = opts.timeout_ms,
             .formation_mode = opts.formation_mode,
             .formation_id = opts.formation_id,
+            .formation_fallback_auto = opts.formation_fallback_auto,
+            .formation_fallback_builtin = opts.formation_fallback_builtin,
         });
         if (!ok) self.publishLog("error", "一键日常失败（见上条日志）");
     }

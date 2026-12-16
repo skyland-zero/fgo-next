@@ -25,7 +25,21 @@ const BOOL_FIELDS = [
   "buff_remove_on_boss",
   "sync_buff_with_np",
   "support_force_npc",
+  "formation_skip",
 ];
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+function loadTableIds(relPath) {
+  const file = path.join(REPO_ROOT, relPath);
+  if (!fs.existsSync(file)) return null;
+  const ids = new Set();
+  const lines = fs.readFileSync(file, "utf8").split(/\r?\n/);
+  for (let i = 1; i < lines.length; i++) {
+    const id = lines[i].split("\t")[0];
+    if (id) ids.add(id);
+  }
+  return ids;
+}
 const U8_FIELDS = ["max_skills_per_turn", "hold_np_turns"];
 
 function isPlainObject(v) {
@@ -53,6 +67,8 @@ function readInput() {
 function main() {
   const errors = [];
   const warnings = [];
+  const knownServantIds = loadTableIds("tables/servantlist.tsv");
+  const knownEquipIds = loadTableIds("tables/equiplist.tsv");
   const { text, label } = readInput();
 
   let cfg;
@@ -193,6 +209,10 @@ function main() {
               errors.push(`${fw} ${field}[${k}] 不能为空字符串`);
             } else if (id.length > 24 || !/^[0-9]+$/.test(id)) {
               errors.push(`${fw} ${field}[${k}] 必须是 1..24 位纯数字 ID，当前为 ${JSON.stringify(id)}`);
+            } else if (field === "servants" && knownServantIds && !knownServantIds.has(id)) {
+              errors.push(`${fw} servants[${k}] 从者 ID ${id} 不在 tables/servantlist.tsv`);
+            } else if (field === "equips" && knownEquipIds && !knownEquipIds.has(id)) {
+              errors.push(`${fw} equips[${k}] 礼装 ID ${id} 不在 tables/equiplist.tsv`);
             }
           });
         }

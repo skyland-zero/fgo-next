@@ -352,3 +352,11 @@ MaaFgo 空闲拆分：`MaaFgo.exe` 150.9MB / 116.5MB（工作集/私有）、Web
 **验证**：`zig build -Doptimize=ReleaseFast --prefix <临时目录>` 双目标通过；未运行 `zig build test`；需真机跑一段任务后分析 `logs/fgo-server.log`。
 
 > 验证建议：实测前在 `Context`/`battle` 的 `[perf]` 日志补充分项计时（`getEnemyNp`、`roiFingerprint`、OCR 预处理、JPEG 编码、编队 OCR），在 ReleaseFast + MuMu `mumu:0` 上做 0 AP 幕间/战斗对照，保持现有 `PerfSnapshot` 字段只增不改。
+## 7. 2026-12-16 战斗提示页探测降频（继续优化）
+
+- 现象：12/16 实机幕间战斗日志单场 122s/4 回合 抓帧=820/3610ms、match=12391/4810ms、ocr=2752/47252ms；其中 battle.zig unknown 分支每拍跑 hasTapHint() 的 5 路 OCR（tap_hint_low/tap_hint/reward_title/power_up_title/power_up_subtitle），4 个 ROI 各约 479 次、合计 43.5s（占 OCR 92%），普通演出帧每拍约 94ms。
+- 改动：
+  1. context.zig：refresh 时用 16×9 网格采样计算相对上一帧的 frame_motion（0..144 格变化），可区分静止插页与动画帧；逐次 [match]/[ocr] 技术日志默认关闭，FGO_RECOG_LOG=1 开启。
+  2. detect_interlude.zig：hasTapHintBottom 只做模板 + 底部两路 OCR；hasTapHint 保留 3 路标题/副标题 OCR 兜底。
+  3. battle.zig：提示探测按帧序号去重；低运动帧 350ms 间隔全量探测，高运动动画帧 fast 800ms / safe 1100ms 只查底部提示，每 3s 一次完整标题 OCR 兜底。
+- 实测：绝望性的过去与希望性的未来（113.6s/3 回合）ocr=502/6253ms，提示探测 85 次命中 1 次；随后 109.2s/3 回合 ocr=518/6825ms、87 次命中 0；引导期进程 CPU 约 0.135~0.153 核。zig build -Doptimize=ReleaseFast 通过。

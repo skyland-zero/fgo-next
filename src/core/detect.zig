@@ -1198,14 +1198,16 @@ pub const Detect = struct {
         // ABI v4：一次 matchTemplate 得到整区结果矩阵，C++ 侧统计阈值连通域；
         // 旧 DLL（缺 ocv_count_components）或区域越界时回退逐点 scoreAt。
         const cnt = m.countComponents(tmpl, region, 0.1) orelse self.countComponentsSlow(m, tmpl, region);
-        const ms: f64 = @as(f64, @floatFromInt(@max(0, std.Io.Timestamp.now(self.ctx.deps.io, .awake).toNanoseconds() - t0))) / 1_000_000.0;
-        const area: i64 = @as(i64, @max(region.w, 0)) * @as(i64, @max(region.h, 0));
-        const nm = if (tmpl.name.len > 0) tmpl.name else "charge_small";
-        self.ctx.techLogf(
-            "info",
-            "[match] op=cc fg={d} name={s} r={d},{d},{d},{d} ra={d} full=0 thr=0.100 sc=- hit={d} cnt={d} calc=1 n=1 ms={d:.2}",
-            .{ self.ctx.frame_gen, nm, region.x, region.y, region.w, region.h, area, if (cnt > 0) @as(u8, 1) else 0, cnt, ms },
-        );
+        if (self.ctx.recogLogEnabled()) {
+            const ms: f64 = @as(f64, @floatFromInt(@max(0, std.Io.Timestamp.now(self.ctx.deps.io, .awake).toNanoseconds() - t0))) / 1_000_000.0;
+            const area: i64 = @as(i64, @max(region.w, 0)) * @as(i64, @max(region.h, 0));
+            const nm = if (tmpl.name.len > 0) tmpl.name else "charge_small";
+            self.ctx.techLogf(
+                "info",
+                "[match] op=cc fg={d} name={s} r={d},{d},{d},{d} ra={d} full=0 thr=0.100 sc=- hit={d} cnt={d} calc=1 n=1 ms={d:.2}",
+                .{ self.ctx.frame_gen, nm, region.x, region.y, region.w, region.h, area, if (cnt > 0) @as(u8, 1) else 0, cnt, ms },
+            );
+        }
         return cnt;
     }
 

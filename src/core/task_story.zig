@@ -121,6 +121,8 @@ const Runner = struct {
                         .auto_formation = self.opts.auto_formation,
                         .formation_mode = self.opts.formation_mode,
                         .formation_id = self.opts.formation_id,
+                        .formation_fallback_auto = self.opts.formation_fallback_auto,
+                        .formation_fallback_builtin = self.opts.formation_fallback_builtin,
                     }, self.progress);
                     self.battles += 1;
                     self.route.markBattleCompleted();

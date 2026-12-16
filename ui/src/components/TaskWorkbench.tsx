@@ -713,7 +713,10 @@ export function TaskWorkbench() {
       (o) =>
         !(
           isFormationTask(task().id) &&
-          (o.key === "formation_mode" || o.key === "formation_id")
+          (o.key === "formation_mode" ||
+            o.key === "formation_id" ||
+            o.key === "formation_fallback_auto" ||
+            o.key === "formation_fallback_builtin")
         ),
     );
 

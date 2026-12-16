@@ -38,7 +38,7 @@ const tool_defs = [_]ToolDef{
     .{
         .name = "start_task",
         .description = "启动任务（与 POST /api/tasks/start 等价，支持 farm/daily/login 选项）",
-        .schema = "{\"type\":\"object\",\"properties\":{\"task_id\":{\"type\":\"string\",\"description\":\"任务 id，见 list_tasks\"},\"interval_ms\":{\"type\":\"integer\",\"default\":800},\"times\":{\"type\":\"integer\"},\"quest\":{\"type\":\"string\"},\"strategy\":{\"type\":\"string\"},\"battle_profile\":{\"type\":\"string\",\"enum\":[\"fast\",\"safe\"],\"default\":\"fast\"},\"preset\":{\"type\":\"string\"},\"steps\":{\"type\":\"string\"},\"config\":{\"type\":\"string\"},\"paid_story\":{\"type\":\"boolean\",\"description\":\"每日 1 石（有偿），默认 false\"},\"battle_times\":{\"type\":\"integer\"},\"timeout_ms\":{\"type\":\"integer\"},\"output\":{\"type\":\"string\"},\"pkg\":{\"type\":\"string\"}},\"required\":[\"task_id\"]}",
+        .schema = "{\"type\":\"object\",\"properties\":{\"task_id\":{\"type\":\"string\",\"description\":\"任务 id，见 list_tasks\"},\"interval_ms\":{\"type\":\"integer\",\"default\":800},\"times\":{\"type\":\"integer\"},\"quest\":{\"type\":\"string\"},\"strategy\":{\"type\":\"string\"},\"battle_profile\":{\"type\":\"string\",\"enum\":[\"fast\",\"safe\"],\"default\":\"fast\"},\"preset\":{\"type\":\"string\"},\"steps\":{\"type\":\"string\"},\"config\":{\"type\":\"string\"},\"paid_story\":{\"type\":\"boolean\",\"description\":\"每日 1 石（有偿），默认 false\"},\"battle_times\":{\"type\":\"integer\"},\"timeout_ms\":{\"type\":\"integer\"},\"output\":{\"type\":\"string\"},\"pkg\":{\"type\":\"string\"},\"formation_mode\":{\"type\":\"string\",\"enum\":[\"\",\"specified\",\"smart\",\"auto\",\"builtin\"],\"description\":\"编队方式，默认 smart\"},\"formation_id\":{\"type\":\"string\",\"description\":\"指定/回退编队槽位 1-9，默认 1\"},\"formation_fallback_auto\":{\"type\":\"boolean\",\"description\":\"前序失败后回退自动编队，默认 false\"},\"formation_fallback_builtin\":{\"type\":\"boolean\",\"description\":\"前序失败后回退第10栏游戏内置自动编队，默认 false\"}},\"required\":[\"task_id\"]}",
     },
     .{ .name = "stop_task", .description = "停止当前任务", .schema = "{\"type\":\"object\",\"properties\":{}}" },
     .{ .name = "notify_status", .description = "通知渠道状态：已配置渠道、连接状态与最近错误", .schema = "{\"type\":\"object\",\"properties\":{}}" },
@@ -273,6 +273,10 @@ const Server = struct {
             opts.apples = getInt(args, "apples", 0);
             opts.apple_kind = getInt(args, "apple_kind", 0);
             opts.auto_formation = getBool(args, "auto_formation", false);
+            opts.formation_mode = getStr(args, "formation_mode") orelse "smart";
+            opts.formation_id = getStr(args, "formation_id") orelse "1";
+            opts.formation_fallback_auto = getBool(args, "formation_fallback_auto", false);
+            opts.formation_fallback_builtin = getBool(args, "formation_fallback_builtin", false);
             opts.output = getStr(args, "output") orelse "";
             opts.pkg = getStr(args, "pkg") orelse "";
             opts.config = getStr(args, "config") orelse "";

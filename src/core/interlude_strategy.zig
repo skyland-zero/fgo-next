@@ -165,7 +165,9 @@ pub const QuestRule = struct {
     stage_overrides: []const StageOverride = &.{},
     /// 可选推荐智能编队（预留智能编队槽位；缺省为空）。
     formation: SmartFormation = .{},
-    /// 攻略可靠度分级："auto" / "partial" / "fail_safe" / ""。
+    /// 受限/单挑/强制编队幕间：跳过任务编队写入，沿用游戏处理。
+    formation_skip: bool = false,
+    /// 攻略可靠度分级："auto" / "partial" / "fail_safe" / "".
     status: []const u8 = "",
     source: []const u8 = "",
     notes: []const u8 = "",
@@ -255,6 +257,7 @@ const JsonRule = struct {
     variants: []const JsonVariant = &.{},
     stage_overrides: []const JsonStageOverride = &.{},
     formation: ?JsonFormation = null,
+    formation_skip: bool = false,
     status: []const u8 = "",
     source: []const u8 = "",
     notes: []const u8 = "",
@@ -467,6 +470,7 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8, source_path: []cons
             .variants = variants,
             .stage_overrides = overrides,
             .formation = formation,
+            .formation_skip = jr.formation_skip,
             .status = jr.status,
             .source = jr.source,
             .notes = jr.notes,

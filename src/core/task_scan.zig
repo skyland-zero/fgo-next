@@ -652,7 +652,7 @@ fn rowOrigins(ctx: *context.Context, alloc: std.mem.Allocator, a: *const Anchor)
     }
 
     var best_candidate: ?RowCandidate = null;
-    defer if (best_candidate) |c| alloc.free(c.origins);
+    errdefer if (best_candidate) |c| alloc.free(c.origins);
     var phase: i32 = 0;
     while (phase < row_pitch) : (phase += 1) {
         const first = rarity_search_top + @mod(phase - rarity_search_top, row_pitch);
@@ -986,62 +986,26 @@ fn prepareList(ctx: *context.Context) bool {
         ctx.log("error", "当前不是小图标灵基一览仓库页，停机保留现场");
         return false;
     }
-    // 已是「无活动筛选（全部）」则跳过筛选面板操作。
-    const all_ready = ctx.match("inventory/filter_all", filter_all_roi, th_template).found or
-        ctx.match("inventory/filter_all_inventory", filter_all_roi, th_template).found or
-        hasAnyText(ctx, filter_all_roi, &.{ "ALL", "all", "全部" });
-    if (!all_ready) {
-        if (!filterPanelVisible(ctx)) {
-            tapRect(ctx, filter_toggle, "打开筛选面板");
-            _ = ctx.sleepMs(1200);
-        }
-        if (!filterPanelVisible(ctx)) {
-            ctx.log("error", "筛选面板未能打开，停机保留现场");
-            return false;
-        }
-        tapRect(ctx, filter_panel_top, "筛选面板回顶");
-        _ = ctx.sleepMs(500);
-        if (!tapMatch(ctx, "inventory/filter_reset", .{ .x = 0, .y = 0, .w = 1280, .h = 720 }, "回到初始设定")) return false;
-        _ = ctx.sleepMs(500);
-        if (!tapMatch(ctx, "inventory/filter_confirm", .{ .x = 0, .y = 0, .w = 1280, .h = 720 }, "筛选决定(重置)")) return false;
-        _ = ctx.sleepMs(1000);
-        // 再进筛选，选「从者」分类后决定，保证全量从者。
-        tapRect(ctx, filter_toggle, "再次打开筛选面板");
+    // 当前国服 UI 顶部没有旧版「全部」筛选条；统一打开筛选面板 → 回到初始设定 → 决定。
+    if (!filterPanelVisible(ctx)) {
+        tapRect(ctx, filter_toggle, "打开筛选面板");
         _ = ctx.sleepMs(1200);
-        tapRect(ctx, filter_panel_top, "筛选面板回顶");
-        _ = ctx.sleepMs(500);
-        var found = false;
-        var tries: usize = 0;
-        while (tries < 30 and !ctx.isCancelled()) : (tries += 1) {
-            if (ctx.match("inventory/filter_servant_unselected", servant_category_roi, th_template).found) {
-                _ = tapMatch(ctx, "inventory/filter_servant_unselected", servant_category_roi, "筛选从者分类");
-                found = true;
-                break;
-            }
-            const s = vision.toNormalized(500, 560);
-            const e = vision.toNormalized(500, 470);
-            ctx.swipe(s.x, s.y, e.x, e.y, 250) catch {};
-            _ = ctx.sleepMs(300);
-            if (!refreshOk(ctx)) return false;
-        }
-        if (!found) {
-            ctx.log("error", "筛选面板未找到「从者」分类，停机保留现场");
-            return false;
-        }
-        _ = ctx.sleepMs(500);
-        if (!tapMatch(ctx, "inventory/filter_confirm", .{ .x = 0, .y = 0, .w = 1280, .h = 720 }, "筛选决定(从者)")) return false;
-        _ = ctx.sleepMs(1000);
-        // 活动筛选条若仍在，逐条移除（max_hit 5）。
-        for (0..5) |_| {
-            if (!refreshOk(ctx)) return false;
-            const all = ctx.match("inventory/filter_all", filter_all_roi, th_template).found or
-                ctx.match("inventory/filter_all_inventory", filter_all_roi, th_template).found or
-                hasAnyText(ctx, filter_all_roi, &.{ "ALL", "all", "全部" });
-            if (all) break;
-            tapRect(ctx, activity_filter_chip, "移除活动筛选");
-            _ = ctx.sleepMs(1000);
+        _ = refreshOk(ctx);
+        if (!filterPanelVisible(ctx)) {
+            _ = ctx.sleepMs(700);
+            _ = refreshOk(ctx);
         }
     }
+    if (!filterPanelVisible(ctx)) {
+        ctx.log("error", "筛选面板未能打开，停机保留现场");
+        return false;
+    }
+    tapRect(ctx, filter_panel_top, "筛选面板回顶");
+    _ = ctx.sleepMs(500);
+    if (!tapMatch(ctx, "inventory/filter_reset", .{ .x = 0, .y = 0, .w = 1280, .h = 720 }, "回到初始设定")) return false;
+    _ = ctx.sleepMs(500);
+    if (!tapMatch(ctx, "inventory/filter_confirm", .{ .x = 0, .y = 0, .w = 1280, .h = 720 }, "筛选决定(重置)")) return false;
+    _ = ctx.sleepMs(1000);
     if (!refreshOk(ctx)) return false;
     if (!smallIconsVisible(ctx)) {
         ctx.log("error", "筛选后小图标布局丢失，停机保留现场");
@@ -1049,6 +1013,7 @@ fn prepareList(ctx: *context.Context) bool {
     }
     tapRect(ctx, list_reset_btn, "列表复位顶部");
     _ = ctx.sleepMs(1200);
+    _ = refreshOk(ctx);
     return true;
 }
 
@@ -1076,66 +1041,32 @@ fn prepareEquipList(ctx: *context.Context, bond: bool) bool {
         ctx.log("error", "当前不是小图标灵基一览礼装页，停机");
         return false;
     }
-    const all_ready = ctx.match("inventory/filter_all", filter_all_roi, th_template).found or
-        ctx.match("inventory/filter_all_inventory", filter_all_roi, th_template).found or
-        hasAnyText(ctx, filter_all_roi, &.{ "ALL", "all", "全部" });
-    if (!all_ready) {
-        if (!filterPanelVisible(ctx)) {
-            tapRect(ctx, filter_toggle, "打开礼装筛选面板");
-            _ = ctx.sleepMs(1200);
-        }
-        if (!filterPanelVisible(ctx)) return false;
-        tapRect(ctx, filter_panel_top, "筛选面板回顶");
-        _ = ctx.sleepMs(500);
-        if (!tapTemplateFull(ctx, "inventory/filter_reset", "礼装筛选重置")) return false;
-        _ = ctx.sleepMs(500);
-        if (!tapTemplateFull(ctx, "inventory/filter_confirm", "筛选决定(重置)")) return false;
-        _ = ctx.sleepMs(1000);
-
-        tapRect(ctx, filter_toggle, "再次打开礼装筛选面板");
+    if (bond) {
+        ctx.log("warn", "礼装羁绊筛选模板尚未校准，本次按全部礼装扫描");
+    }
+    if (!filterPanelVisible(ctx)) {
+        tapRect(ctx, filter_toggle, "打开礼装筛选面板");
         _ = ctx.sleepMs(1200);
-        tapRect(ctx, filter_panel_top, "筛选面板回顶");
-        _ = ctx.sleepMs(500);
-        if (bond) {
-            // 羁绊短列表：内容区连续下滑 20 次把勾选项滚出来（x=600，面板外无效）。
-            for (0..20) |_| {
-                const s = vision.toNormalized(600, 540);
-                const e = vision.toNormalized(600, 210);
-                ctx.swipe(s.x, s.y, e.x, e.y, 400) catch {};
-                _ = ctx.sleepMs(250);
-            }
-            if (!refreshOk(ctx)) return false;
-            const hit = ctx.match("inventory/equip_bond_checkbox", equip_bond_roi, th_template);
-            if (!hit.found) {
-                ctx.log("error", "未识别到羁绊效果勾选项，停机保留现场");
-                return false;
-            }
-            // MaaFgo target_offset [1,7,-131,-14]：命中框中心左移约 65px 落在复选框。
-            const p = vision.toNormalized(@as(i32, hit.x) - 65, hit.y);
-            ctx.tap(p.x, p.y) catch return false;
-            _ = ctx.sleepMs(500);
-        } else {
-            if (!tapTemplateFull(ctx, "giftbox/5星未选中", "筛选五星礼装")) return false;
-            _ = ctx.sleepMs(400);
-            if (!tapTemplateFull(ctx, "giftbox/4星未选中", "筛选四星礼装")) return false;
-            _ = ctx.sleepMs(400);
-        }
-        if (!tapTemplateFull(ctx, "inventory/filter_confirm", "筛选决定(礼装)")) return false;
-        _ = ctx.sleepMs(1000);
-
-        for (0..5) |_| {
-            if (!refreshOk(ctx)) return false;
-            const now_all = ctx.match("inventory/filter_all", filter_all_roi, th_template).found or
-                ctx.match("inventory/filter_all_inventory", filter_all_roi, th_template).found or
-                hasAnyText(ctx, filter_all_roi, &.{ "ALL", "all", "全部" });
-            if (now_all) break;
-            tapRect(ctx, activity_filter_chip, "移除活动筛选");
-            _ = ctx.sleepMs(1000);
+        _ = refreshOk(ctx);
+        if (!filterPanelVisible(ctx)) {
+            _ = ctx.sleepMs(700);
+            _ = refreshOk(ctx);
         }
     }
+    if (!filterPanelVisible(ctx)) {
+        ctx.log("error", "礼装筛选面板未能打开，停机保留现场");
+        return false;
+    }
+    tapRect(ctx, filter_panel_top, "筛选面板回顶");
+    _ = ctx.sleepMs(500);
+    if (!tapTemplateFull(ctx, "inventory/filter_reset", "礼装筛选重置")) return false;
+    _ = ctx.sleepMs(500);
+    if (!tapTemplateFull(ctx, "inventory/filter_confirm", "筛选决定(重置)")) return false;
+    _ = ctx.sleepMs(1000);
     if (!refreshOk(ctx) or !smallIconsVisible(ctx)) return false;
     tapRect(ctx, list_reset_btn, "礼装列表复位顶部");
     _ = ctx.sleepMs(1200);
+    _ = refreshOk(ctx);
     return true;
 }
 
@@ -1373,7 +1304,6 @@ fn scanServants(ctx: *context.Context, db: *const Db, anchor: *const Anchor, opt
             continue;
         };
         defer alloc.free(origins);
-
         var hits = stableHits(ctx, db, origins, alloc, anchor) catch |err| {
             ctx.logf("error", "头像识别失败: {s}", .{@errorName(err)});
             return false;
