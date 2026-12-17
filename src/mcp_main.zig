@@ -18,8 +18,17 @@ const usage =
     "  -log-file <file>            log file path (default logs/fgo-mcp.log)\n" ++
     "  -h, --help                  show this help\n";
 
+fn shrinkStdIoStack(io: std.Io) void {
+    // Zig 0.17 start.zig 用 std.Io.Threaded 提供 init.io，默认工作线程栈 16 MB；
+    // Windows 上经 NtCreateThreadEx 整段提交，每 worker 占 16 MB。入口先降为 1 MB。
+    const ud = io.userdata orelse return;
+    const threaded: *std.Io.Threaded = @ptrCast(@alignCast(ud));
+    threaded.stack_size = 1024 * 1024;
+}
+
 pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
+    shrinkStdIoStack(init.io);
     const io = init.io;
     const args = try init.minimal.args.toSlice(arena);
 

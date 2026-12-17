@@ -25,7 +25,7 @@ pub const task_id = "bond-fill";
 const Rect = vision.Rect;
 const th: f64 = 0.14;
 const face_th: f64 = 0.20;
-const equip_th: f64 = 0.16;
+const equip_th: f64 = 0.12;
 const full = Rect{ .x = 0, .y = 0, .w = 1280, .h = 720 };
 const list_roi = Rect{ .x = 70, .y = 165, .w = 1160, .h = 530 };
 const equip_list_roi = Rect{ .x = 70, .y = 355, .w = 1160, .h = 340 };
@@ -262,7 +262,7 @@ fn chooseCandidate(ctx: *context.Context, candidates: []const Candidate, equip: 
             return null;
         }
         const name = if (equip)
-            std.fmt.allocPrint(ctx.deps.allocator, "equipfaces_cn/{s}", .{c.template}) catch continue
+            std.fmt.allocPrint(ctx.deps.allocator, "EquipFaces/list/{s}", .{c.template}) catch continue
         else
             std.fmt.allocPrint(ctx.deps.allocator, "servant_face_cn/{s}", .{c.template}) catch continue;
         defer ctx.deps.allocator.free(name);
@@ -271,7 +271,7 @@ fn chooseCandidate(ctx: *context.Context, candidates: []const Candidate, equip: 
             if (!refreshOk(ctx)) return null;
             const hit = blk: {
                 if (equip) {
-                    if (matchResized(ctx, name, 68, 26, roi, equip_th)) |p| break :blk p;
+                    // 最大密度礼装列表（每行 8 张）卡片缩略图约 110x42，用 EquipFaces/list 模板。
                     break :blk matchResized(ctx, name, 110, 42, roi, equip_th);
                 }
                 if (matchResized(ctx, name, 96, 96, roi, face_th)) |p| break :blk p;

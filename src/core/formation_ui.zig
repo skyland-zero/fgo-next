@@ -19,7 +19,7 @@ const full = Rect{ .x = 0, .y = 0, .w = 1280, .h = 720 };
 // 礼装选择页的其它蓝色按钮（约 0.12）误判为编辑页「决定」，收紧到 0.06。
 const th: f64 = 0.06;
 const face_th: f64 = 0.20;
-const equip_th: f64 = 0.16;
+const equip_th: f64 = 0.12;
 const filter_th: f64 = 0.14;
 
 // 编队确认/编辑页 6 个卡位（来自 MaaFgo formation_action.py，task_bond_fill 已用）。
@@ -391,7 +391,8 @@ fn chooseFromListByTemplate(ctx: *context.Context, tpl_name: []const u8, equip: 
         if (!refreshOk(ctx)) return false;
         const hit = blk: {
             if (equip) {
-                if (matchResizedPoint(ctx, tpl_name, 68, 26, roi, equip_th)) |p| break :blk p;
+                // 最大密度礼装列表（每行 8 张）卡片缩略图约 110x42；
+                // 必须用 EquipFaces/list 模板（150x68 的 equipfaces_cn 裁剪不同，会失配）。
                 break :blk matchResizedPoint(ctx, tpl_name, 110, 42, roi, equip_th);
             }
             if (matchResizedPoint(ctx, tpl_name, 96, 96, roi, face_th)) |p| break :blk p;
@@ -806,21 +807,32 @@ pub fn importFromGame(ctx: *context.Context, cfg_out: *formations.Config) bool {
 
 fn clearExistingEquipSlot(ctx: *context.Context, slot: Rect) bool {
     tapRect(ctx, slot, "点击已有礼装槽");
-    _ = ctx.sleepMs(700);
+    _ = ctx.sleepMs(900);
     if (!refreshOk(ctx)) return false;
-    if (tapHit(ctx, "bond_fill/unequip", unequip_roi, "卸下礼装")) {
-        _ = ctx.sleepMs(400);
-        _ = refreshOk(ctx);
-        _ = tapHit(ctx, "bond_fill/equip_confirm", equip_confirm_roi, "确认卸下");
-        _ = ctx.sleepMs(900);
-        _ = refreshOk(ctx);
-        return true;
-    }
-    // 可能是直接打开选择列表（空槽或已空）：返回编辑页即视为无需卸下。
+    // 空槽点击后可能仍停留编辑页：无需卸下。
     if (onEditPage(ctx)) return true;
-    returnFromSelection(ctx);
-    _ = refreshOk(ctx);
-    return onEditPage(ctx);
+    // 最大密度列表中「解除」按钮缩略图与模板有缩放差异（真机 0.145 左右），
+    // 不能用 0.06 的全局按钮阈值；用 0.22 留余量并在失败时 fail-closed。
+    if (!tapHitTh(ctx, "bond_fill/unequip", unequip_roi, "卸下礼装", 0.22)) {
+        ctx.log("warn", "已有礼装槽未识别到「解除」按钮，放弃清理");
+        returnFromSelection(ctx);
+        return false;
+    }
+    _ = ctx.sleepMs(500);
+    if (!refreshOk(ctx)) return false;
+    if (onEditPage(ctx)) return true;
+    if (!tapHit(ctx, "bond_fill/equip_confirm", equip_confirm_roi, "确认卸下")) {
+        ctx.log("warn", "解除礼装后未找到「决定」按钮");
+        returnFromSelection(ctx);
+        return false;
+    }
+    for (0..8) |_| {
+        _ = ctx.sleepMs(300);
+        if (!refreshOk(ctx)) return false;
+        if (onEditPage(ctx)) return slotEmpty(ctx, slot, 35, 40);
+    }
+    ctx.log("warn", "解除礼装后未返回编队编辑页");
+    return false;
 }
 
 /// 从者选择列表：遍历该从者全部头像模板（灵基肖像/再临阶段可能是任意变体），从列表顶部向下按页查找。
@@ -920,7 +932,7 @@ fn selectEquipForSlot(ctx: *context.Context, erows: []const tables.EquipListRow,
     };
     const stem = firstTemplateStem(row.images_raw);
     if (stem.len == 0) return false;
-    const tpl = std.fmt.allocPrint(ctx.deps.allocator, "equipfaces_cn/{s}", .{stem}) catch return false;
+    const tpl = std.fmt.allocPrint(ctx.deps.allocator, "EquipFaces/list/{s}", .{stem}) catch return false;
     defer ctx.deps.allocator.free(tpl);
     // 旧礼装已在 applyLineup 预清理阶段卸下；这里点槽进入概念礼装选择页，直接选目标礼装并点决定。
     tapRect(ctx, slot_roi, "选择礼装槽");
@@ -944,7 +956,14 @@ fn selectEquipForSlot(ctx: *context.Context, erows: []const tables.EquipListRow,
     for (0..5) |_| {
         _ = ctx.sleepMs(300);
         if (!refreshOk(ctx)) return false;
-        if (onEditPage(ctx)) return true;
+        if (onEditPage(ctx)) {
+            if (slotEmpty(ctx, slot_roi, 35, 40)) {
+                ctx.logf("warn", "编队槽位 {d} 选择礼装后槽位仍为空", .{slot_i + 1});
+                return false;
+            }
+            ctx.logf("info", "编队槽位 {d} 已装备礼装 {s}", .{ slot_i + 1, equip_id });
+            return true;
+        }
     }
     if (!tapHit(ctx, "bond_fill/equip_confirm", equip_confirm_roi, "确认装备礼装")) {
         ctx.log("warn", "概念礼装选择页未找到决定按钮");
@@ -954,8 +973,16 @@ fn selectEquipForSlot(ctx: *context.Context, erows: []const tables.EquipListRow,
     for (0..8) |_| {
         _ = ctx.sleepMs(300);
         if (!refreshOk(ctx)) return false;
-        if (onEditPage(ctx)) return true;
+        if (onEditPage(ctx)) {
+            if (slotEmpty(ctx, slot_roi, 35, 40)) {
+                ctx.logf("warn", "编队槽位 {d} 确认礼装后槽位仍为空", .{slot_i + 1});
+                return false;
+            }
+            ctx.logf("info", "编队槽位 {d} 已装备礼装 {s}", .{ slot_i + 1, equip_id });
+            return true;
+        }
     }
+    ctx.log("warn", "装备礼装后未返回编队编辑页");
     return false;
 }
 

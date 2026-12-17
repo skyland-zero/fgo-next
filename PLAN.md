@@ -548,6 +548,7 @@ data: {"kind":"frame","seq":77,"time":"…"}
 
 - ✅ 线程栈精简（2026-12-17，内存优化）：Zig `std.Thread.spawn` 默认栈 16 MB；Windows 上 Zig 将其作为 StackCommit 传给 NtCreateThreadEx，整段立即提交（实测每个 worker 线程占 16 MB 私有提交，常驻 6 线程约 96 MB、任务期 8 线程约 128 MB）。将全部 spawn 点改为 1 MB：`src/engine.zig` 统一 `worker_spawn` 配置（HUD 探测/预览/通知/任务线程等 24 处）、`src/core/context.zig` 匹配池 worker、`src/main.zig` HTTP 连接线程、`src/notify.zig` worker、`src/ui_ws.zig` WS 事件线程、`src/feishu_ws.zig` 会话线程、`dev/fgo_assets.zig` 下载 worker。预计常驻私有提交下降约 90 MB。验证：`zig build --prefix <临时目录>` 通过；`dev/devbuild.ps1 -Target mcp/server` 均通过并更新 `zig-out/bin`；按单元测试纪律未跑 `zig build test`，未实机复测（每线程栈 commit 待下次后端启动用 TEB/VirtualQueryEx 扫描确认）。
 
+- ✅ 复查内存：修复 std.Io.Threaded 栈默认值（2026-12-17）：启动后实测发现 Zig start.zig 传入的 `init.io`（std.Io.Threaded）工作线程仍用默认 16 MB 栈，9 个 worker 占 144 MB；`src/main.zig`/`src/mcp_main.zig` 入口新增 `shrinkStdIoStack` 将 `Threaded.stack_size` 降为 1 MB。自启 `fgo-mcp` 空载实测：私有提交 247.1 MB → 112.5 MB、线程栈提交 147.4 MB → 12.7 MB（0 个 16 MB 满栈），WS 约 106 MB；已用 devbuild 重建 mcp/server。
 - ✅ 模板缓存优化（2026-12-17，内存/CPU）：
   - **缩放模板缓存重构**：`matchResized` 不再 `TemplateStore.load` 常驻基础原图（原实现先 `load` 常驻 rgb/mask 又 `loadImage` 再解码一次，扫描类任务会把数千张头像/礼装原图永久留在内存）；改为按 `(name,w,h)` 哈希 key 直接 `loadImage` 单次解码缩放，基础模板不入 `TemplateStore`。`ResizedCache` 由 512 项 FIFO 线性扫描改为 **32 MB 字节预算 + 512 项上限 LRU**，Find O(1)（name/w/h Wyhash）。
   - **局部失效**：缓存项淘汰时调用 `Context.forgetTemplate` 仅移除引用被淘汰模板的帧匹配缓存与 `match_memo` 项，不再清空全部帧缓存/Memo 误伤其他模板（指针地址复用前已解除引用）。

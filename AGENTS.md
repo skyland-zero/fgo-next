@@ -144,6 +144,8 @@ nsh run .                                   # 开发运行（热更新）
   裁剪静态构建须加 `-DOPENCV_PYTHON_SKIP_DETECTION=ON`，否则 5.1 的 Python 检测宏报错。
 - 新建线程统一 `.stack_size = 1024 * 1024`（1 MB）：Zig 默认 16 MB，Windows 上经
   `NtCreateThreadEx` 整段提交，每线程实测占 16 MB 私有提交（2026-12-17 内存优化）。
+  `main`/`mcp_main` 入口还会把 start.zig 提供的 `std.Io.Threaded`（`init.io`）的
+  `stack_size` 降为 1 MB，否则 std 异步 worker 仍按默认 16 MB 常驻。
 
 ## 编码与移植纪律
 
