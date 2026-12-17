@@ -570,6 +570,7 @@ data: {"kind":"frame","seq":77,"time":"…"}
   - **受限编队页**：实测「编成限制/请将阿维斯布隆设置为首发队员」页与「受限/队伍确认」页 OCR 读空：前者误入编队写入失败，后者虽命中配置变更模板但无编队栏号导致 `switchTabVerified` 失败。新增 `bond_fill/编成限制.png`（140×35，金色标题，实机 0.006）与 `bond_fill/编队限制.png`（112×30，卡片徽标黄字；离线对拍两受限页 0.0000/0.0006，其它页面 0.2198~0.4379），`hasRestrictedFormationBanner` 模板优先；任务跳过编队写入并沿用固定 NPC 编队，实机 3 回合胜利并结算。
   - **幕间地图判定**：新增 `chaldea_gate/前往幕间物语.png` 透明 mask 模板（仅含深蓝文字/图标与暗描边，避免亮底在白屏误匹配；离线 OpenCV 对拍：地图源图 0.0000@(12,100)，受限编队/战斗/幕间总列表 0.3822/0.4068/0.2885，阈值 0.08），`detect_interlude.isOnMap` 改为严格要求该模板命中并删除行/绿卡宽松判定；`backToList` 的返回列表点击改用模板命中中心。标题/入口/列表/地图均以模板为主，不再用 OCR 判定入口。
   - **验证备注**：按单测纪律未跑 `zig build test`；`dev/devbuild.ps1 -Target mcp` 通过；已重启 `dev/watch_supervisor.mjs` 持续自动刷幕间。
+  - **固定助战/无栏编队确认页**（`detect_interlude.isFixedSupportFormationPage`）：连续刷幕间途中遇到「双人战」（仅 2 名固定 NPC 助战、`变更配置` 为灰色不可用，OCR 标题「→双人战」、徽标「出击成员固定」）导致 `applyLineup` 报 NotAtFormationPage 停机；新增识别：标题/徽标 OCR 文字证据 + 结构兜底（`battlebegin` 命中且 `bond_fill/config_change` 在 0.15 宽松阈值下也不命中；离线对拍双人战页 config=0.383/begin=0.0055，正常确认页 config=0.017/begin=0.0055，编辑页 begin≥0.27），`hasRestrictedFormationBanner` 命中后跳过编队写入直接开战；同页型「仅限先发/限定3骑出击」也命中并跳过写入，实机连续 3 场均胜利后恢复普通编队比对与战斗。
 
 ## 5. 编译与资源纪律
 

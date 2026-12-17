@@ -689,7 +689,23 @@ pub fn hasRestriction(ctx: *const context.Context) bool {
         ctx.match("enhance/close_btn", center_close_btn, 0.08).found;
 }
 
-/// 受限关卡的在编队/队伍确认页标记（如「单骑出击」标题或卡位上的「编队限制」徽标）。
+/// 无编队栏的固定编队确认页（如「双人战」固定 NPC 助战）：
+/// OCR 标题/卡片徽标有明确文字证据，或结构上「战斗开始」在场而正常蓝色「变更配置」按钮不可用。
+/// 这类关卡没有可写入的编队栏，必须跳过编队写入并沿用当前 NPC 编队直接开战。
+pub fn isFixedSupportFormationPage(ctx: *const context.Context) bool {
+    const title_roi = Rect{ .x = 520, .y = 12, .w = 250, .h = 65 };
+    // 实机「双人战」标题 OCR 为「→双人战」、卡位徽标为「出击成员固定」；OCR 偶发读空时由结构证据兜底。
+    if (hasAnyText(ctx, title_roi, &.{ "双人战", "单骑出击", "固定编队", "固定成员" })) return true;
+    const fixed_roi = Rect{ .x = 40, .y = 325, .w = 420, .h = 45 };
+    if (hasText(ctx, fixed_roi, "出击成员固定")) return true;
+    const start_roi = Rect{ .x = 1070, .y = 632, .w = 200, .h = 78 };
+    const confirm_roi = Rect{ .x = 160, .y = 640, .w = 125, .h = 75 };
+    return ctx.match("battlebegin", start_roi, 0.06).found and
+        !ctx.match("bond_fill/config_change", confirm_roi, 0.15).found;
+}
+
+/// 受限关卡的在编队/队伍确认页标记（如「单骑出击」标题、卡位上的「编队限制」徽标、
+/// 「双人战/出击成员固定」等无编队栏固定编队页）。
 /// 这类关卡不能用常规攻略编队写入（没有编队栏号，开关切栏会失败）。
 pub fn hasRestrictedFormationBanner(ctx: *const context.Context) bool {
     const title_roi = Rect{ .x = 500, .y = 18, .w = 440, .h = 125 };
@@ -699,7 +715,8 @@ pub fn hasRestrictedFormationBanner(ctx: *const context.Context) bool {
     const badge_roi = Rect{ .x = 40, .y = 310, .w = 200, .h = 80 };
     if (ctx.match("bond_fill/编队限制", badge_roi, 0.08).found) return true;
     if (hasAnyText(ctx, title_roi, &.{ "单骑出击", "编制限制", "编成限制", "编队限制" })) return true;
-    return hasAnyText(ctx, badge_roi, &.{ "编队限制", "编成限制", "编制限制" });
+    if (hasAnyText(ctx, badge_roi, &.{ "编队限制", "编成限制", "编制限制" })) return true;
+    return isFixedSupportFormationPage(ctx);
 }
 
 /// 队伍确认页「编制限制」弹窗：标题 + 窄 ROI 的「关闭」（宽 ROI 会把「关闭」压成单字「关」）。
