@@ -145,7 +145,8 @@ nsh run .                                   # 开发运行（热更新）
 - 新建线程统一 `.stack_size = 1024 * 1024`（1 MB）：Zig 默认 16 MB，Windows 上经
   `NtCreateThreadEx` 整段提交，每线程实测占 16 MB 私有提交（2026-12-17 内存优化）。
   `main`/`mcp_main` 入口还会把 start.zig 提供的 `std.Io.Threaded`（`init.io`）的
-  `stack_size` 降为 1 MB，否则 std 异步 worker 仍按默认 16 MB 常驻。
+  `stack_size` 降为 1 MB，并把 `async_limit`/`concurrent_limit` 限为 2（默认 CPU-1
+  会按需常驻多个 worker），否则 std 异步 worker 仍按默认 16 MB/大量常驻。
 
 ## 编码与移植纪律
 
@@ -160,6 +161,7 @@ nsh run .                                   # 开发运行（热更新）
   例外是裁剪 OpenCV shim（`third_party/opencv-shim/`，core+imgproc 静态单 DLL、动态加载）：
   模板匹配/缩放/裁剪的唯一运行时实现，DLL 缺失 fail-closed，无纯 Zig 匹配回退。
 - 帧缓冲复用不逐帧分配；模板懒加载；mask 目标格式为 bitset；ORT 会话限线程数。
+- **内存纪律（2026-12-17）**：OCR 走懒加载（`Engine.initOcr` 只记目录，首次 OCR 才建 ORT 会话）；`Matcher.prepareTemplate` 建立 prepared 后释放重复 raw（直接读 `.rgb` 的模板须 `TemplateStore.loadPinned`）；MuMu 抓帧不经设备内部全帧 buf，raw 倒置帧走 shim `ocv_resize_flipped` 合并缩放+翻转。
 - 新依赖入场规则：优先 vendored 单头文件 C 库，新增前先量编译时间基线。
 - **风格参考**：`.agents/skills/zig-tiger-style`（TigerBeetle 风格，Apache-2.0）作为编码风格参考，不是硬规则。
   项目例外：允许 vendored 依赖与预编译 DLL；探针/工具脚本沿用现有 `.mjs` / `.ps1`；

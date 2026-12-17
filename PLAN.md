@@ -555,6 +555,15 @@ data: {"kind":"frame","seq":77,"time":"…"}
   - **prepared-only**：缩放模板首次建立 OpenCV prepared 句柄后调用 `vision.dropTemplateRaw` 释放 CPU 侧 rgb/mask（`opencv_shim` 的 match/scoreAt/countComponents 允许 prepared-only，旧 DLL 回退路径仍检查 raw 长度），缩放缓存单模板内存约减半。
   - 验证：`zig build --prefix <临时目录>` 通过；`dev/devbuild.ps1 -Target mcp/server` 均通过并更新 `zig-out/bin`；按单元测试纪律未跑 `zig build test`，未实机复测；基础 `TemplateStore` 仍为无界懒加载（未做任务级清理，常用 UI 模板量小，后续按实测再定）。
 
+- ✅ CPU/内存二次优化：P1+P2（2026-12-17）：
+  - **OCR 懒加载**：`Engine.initOcr` 只记录模型目录，`Engine.ocr()` 返回懒代理，首次实际 OCR（任务/HUD/MCP ocr）才创建 `OrtOcr` 并加载 ORT；无设备空闲的 `fgo-mcp` 私有内存从约 112 MB 降至约 27 MB，线程 17→10、栈提交 12.7→6.0 MB（自启实测）。
+  - **std.Io worker 限流**：`shrinkStdIoStack` 同步把 `async_limit`/`concurrent_limit` 限为 2（默认 CPU-1 会常驻多个 1 MB 栈 worker），覆盖 `std.process.run` 双管道读取且大幅减少常驻线程。
+  - **基础模板 raw 释放**：`Matcher.prepareTemplate` 成功建立 prepared 后调用 `vision.dropTemplateRaw` 释放 CPU 侧重复 rgb/mask（旧 DLL 无 match_tmpl 时保留）；`Template.raw_pinned` + `TemplateStore.loadPinned` 为礼装 NCC 的 22 个模板保留 raw。
+  - **HUD 探测收敛/日志降噪**：自动探测（连接/任务结束）只跑 1 轮、手动 `probe_ap` 保留 3 轮；逐次未解析日志仅 `FGO_RECOG_LOG=1` 输出；日志文件写入改 `writePositionalAll` 省每行 seek/flush。
+  - **小 CPU 修正**：`textBatchLocked` 去掉整块 rec 缓冲冗余 `@memset`（同宽分组 fillQuad 写满）；`support.ceStripeNcc` 改单趟累计统计量（等价 NCC，少一趟采样遍历）。
+  - **P2 帧路径**：OpenCV shim ABI v5 新增 `ocv_resize_flipped`（倒置源帧缩放后原地翻目标行，合成图 64×40/320×180/1280×720/2560×1440 对拍与 flip+resize 逐字节一致）；`MuMuDevice` 去掉常驻 `buf`（2560×1440 约 14.7 MB），capture_display 直接写调用方 dst，新增 `screenshot_raw_into` vtable，Context.refresh 走 raw+resize_flipped，省每帧 14.7 MB 全帧翻转拷贝；旧 DLL 或 ADB 路径回退原逻辑（MuMu `screenshot_into` 也改为直接抓取+原地翻转，同样省内部 buf）。已重编 `prebuilt/fgo_opencv_shim.dll`（5.62 MB，abi=5）。
+  - 验证：`dev/devbuild.ps1 -Target mcp/server` 通过；MCP 初始化/status/list_devices 实测空闲私有 26.9 MB；连接 mumu:0 后 HUD 探测触发懒加载，frame_info/match 正常（raw 路径）；按单元测试纪律未跑 `zig build test`，未跑完整战斗任务。
+
 ## 5. 编译与资源纪律
 
 - 依赖预算：除 `third_party/` 的单头文件外零外部依赖；新增任何库先过

@@ -49,6 +49,8 @@ pub const Template = struct {
     /// 可选：opencv_shim 预处理后的模板句柄（RGB + mask 只构造一次）。
     /// 释放必须走 deinitTemplate / templates 清理路径，不能直接 free(rgb/mask)。
     prepared: ?*anyopaque = null,
+    /// 为 true 时 prepared 后保留 CPU 侧 rgb/mask（供直接读原始像素的算法用）。
+    raw_pinned: bool = false,
 };
 
 /// 从 RGBA 图像构造模板（全部像素参与匹配；alpha 忽略）。

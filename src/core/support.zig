@@ -857,8 +857,13 @@ fn ceStripeNcc(
 ) f64 {
     if (tmpl.width < 114 or tmpl.height < 40) return -1;
     if (fx0 < 0 or fy0 < 0 or fx0 + 114 > @as(i32, @intCast(img.width)) or fy0 + 40 > @as(i32, @intCast(img.height))) return -1;
+    // 单趟累计原始和/平方和/交叉和，再按协方差公式换算；与原两趟逐项差值等价，
+    // 省掉一次模板+图像采样遍历（礼装目录 22 项 × 每张卡 25 个粗位移会用很多次）。
     var sum_t = [3]f64{ 0, 0, 0 };
     var sum_i = [3]f64{ 0, 0, 0 };
+    var sum_t2 = [3]f64{ 0, 0, 0 };
+    var sum_i2 = [3]f64{ 0, 0, 0 };
+    var sum_ti = [3]f64{ 0, 0, 0 };
     var cnt: f64 = 0;
     var y: i32 = 2;
     while (y < 38) : (y += stride) {
@@ -867,36 +872,30 @@ fn ceStripeNcc(
             const ti = (@as(usize, @intCast(y)) * tmpl.width + @as(usize, @intCast(x))) * 3;
             const ii = (@as(usize, @intCast(fy0 + y)) * img.width + @as(usize, @intCast(fx0 + x))) * 4;
             for (0..3) |c| {
-                sum_t[c] += @floatFromInt(tmpl.rgb[ti + c]);
-                sum_i[c] += @floatFromInt(img.pix[ii + c]);
+                const tv = @as(f64, @floatFromInt(tmpl.rgb[ti + c]));
+                const iv = @as(f64, @floatFromInt(img.pix[ii + c]));
+                sum_t[c] += tv;
+                sum_i[c] += iv;
+                sum_t2[c] += tv * tv;
+                sum_i2[c] += iv * iv;
+                sum_ti[c] += tv * iv;
             }
             cnt += 1;
         }
     }
     if (cnt <= 0) return -1;
-    const inv = 1.0 / cnt;
-    const mt = [3]f64{ sum_t[0] * inv, sum_t[1] * inv, sum_t[2] * inv };
-    const mi = [3]f64{ sum_i[0] * inv, sum_i[1] * inv, sum_i[2] * inv };
-    var cross: f64 = 0;
+    var cov: f64 = 0;
     var t_sq: f64 = 0;
     var i_sq: f64 = 0;
-    y = 2;
-    while (y < 38) : (y += stride) {
-        var x: i32 = 2;
-        while (x < 114) : (x += stride) {
-            const ti = (@as(usize, @intCast(y)) * tmpl.width + @as(usize, @intCast(x))) * 3;
-            const ii = (@as(usize, @intCast(fy0 + y)) * img.width + @as(usize, @intCast(fx0 + x))) * 4;
-            for (0..3) |c| {
-                const tv = @as(f64, @floatFromInt(tmpl.rgb[ti + c])) - mt[c];
-                const iv = @as(f64, @floatFromInt(img.pix[ii + c])) - mi[c];
-                cross += tv * iv;
-                t_sq += tv * tv;
-                i_sq += iv * iv;
-            }
-        }
+    for (0..3) |c| {
+        const mt = sum_t[c] / cnt;
+        const mi = sum_i[c] / cnt;
+        cov += sum_ti[c] - cnt * mt * mi;
+        t_sq += sum_t2[c] - cnt * mt * mt;
+        i_sq += sum_i2[c] - cnt * mi * mi;
     }
     if (t_sq <= 1e-6 or i_sq <= 1e-6) return -1;
-    return cross / @sqrt(t_sq * i_sq);
+    return cov / @sqrt(t_sq * i_sq);
 }
 
 fn detectCeMlbStar(img: *const vision.RgbaImage, hit_y: i32) bool {
@@ -935,7 +934,7 @@ fn scanCardCraftEssence(ctx: *const context.Context, card: *ScannedCard) void {
     var best_score: f64 = 0.68;
     var best_spec: ?SupportCeSpec = null;
     for (support_ce_catalog) |spec| {
-        const tmpl = store.load(spec.tmpl) catch continue;
+        const tmpl = store.loadPinned(spec.tmpl) catch continue;
         var coarse_best: f64 = -1;
         var best_fx: i32 = 55;
         var best_fy: i32 = card.hit.y + 89;

@@ -166,9 +166,12 @@ pub const Engine = struct {
 
     templates: templates_mod.TemplateStore,
 
-    /// OCR 实现：initOcr 成功后指向 OrtOcr，否则 ocr() 返回 ocr_null 降级门面。
+    /// OCR：initOcr 只记录模型目录，首次真正 OCR 时才懒加载 OrtOcr（空闲进程不占 ORT 内存）。
     ocr_null: ocr_mod.NullOcr = .{},
     ocr_ort: ?*ort_mod.OrtOcr = null,
+    ocr_dir: []u8 = &.{},
+    ocr_disabled: bool = false,
+    ocr_mutex: std.Io.Mutex = .init,
     /// 最近一次任务/编队感知到的己方编队画像（供续跑与跨关助战智能直选）。
     last_team: core_context.TeamProfile = .{},
     perf_counters: core_context.PerfCounters = .{},
@@ -216,6 +219,7 @@ pub const Engine = struct {
         self.log_path = &.{};
         self.templates.deinit();
         if (self.ocr_ort) |o| o.deinit();
+        if (self.ocr_dir.len > 0) self.allocator.free(self.ocr_dir);
         if (self.farm_quest.len > 0) self.allocator.free(self.farm_quest);
         if (self.farm_chapter.len > 0) self.allocator.free(self.farm_chapter);
         if (self.farm_skills.len > 0) self.allocator.free(self.farm_skills);
@@ -237,24 +241,90 @@ pub const Engine = struct {
         self.* = undefined;
     }
 
-    /// 初始化 OCR（main 启动时调用）：dll/模型缺失只打告警并降级 NullOcr，后端照常启动。
+    /// 配置 OCR 模型目录（main 启动时调用）：只记录路径，首次真正调用 OCR 时才加载
+    /// onnxruntime.dll + rec 模型；缺失时首次 OCR 打印告警并降级 NullOcr 路径。
     pub fn initOcr(self: *Engine, ocr_dir: []const u8) void {
-        const impl = ort_mod.OrtOcr.init(self.allocator, self.io, ocr_dir) catch |err| {
+        self.ocr_mutex.lockUncancelable(self.io);
+        defer self.ocr_mutex.unlock(self.io);
+        if (self.ocr_dir.len > 0) self.allocator.free(self.ocr_dir);
+        self.ocr_dir = self.allocator.dupe(u8, ocr_dir) catch &.{};
+        self.ocr_disabled = self.ocr_dir.len == 0;
+    }
+
+    fn ensureOcr(self: *Engine) ?ocr_mod.Ocr {
+        self.ocr_mutex.lockUncancelable(self.io);
+        if (self.ocr_ort) |o| {
+            const iface = o.asOcr();
+            self.ocr_mutex.unlock(self.io);
+            return iface;
+        }
+        if (self.ocr_disabled or self.ocr_dir.len == 0) {
+            self.ocr_mutex.unlock(self.io);
+            return null;
+        }
+        const impl = ort_mod.OrtOcr.init(self.allocator, self.io, self.ocr_dir) catch |err| {
+            self.ocr_disabled = true;
+            self.ocr_mutex.unlock(self.io);
             std.debug.print("[warn] OCR 未启用: {s}（任务走降级路径）\n", .{@errorName(err)});
             self.publishLog("warn", "OCR 未启用（onnxruntime.dll 或模型缺失），任务将走降级路径");
-            return;
+            return null;
         };
         self.ocr_ort = impl;
+        self.ocr_mutex.unlock(self.io);
         var buf: [160]u8 = undefined;
         const m = std.fmt.bufPrint(&buf, "OCR 已加载 (onnxruntime {s})", .{impl.version}) catch "OCR 已加载";
         self.publishLog("info", m);
         std.debug.print("[info] {s}\n", .{m});
+        return impl.asOcr();
     }
 
-    /// 当前 OCR 接口（Phase 3 起任务层经 Context 使用；未启用时为 NullOcr）。
+    fn trimOcrBuffers(self: *Engine) void {
+        self.ocr_mutex.lockUncancelable(self.io);
+        defer self.ocr_mutex.unlock(self.io);
+        if (self.ocr_ort) |o| o.trimBuffers();
+    }
+
+    fn lazyOcrText(alloc: std.mem.Allocator, ptr: *anyopaque, img: *const vision_mod.RgbaImage, r: vision_mod.Rect) ocr_mod.OcrError!ocr_mod.TextResult {
+        const eng: *Engine = @ptrCast(@alignCast(ptr));
+        const o = eng.ensureOcr() orelse return error.OcrUnavailable;
+        return o.text(alloc, img, r);
+    }
+
+    fn lazyOcrInt(alloc: std.mem.Allocator, ptr: *anyopaque, img: *const vision_mod.RgbaImage, r: vision_mod.Rect) ocr_mod.OcrError!i64 {
+        const eng: *Engine = @ptrCast(@alignCast(ptr));
+        const o = eng.ensureOcr() orelse return error.OcrUnavailable;
+        return o.int(alloc, img, r);
+    }
+
+    fn lazyOcrArea(alloc: std.mem.Allocator, ptr: *anyopaque, img: *const vision_mod.RgbaImage) ocr_mod.OcrError![][]const u8 {
+        const eng: *Engine = @ptrCast(@alignCast(ptr));
+        const o = eng.ensureOcr() orelse return error.OcrUnavailable;
+        return o.area(alloc, img);
+    }
+
+    fn lazyOcrAreaFiltered(alloc: std.mem.Allocator, ptr: *anyopaque, img: *const vision_mod.RgbaImage, filter: ocr_mod.AreaFilter) ocr_mod.OcrError![][]const u8 {
+        const eng: *Engine = @ptrCast(@alignCast(ptr));
+        const o = eng.ensureOcr() orelse return error.OcrUnavailable;
+        return o.areaFiltered(alloc, img, filter);
+    }
+
+    fn lazyOcrTextBatch(alloc: std.mem.Allocator, ptr: *anyopaque, img: *const vision_mod.RgbaImage, rois: []const vision_mod.Rect) ocr_mod.OcrError![]ocr_mod.TextResult {
+        const eng: *Engine = @ptrCast(@alignCast(ptr));
+        const o = eng.ensureOcr() orelse return error.OcrUnavailable;
+        return o.textBatch(alloc, img, rois);
+    }
+
+    const lazy_ocr_vtable: ocr_mod.VTable = .{
+        .text = lazyOcrText,
+        .int = lazyOcrInt,
+        .area = lazyOcrArea,
+        .text_batch = lazyOcrTextBatch,
+        .area_filtered = lazyOcrAreaFiltered,
+    };
+
+    /// 当前 OCR 接口（Phase 3 起任务层经 Context 使用）：懒加载代理，首次实际 OCR 才初始化。
     pub fn ocr(self: *Engine) ocr_mod.Ocr {
-        if (self.ocr_ort) |o| return o.asOcr();
-        return self.ocr_null.ocr();
+        return .{ .ptr = self, .vtable = &lazy_ocr_vtable };
     }
 
     /// 为一次任务执行构造 Context（设备/模板/OCR/日志/帧回调/取消令牌全注入）。
@@ -450,35 +520,44 @@ pub const Engine = struct {
 
     fn ocrUpscaled(ctx: *core_context.Context, frame: *const vision_mod.RgbaImage, r: vision_mod.Rect, scale: u32) ?[]const u8 {
         const alloc = ctx.deps.allocator;
+        const verbose = ctx.recogLogEnabled();
         var cropped = vision_mod.crop(alloc, frame, r) catch |e| {
-            var bbuf: [128]u8 = undefined;
-            const m = std.fmt.bufPrint(&bbuf, "HUD crop fail {s}", .{@errorName(e)}) catch "HUD crop fail";
-            ctx.log("debug", m);
+            if (verbose) {
+                var bbuf: [128]u8 = undefined;
+                const m = std.fmt.bufPrint(&bbuf, "HUD crop fail {s}", .{@errorName(e)}) catch "HUD crop fail";
+                ctx.log("debug", m);
+            }
             return null;
         };
         defer cropped.deinit(alloc);
         const shim_api = opencv_shim.load(ctx.deps.io, alloc, null) catch |e| {
-            var bbuf: [128]u8 = undefined;
-            const m = std.fmt.bufPrint(&bbuf, "HUD shim load fail {s}", .{@errorName(e)}) catch "HUD shim load fail";
-            ctx.log("debug", m);
+            if (verbose) {
+                var bbuf: [128]u8 = undefined;
+                const m = std.fmt.bufPrint(&bbuf, "HUD shim load fail {s}", .{@errorName(e)}) catch "HUD shim load fail";
+                ctx.log("debug", m);
+            }
             return null;
         };
         var big = vision_mod.RgbaImage{ .width = 0, .height = 0, .pix = &.{} };
         opencv_shim.resizeRgbaInto(shim_api, alloc, &cropped, cropped.width * scale, cropped.height * scale, &big) catch |e| {
-            var bbuf: [128]u8 = undefined;
-            const m = std.fmt.bufPrint(&bbuf, "HUD resize fail {s}", .{@errorName(e)}) catch "HUD resize fail";
-            ctx.log("debug", m);
+            if (verbose) {
+                var bbuf: [128]u8 = undefined;
+                const m = std.fmt.bufPrint(&bbuf, "HUD resize fail {s}", .{@errorName(e)}) catch "HUD resize fail";
+                ctx.log("debug", m);
+            }
             return null;
         };
         defer big.deinit(alloc);
         const ocr_iface = ctx.deps.ocr orelse {
-            ctx.log("debug", "HUD ocr unavailable");
+            if (verbose) ctx.log("debug", "HUD ocr unavailable");
             return null;
         };
         const res = ocr_iface.text(alloc, &big, .{ .x = 0, .y = 0, .w = @intCast(big.width), .h = @intCast(big.height) }) catch |e| {
-            var bbuf: [128]u8 = undefined;
-            const m = std.fmt.bufPrint(&bbuf, "HUD ocr fail {s}", .{@errorName(e)}) catch "HUD ocr fail";
-            ctx.log("debug", m);
+            if (verbose) {
+                var bbuf: [128]u8 = undefined;
+                const m = std.fmt.bufPrint(&bbuf, "HUD ocr fail {s}", .{@errorName(e)}) catch "HUD ocr fail";
+                ctx.log("debug", m);
+            }
             return null;
         };
         return res.text;
@@ -503,7 +582,12 @@ pub const Engine = struct {
         }
     }
 
+    /// 手动/前端主动探测：保留 3 轮补缺重试。
     pub fn probeTerminalHud(self: *Engine) void {
+        self.probeTerminalHudRounds(3);
+    }
+
+    fn probeTerminalHudRounds(self: *Engine, max_rounds: usize) void {
         {
             self.mutex.lockUncancelable(self.io);
             const has_dev = self.device_obj != null;
@@ -512,6 +596,7 @@ pub const Engine = struct {
         }
         var ctx = self.createContext();
         defer ctx.deinit();
+        const verbose = ctx.recogLogEnabled();
         ctx.log("debug", "HUD probe start");
         var frame = ctx.refresh() catch |e| {
             var bbuf: [128]u8 = undefined;
@@ -522,9 +607,10 @@ pub const Engine = struct {
         var ap_cur: i64 = -1;
         var ap_max: i64 = -1;
         var lvl: i64 = -1;
-        // 小字 OCR 单次检测有波动：最多轮询 3 轮补缺（每轮重取帧，只重试未命中的那段）。
+        // 小字 OCR 单次检测有波动：手动探测可多轮补缺（每轮重取帧，只重试未命中的那段）；
+        // 自动探测（连接/任务结束）只跑 1 轮，避免非终端页重复 24 次无效 OCR。
         var round: usize = 0;
-        while (round < 3 and (ap_cur < 0 or lvl < 0)) : (round += 1) {
+        while (round < max_rounds and (ap_cur < 0 or lvl < 0)) : (round += 1) {
             {
                 // 任务已启动则立即放弃本轮探测，避免与任务线程并发抓帧互踩。
                 self.mutex.lockUncancelable(self.io);
@@ -551,7 +637,7 @@ pub const Engine = struct {
                         if (parseApFraction(t)) |f| {
                             ap_cur = f[0];
                             ap_max = f[1];
-                        } else {
+                        } else if (verbose) {
                             self.logHudDebug("HUD bar ocr 未解析", t);
                         }
                     }
@@ -573,7 +659,7 @@ pub const Engine = struct {
                         defer ctx.deps.allocator.free(t);
                         if (parseLevelFraction(t)) |f| {
                             lvl = f[0];
-                        } else {
+                        } else if (verbose) {
                             self.logHudDebug("HUD level ocr 未解析", t);
                         }
                     }
@@ -621,7 +707,7 @@ pub const Engine = struct {
 
     fn probeHudThread(self: *Engine) void {
         defer _ = self.hud_probe_running.store(false, .release);
-        self.probeTerminalHud();
+        self.probeTerminalHudRounds(1);
     }
     fn previewNowMs(self: *Engine) i64 {
         return @intCast(@divTrunc(std.Io.Timestamp.now(self.io, .awake).toNanoseconds(), 1_000_000));
@@ -1024,11 +1110,7 @@ try w.print("\",\"ap_current\":{d},\"ap_max\":{d},\"master_level\":{d},\"apples_
         };
         if (self.log_size > 0 and self.log_size + line.len > self.log_max_bytes) self.rotateLogLocked();
         const file = self.log_file orelse return;
-        var wbuf: [1024]u8 = undefined;
-        var w = file.writerStreaming(self.io, &wbuf);
-        w.seekTo(self.log_size) catch return;
-        w.interface.writeAll(line) catch return;
-        w.interface.flush() catch return;
+        file.writePositionalAll(self.io, line, self.log_size) catch return;
         self.log_size += line.len;
     }
 
@@ -1929,7 +2011,7 @@ try w.print("\",\"ap_current\":{d},\"ap_max\":{d},\"master_level\":{d},\"apples_
         const was_connected = self.connected;
         self.mutex.unlock(self.io);
         // 任务结束后释放 OCR 临时缓冲；下次首次 OCR 按需重建，不影响任务内速度。
-        if (self.ocr_ort) |o| o.trimBuffers();
+        self.trimOcrBuffers();
         if (std.fmt.allocPrint(self.allocator, "任务 {s} 结束", .{name})) |m| {
             defer self.allocator.free(m);
             self.publishLog("info", m);

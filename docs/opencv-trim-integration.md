@@ -67,7 +67,7 @@ MSVC 的 DLL 默认不导出全部符号，不写 `/EXPORT` 时产物是空导�
 
 ## 4. shim ABI 与两个关键正确性问题
 
-`third_party/opencv-shim/shim.cpp` 初始 ABI 暴露三个 extern "C" 函数（后续 ABI v2/v3/v4 扩展了 resize/crop、模板预处理、整区连通域计数，完整清单见 `third_party/opencv-shim/README.md`，全文以 shim.cpp 为准）：
+`third_party/opencv-shim/shim.cpp` 初始 ABI 暴露三个 extern "C" 函数（后续 ABI v2/v3/v4/v5 扩展了 resize/crop、模板预处理、整区连通域计数、倒置源帧缩放翻转，完整清单见 `third_party/opencv-shim/README.md`，全文以 shim.cpp 为准）：
 
 ```c
 void* ocv_create(const unsigned char* rgba, int w, int h, int threads);

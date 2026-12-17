@@ -78,7 +78,11 @@ fn tapRect(ctx: *context.Context, r: Rect, label: []const u8) void {
 }
 
 fn tapHit(ctx: *context.Context, name: []const u8, roi: Rect, label: []const u8) bool {
-    const h = ctx.match(name, roi, th);
+    return tapHitTh(ctx, name, roi, label, th);
+}
+
+fn tapHitTh(ctx: *context.Context, name: []const u8, roi: Rect, label: []const u8, threshold: f64) bool {
+    const h = ctx.match(name, roi, threshold);
     if (!h.found) return false;
     const n = vision.toNormalized(h.x, h.y);
     ctx.logf("debug", "点击 {s} ({d},{d})", .{ label, h.x, h.y });
@@ -447,14 +451,20 @@ pub fn run(ctx: *context.Context, opts: task_farm.FarmOptions, progress: task_fa
             return false;
         }
         if (ctx.match("bond_fill/support_mark", slot, th).found) continue;
-        var empty = slotEmpty(ctx, slot, 35, 40);
+        var empty = formation_ui.equipSlotEmpty(ctx, slot);
         if (!empty and allow_replace) {
             tapRect(ctx, slot, "选中已有礼装槽");
-            _ = ctx.sleepMs(600);
-            if (tapHit(ctx, "bond_fill/unequip", full, "卸下礼装")) {
+            _ = ctx.sleepMs(900);
+            if (tapHitTh(ctx, "bond_fill/unequip", full, "卸下礼装", 0.22)) {
+                _ = ctx.sleepMs(400);
+                _ = refreshOk(ctx);
                 _ = tapHit(ctx, "bond_fill/equip_confirm", full, "确认卸下");
                 _ = ctx.sleepMs(900);
-                empty = true;
+                if (!refreshOk(ctx)) {
+                    abortSafely(ctx);
+                    return false;
+                }
+                empty = formation_ui.equipSlotEmpty(ctx, slot);
             }
         }
         if (!empty) continue;

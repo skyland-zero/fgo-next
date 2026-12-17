@@ -94,6 +94,15 @@ fn tapHitTh(ctx: *context.Context, name: []const u8, roi: Rect, label: []const u
     return true;
 }
 
+/// 动画/刷新过渡期可能短暂匹配不到：每 400ms 重抓帧重试，命中即点击。
+fn tapHitThRetry(ctx: *context.Context, name: []const u8, roi: Rect, label: []const u8, threshold: f64, tries: usize) bool {
+    for (0..tries) |_| {
+        if (refreshOk(ctx) and tapHitTh(ctx, name, roi, label, threshold)) return true;
+        _ = ctx.sleepMs(400);
+    }
+    return false;
+}
+
 fn hasText(ctx: *context.Context, roi: Rect, needles: []const []const u8) bool {
     const text = ctx.ocrText(roi) catch return false;
     defer ctx.deps.allocator.free(text);
@@ -169,6 +178,8 @@ fn onConfirmPage(ctx: *context.Context) bool {
 }
 
 fn onEditPage(ctx: *context.Context) bool {
+    // 确认页与编辑页右下角都有同款蓝色「决定」按钮；确认页以「配置变更」按钮为准。
+    if (onConfirmPage(ctx)) return false;
     return ctx.match("bond_fill/formation_confirm", decide_btn_roi, th).found;
 }
 
@@ -331,28 +342,28 @@ pub fn applyEquipFilter(ctx: *context.Context, rarity: i32, filter_tag: []const 
     tapRect(ctx, filter_panel_top, "筛选面板回顶");
     _ = ctx.sleepMs(500);
     if (!refreshOk(ctx)) return false;
-    if (!tapHitTh(ctx, "inventory/filter_reset", full, "筛选初始设定", filter_th)) {
+    if (!tapHitThRetry(ctx, "inventory/filter_reset", full, "筛选初始设定", filter_th, 4)) {
         ctx.log("warn", "礼装筛选未找到初始设定按钮");
+        return false;
+    }
+    _ = ctx.sleepMs(700);
+    if (!refreshOk(ctx)) return false;
+    if (!tapHitThRetry(ctx, star_tpl, full, "筛选礼装星级", filter_th, 4)) {
+        ctx.logf("warn", "礼装筛选未找到 {d} 星按钮", .{rarity});
         return false;
     }
     _ = ctx.sleepMs(500);
     if (!refreshOk(ctx)) return false;
-    if (!tapHitTh(ctx, star_tpl, full, "筛选礼装星级", filter_th)) {
-        ctx.logf("warn", "礼装筛选未找到 {d} 星按钮", .{rarity});
-        return false;
-    }
-    _ = ctx.sleepMs(400);
-    if (!refreshOk(ctx)) return false;
     const tag_tpl = std.fmt.allocPrint(ctx.deps.allocator, "EquipFaces/礼装类别筛选项/{s}", .{tag}) catch return false;
     defer ctx.deps.allocator.free(tag_tpl);
-    if (!tapHitTh(ctx, tag_tpl, full, "筛选礼装类别", filter_th)) {
+    if (!tapHitThRetry(ctx, tag_tpl, full, "筛选礼装类别", filter_th, 5)) {
         ctx.logf("warn", "礼装筛选未找到类别 {s}", .{tag});
         return false;
     }
-    _ = ctx.sleepMs(400);
+    _ = ctx.sleepMs(500);
     if (!refreshOk(ctx)) return false;
-    if (!tapHitTh(ctx, "inventory/filter_confirm", full, "礼装筛选决定", filter_th) and
-        !tapHitTh(ctx, "giftbox/筛选面板决定按钮", full, "礼装筛选决定", filter_th))
+    if (!tapHitThRetry(ctx, "inventory/filter_confirm", full, "礼装筛选决定", filter_th, 3) and
+        !tapHitThRetry(ctx, "giftbox/筛选面板决定按钮", full, "礼装筛选决定", filter_th, 3))
     {
         ctx.log("warn", "礼装筛选未找到决定按钮");
         return false;
@@ -360,8 +371,14 @@ pub fn applyEquipFilter(ctx: *context.Context, rarity: i32, filter_tag: []const 
     _ = ctx.sleepMs(1000);
     if (!refreshOk(ctx)) return false;
     if (ctx.matchInfoQuiet("inventory/filter_reset", full, filter_th).hit.found) {
-        ctx.log("warn", "礼装筛选决定后筛选面板仍未关闭");
-        return false;
+        // 决定点击可能落在动画帧上：再补点一次并等待面板关闭
+        _ = tapHitThRetry(ctx, "inventory/filter_confirm", full, "礼装筛选决定", filter_th, 2);
+        _ = ctx.sleepMs(900);
+        if (!refreshOk(ctx)) return false;
+        if (ctx.matchInfoQuiet("inventory/filter_reset", full, filter_th).hit.found) {
+            ctx.log("warn", "礼装筛选决定后筛选面板仍未关闭");
+            return false;
+        }
     }
     ctx.logf("info", "礼装筛选已设置：{d}星 + {s}", .{ rarity, tag });
     return true;
@@ -632,8 +649,15 @@ fn servantCardCrop(slot: Rect) Rect {
 }
 
 fn equipCardCrop(slot: Rect) Rect {
-    // EQUIP_TEAM_ROIS 仍为 187x120；模板换成 CN EquipFaces（150x68），水平居中、顶部 y-1，待真机复核。
-    return .{ .x = slot.x + @divTrunc(slot.w - 152, 2), .y = slot.y - 1, .w = 152, .h = 86 };
+    // 确认/编辑页 CE 卡面区域 187x82；equipfaces_cn 模板（150x68）是其中居中裁剪，
+    // 对齐偏移 x+18、y+7，真机三槽逐一像素对齐复核。
+    return .{ .x = slot.x + 18, .y = slot.y + 7, .w = 150, .h = 68 };
+}
+
+/// 空礼装槽判定：只看 CE 卡面区域（150x68），空槽为低饱和灰色占位（std≈12/通道差≈35），
+/// 已装备卡面 std≥28、通道差≥79；不能用包含下方数值栏的整槽 187x120 矩形。
+pub fn equipSlotEmpty(ctx: *context.Context, slot: Rect) bool {
+    return slotEmpty(ctx, equipCardCrop(slot), 22, 55);
 }
 
 fn switchTabVerified(ctx: *context.Context, detect: *detect_mod.Detect, slot: u8) bool {
@@ -675,9 +699,9 @@ fn detectSupportSlotOnPage(ctx: *context.Context) ?usize {
         }
     }
     if (best_idx != null and best_score <= 0.05) return best_idx;
-    // OCR 兜底：仅识别卡片顶部区域文本
+    // OCR 兜底：单行 rec 只取卡片中部区域（空助战位在此显示「支援」，真机已复核）
     for (servant_slots, 0..) |slot, i| {
-        if (hasText(ctx, .{ .x = slot.x, .y = slot.y, .w = slot.w, .h = 130 }, &.{ "助战", "支援" })) return i;
+        if (hasText(ctx, .{ .x = slot.x, .y = slot.y + 110, .w = slot.w, .h = 70 }, &.{ "助战", "支援" })) return i;
     }
     return null;
 }
@@ -829,7 +853,7 @@ fn clearExistingEquipSlot(ctx: *context.Context, slot: Rect) bool {
     for (0..8) |_| {
         _ = ctx.sleepMs(300);
         if (!refreshOk(ctx)) return false;
-        if (onEditPage(ctx)) return slotEmpty(ctx, slot, 35, 40);
+        if (onEditPage(ctx)) return equipSlotEmpty(ctx, slot);
     }
     ctx.log("warn", "解除礼装后未返回编队编辑页");
     return false;
@@ -957,7 +981,7 @@ fn selectEquipForSlot(ctx: *context.Context, erows: []const tables.EquipListRow,
         _ = ctx.sleepMs(300);
         if (!refreshOk(ctx)) return false;
         if (onEditPage(ctx)) {
-            if (slotEmpty(ctx, slot_roi, 35, 40)) {
+            if (equipSlotEmpty(ctx, slot_roi)) {
                 ctx.logf("warn", "编队槽位 {d} 选择礼装后槽位仍为空", .{slot_i + 1});
                 return false;
             }
@@ -974,7 +998,7 @@ fn selectEquipForSlot(ctx: *context.Context, erows: []const tables.EquipListRow,
         _ = ctx.sleepMs(300);
         if (!refreshOk(ctx)) return false;
         if (onEditPage(ctx)) {
-            if (slotEmpty(ctx, slot_roi, 35, 40)) {
+            if (equipSlotEmpty(ctx, slot_roi)) {
                 ctx.logf("warn", "编队槽位 {d} 确认礼装后槽位仍为空", .{slot_i + 1});
                 return false;
             }
@@ -996,8 +1020,14 @@ fn currentTabMatches(
 ) bool {
     if (!refreshOk(ctx) or !onConfirmPage(ctx)) return false;
     const lineup_support = lineup.supportIndex() orelse return false;
-    const game_support = detectSupportSlotOnPage(ctx) orelse return false;
-    if (game_support != lineup_support) return false;
+    const game_support = detectSupportSlotOnPage(ctx) orelse {
+        ctx.log("info", "编队比对：未识别到助战位，按不匹配处理");
+        return false;
+    };
+    if (game_support != lineup_support) {
+        ctx.logf("info", "编队比对：助战位不一致（游戏第 {d} 格 / 配置第 {d} 格）", .{ game_support + 1, lineup_support + 1 });
+        return false;
+    }
     for (0..formations.slot_count) |i| {
         if (i == lineup_support) continue;
         if (ctx.isCancelled()) return false;
@@ -1005,14 +1035,18 @@ fn currentTabMatches(
         if (want_s.len > 0) {
             if (serv_feats.groups.items.len == 0) return false;
             const cur = bestFeatureMatch(ctx, serv_feats, servantCardCrop(servant_slots[i]), &servant_offsets);
-            if (!(cur.id.len > 0 and cur.score >= feature_threshold and cur.score - cur.second >= feature_margin and std.mem.eql(u8, cur.id, want_s))) return false;
+            const s_ok = cur.id.len > 0 and cur.score >= feature_threshold and cur.score - cur.second >= feature_margin and std.mem.eql(u8, cur.id, want_s);
+            ctx.logf("info", "编队比对槽位 {d} 从者 {s}：识别 {s} score={d:.3} second={d:.3} -> {s}", .{ i + 1, want_s, cur.id, cur.score, cur.second, if (s_ok) "一致" else "不一致" });
+            if (!s_ok) return false;
         } else if (!slotEmpty(ctx, servant_slots[i], 25, 6)) return false;
         const want_e = lineup.slots[i].equip();
         if (want_e.len > 0) {
             if (equip_feats.groups.items.len == 0) return false;
             const cur_e = bestFeatureMatch(ctx, equip_feats, equipCardCrop(equip_slots[i]), &equip_offsets);
-            if (!(cur_e.id.len > 0 and cur_e.score >= feature_threshold and cur_e.score - cur_e.second >= feature_margin and std.mem.eql(u8, cur_e.id, want_e))) return false;
-        } else if (!slotEmpty(ctx, equip_slots[i], 35, 40)) return false;
+            const e_ok = cur_e.id.len > 0 and cur_e.score >= feature_threshold and cur_e.score - cur_e.second >= feature_margin and std.mem.eql(u8, cur_e.id, want_e);
+            ctx.logf("info", "编队比对槽位 {d} 礼装 {s}：识别 {s} score={d:.3} second={d:.3} -> {s}", .{ i + 1, want_e, cur_e.id, cur_e.score, cur_e.second, if (e_ok) "一致" else "不一致" });
+            if (!e_ok) return false;
+        } else if (!equipSlotEmpty(ctx, equip_slots[i])) return false;
     }
     return true;
 }
@@ -1081,7 +1115,7 @@ pub fn applyLineup(ctx: *context.Context, game_slot: u8, lineup: *const formatio
             return error.SlotReplaceFailed;
         }
         const e_slot = equip_slots[i];
-        if (!slotEmpty(ctx, e_slot, 35, 40)) {
+        if (!equipSlotEmpty(ctx, e_slot)) {
             if (!clearExistingEquipSlot(ctx, e_slot) or !refreshOk(ctx) or !onEditPage(ctx)) {
                 ctx.logf("warn", "预清理槽位 {d} 旧礼装失败", .{i + 1});
                 abortSafely(ctx);

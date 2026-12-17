@@ -22,6 +22,7 @@ pub const VTable = struct {
     /// 可选：抓帧写入调用方提供的 dst（复用 dst.pix 缓冲，仅尺寸变化时重分配）。
     /// 空则调用方走 screenshot 拥有式路径。
     screenshot_into: ?*const fn (*anyopaque, std.mem.Allocator, *vision.RgbaImage) CallError!void = null,
+    screenshot_raw_into: ?*const fn (*anyopaque, std.mem.Allocator, *vision.RgbaImage) CallError!void = null,
     tap: *const fn (*anyopaque, f64, f64) CallError!void,
     swipe: *const fn (*anyopaque, f64, f64, f64, f64, i32) CallError!void,
     /// 可选：滑动到终点后保持按住 hold_ms 毫秒再抬手（MaaFramework Swipe.end_hold 语义，
@@ -44,6 +45,18 @@ pub const Device = struct {
     /// 复用缓冲抓帧；设备不支持时返回 false（dst 不变）。
     pub fn screenshotInto(self: Device, allocator: std.mem.Allocator, dst: *vision.RgbaImage) CallError!bool {
         if (self.vtable.screenshot_into) |f| {
+            try f(self.ptr, allocator, dst);
+            return true;
+        }
+        return false;
+    }
+
+    pub fn supportsRawScreenshot(self: Device) bool {
+        return self.vtable.screenshot_raw_into != null;
+    }
+
+    pub fn screenshotRawInto(self: Device, allocator: std.mem.Allocator, dst: *vision.RgbaImage) CallError!bool {
+        if (self.vtable.screenshot_raw_into) |f| {
             try f(self.ptr, allocator, dst);
             return true;
         }

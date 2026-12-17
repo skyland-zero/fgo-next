@@ -787,13 +787,29 @@ pub const Context = struct {
         const alloc = self.deps.allocator;
         if (self.capture_buf == null) self.capture_buf = .{ .width = 0, .height = 0, .pix = &.{} };
         const cap: *vision.RgbaImage = &self.capture_buf.?;
-        if (!(try dev.screenshotInto(alloc, cap))) {
+        // MuMu 原始帧是 bottom-up；若设备提供 raw 抓帧且 shim 支持 resize_flipped，
+        // 直接在缩放后翻转 1280x720 目标，省掉每帧 14.7 MB 全分辨率翻转拷贝。
+        const raw_api: ?*const opencv_shim.Api = if (dev.supportsRawScreenshot())
+            (opencv_shim.load(self.deps.io, alloc, null) catch null)
+        else
+            null;
+        const use_raw_flip = raw_api != null and raw_api.?.resize_flipped != null;
+        var captured_raw = false;
+        if (use_raw_flip) {
+            captured_raw = try dev.screenshotRawInto(alloc, cap);
+        }
+        if (!captured_raw and !(try dev.screenshotInto(alloc, cap))) {
             const raw = try dev.screenshot(alloc);
             if (cap.pix.len > 0) alloc.free(cap.pix);
             cap.* = raw;
         }
         var candidate: *vision.RgbaImage = undefined;
-        if (cap.width == vision.standard_width and cap.height == vision.standard_height) {
+        if (captured_raw) {
+            if (self.fit_buf == null) self.fit_buf = .{ .width = 0, .height = 0, .pix = &.{} };
+            const fit = &self.fit_buf.?;
+            opencv_shim.resizeRgbaFlippedInto(raw_api.?, alloc, cap, vision.standard_width, vision.standard_height, fit) catch return error.BadFrame;
+            candidate = fit;
+        } else if (cap.width == vision.standard_width and cap.height == vision.standard_height) {
             candidate = cap;
         } else {
             // 归一化也走 OpenCV，不再回退 vision.fit 的纯 Zig 插值；输出复用 fit_buf。

@@ -24,6 +24,9 @@
 //       一次 matchTemplate 求整区结果矩阵，统计 finite(v) < threshold 的 4-连通域数（ABI v4）
 //   int ocv_resize(const unsigned char* rgba, int w, int h,
 //                  int nw, int nh, unsigned char* out)
+//   int ocv_resize_flipped(const unsigned char* rgba, int w, int h,
+//                          int nw, int nh, unsigned char* out)
+//       输入为倒置源帧；缩放后原地翻转目标行，输出等价于 flipRows+resize（ABI v5）
 //   int ocv_crop(const unsigned char* rgba, int w, int h,
 //                int x, int y, int cw, int ch, unsigned char* out)
 //   int ocv_abi_version()
@@ -58,7 +61,7 @@ static int findMinFinite(const cv::Mat& result, int rx, int ry,
 
 extern "C" {
 
-int ocv_abi_version() { return 4; }
+int ocv_abi_version() { return 5; }
 
 int ocv_update(void* handle, const unsigned char* rgba, int w, int h) {
     if (handle == nullptr || rgba == nullptr || w <= 0 || h <= 0) return 1;
@@ -188,6 +191,28 @@ int ocv_resize(const unsigned char* rgba, int w, int h, int nw, int nh,
     cv::Mat src(h, w, CV_8UC4, const_cast<unsigned char*>(rgba));
     cv::Mat dst(nh, nw, CV_8UC4, out);
     cv::resize(src, dst, dst.size(), 0, 0, cv::INTER_CUBIC);
+    return 0;
+}
+
+// 输入是设备原始倒置帧（MuMu capture_display 为 bottom-up）：直接缩放后原地翻转
+// 目标行，避免先复制/翻转 14.7 MB 全分辨率源帧；输出与 flipRows + ocv_resize 等价。
+int ocv_resize_flipped(const unsigned char* rgba, int w, int h, int nw, int nh,
+                       unsigned char* out) {
+    if (rgba == nullptr || out == nullptr || w <= 0 || h <= 0 || nw <= 0 || nh <= 0) return 1;
+    cv::Mat src(h, w, CV_8UC4, const_cast<unsigned char*>(rgba));
+    cv::Mat dst(nh, nw, CV_8UC4, out);
+    cv::resize(src, dst, dst.size(), 0, 0, cv::INTER_CUBIC);
+    for (int y = 0; y < nh / 2; ++y) {
+        unsigned char* a = out + (size_t)y * (size_t)nw * 4;
+        unsigned char* b = out + (size_t)(nh - 1 - y) * (size_t)nw * 4;
+        for (int x = 0; x < nw; ++x) {
+            unsigned char* pa = a + (size_t)x * 4;
+            unsigned char* pb = b + (size_t)x * 4;
+            const unsigned char r = pa[0], g = pa[1], bl = pa[2], al = pa[3];
+            pa[0] = pb[0]; pa[1] = pb[1]; pa[2] = pb[2]; pa[3] = pb[3];
+            pb[0] = r; pb[1] = g; pb[2] = bl; pb[3] = al;
+        }
+    }
     return 0;
 }
 

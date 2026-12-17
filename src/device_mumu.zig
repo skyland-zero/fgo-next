@@ -532,6 +532,23 @@ pub fn flipRows(src: []const u8, w: u32, h: u32, dst: []u8) void {
     }
 }
 
+/// 原地逐行翻转（少量代码路径用；高频 Context 路径走 resize_flipped 跳过全帧翻转）。
+pub fn flipRowsInPlace(pix: []u8, w: u32, h: u32) void {
+    const row: usize = @as(usize, w) * 4;
+    const hh: usize = h;
+    var y: usize = 0;
+    while (y < hh / 2) : (y += 1) {
+        const a = pix[y * row ..][0..row];
+        const b = pix[(hh - 1 - y) * row ..][0..row];
+        var x: usize = 0;
+        while (x + 4 <= row) : (x += 4) {
+            const tmp = a[x..][0..4].*;
+            a[x..][0..4].* = b[x..][0..4].*;
+            b[x..][0..4].* = tmp;
+        }
+    }
+}
+
 pub const MuMuDevice = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
@@ -543,7 +560,6 @@ pub const MuMuDevice = struct {
     mu: std.Io.Mutex = .init,
     width: i32 = 0,
     height: i32 = 0,
-    buf: []u8 = &.{},
 
     last_mu: std.Io.Mutex = .init,
     last_error: []const u8 = "",
@@ -582,7 +598,7 @@ pub const MuMuDevice = struct {
 
         self.mu.lockUncancelable(io);
         defer self.mu.unlock(io);
-        try self.ensureBufLocked();
+        try self.probeSizeLocked();
 
         return self;
     }
@@ -592,7 +608,6 @@ pub const MuMuDevice = struct {
             if (self.handle != 0) registryRelease(self.io, api, self.index);
         }
         const a = self.allocator;
-        if (self.buf.len > 0) a.free(self.buf);
         a.free(self.root);
         if (self.last_error.len > 0) a.free(self.last_error);
         a.destroy(self);
@@ -623,6 +638,7 @@ pub const MuMuDevice = struct {
     const vtable: device.VTable = .{
         .screenshot = screenshotFn,
         .screenshot_into = screenshotIntoFn,
+        .screenshot_raw_into = screenshotRawIntoFn,
         .tap = tapFn,
         .swipe = swipeFn,
         .swipe_hold = swipeHoldFn,
@@ -649,9 +665,9 @@ pub const MuMuDevice = struct {
         return @intCast(id);
     }
 
-    /// 尺寸探测与复用缓冲分配（mu 已持有）。
-    fn ensureBufLocked(self: *MuMuDevice) device.CallError!void {
-        if (self.buf.len > 0) return;
+    /// 尺寸探测（mu 已持有）；不再分配设备内部全帧缓冲，抓帧直接写调用方 dst。
+    fn probeSizeLocked(self: *MuMuDevice) device.CallError!void {
+        if (self.width > 0 and self.height > 0) return;
         const api = self.api.?;
         const disp = self.resolveDisplayLocked();
         var w: i32 = 0;
@@ -668,80 +684,78 @@ pub const MuMuDevice = struct {
         }
         self.width = w;
         self.height = h;
-        self.buf = self.allocator.alloc(u8, @intCast(@as(i64, w) * h * 4)) catch return error.OutOfMemory;
     }
 
-    /// 采集最新一帧写入内部复用缓冲 self.buf（mu 已持有）。
-    fn captureBufLocked(self: *MuMuDevice) device.CallError!void {
+    /// 采集最新一帧按设备原始行序直接写入 dst 缓冲（mu 已持有），尺寸变化时重分配并重试一次。
+    fn captureIntoLocked(self: *MuMuDevice, allocator: std.mem.Allocator, dst: *vision.RgbaImage) device.CallError!void {
         const api = self.api orelse return error.DeviceUnavailable;
-        try self.ensureBufLocked();
-
+        try self.probeSizeLocked();
         const disp = self.resolveDisplayLocked();
-        var w: i32 = self.width;
-        var h: i32 = self.height;
-        var ret = api.capture_display(self.handle, disp, @intCast(self.buf.len), &w, &h, self.buf.ptr);
-        if (ret != 0) {
-            var buf: [96]u8 = undefined;
-            if (std.fmt.bufPrint(&buf, "nemu_capture_display 返回 {d}", .{ret})) |m| self.setLastErrorCopy(m) else |_| {}
-            return error.DeviceUnavailable;
-        }
-        if (w != self.width or h != self.height) {
-            // 分辨率变化：重分配并内部重试一次（不像旧版那样把错误抛给任务循环）。
-            if (w <= 0 or h <= 0) {
+        var attempt: usize = 0;
+        while (attempt < 2) : (attempt += 1) {
+            const w: u32 = @intCast(self.width);
+            const h: u32 = @intCast(self.height);
+            const total: usize = @as(usize, w) * h * 4;
+            if (dst.width != w or dst.height != h or dst.pix.len != total) {
+                const fresh = allocator.alloc(u8, total) catch return error.OutOfMemory;
+                if (dst.pix.len > 0) allocator.free(dst.pix);
+                dst.pix = fresh;
+                dst.width = w;
+                dst.height = h;
+            }
+            var cw: i32 = self.width;
+            var ch: i32 = self.height;
+            const ret = api.capture_display(self.handle, disp, @intCast(dst.pix.len), &cw, &ch, dst.pix.ptr);
+            if (ret != 0) {
+                var buf: [96]u8 = undefined;
+                if (std.fmt.bufPrint(&buf, "nemu_capture_display 返回 {d}", .{ret})) |m| self.setLastErrorCopy(m) else |_| {}
+                return error.DeviceUnavailable;
+            }
+            if (cw == self.width and ch == self.height) return;
+            if (cw <= 0 or ch <= 0) {
                 self.setLastErrorCopy("nemu 返回无效分辨率");
                 return error.BadFrame;
             }
-            const new_buf = self.allocator.alloc(u8, @intCast(@as(i64, w) * h * 4)) catch return error.OutOfMemory;
-            self.allocator.free(self.buf);
-            self.buf = new_buf;
-            self.width = w;
-            self.height = h;
-            var w2: i32 = w;
-            var h2: i32 = h;
-            ret = api.capture_display(self.handle, disp, @intCast(self.buf.len), &w2, &h2, self.buf.ptr);
-            if (ret != 0 or w2 != w or h2 != h) {
-                self.setLastErrorCopy("nemu_capture_display 重试后仍不一致");
-                return error.BadFrame;
-            }
+            self.width = cw;
+            self.height = ch;
         }
+        self.setLastErrorCopy("nemu_capture_display 重试后仍不一致");
+        return error.BadFrame;
     }
 
     fn screenshotFn(ptr: *anyopaque, allocator: std.mem.Allocator) device.CallError!vision.RgbaImage {
         const self = selfOf(ptr);
         self.mu.lockUncancelable(self.io);
         defer self.mu.unlock(self.io);
-        try self.captureBufLocked();
-
-        const total: usize = @intCast(@as(i64, self.width) * self.height * 4);
-        const pix = allocator.alloc(u8, total) catch return error.OutOfMemory;
-        flipRows(self.buf, @intCast(self.width), @intCast(self.height), pix);
-        return .{ .width = @intCast(self.width), .height = @intCast(self.height), .pix = pix };
+        var img = vision.RgbaImage{ .width = 0, .height = 0, .pix = &.{} };
+        errdefer if (img.pix.len > 0) allocator.free(img.pix);
+        try self.captureIntoLocked(allocator, &img);
+        flipRowsInPlace(img.pix, img.width, img.height);
+        return img;
     }
 
-    /// 复用调用方 dst 缓冲抓帧（仅尺寸变化时重分配），供 Context.refresh 双缓冲路径使用。
+    /// 复用调用方 dst 缓冲抓帧（仅尺寸变化时重分配），供 Context.refresh 双缓冲路径使用；
+    /// 输出为正面行序（原地翻转，不再经设备内部缓冲）。
     fn screenshotIntoFn(ptr: *anyopaque, allocator: std.mem.Allocator, dst: *vision.RgbaImage) device.CallError!void {
         const self = selfOf(ptr);
         self.mu.lockUncancelable(self.io);
         defer self.mu.unlock(self.io);
-        try self.captureBufLocked();
+        try self.captureIntoLocked(allocator, dst);
+        flipRowsInPlace(dst.pix, dst.width, dst.height);
+    }
 
-        const w: u32 = @intCast(self.width);
-        const h: u32 = @intCast(self.height);
-        const total: usize = @as(usize, w) * h * 4;
-        if (dst.width != w or dst.height != h or dst.pix.len != total) {
-            const fresh = allocator.alloc(u8, total) catch return error.OutOfMemory;
-            if (dst.pix.len > 0) allocator.free(dst.pix);
-            dst.pix = fresh;
-            dst.width = w;
-            dst.height = h;
-        }
-        flipRows(self.buf, w, h, dst.pix);
+    /// 抓帧到 dst 但保持设备原始（bottom-up）行序；供 Context 用 resize_flipped 跳过全帧翻转。
+    fn screenshotRawIntoFn(ptr: *anyopaque, allocator: std.mem.Allocator, dst: *vision.RgbaImage) device.CallError!void {
+        const self = selfOf(ptr);
+        self.mu.lockUncancelable(self.io);
+        defer self.mu.unlock(self.io);
+        try self.captureIntoLocked(allocator, dst);
     }
 
     /// 整段手势在 mu 内完成：down → move 插值（仍是 touch_down）→ 可选终点保持 → up；中途失败也补 up。
     fn touchGestureLocked(self: *MuMuDevice, x1: f64, y1: f64, x2: f64, y2: f64, ms: i32, hold_ms: i32) device.CallError!void {
         const api = self.api.?;
-        try self.ensureBufLocked();
+        try self.probeSizeLocked();
         const disp = self.resolveDisplayLocked();
         const pointer: i32 = 1; // MuMu 从 1 开始（MAA 同款换算）
         const ax = device_adb.normToPx(x1, self.width);

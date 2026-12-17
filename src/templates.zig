@@ -159,6 +159,52 @@ pub const TemplateStore = struct {
         return tmpl;
     }
 
+    /// 加载并标记为需要保留 CPU 侧 rgb/mask 的模板（例如礼装条纹 NCC 直接读 raw）。
+    /// 若缓存项此前已被 prepared 路径释放 raw，则按原图重新补齐（不替换模板指针）。
+    pub fn loadPinned(self: *TemplateStore, name: []const u8) TemplateError!*vision.Template {
+        const t = try self.load(name);
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (t.raw_pinned) return t;
+        const total: usize = @as(usize, t.width) * t.height;
+        if (t.rgb.len >= total * 3 and t.mask.len >= total) {
+            t.raw_pinned = true;
+            return t;
+        }
+
+        const bytes = self.readTemplateBytes(name) catch |err| {
+            if (err == error.OutOfMemory) return error.OutOfMemory;
+            return error.FileNotFound;
+        };
+        defer self.allocator.free(bytes);
+        var img = try self.decodeRgba(bytes);
+        defer img.deinit(self.allocator);
+        const rgb = self.allocator.alloc(u8, total * 3) catch return error.OutOfMemory;
+        errdefer self.allocator.free(rgb);
+        const mask = self.allocator.alloc(u8, total) catch return error.OutOfMemory;
+        errdefer self.allocator.free(mask);
+        var mask_n: usize = 0;
+        var i: usize = 0;
+        while (i < total) : (i += 1) {
+            rgb[i * 3] = img.pix[i * 4];
+            rgb[i * 3 + 1] = img.pix[i * 4 + 1];
+            rgb[i * 3 + 2] = img.pix[i * 4 + 2];
+            if (img.pix[i * 4 + 3] > 127) {
+                mask[i] = 255;
+                mask_n += 1;
+            } else {
+                mask[i] = 0;
+            }
+        }
+        if (mask_n == 0) return error.EmptyMask;
+        if (t.rgb.len > 0) self.allocator.free(t.rgb);
+        if (t.mask.len > 0) self.allocator.free(t.mask);
+        t.rgb = rgb;
+        t.mask = mask;
+        t.raw_pinned = true;
+        return t;
+    }
+
     /// 加载模板原图（含 alpha，4 通道紧凑 RGBA），供需要自定义缩放的识别使用。
     /// 所有权归调用方（用 deinit 释放）。
     pub fn loadImage(self: *TemplateStore, name: []const u8) TemplateError!vision.RgbaImage {

@@ -39,6 +39,7 @@ pub const ShimError = error{ DllNotFound, CreateFailed, OutOfMemory };
 const FnCreate = *const fn ([*]const u8, i32, i32, i32) callconv(.c) ?*anyopaque;
 const FnMatch = *const fn (*anyopaque, [*]const u8, i32, i32, i32, i32, i32, i32, *f64, *i32, *i32) callconv(.c) i32;
 const FnResize = *const fn ([*]const u8, i32, i32, i32, i32, [*]u8) callconv(.c) i32;
+const FnResizeFlipped = *const fn ([*]const u8, i32, i32, i32, i32, [*]u8) callconv(.c) i32;
 const FnCrop = *const fn ([*]const u8, i32, i32, i32, i32, i32, i32, [*]u8) callconv(.c) i32;
 const FnDestroy = *const fn (*anyopaque) callconv(.c) void;
 const FnUpdate = *const fn (*anyopaque, [*]const u8, i32, i32) callconv(.c) i32;
@@ -53,6 +54,8 @@ pub const Api = struct {
     destroy: FnDestroy,
     /// ABI v2 新增；旧 DLL 为空，调用方返回不可用/失败。
     resize: ?FnResize = null,
+    /// ABI v5 新增：倒置源帧缩放+翻转目标；旧 DLL 为空，回退翻转后再 resize。
+    resize_flipped: ?FnResizeFlipped = null,
     crop: ?FnCrop = null,
     /// ABI v3 新增；旧 DLL 为空，回退旧 ocv_create/ocv_match 路径。
     update: ?FnUpdate = null,
@@ -81,6 +84,7 @@ fn tryLoad(allocator: std.mem.Allocator, lib_path: []const u8) ?Api {
         if (GetProcAddress(hexec, name) == 0) return null;
     }
     const resize_addr = GetProcAddress(hexec, "ocv_resize");
+    const resize_flipped_addr = GetProcAddress(hexec, "ocv_resize_flipped");
     const crop_addr = GetProcAddress(hexec, "ocv_crop");
     const update_addr = GetProcAddress(hexec, "ocv_update");
     const tmpl_create_addr = GetProcAddress(hexec, "ocv_tmpl_create");
@@ -92,6 +96,7 @@ fn tryLoad(allocator: std.mem.Allocator, lib_path: []const u8) ?Api {
         .match = bindFn(FnMatch, GetProcAddress(hexec, "ocv_match")),
         .destroy = bindFn(FnDestroy, GetProcAddress(hexec, "ocv_destroy")),
         .resize = if (resize_addr != 0) bindFn(FnResize, resize_addr) else null,
+        .resize_flipped = if (resize_flipped_addr != 0) bindFn(FnResizeFlipped, resize_flipped_addr) else null,
         .crop = if (crop_addr != 0) bindFn(FnCrop, crop_addr) else null,
         .update = if (update_addr != 0) bindFn(FnUpdate, update_addr) else null,
         .tmpl_create = if (tmpl_create_addr != 0) bindFn(FnTmplCreate, tmpl_create_addr) else null,
@@ -237,6 +242,11 @@ pub const Matcher = struct {
         const handle = create_f(tmpl.rgb.ptr, tmpl.mask.ptr, @intCast(tmpl.width), @intCast(tmpl.height)) orelse return;
         const mutable: *vision.Template = @constCast(tmpl);
         mutable.prepared = handle;
+        // prepared 已持有 RGB+mask 副本；除显式 pin 的模板（礼装 NCC 直接读 raw）外释放
+        // CPU 侧重复 raw，避免常驻模板同时占两份像素。旧 DLL 若无 match_tmpl 则保留 raw 走回退路径。
+        if (self.api.match_tmpl != null and !mutable.raw_pinned and mutable.rgb.len > 0) {
+            vision.dropTemplateRaw(self.allocator, mutable);
+        }
     }
 
     /// 整区匹配 + 阈值 4-连通域计数（ABI v4）：一次 matchTemplate 得结果矩阵后统计
@@ -371,6 +381,33 @@ pub fn resizeRgbaInto(
     dst: *vision.RgbaImage,
 ) ImageError!void {
     const f = api.resize orelse return error.Unsupported;
+    if (nw == 0 or nh == 0) {
+        if (dst.pix.len > 0) allocator.free(dst.pix);
+        dst.* = .{ .width = 0, .height = 0, .pix = &.{} };
+        return;
+    }
+    const need: usize = @as(usize, nw) * nh * 4;
+    if (dst.width != nw or dst.height != nh or dst.pix.len != need) {
+        const fresh = allocator.alloc(u8, need) catch return error.OutOfMemory;
+        if (dst.pix.len > 0) allocator.free(dst.pix);
+        dst.pix = fresh;
+        dst.width = nw;
+        dst.height = nh;
+    }
+    if (f(src.pix.ptr, @intCast(src.width), @intCast(src.height), @intCast(nw), @intCast(nh), dst.pix.ptr) != 0)
+        return error.OpFailed;
+}
+
+/// 倒置源帧直接缩放并翻转目标（ABI v5）；输出等价于先逐行翻转源再 resize。
+pub fn resizeRgbaFlippedInto(
+    api: *const Api,
+    allocator: std.mem.Allocator,
+    src: *const vision.RgbaImage,
+    nw: u32,
+    nh: u32,
+    dst: *vision.RgbaImage,
+) ImageError!void {
+    const f = api.resize_flipped orelse return error.Unsupported;
     if (nw == 0 or nh == 0) {
         if (dst.pix.len > 0) allocator.free(dst.pix);
         dst.* = .{ .width = 0, .height = 0, .pix = &.{} };

@@ -85,7 +85,12 @@ const tool_defs = [_]ToolDef{
         .name = "identify_servant",
         .description = "从当前帧的 ROI 识别从者（只读）：归一化特征余弦相似度 + 次名 margin 判定，或缩放模板 SQDIFF；返回 id/名称/分数/次名/落点。用于校准选人与核验，不点击、不消耗材料",
         .schema = "{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"integer\",\"default\":0},\"y\":{\"type\":\"integer\",\"default\":0},\"w\":{\"type\":\"integer\",\"default\":1280},\"h\":{\"type\":\"integer\",\"default\":720},\"method\":{\"type\":\"string\",\"enum\":[\"feature\",\"sqdiff\"],\"default\":\"feature\"},\"class\":{\"type\":\"string\",\"description\":\"可选：按职阶过滤候选（如 berserker/saber）\"},\"rarity\":{\"type\":\"integer\",\"description\":\"可选：按稀有度过滤候选\"},\"id\":{\"type\":\"string\",\"description\":\"可选：只识别指定图鉴ID（如 704000 摩根）\"},\"prefix\":{\"type\":\"string\",\"description\":\"模板前缀，默认 servant_face_cn/（128/158px 列表头像格的眼部特征模板，x/y/w/h 传单个整格）；method=sqdiff 才可用 servant_card_cn/ 完整立绘\"},\"threshold\":{\"type\":\"number\",\"description\":\"feature 余弦阈值，默认 0.88；sqdiff 命中阈值，默认 0.22\"},\"margin\":{\"type\":\"number\",\"description\":\"feature 第一名与第二名最小差，默认 0.12\"}}}",
-    },    .{ .name = "publish_log", .description = "向事件环写一条日志，用于给调试会话打标记", .schema = "{\"type\":\"object\",\"properties\":{\"level\":{\"type\":\"string\",\"default\":\"info\"},\"message\":{\"type\":\"string\"}},\"required\":[\"message\"]}" },
+    },    .{
+        .name = "identify_equip",
+        .description = "从当前帧的 ROI 识别概念礼装（只读）：彩色归一化特征余弦 + 次名 margin；x/y/w/h 传单个卡面图块（列表横带或编队礼装槽），prefix 选模板集（EquipFaces/list/ 或 equipfaces_cn/）。用于校准礼装识别，不点击",
+        .schema = "{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"integer\",\"default\":0},\"y\":{\"type\":\"integer\",\"default\":0},\"w\":{\"type\":\"integer\",\"default\":1280},\"h\":{\"type\":\"integer\",\"default\":720},\"prefix\":{\"type\":\"string\",\"description\":\"模板前缀，默认 EquipFaces/list/\"},\"id\":{\"type\":\"string\",\"description\":\"可选：只比对指定礼装图鉴ID（如 9403990）\"},\"threshold\":{\"type\":\"number\",\"description\":\"余弦阈值，默认 0.88\"},\"margin\":{\"type\":\"number\",\"description\":\"第一名与第二名最小差，默认 0.12\"}}}",
+    },
+    .{ .name = "publish_log", .description = "向事件环写一条日志，用于给调试会话打标记", .schema = "{\"type\":\"object\",\"properties\":{\"level\":{\"type\":\"string\",\"default\":\"info\"},\"message\":{\"type\":\"string\"}},\"required\":[\"message\"]}" },
 };
 
 // ---------------- 参数小工具 ----------------
@@ -750,6 +755,58 @@ const Server = struct {
                     try putInt(&bo, a, "y", best_y);
                     try r.put(a, "best", .{ .object = bo });
                 }
+            }
+            return self.okValue(a, .{ .object = r });
+        }
+        if (std.mem.eql(u8, name, "identify_equip")) {
+            _ = ctx.refresh() catch return self.failEngine(a, "取帧失败");
+            const ef = fgo.core_equip_face;
+            const prefix = getStr(args, "prefix") orelse "EquipFaces/list/";
+            const x = @as(i32, @intCast(getInt(args, "x", 0)));
+            const y = @as(i32, @intCast(getInt(args, "y", 0)));
+            const w = @as(i32, @intCast(getInt(args, "w", 1280)));
+            const h = @as(i32, @intCast(getInt(args, "h", 720)));
+            const region = vision.Rect{ .x = x, .y = y, .w = w, .h = h };
+            const tables_mod = fgo.tables;
+            const all_rows = tables_mod.loadEquipList(a) catch return self.failText(a, "礼装图鉴表读取失败");
+            defer a.free(all_rows);
+            var rows: std.ArrayList(tables_mod.EquipListRow) = .empty;
+            defer rows.deinit(a);
+            const id_filter = getStr(args, "id");
+            var inv = formations.loadInventory(a, ctx.deps.io);
+            defer inv.deinit();
+            for (all_rows) |row| {
+                if (id_filter) |idv| {
+                    if (!std.mem.eql(u8, row.id, idv)) continue;
+                } else if (inv.equips_ready and !inv.equips.contains(row.id)) {
+                    continue;
+                }
+                rows.append(a, row) catch {};
+            }
+            if (rows.items.len == 0) return self.failText(a, "礼装图鉴没有候选行");
+            const threshold: f32 = @floatCast(getFloat(args, "threshold", 0.88));
+            const margin: f32 = @floatCast(getFloat(args, "margin", 0.12));
+            const res2 = try ef.identifyByFeature(&ctx, a, region, rows.items, prefix, threshold, margin);
+            var r: Obj = .empty;
+            try r.put(a, "candidates", numberValue(f64, @floatFromInt(rows.items.len)));
+            try r.put(a, "accepted", .{ .bool = res2.accepted });
+            try r.put(a, "reason", .{ .string = res2.reason });
+            try r.put(a, "margin", numberValue(f64, res2.margin));
+            if (res2.best) |b| {
+                var bo: Obj = .empty;
+                try bo.put(a, "id", .{ .string = b.id });
+                try bo.put(a, "name", .{ .string = b.name });
+                try bo.put(a, "cosine", numberValue(f64, b.cosine));
+                try putInt(&bo, a, "x", b.x);
+                try putInt(&bo, a, "y", b.y);
+                try r.put(a, "best", .{ .object = bo });
+            }
+            if (res2.second) |s| {
+                var so: Obj = .empty;
+                try so.put(a, "id", .{ .string = s.id });
+                try so.put(a, "name", .{ .string = s.name });
+                try so.put(a, "cosine", numberValue(f64, s.cosine));
+                try r.put(a, "second", .{ .object = so });
             }
             return self.okValue(a, .{ .object = r });
         }

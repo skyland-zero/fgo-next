@@ -99,6 +99,11 @@ fn shrinkStdIoStack(io: std.Io) void {
     const ud = io.userdata orelse return;
     const threaded: *std.Io.Threaded = @ptrCast(@alignCast(ud));
     threaded.stack_size = 1024 * 1024;
+    // 标准库 process.run/MultiReader 等会用 io.async 起 worker；默认上限=CPU-1 会
+    // 常驻多个 1 MB 栈线程。业务代码本身不直接用 io.async/concurrent，限到 2 即可
+    // 覆盖双管道读取（stdout+stderr），其余任务按 std 语义内联执行。
+    threaded.async_limit = .limited(2);
+    threaded.concurrent_limit = .limited(2);
 }
 
 pub fn main(init: std.process.Init) !void {

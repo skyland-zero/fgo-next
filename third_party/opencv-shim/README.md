@@ -46,7 +46,7 @@ pwsh -File third_party/opencv-shim/build_opencv_shim.ps1
 ## ABI（shim.cpp ↔ src/opencv_shim.zig）
 
 ```c
-int   ocv_abi_version();                    // 4
+int   ocv_abi_version();                    // 5
 void* ocv_create(const unsigned char* rgba, int w, int h, int threads);
 int   ocv_update(void* handle, const unsigned char* rgba, int w, int h);
 int   ocv_match(void* handle, const unsigned char* templRgba, int tw, int th,
@@ -63,6 +63,8 @@ int   ocv_count_components(void* handle, void* tmpl,
                            double threshold, int* outCount);
 int   ocv_resize(const unsigned char* rgba, int w, int h,
                  int nw, int nh, unsigned char* out);
+int   ocv_resize_flipped(const unsigned char* rgba, int w, int h,
+                         int nw, int nh, unsigned char* out);
 int   ocv_crop(const unsigned char* rgba, int w, int h,
                int x, int y, int cw, int ch, unsigned char* out);
 void  ocv_destroy(void* handle);
@@ -72,6 +74,9 @@ void  ocv_destroy(void* handle);
 - **ABI v3**：`ocv_update` 复用 Hay 的 RGB 缓冲写入新帧；`ocv_tmpl_create` 把模板
   RGB + mask 预处理一次（RGB Mat 拷贝 + mask 仅部分透明时创建），`ocv_match_tmpl`
   直接用它匹配，避免每次重复 RGBA→RGB 与 mask 构造；`ocv_match` 保留为旧兼容入口；
+- **ABI v5**：`ocv_resize_flipped` 对倒置源帧缩放后原地翻转目标行（只翻 1280×720
+  输出，省掉 MuMu 全分辨率 flip 拷贝），输出与先 `flipRows` 再 `ocv_resize` 逐像素一致；
+  旧 DLL 缺符号时回退 `screenshot_into` 得正面帧再 `ocv_resize`；
 - **ABI v4**：`ocv_count_components` 一次 `cv::matchTemplate` 求整区结果矩阵，统计
   `isfinite(score) && score < threshold` 的 4-连通域数，供 `detect.countComponents`
   替代逐格 `ocv_match_tmpl` 调用；旧 DLL 缺该符号时调用方回退逐点路径；
@@ -81,7 +86,7 @@ void  ocv_destroy(void* handle);
   最小值（2026-12-13 在官方版与裁剪版双双复现，处理方式同 MaaFramework）；
 - `ocv_resize` 是 4 通道 RGBA `INTER_CUBIC`（与 FGO-py `cv2.resize` 同口径）；
 - `ocv_crop` 是 4 通道 RGBA 矩形裁剪（调用方保证区域在界内）；
-- `src/opencv_shim.zig` 对 v2/v3/v4 符号做**可选绑定**，旧 DLL 缺符号时调用方走旧 shim 入口或返回不可用（缺缩放/裁剪 API 即失败，不回到纯 Zig）。
+- `src/opencv_shim.zig` 对 v2/v3/v4/v5 符号做**可选绑定**，旧 DLL 缺符号时调用方走旧 shim 入口或返回不可用（缺缩放/裁剪 API 即失败，不回到纯 Zig）。
 
 ## 构建开关
 

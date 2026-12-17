@@ -425,7 +425,8 @@ pub const OrtOcr = struct {
             const wmax = widths[order[hi - 1]];
             const plane = rec_height * wmax;
             try self.ensureRecBatchBuf(batch_n * 3 * plane);
-            @memset(self.rec_batch_buf[0 .. batch_n * 3 * plane], 0);
+            // 同宽度分组后每个 ROI 的 W 都等于 wmax，fillQuad 会写满 batch_n*3*plane
+            // 的每个元素，无需先整块清零。
             for (lo..hi) |k| {
                 const bi = order[k];
                 fillQuad(img, rectPts(rects[bi]), rects[bi], self.rec_batch_buf, (k - lo) * 3 * plane, widths[bi], wmax);
