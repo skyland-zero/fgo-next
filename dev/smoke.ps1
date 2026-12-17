@@ -11,7 +11,7 @@ try {
 
     $errLog = Join-Path $env:TEMP 'fgo-next-smoke.err'
     $proc = Start-Process -FilePath $exe `
-        -ArgumentList '-addr', '127.0.0.1:60716', '-templates', '../fgo-go/assets/templates', '-ocr', '../fgo-go/assets/ocr' `
+        -ArgumentList '-addr', '127.0.0.1:60716', '-templates', 'assets/templates', '-ocr', 'assets/ocr' `
         -PassThru -NoNewWindow `
         -RedirectStandardError $errLog
     Start-Sleep -Milliseconds 800

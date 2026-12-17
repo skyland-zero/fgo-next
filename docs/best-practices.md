@@ -18,7 +18,7 @@
 | 助战筛选 | MaaFgo `SupportAction`（条件与执行顺序） | FGO-py `chooseFriend` |
 | 选关导航 | FGO-py 地图相机搜索；MaaFgo 通用导航 | — |
 | 接口形状（控制器/上下文） | MaaFramework MaaContext / Tasker 能力面 | — |
-| 引擎束（帧缓存回写、事件扇出） | 旧 Go 引擎（唯一例外，见 AGENTS.md 来源纠正） | — |
+| 引擎束（帧缓存回写、事件扇出） | — | — |
 
 裁决规则：同一问题多来源不一致时，按上表优先级取舍，并在实现处注明来源；
 阈值数值不可跨计分族搬运（见 4.2）。许可证红线不变：MaaFgo/FGO-py 为 AGPL-3.0，
@@ -36,7 +36,7 @@
 | 决策层 | 计划解析、规则决策、补牌策略 | `battle/core/`（decider/models/policy） | `Turn`/`ClassicTurn` | `src/core/card.zig`、`turn*.zig`、`plan.zig` |
 | 运行时层 | 回合状态机、编队会话、失败回退 | `battle/runtime/` | Kernel 主循环 | `src/core/battle.zig`、任务体 |
 | 任务层 | 登录/导航/助战/战斗/结算编排 | pipeline 任务 JSON + 自定义动作 | CLI 任务 | `src/core/task_*.zig`、`navigate/support.zig` |
-| 引擎束 | 帧缓存回写预览、事件扇出、任务线程与取消 | MaaFramework Tasker 事件 | —（旧 Go 引擎束对照） | `src/engine.zig`、`src/sse.zig` |
+| 引擎束 | 帧缓存回写预览、事件扇出、任务线程与取消 | MaaFramework Tasker 事件 | — | `src/engine.zig`、`src/sse.zig` |
 
 三条贯穿原则：
 
@@ -314,4 +314,4 @@
   `FGO-py/fgoKernel`（ClassicTurn/Turn）、`FGO-py/fgoAndroid.py`（截图裁边归一化）。
 - MaaFramework：`docs/zh_cn/3.1-任务流水线协议.md`（识别算法与默认参数、注意事项）、
   `include/MaaFramework/Instance/MaaContext.h` 与 `MaaController.h`（能力面与 screencap 方法表）。
-- BBC 功能面：旧工程 `BBChannel功能调查.md`（仅功能行为摘要，不含逆向内容）。
+- BBC 功能面：BBChannel 公开功能说明（仅功能行为摘要，不含逆向内容）。

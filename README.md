@@ -5,8 +5,6 @@ FGO 国服自动化：**Zig 后端**（`fgo-server`）+ **NSH TSX 前端**。
 > 这是新工程，当前进展（2026-12-13）：骨架 + D1 ADB 通道 + D2 MuMu 高速通道 +
 > Phase 2 preview 任务闭环均已落地实机验证；识别与任务逻辑继续按 `PLAN.md` 分阶段移植进来。
 > 详细进度与验证证据见 `PLAN.md` 第 4 节「进度记录」。
-> 旧工程在 `D:\Coding\fgo-go`（Go + MyGo），作为移植对照组保留，
-> 全部对拍通过前不删除。
 
 ## 架构
 
@@ -38,7 +36,7 @@ FGO 国服自动化：**Zig 后端**（`fgo-server`）+ **NSH TSX 前端**。
 ```powershell
 zig build            # 构建 zig-out/bin/fgo-server.exe
 zig build test       # 跑骨架自测试
-zig build run -- -addr 127.0.0.1:60715 -templates ../fgo-go/assets/templates -ocr ../fgo-go/assets/ocr
+zig build run -- -addr 127.0.0.1:60715 -templates assets/templates -ocr assets/ocr
 ```
 
 前端（本机已装 NSH 0.9.0)：
@@ -55,7 +53,7 @@ pwsh -File dev/smoke.ps1   # 构建 → 起开发实例(60716) → 打 /api/vers
 
 ## 通信协议摘要（全文见 PLAN.md）
 
-- 命令面：HTTP REST，沿用旧工程契约（`src/api.zig` ↔ `ui/src/types.ts` 镜像）：
+- 命令面：HTTP REST，（`src/api.zig` ↔ `ui/src/types.ts` 镜像）：
   `GET /api/status`、`/api/version`、`/api/devices`、`/api/tasks`、
   `POST /api/device/connect`、`/api/tasks/start`、`/api/tasks/stop`、
   `GET /api/screenshot`、`POST /api/admin/reload`。
@@ -96,7 +94,7 @@ MuMuManager 版本需 ≥ 6.3.2.0 才支持高速通道的输入，不足时条�
 | FGO-py | `..\fgo-refs\FGO-py` | AGPL-3.0 | 界面判定（`fgoDetect`）、选卡打分、ClassicTurn/Turn 回合策略、助战 `chooseFriend`、选关导航（`reishift`/`goto`）、键位表、阈值常量出处、生成表数据源（`places`/`servantdata`） |
 | MaaFgo | `..\fgo-refs\MaaFgo` | AGPL-3.0 | 助战筛选（`SupportAction` 条件与执行顺序）、`servant_list.json`、头像/礼装模板资源来源、36 项任务功能矩阵对照 |
 | MaaFramework | `..\fgo-refs\MaaFramework` | LGPL-3.0 | 图像识别自动化的 Pipeline 低代码协议、TemplateMatch/OCR 接口设计参考（**本项目不依赖其运行时**，Zig 自实现，仅借鉴协议思想） |
-| BBChannel | `..\fgo-refs\BBChannel` | 闭源（仓库仅 README） | 功能行为参考：操作序列 JSON、多页面、条件选卡、搓丸子/抽友情池/无限池/邮箱整理等功能与流程；详细调查见旧工程 `..\fgo-go\BBChannel功能调查.md` |
+| BBChannel | `..\fgo-refs\BBChannel` | 闭源（仓库仅 README） | 功能行为参考：操作序列 JSON、多页面、条件选卡、搓丸子/抽友情池/无限池/邮箱整理等功能与流程；详见 BBChannel 公开功能说明 |
 | 达芬奇工房（DaVinci） | `..\fgo-refs\fgo-davinci-workshop` | MIT（继承上游 Mash） | 国服增强工作流：`cn_chapter_clear`（0 AP 14 章 178 关首通连清 + 已清跳过 + 首通台账）、`cn_nav` 立体地图切层寻路、羁绊/种火/日常/活动 `cn_*` 状态机；对照 `free-quest`/`story-push`/`navigate` 等待办 |
 
 参考克隆位于仓库外的临时目录 `D:\Coding\fgo-refs\`，可随时删除后用浅克隆重建：
@@ -110,7 +108,7 @@ git clone --depth 1 https://github.com/leonzhou19940810/fgo-davinci-workshop.git
 ```
 
 许可证注意：FGO-py 与 MaaFgo 为 AGPL-3.0——参考其逻辑、常量与数据表时须留意开源义务，
-旧工程中源自 MaaFgo 资源包的模板（头像/礼装/宝具）已在旧工程内使用，
+源自 MaaFgo 资源包的模板（头像/礼装/宝具）已登记，
 再往 `assets/` 拷贝新资源前先确认来源与授权意图。BBChannel 为闭源软件，
 只参考功能与流程，不获取其分发包做逆向之外的其他用途。
 达芬奇工房为 MIT（继承上游 Mash 的 MIT），拷贝其代码仍须保留原版权声明；
@@ -118,5 +116,5 @@ git clone --depth 1 https://github.com/leonzhou19940810/fgo-davinci-workshop.git
 
 ## 资产（assets）
 
-模板图与 OCR 模型沿用旧工程 `..\fgo-go\assets\`，骨架期用命令行参数指过去
+模板图与 OCR 模型均在本工程 `assets\` 目录内，路径参数指向本地目录
 （见上方 `zig build run` 示例），打包时再拷贝进 `dist/`。细节见 `assets.README.md`。

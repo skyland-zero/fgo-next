@@ -1,10 +1,10 @@
 //! 图像基础与模板匹配。
 //!
 //! 正式实现（Phase 2 首个原语，2026-12-13）：SQDIFF_NORMED + mask，
-//! 与旧 Go 版 internal/vision/match.go 对拍（公式与 mask 语义一致；
-//! 累加用整数精确求和再转 f64，与 Go 的逐像素 f64 累加在末位浮点上可能有
-//! 微小差异，分数比对用容差）。剪枝改用严格下界（见 scoreAt），不照搬 Go 版
-//! 条件——2026-12-13 与 OpenCV 基准对比发现 Go 条件会在“模板不存在”时误剪
+//! 公式与 mask 语义一致；
+//! 累加用整数精确求和再转 f64，与逐像素 f64 累加在末位浮点上可能有
+//! 微小差异，分数比对用容差）。剪枝改用严格下界（见 scoreAt），
+//! 条件——2026-12-13 与 OpenCV 基准对比发现早期条件会在“模板不存在”时误剪
 //! 真实最优点（代价只是剪枝变弱，不改变全算分数）。
 //! 内层循环当前是标量实现（2026-12-13 与 OpenCV 的对比基准见 dev/bench_match.zig）；
 //! @Vector SIMD 版待基准结论后再定（属可选优化，不改变分数语义）。
@@ -26,7 +26,7 @@ pub const Rect = struct {
 /// 归一化画面的默认全帧区域（1280x720，与旧版一致）。
 pub const default_rect = Rect{ .x = 0, .y = 0, .w = 1280, .h = 720 };
 
-/// 紧凑 RGBA 图像：pix 长度 = width*height*4，不带 stride（与旧 Go 版的
+/// 紧凑 RGBA 图像：pix 长度 = width*height*4，不带 stride（
 /// SubImage stride 不同，移植时注意所有逐行访问都按 width*4 对齐）。
 pub const RgbaImage = struct {
     width: u32,
@@ -111,7 +111,7 @@ pub fn deinitTemplate(allocator: std.mem.Allocator, tmpl: *const Template) void 
 
 /// 匹配结果。score 是 SQDIFF_NORMED 分数：0 最相似、越大越不像
 /// （理论上可超过 1，如模板与窗口正交时）。x/y 是命中左上角在
-/// haystack 全图坐标系下的位置（与 Go 版 Match 返回的区域坐标系不同，
+/// haystack 全图坐标系下的位置（与区域坐标系不同，
 /// detect 层用 findCenter 取中心点，不依赖该约定）。
 /// 无效输入（模板为空/大于区域/掩膜全空）时 score=1.0、x=y=0。
 pub const MatchResult = struct {
@@ -132,7 +132,7 @@ fn clampRegion(hayW: i32, hayH: i32, region: Rect) ?Rect {
 /// 在 (ox, oy) 处计算分数；可选剪枝（partial sq 已不可能优于 best 时提前返回大值）。
 /// 剪枝用严格下界：score_full >= sq_partial / sqrt((isum_partial + 剩余像素最大能量) * sumSqT)，
 /// 故 sq_partial > best * sqrt((isum_partial + rem_max) * sumSqT) 时真实分数必 > best，可安全剪。
-/// 注意：旧 Go 版的剪枝条件（分母只用 partial 能量）并非下界，2026-12-13 对 OpenCV
+/// 注意：早期剪枝条件（分母只用 partial 能量）并非下界，2026-12-13 对 OpenCV
 /// 对比基准中在“模板不存在”用例上误剪了真实最优点，故这里不照搬该条件。
 fn scoreAt(
     hay: *const RgbaImage,
@@ -220,7 +220,7 @@ fn search(hay: *const RgbaImage, tmpl: *const Template, region: Rect, prune: boo
 }
 
 /// 在 region 内搜索模板，返回最小 SQDIFF_NORMED 分数与命中左上角（全图坐标）。
-/// 与旧 Go 版 Match 对应：R = Σ(T-I)² / sqrt(ΣT² · ΣI²)，只统计 mask 内像素。
+/// 匹配公式：R = Σ(T-I)² / sqrt(ΣT² · ΣI²)，只统计 mask 内像素。
 pub fn matchTemplate(hay: *const RgbaImage, tmpl: *const Template, region: Rect) MatchResult {
     return search(hay, tmpl, region, true);
 }
@@ -244,7 +244,7 @@ pub fn matchScoreAt(hay: *const RgbaImage, tmpl: *const Template, ox: i32, oy: i
 }
 
 /// 命中时返回命中中心点（全图坐标），score >= threshold 时返回 null。
-/// 与旧 Go 版 Find 对应。
+/// 查找入口。
 pub fn findCenter(hay: *const RgbaImage, tmpl: *const Template, region: Rect, threshold: f64) ?struct { x: i32, y: i32 } {
     const r = matchTemplate(hay, tmpl, region);
     if (r.score >= threshold) return null;
@@ -399,7 +399,7 @@ pub fn toNormalized(x: i32, y: i32) struct { x: f64, y: f64 } {
     };
 }
 
-// ---- 测试（译自旧 Go internal/vision/match_test.go 同名用例） ----
+// ---- 测试（同名用例） ----
 
 fn makeHay(alloc: std.mem.Allocator, w: u32, h: u32, patch: ?*const RgbaImage, at_x: i32, at_y: i32) !RgbaImage {
     const pix = try alloc.alloc(u8, @as(usize, w) * h * 4);
@@ -549,7 +549,7 @@ test "matchTemplate 区域命中与中心点 (TestMatchRegionIsRelativeToRegion)
     const region = Rect{ .x = 80, .y = 50, .w = 80, .h = 70 };
     const r = matchTemplate(&hay, &tmpl, region);
     try std.testing.expect(r.score < 0.01);
-    // 本实现的 x/y 是全图坐标（Go 版 Match 返回区域坐标 20,20）
+    // 本实现的 x/y 是全图坐标
     try std.testing.expectEqual(@as(i32, 100), r.x);
     try std.testing.expectEqual(@as(i32, 70), r.y);
     const c = findCenter(&hay, &tmpl, region, 0.05) orelse return error.TestExpectedResult;

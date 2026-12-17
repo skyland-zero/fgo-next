@@ -1,7 +1,6 @@
 // HTTP 客户端：命令面 fetch + 事件面 SSE 流式订阅。
 //
-// 移植自旧 Go 工程 internal/api/httpclient.go 的 HTTPClient 与
-// cmd/fgo-ui/app.go 的事件循环，语义不变：
+// HTTPClient 与事件循环，语义不变：
 //   - 命令走 fetch，错误体读 {"error": "..."}；
 //   - 事件走 SSE（GET /api/events），带 Last-Event-ID 断线补发；
 //   - 截图由调用方在收到 frame 事件后按序号拉取并节流（见 App，Phase 1 落地）。

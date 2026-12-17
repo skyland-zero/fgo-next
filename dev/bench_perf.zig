@@ -190,7 +190,7 @@ fn plant(io: std.Io, store: *templates_mod.TemplateStore, alloc: std.mem.Allocat
 const Args = struct {
     templates: []const u8 = "assets/templates",
     fallback: []const u8 = "",
-    ocr: []const u8 = "../fgo-go/assets/ocr",
+    ocr: []const u8 = "assets/ocr",
     frame: ?[]const u8 = null,
     reps: usize = 0,
 };

@@ -4,7 +4,7 @@
 > 日期：2026-12-13（第二轮细化探查已并入第 4 节）
 > 本文件路径：`D:\Coding\fgo-next\docs\interlude-plan.md`（已提交；worktree 可直接读取）
 > 工程：`D:\Coding\fgo-next`（Zig 后端 `fgo-server` + NSH 前端）
-> 参考项目（只读）：`D:\Coding\fgo-refs\{FGO-py,MaaFgo,MaaFramework,BBChannel}`、旧工程 `D:\Coding\fgo-go`
+> 参考项目（只读）：`D:\Coding\fgo-refs\{FGO-py,MaaFgo,MaaFramework,BBChannel}`
 
 ---
 
@@ -214,10 +214,8 @@ story 相关（`:114-149`）：
 
 #### 资产与表
 
-- `assets/templates/`：只有 `README.md` 和 `summon/`（16 个 PNG，已登记 MaaFgo AGPL 来源）；根目录无 PNG，其余靠 `-templates-fallback ../fgo-go/assets/templates`
-- 旧工程 `fgo-go/assets/templates/map/` 有 `0..5.png`、`entrance/`、`atlas/`；`listbar` 等模板可复用
+- `assets/templates/`：只有 `README.md` 和 `summon/`（16 个 PNG，已登记 MaaFgo AGPL 来源）；根目录无 PNG，其余靠 `-templates-fallback assets/templates`
 - `tables/`：`servantdata.tsv`、`presets.json`、`daily.json`、`README.md`（规划 `places.tsv` 但**未生成**）
-- 旧 Go `internal/core/navigate.go`（`:47-121`）是通用章节地图寻路（`Reishift`/`Goto`，quest `{1,0,0,0}` → 章节列表 → 地图相机 → 关卡列表滚动），`detect_map.go` 提供 `IsQuestListBegin/FindChapter/FindMapCamera`。**幕间不需要这套**（走迦门页签）
 
 #### 编码约定
 
@@ -399,13 +397,12 @@ if ocrText((360,55,620,110)) 含 "先发成员不足":
 
 - `chaldea_gate/主界面页签-迦勒底之门.png`（base `image/`）
 - `chaldea_gate/幕间物语-cn.png`（cn `image/chaldea_gate/幕间物语.png`，预裁 `[776,210,200,68]`）
-- `后退按钮.png`（base，若 fgo-go 已有同名可优先复用）
 - `free_quest/clear.png`（base，完成角标）
 - `跳过剧情` 相关按钮模板（base `pipeline/跳过剧情.json` 引用）
 - `主线限制-打开自动编队` 相关模板（base pipeline 引用）
 - 可选：`幕间物语_红.png`（旧式徽章入口，本次主链不用，除非做兼容）
 
-查找顺序走 `TemplateStore`：区服子目录优先 → 主目录 → fallback 区服 → fallback（`-templates-fallback ../fgo-go/assets/templates`）。
+查找顺序走 `TemplateStore`：区服子目录优先 → 主目录 → fallback 区服 → fallback（`-templates-fallback assets/templates`）。
 
 ### 2.6 验证方案
 

@@ -9,9 +9,9 @@
 - `class/`, `class75/`, `class95/`, `class125/`:
   来自 `FGO-py` (`fgoImage/class/` 共 51 个职阶图标，含 `10-3/13-3/14-3`，并分别以 `0.75` / `0.95` / `1.25` 缩放用于 6 敌小标 / 3 敌大标 / 我方底部职阶识别)，许可证 **AGPL-3.0**。
 - `servant/<id>/` (40 个新增从者目录，`#426` 起，含 `#444` Ｕ－奥尔加玛丽等):
-  来自 `FGO-py` (`fgoImage/servant/`)，补全 `../fgo-go/assets/templates/servant/` 之后的从者 `portrait.png` 与 `card.png`，许可证 **AGPL-3.0**。
+  来自 `FGO-py` (`fgoImage/servant/`)，补全 `assets/templates/servant/` 之后的从者 `portrait.png` 与 `card.png`，许可证 **AGPL-3.0**。
 - `servant_face/f_*.png`（2572 张，158×158 战斗/助战/编队头像）:
-  来自 **MaaFgo**（AGPL-3.0）`assets/resource/base/image/servant_face/`，经旧工程 `../fgo-go/assets/templates/servant_face/` 已登记的资源**逐字节复制**进主目录（与 MaaFgo 2572 张完全一致）。
+  来自 **MaaFgo**（AGPL-3.0）`assets/resource/base/image/servant_face/`，已登记的资源**逐字节复制**进主目录（与 MaaFgo 2572 张完全一致）。
   此前主目录无此目录、仅靠 `-templates-fallback` 复用 fallback；现改为自足，打包分发需保留 AGPL-3.0 声明。
 - `servant/478/`–`servant/487/`（10 个从者目录）：
   图像来自 **茹西教王的理想鄉**（`kazemai.github.io/fgo-vz`，FGO-py 同款图像源，按其 AGPL-3.0 登记）的 Face（128×128）与 Servants/Commands（256×256）图，
@@ -20,11 +20,11 @@
   裁剪参数由已有 435/450/465/477 模板与 Kazemai 原图逐像素对拍反推，复现脚本 `dev/gen_servant_templates.zig`（只补缺漏、不覆盖已有）。
   上游 FGO-py 元数据含 478–487 但 `fgoImage/servant/` 只到 477（Kazemai 页面注明「新Servant的圖片尚無法取得」），故本项目自行补齐。
 - 根目录基础识别模板 (`attack.png`, `battlebegin.png`, `battlecontinue.png`, `arts.png`, `quick.png`, `buster.png`, `cardsealed*.png`, `charge0..2.png`, `critical0..9.png`, `cross.png`, `weak.png`, `resist.png`, `stage1..3.png`, `menu.png`, `skillerror.png`, `rainbow.png`, `apempty.png`, `addfriend.png`, `nofriend.png`, `choosefriend*.png`, `support.png`, `teamindex.png`, `networkerror.png`, `close.png`) 与 `cn/*.png`:
-  来自旧工程 `../fgo-go/assets/templates/` 及 `FGO-py` (`fgoImage/cn/storysummon.png`)，许可证 **AGPL-3.0**（与旧工程先例一致，使 `assets/templates` 战斗与基础 UI 可脱离 fallback 自足运行）。
+  来自 `FGO-py` (`fgoImage/cn/storysummon.png`)，许可证 **AGPL-3.0**（使 `assets/templates` 战斗与基础 UI 可脱离 fallback 自足运行）。
 - `tables/skillmeta.tsv`:
   由 `dev/gen_skillmeta.ps1` 从 `MaaFgo` (`agent/battle_editor/data/catalog.json`, **AGPL-3.0**) 提取数值与效果位掩码生成。
 - `support/ref.png`:
-  来自旧工程 `../fgo-go/assets/templates/support/ref.png`（「助战编队确认」按钮参照模板，用于助战条目定位），许可证 **AGPL-3.0**。
+  来自 `assets/templates/support/ref.png`（「助战编队确认」按钮参照模板，用于助战条目定位），许可证 **AGPL-3.0**。
 
 - `mystic_codes/`（53 个 PNG，含 `masterequip*.png` 与 `选择界面.png`）:
   来自 **MaaFgo**（AGPL-3.0）`assets/resource/cn/image/MysticCodes/`，逐字节复制。用于编队确认页左下角御主礼装图标识别（ROI `(10,640,85,80)`，三档缩放约 0.370/0.375/0.380）与御主礼装选择界面标记。打包分发需保留 AGPL-3.0 声明。

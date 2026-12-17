@@ -1625,7 +1625,7 @@ const FakeDevice = struct {
 
 test "choose 定向从者头像命中并点中心" {
     const alloc = std.testing.allocator;
-    var store = @import("../templates.zig").TemplateStore.init(alloc, std.testing.io, "../fgo-go/assets/templates");
+    var store = @import("../templates.zig").TemplateStore.init(alloc, std.testing.io, "assets/templates");
     defer store.deinit();
     store.region = "cn";
 

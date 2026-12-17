@@ -7,7 +7,7 @@
 //!   - 运行：经 LoadLibraryExW 动态加载（不进链接期），加载失败时调用方
 //!     回退到 vision.matchTemplate 纯 Zig 实现，exe 本身不依赖该 DLL；
 //!   - 重建 DLL：third_party/opencv-shim/build_opencv_shim.ps1。
-//! 与旧 Go 版注记一致：Zig 0.16 的 std.DynLib 在 Windows 上是 compileError，
+//! Zig 0.16 的 std.DynLib 在 Windows 上是 compileError，
 //! 故 LoadLibraryExW / GetProcAddress 自声明 extern（同 device_mumu.zig 模式）。
 //!
 //! DLL ABI（third_party/opencv-shim/shim.cpp）：

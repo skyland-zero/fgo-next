@@ -8,7 +8,7 @@
 //!     不存在时自动回退基底）；
 //!   - 懒加载：首次 load 才读盘解码并算 sum_sq，之后命中缓存；
 //!     reload 清空缓存（调用方持有的模板指针在 reload 后失效，任务运行中禁 reload，
-//!     同 Go 版约定）。
+//!     同上）。
 //! 缓存值是堆分配的 *Template（指针在表扩容后仍稳定，供任务层跨帧持有）。
 
 const std = @import("std");
@@ -23,7 +23,7 @@ pub const TemplateStore = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
     dir: []const u8,
-    /// 回退模板目录（开发期用旧工程模板垫底；正式包可为空）。
+    /// 回退模板目录（开发期用正式包可为空）。
     /// 查找顺序：dir/<region>/<name> → dir/<name> → fallback/<region>/<name> → fallback/<name>。
     fallback: ?[]const u8 = null,
     /// 区服子目录名（""=只用基底目录；"cn"/"jp"/"na"/"tw" 时优先子目录）。
@@ -313,7 +313,7 @@ test "回退目录：主目录缺失时从 fallback 加载" {
     const testing = std.testing;
     var store = TemplateStore.init(testing.allocator, testing.io, "assets/templates");
     defer store.deinit();
-    store.setFallback("../fgo-go/assets/templates");
+    store.setFallback("assets/templates");
     const t = store.load("attack") catch |err| {
         if (err == error.FileNotFound) return error.SkipZigTest;
         return err;
@@ -346,9 +346,9 @@ test "reload 清缓存并数文件（不存在的目录记 0）" {
     try testing.expectEqual(@as(usize, 0), store.loadedCount());
 }
 
-test "扫描旧工程模板目录数得到正数" {
+test "扫描模板目录数得到正数" {
     const testing = std.testing;
-    var store = TemplateStore.init(testing.allocator, testing.io, "../fgo-go/assets/templates");
+    var store = TemplateStore.init(testing.allocator, testing.io, "assets/templates");
     defer store.deinit();
     const n = try store.reload();
     try testing.expect(n > 0);
@@ -358,7 +358,7 @@ test "扫描旧工程模板目录数得到正数" {
 test "load attack 模板并缓存命中同一指针" {
     const testing = std.testing;
     const alloc = testing.allocator;
-    var store = TemplateStore.init(alloc, testing.io, "../fgo-go/assets/templates");
+    var store = TemplateStore.init(alloc, testing.io, "assets/templates");
     defer store.deinit();
 
     const t1 = store.load("attack") catch |err| {
@@ -384,7 +384,7 @@ test "load attack 模板并缓存命中同一指针" {
 
 test "load 不存在的模板返回 FileNotFound" {
     const testing = std.testing;
-    var store = TemplateStore.init(testing.allocator, testing.io, "../fgo-go/assets/templates");
+    var store = TemplateStore.init(testing.allocator, testing.io, "assets/templates");
     defer store.deinit();
     try testing.expectError(error.FileNotFound, store.load("definitely_missing_template_xyz"));
     try testing.expectError(error.FileNotFound, store.loadImage("definitely_missing_template_xyz"));
@@ -393,7 +393,7 @@ test "load 不存在的模板返回 FileNotFound" {
 test "loadImage 返回 attack 原图四通道" {
     const testing = std.testing;
     const alloc = testing.allocator;
-    var store = TemplateStore.init(alloc, testing.io, "../fgo-go/assets/templates");
+    var store = TemplateStore.init(alloc, testing.io, "assets/templates");
     defer store.deinit();
     var img = store.loadImage("attack") catch |err| {
         if (err == error.FileNotFound) return error.SkipZigTest;
@@ -408,7 +408,7 @@ test "loadImage 返回 attack 原图四通道" {
 
 test "区服子目录不存在该模板时回退基底" {
     const testing = std.testing;
-    var store = TemplateStore.init(testing.allocator, testing.io, "../fgo-go/assets/templates");
+    var store = TemplateStore.init(testing.allocator, testing.io, "assets/templates");
     defer store.deinit();
     store.region = "cn"; // cn/attack.png 不存在，应回退到基底 attack.png
     const t = store.load("attack") catch |err| {
@@ -421,7 +421,7 @@ test "区服子目录不存在该模板时回退基底" {
 test "names 列出 material 子目录并排序" {
     const testing = std.testing;
     const alloc = testing.allocator;
-    var store = TemplateStore.init(alloc, testing.io, "../fgo-go/assets/templates");
+    var store = TemplateStore.init(alloc, testing.io, "assets/templates");
     defer store.deinit();
     const list = store.names("material") catch |err| {
         if (err == error.FileNotFound) return error.SkipZigTest;

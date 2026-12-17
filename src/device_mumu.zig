@@ -1,13 +1,13 @@
 //! MuMu 专用通道（Windows）：DynLib 式加载 external_renderer_ipc.dll 的 nemu_* 接口，
-//! 截图/触摸不经过 adb。对照旧 Go 版 internal/device/mumu.go 平移，并按
+//! 截图/触摸不经过 adb。并按
 //! MaaFramework 的 MuMuPlayerExtras 补强：
 //!   - 句柄静态注册表 + 引用计数（同实例多次 connect 只建一个连接）
-//!   - 按键先做 Android→Linux 键码映射（旧 Go 版直传 Android 码在 MuMu 上是错的）
+//!   - 按键先做 Android→Linux 键码映射
 //!   - 分辨率变化时内部重分配并重试一次，不把错误抛给任务循环
 //!   - MuMuManager 版本门槛（>= 6.3.2.0 才支持 extras 输入），借 MaaToolkit 的判断
 //!
 //! 注：Zig 0.16 的 std.DynLib 在 Windows 上是 compileError，故 LoadLibraryExW /
-//! GetProcAddress 自声明 extern（与旧 Go 版 LOAD_WITH_ALTERED_SEARCH_PATH 一致）。
+//! GetProcAddress 自声明 extern。
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -54,7 +54,7 @@ const Api = struct {
     input_text: FnInputText,
 };
 
-// DLL 句柄进程内只加载一次（库永不卸载，与旧 Go 版一致）。
+// DLL 句柄进程内只加载一次（库永不卸载）。
 var cached_api: ?Api = null;
 var api_mutex: std.Io.Mutex = .init;
 
@@ -640,7 +640,7 @@ pub const MuMuDevice = struct {
         return error.NotImplemented;
     }
 
-    /// "default" 显示 id 可能随应用启停变化，永不缓存（同旧 Go 版 / Maa）。
+    /// "default" 显示 id 可能随应用启停变化，永不缓存。
     fn resolveDisplayLocked(self: *MuMuDevice) u32 {
         const api = self.api.?;
         const id = api.get_display_id(self.handle, "default", 0);

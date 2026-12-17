@@ -12,7 +12,7 @@
 
 ## 生成方式（Phase 3 落地）
 
-`tools/gen_*.ps1` 改为输出 TSV（过渡期双写：旧 Go 常量文件供对拍、
+`tools/gen_*.ps1` 改为输出 TSV（
 新 TSV 供 Zig，数值比对通过后再删旧的）。
 
 表结构与解析器随 Phase 3 的 core 移植一起设计。

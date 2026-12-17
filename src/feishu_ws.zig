@@ -1,7 +1,7 @@
 //! 飞书长连接（Stream 模式）：bootstrap → WebSocket → pbbp2 protobuf 帧 → `im.message.receive_v1`。
 //!
 //! 传输层复用 vendored karlseguin/websocket.zig（MIT, Zig 0.17）。
-//! 帧协议逐字节兼容官方 SDK 的 pbbp2.Frame（参照 multica-ai/multica 的 ws_frame.go）：
+//! 帧协议逐字节兼容官方 SDK 的 pbbp2.Frame（参照 multica-ai/multica 的帧格式实现）：
 //!   SeqID(1) / LogID(2) / Service(3) / Method(4) 为 proto2 required，即使为 0 也必须编码；
 //!   Headers(5) 为 repeated {key(1), value(2)}；PayloadEncoding(6)/PayloadType(7)/LogIDNew(9)
 //!   为 opt string 但也无条件编码；Payload(8) 非空才编码。

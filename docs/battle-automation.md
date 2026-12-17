@@ -163,7 +163,7 @@ $$\text{carry\_score}_i = \frac{\max(1000, \text{ATK}_i)}{10000} \times \text{ad
 - **模板资产（出处与许可证详见 [assets/templates/SOURCES.md](file:///d:/Coding/fgo-next/assets/templates/SOURCES.md)）**：
   - `assets/templates/class/`、`class75/`、`class95/`、`class125/`：各 `51` 个全职阶模板（含 `10-3 / 13-3 / 14-3`）。
   - `assets/templates/battle/{speed_1,speed_2,dialog_skill_use}.png`：来自 MIT 项目 `fgo-davinci-workshop`，按 `2/3` 缩放对齐 `1280×720`。
-  - `assets/templates/servant/`：在回退目录 `../fgo-go/assets/templates/servant/`（425 名）基础上从 `FGO-py` 补齐 `#426+` 等 `40` 名从者（含 `#444` Ｕ－奥尔加玛丽等）`portrait.png` / `card.png`。
+  - `assets/templates/servant/`：在回退目录 `assets/templates/servant/`（425 名）基础上从 `FGO-py` 补齐 `#426+` 等 `40` 名从者（含 `#444` Ｕ－奥尔加玛丽等）`portrait.png` / `card.png`。
 
 ---
 

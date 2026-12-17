@@ -17,8 +17,8 @@
 zig build                       # 同时产出 zig-out/bin/fgo-mcp.exe 与 fgo-server.exe
 zig-out\bin\fgo-mcp.exe `
   -templates assets/templates `
-  -templates-fallback ../fgo-go/assets/templates `
-  -ocr ../fgo-go/assets/ocr `
+  `
+  -ocr assets/ocr `
   -device 127.0.0.1:16384       # 可选：启动即连接设备
 ```
 
@@ -28,7 +28,7 @@ zig-out\bin\fgo-mcp.exe `
 |---|---|---|
 | `-adb <path>` | `adb` | adb 可执行文件 |
 | `-templates <dir>` | `assets/templates` | 模板主目录 |
-| `-templates-fallback <dir>` | 空 | 模板回退目录（旧 Go 模板） |
+| `-templates-fallback <dir>` | 空 | 模板回退目录 |
 | `-ocr <dir>` | `assets/ocr` | OCR 模型目录 |
 | `-screenshot-dir <dir>` | `debug/mcp` | 截图落盘目录 |
 | `-device <serial>` | 空 | 启动后自动连接（也可后续调 `connect_device`） |
@@ -50,8 +50,8 @@ OpenCode（`opencode.json`）：
       "type": "local",
       "command": ["D:\\Coding\\fgo-next\\zig-out\\bin\\fgo-mcp.exe",
                   "-templates", "assets/templates",
-                  "-templates-fallback", "../fgo-go/assets/templates",
-                  "-ocr", "../fgo-go/assets/ocr"],
+                  
+                  "-ocr", "assets/ocr"],
       "enabled": true
     }
   }
@@ -72,7 +72,7 @@ OpenCode（`opencode.json`）：
 | `list_tasks` | — | 任务注册表（id/名称/选项） |
 | `start_task` | `task_id`，可选 `interval_ms`/`times`/`quest`/`chapter`/`preset`/`steps`/`config`/`paid_story`/`battle_times`/`timeout_ms`/`output`/`pkg`/`formation_mode`/`formation_id`/`formation_fallback_auto`/`formation_fallback_builtin`（编队默认 smart + 回退编队 1 + 关闭自动/内置回退），幕间另可传 `max_challenges`/`skip_story`/`auto_handle_restrictions`，礼物盒另可传 `mode`/`max_stack`/`max_select`/`star3`/`star4`/`star5`/`scrolls_per_batch`/`max_batches`，搓丸子另可传 `max_taps`，无限池另可传 `max_rounds`，从者库另可传 `max_pages`/`scope`/`equip_filter`（`output` 指定输出 JSON），强化类另可传 `servant_id`/`target_level`/`max_upgrades`/`unlock_skills`，羁绊补齐另可传 `replace_existing`/`max_fills`（`output` 指定本地库存 JSON） | 启动任务，语义同 `POST /api/tasks/start` |
 | `stop_task` | — | 停止任务 |
-| `screenshot` | 可选 `filename`、`inline` | 抓帧存盘；`inline=true` 同时返回 base64 image 内容 |
+| `screenshot` | 可选 `filename`、`inline` | **实时现抓**一帧（不走任务缓存，所见即当前屏幕）并落盘；`inline=true` 同时返回 base64 image 内容 |
 | `frame_info` | — | 当前帧尺寸（1280×720）与序号 |
 | `template_names` | 可选 `prefix` | 列模板名，`prefix=summon` 筛子目录 |
 | `match` | `name`，可选 `x/y/w/h`、`threshold` | 单模板匹配，返回 **分数 + 命中中心** |
@@ -86,6 +86,7 @@ OpenCode（`opencode.json`）：
 | `events` | 可选 `after_id`/`limit` | 读事件环（log/status/frame），看任务日志 |
 | `reload_templates` | — | 热重载模板，返回数量 |
 | `enemy_target_probe` | 可选 `grid`（0=单排3敌，2=双排6敌） | 探测当前帧敌方蓝框选中态：各敌位上尖/左尖命中像素数与 `targeted`（只读，校准用） |
+| `identify_servant` | `x/y/w/h` ROI，可选 `method`(feature/sqdiff)、`prefix`(默认 `NarrowFigures/`)、`class`/`rarity`/`id` 过滤、`threshold`、`margin` | 只读识别 ROI 内的从者：归一化特征余弦 + 次名 margin，或缩放模板 SQDIFF。返回 id/名称/分数/中心。**调试观察用，非自动判定**：技能强化列表真机校准未通过（格子是战斗立绘、模板是半身像，且文字叠加），选人仍以 task_enhance 的数值指纹核验为准 |
 | `publish_log` | `message`，可选 `level` | 向事件环打一条标记日志 |
 
 ### 分数语义（调阈值必读）

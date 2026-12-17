@@ -1,13 +1,13 @@
 # assets/templates
 
 本项目自有的模板资源目录（默认 `-templates assets/templates`）。开发期可用
-`-templates-fallback ../fgo-go/assets/templates` 把旧工程模板目录作为回退层，
+`-templates-fallback` 指定模板回退层，
 新模板放这里、旧模板不必复制。
 
 ## 来源登记（许可证红线，见 AGENTS.md）
 
 `summon/` 下的国服召唤/登录流程模板取自 **MaaFgo**（github.com/xlxyvergil/MaaFgo，
-AGPL-3.0）`assets/resource/cn/image/`，已按旧工程先例登记：
+AGPL-3.0）`assets/resource/cn/image/`，已登记：
 
 | 文件 | 来源文件 | 用途 |
 |---|---|---|
@@ -42,7 +42,7 @@ AGPL-3.0）`assets/resource/cn/image/`，已按旧工程先例登记：
 | `free_quest/clear.png` | `base/image/free_quest/clear.png`（116×23） | 专属地图行完成角标（总列表模式不用），thr 0.1 |
 
 `giftbox/` 取自 **MaaFgo**（AGPL-3.0）`assets/resource/{cn,base}/image/整理礼物盒/`；
-`mail/` 取自 **FGO-py**（AGPL-3.0）`fgoImage/mail/`（旧 Go 工程的同名模板即源于此）。
+`mail/` 取自 **FGO-py**（AGPL-3.0）`fgoImage/mail/`。
 两者对应 `docs/interlude-plan.md` 之外的「整理礼物盒」任务，来源逐条登记：
 
 | 文件 | 来源文件 | 用途 |
@@ -110,25 +110,24 @@ AGPL-3.0）`assets/resource/cn/image/`，已按旧工程先例登记：
 
 从者头像模板 `servant_face/f_*.png`（2572 张，158×158）与图鉴 `servant_list.json`
 同样源自 **MaaFgo**（AGPL-3.0）：本仓库内嵌格式转换后的
-`tables/servantlist.tsv`（见 `dev/gen_servantlist.ps1`）；头像模板已从旧工程
-`../fgo-go/assets/templates/servant_face/` 逐字节复制进主目录（与 MaaFgo 一致），
+`tables/servantlist.tsv`（见 `dev/gen_servantlist.ps1`）；头像模板已逐字节复制进主目录（与 MaaFgo 一致），
 不再依赖 `-templates-fallback` 即可自足运行；打包阶段需按许可证要求一并分发。
 
-其余模板仍在旧工程 `../fgo-go/assets/templates`（FGO-py 派生，AGPL-3.0，旧工程已登记）。
+其余模板已在本目录（FGO-py 派生，AGPL-3.0，已登记）。
 
 ## 地图导航 / 结算模板（2026-12-13 追加）
 
 | 目录 | 文件 | 来源 | 许可证 / 说明 |
 |---|---|---|---|
-| `map/` | `entrance/*.png`（28）、`atlas/*.png`（22）、`0.png`/`1.png`/`2.png`/`3.png`/`5.png` | 旧 Go 工程 `../fgo-go/assets/templates/map/`（FGO-py 派生） | AGPL-3.0，旧工程已登记 |
+| `map/` | `entrance/*.png`（28）、`atlas/*.png`（22）、`0.png`/`1.png`/`2.png`/`3.png`/`5.png` | FGO-py 派生 | AGPL-3.0，已登记 |
 | `map/` | `chapter_entry.png`、`quest_node_mark.png`、`quest_node.png`、`quest_enter.png` | MuMu 国服实机截图裁剪 | 自采，无第三方来源 |
 | `main_story/` | `next.png`、`next_mask.png`（cn 版）、`next_cn.png`、`next_1280.png` | MaaFgo `assets/resource/{cn,base}/image/main_story/` | AGPL-3.0；`next_cn/next_1280` 为 mask 合并/缩放后的派生 |
 | `support/` | `npcflag.png`、`npc.png` | MaaFgo `assets/resource/base/image/support/助战编入确认.png` / `助战NPC.png` | AGPL-3.0；`npcflag` 另有一版从国服截图裁剪以匹配当前布局 |
-| `class/` | 48 个职阶模板（`0-0.png` 等） | 旧 Go 工程 `../fgo-go/assets/templates/class/`（FGO-py 派生） | AGPL-3.0；必须放主目录，因 `TemplateStore.names()` 不扫 fallback，否则从者身份识别失败导致技能/宝具全跳过 |
+| `class/` | 48 个职阶模板（`0-0.png` 等） | FGO-py 派生 | AGPL-3.0；必须放主目录，因 `TemplateStore.names()` 不扫 fallback，否则从者身份识别失败导致技能/宝具全跳过 |
 | `class125/`、`class75/` | 各 48 张（`0-0.png` 等） | 由 `class/` 经 OpenCV 5.1.0 `cv::resize(INTER_CUBIC)` 预生成 | AGPL-3.0 派生；运行时直接加载，避免自写插值器与 FGO-py `cv2.resize` 口径不一致（实测 1.25 倍职阶匹配分数会从 ~0.19 恶化到 ~0.85） |
-| `servant/` | 435–477 号从者的 `portrait.png` / `card.png` | FGO-py `fgoImage/servant/<id>/`（AGPL-3.0） | 场上身份识别用 63px portrait 切片、指令卡归属用 47px card 切片；旧 Go fallback 只到 434，新从者缺失会被判 0 而跳过技能/宝具，故补入主目录 |
+| `servant/` | 435–477 号从者的 `portrait.png` / `card.png` | FGO-py `fgoImage/servant/<id>/`（AGPL-3.0） | 场上身份识别用 63px portrait 切片、指令卡归属用 47px card 切片；新从者缺失会被判 0 而跳过技能/宝具，故补入主目录 |
 | `servant/` | 478–487 号从者的 `portrait.png` / `card.png` | 茹西教王的理想鄉 Kazemai（AGPL-3.0，FGO-py 同款图像源）；参数对拍反推后自生成 | 上游 FGO-py 元数据含这些从者但模板只到 477，故按同款裁剪参数从 Kazemai Face/Commands 图补齐；脚本 `dev/gen_servant_templates.zig`（只补缺漏），来源见 `SOURCES.md` |
-| 根目录 | `listbar.png`、`dropitem.png` | 旧 Go 工程（`dropitem` 取自 `cn/` 区服覆盖） | AGPL-3.0 |
+| 根目录 | `listbar.png`、`dropitem.png` | FGO-py 派生（`dropitem` 取自 `cn/` 区服覆盖） | AGPL-3.0 |
 | `settle/` | `result_title.png`、`tap_hint.png`、`loot_title.png`、`next_step.png`、`dialog_close.png`、`continue_title.png`、`continue_close.png` | MuMu 国服实机截图裁剪（战斗结果/牵绊/战利品/连续对话框） | 自采，无第三方来源 |
 | `battle/跳过文字.png` | 剧情页右上「跳过」按钮（仅保留白字 alpha 蒙版） | MuMu 国服实机截图裁剪 | 自采，无第三方来源；OCR 对该白字小按钮实测只出 "BI"，故用模板兜底 |
 | `menu_cn.png` | 主界面右下「菜单」按钮（163×63） | MuMu 国服实机截图裁剪 | 自采，无第三方来源；旧 `menu` 模板与国服 UI 分数 1.36，主界面判定改用本模板 |

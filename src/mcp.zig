@@ -77,7 +77,11 @@ const tool_defs = [_]ToolDef{
     .{ .name = "mystic_code_probe", .description = "在当前帧（建议编队确认页）探测自动识别的御主礼装：返回 id/name/score；用于实机校准", .schema = "{\"type\":\"object\",\"properties\":{}}" },
     .{ .name = "master_skill_probe", .description = "探测当前帧御主技能菜单是否展开及 3 个技能 CD 数字（需先打开菜单）；只读", .schema = "{\"type\":\"object\",\"properties\":{}}" },
     .{ .name = "enemy_target_probe", .description = "探测当前帧敌方目标蓝框选中态（职阶框上尖/左尖蓝边颜色匹配）：返回阵型、各敌位命中像素数与 targeted；只读，用于校准", .schema = "{\"type\":\"object\",\"properties\":{\"grid\":{\"type\":\"integer\",\"description\":\"可选：0=单排3敌，2=双排6敌；不传则自动判阵型\"}}}" },
-    .{ .name = "publish_log", .description = "向事件环写一条日志，用于给调试会话打标记", .schema = "{\"type\":\"object\",\"properties\":{\"level\":{\"type\":\"string\",\"default\":\"info\"},\"message\":{\"type\":\"string\"}},\"required\":[\"message\"]}" },
+    .{
+        .name = "identify_servant",
+        .description = "从当前帧的 ROI 识别从者（只读）：归一化特征余弦相似度 + 次名 margin 判定，或缩放模板 SQDIFF；返回 id/名称/分数/次名/落点。用于校准选人与核验，不点击、不消耗材料",
+        .schema = "{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"integer\",\"default\":0},\"y\":{\"type\":\"integer\",\"default\":0},\"w\":{\"type\":\"integer\",\"default\":1280},\"h\":{\"type\":\"integer\",\"default\":720},\"method\":{\"type\":\"string\",\"enum\":[\"feature\",\"sqdiff\"],\"default\":\"feature\"},\"class\":{\"type\":\"string\",\"description\":\"可选：按职阶过滤候选（如 berserker/saber）\"},\"rarity\":{\"type\":\"integer\",\"description\":\"可选：按稀有度过滤候选\"},\"id\":{\"type\":\"string\",\"description\":\"可选：只识别指定图鉴ID（如 704000 摩根）\"},\"prefix\":{\"type\":\"string\",\"description\":\"模板前缀，默认 NarrowFigures/（完整立绘，列表卡面用）；servant_face/ 是脸部特写（战场卡用）\"},\"threshold\":{\"type\":\"number\",\"description\":\"feature 余弦阈值，默认 0.88；sqdiff 命中阈值，默认 0.22\"},\"margin\":{\"type\":\"number\",\"description\":\"feature 第一名与第二名最小差，默认 0.12\"}}}",
+    },    .{ .name = "publish_log", .description = "向事件环写一条日志，用于给调试会话打标记", .schema = "{\"type\":\"object\",\"properties\":{\"level\":{\"type\":\"string\",\"default\":\"info\"},\"message\":{\"type\":\"string\"}},\"required\":[\"message\"]}" },
 };
 
 // ---------------- 参数小工具 ----------------
@@ -513,6 +517,126 @@ const Server = struct {
             return self.okValue(a, .{ .object = r });
         }
 
+        if (std.mem.eql(u8, name, "identify_servant")) {
+            _ = ctx.refresh() catch return self.failEngine(a, "取帧失败");
+            const sf = fgo.core_servant_face;
+            const method_s = getStr(args, "method") orelse "feature";
+            const use_feature = std.mem.eql(u8, method_s, "feature");
+            // 从者列表卡面对应完整立绘模板（MaaFgo NarrowFigures）；servant_face 是脸特写，
+            // 只适合战场卡牌归属识别，用在列表上会因构图不同导致分数失真。
+            const prefix = getStr(args, "prefix") orelse "NarrowFigures/";
+            const x = @as(i32, @intCast(getInt(args, "x", 0)));
+            const y = @as(i32, @intCast(getInt(args, "y", 0)));
+            const w = @as(i32, @intCast(getInt(args, "w", 1280)));
+            const h = @as(i32, @intCast(getInt(args, "h", 720)));
+            const region = vision.Rect{ .x = x, .y = y, .w = w, .h = h };
+
+            const tables_mod = fgo.tables;
+            const all_rows = tables_mod.loadServantList(a) catch return self.failText(a, "图鉴表加载失败");
+            defer a.free(all_rows);
+            // 按 class / rarity / id 过滤候选（参考项目先缩小候选范围的做法）。
+            var rows: std.ArrayList(tables_mod.ServantListRow) = .empty;
+            defer rows.deinit(a);
+            const cls_filter = getStr(args, "class");
+            const rarity_filter = getInt(args, "rarity", 0);
+            const id_filter = getStr(args, "id");
+            for (all_rows) |row| {
+                if (cls_filter) |c| {
+                    if (!std.mem.eql(u8, row.class, c)) continue;
+                }
+                if (rarity_filter > 0 and row.rarity != rarity_filter) continue;
+                if (id_filter) |idv| {
+                    if (!std.mem.eql(u8, row.id, idv)) continue;
+                }
+                rows.append(a, row) catch {};
+            }
+            if (rows.items.len == 0) return self.failText(a, "过滤后没有候选从者");
+
+            var r: Obj = .empty;
+            try r.put(a, "candidates", numberValue(f64, @floatFromInt(rows.items.len)));
+            if (use_feature) {
+                const threshold: f32 = @floatCast(getFloat(args, "threshold", 0.88));
+                const margin: f32 = @floatCast(getFloat(args, "margin", 0.12));
+                const res = try sf.identifyByFeature(&ctx, a, region, .{
+                    .rows = rows.items,
+                    .prefix = prefix,
+                    .threshold = threshold,
+                    .margin = margin,
+                });
+                try r.put(a, "method", .{ .string = "feature" });
+                try r.put(a, "accepted", .{ .bool = res.accepted });
+                try r.put(a, "reason", .{ .string = res.reason });
+                try r.put(a, "margin", numberValue(f64, res.margin));
+                if (res.best) |b| {
+                    var bo: Obj = .empty;
+                    try bo.put(a, "id", .{ .string = b.id });
+                    try bo.put(a, "name", .{ .string = b.name });
+                    try bo.put(a, "class", .{ .string = b.class });
+                    try bo.put(a, "cosine", numberValue(f64, b.cosine));
+                    try putInt(&bo, a, "x", b.x);
+                    try putInt(&bo, a, "y", b.y);
+                    try r.put(a, "best", .{ .object = bo });
+                }
+                if (res.second) |s| {
+                    var so: Obj = .empty;
+                    try so.put(a, "id", .{ .string = s.id });
+                    try so.put(a, "name", .{ .string = s.name });
+                    try so.put(a, "cosine", numberValue(f64, s.cosine));
+                    try r.put(a, "second", .{ .object = so });
+                }
+            } else {
+                // sqdiff：遍历所有候选的全部头像模板，取全局最优与次优（按从者去重）。
+                const threshold = getFloat(args, "threshold", 0.22);
+                var best_score: f64 = 2.0;
+                var best_name: []const u8 = "";
+                var best_id: []const u8 = "";
+                var best_x: i32 = 0;
+                var best_y: i32 = 0;
+                var second_score: f64 = 2.0;
+                var names: std.ArrayList([]u8) = .empty;
+                defer {
+                    for (names.items) |n| a.free(n);
+                    names.deinit(a);
+                }
+                for (rows.items) |*row| {
+                    names.clearRetainingCapacity();
+                    var sit = std.mem.splitScalar(u8, row.images_raw, ',');
+                    while (sit.next()) |stem| {
+                        if (stem.len == 0) continue;
+                        const nm = std.fmt.allocPrint(a, "{s}{s}", .{ prefix, stem }) catch continue;
+                        names.append(a, nm) catch a.free(nm);
+                    }
+                    const cands = try sf.matchTemplates(&ctx, a, names.items, row.id, row.name, region, threshold, &.{});
+                    defer a.free(cands);
+                    if (cands.len == 0) continue;
+                    const c = cands[0];
+                    if (c.sqdiff < best_score) {
+                        second_score = best_score;
+                        best_score = c.sqdiff;
+                        best_name = row.name;
+                        best_id = row.id;
+                        best_x = c.x;
+                        best_y = c.y;
+                    } else if (c.sqdiff < second_score) {
+                        second_score = c.sqdiff;
+                    }
+                }
+                try r.put(a, "method", .{ .string = "sqdiff" });
+                try r.put(a, "accepted", .{ .bool = best_score <= threshold });
+                try r.put(a, "reason", .{ .string = if (best_score <= threshold) "" else "below_threshold" });
+                try r.put(a, "margin", numberValue(f64, second_score - best_score));
+                if (best_name.len > 0) {
+                    var bo: Obj = .empty;
+                    try bo.put(a, "id", .{ .string = best_id });
+                    try bo.put(a, "name", .{ .string = best_name });
+                    try bo.put(a, "sqdiff", numberValue(f64, best_score));
+                    try putInt(&bo, a, "x", best_x);
+                    try putInt(&bo, a, "y", best_y);
+                    try r.put(a, "best", .{ .object = bo });
+                }
+            }
+            return self.okValue(a, .{ .object = r });
+        }
         if (std.mem.eql(u8, name, "tap")) {
             const x = getFloat(args, "x", std.math.nan(f64));
             const y = getFloat(args, "y", std.math.nan(f64));
@@ -552,7 +676,8 @@ const Server = struct {
         }
         if (std.mem.eql(u8, name, "screenshot")) {
             var seq: u64 = 0;
-            const jpg = self.eng.captureFresh(&seq) catch return self.failEngine(a, "截图失败");
+            // 调试截图必须实时：captureNow 无条件现抓，不用任务缓存帧。
+            const jpg = self.eng.captureNow(&seq) catch return self.failEngine(a, "截图失败");
             defer self.alloc.free(jpg);
             std.Io.Dir.cwd().createDirPath(self.io, self.screenshot_dir) catch return self.failText(a, "截图目录创建失败");
             var name_buf: [96]u8 = undefined;

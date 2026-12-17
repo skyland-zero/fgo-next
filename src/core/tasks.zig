@@ -1,10 +1,10 @@
 //! 任务注册表（功能骨架）：全部任务的定义集中在此，对照见 docs/feature-matrix.md。
 //!
 //! 数据来源：
-//!   - 旧 Go 版 Builtin() 九个任务（preview/farm/mail/login/daily-fp/daily-story/fp/lottery/
+//!   - 内置任务（preview/farm/mail/login/daily-fp/daily-story/fp/lottery/
 //!     inventory-scan）的 id/name/description/options 逐字平移；
-//!   - MaaFgo 的 35 个任务与 BBChannel 功能中旧 Go 尚未覆盖的，新增骨架条目（选项为暂定稿，
-//!     实现切片时再按旧 Go/MaaFgo 细节收敛），group 沿用 MaaFgo 的四分组；
+//!   - MaaFgo 的 35 个任务与 BBChannel 功能中尚未覆盖的，新增骨架条目（选项为暂定稿，
+//!     实现切片时再按 MaaFgo 细节收敛），group 沿用 MaaFgo 的四分组；
 //!   - MaaFgo 宿主特有项（启动/关闭 bbc、Chaldea 转换、编队编辑器）列为非目标，不入册。
 //!
 //! 引擎分发：preview 已接真循环，其余条目目前是可运行的桩（启动后告警未实现并收尾），
@@ -451,7 +451,7 @@ fn writeOption(w: *std.Io.Writer, o: *const api.OptionDef) !void {
     try w.writeAll("}");
 }
 
-/// GET /api/tasks 的 JSON 数组（字段省略规则与旧 Go omitempty 对齐）。
+/// GET /api/tasks 的 JSON 数组。
 pub fn writeAllJson(w: *std.Io.Writer) !void {
     try w.writeAll("[");
     for (defs, 0..) |*d, i| {
@@ -491,7 +491,7 @@ test "注册表 id 唯一且齐全" {
     }
 }
 
-test "按 id 查找与旧 Go 九任务对齐" {
+test "按 id 查找任务" {
     const testing = std.testing;
     for ([_][]const u8{ "preview", "farm", "mail", "login", "daily-fp", "daily-story", "fp", "lottery", "inventory-scan" }) |id| {
         try testing.expect(find(id) != null);

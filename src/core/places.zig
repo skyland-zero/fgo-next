@@ -1,6 +1,6 @@
 //! 选关导航数据层（2026-12-13）：解析内嵌 `tables/places.tsv`。
 //!
-//! 数据来源：FGO-py `fgoReishift.py` 的 place 表，经旧 Go 工程
+//! 数据来源：FGO-py `fgoReishift.py` 的 place 表，经
 //! `tools/gen_places.ps1` 转成 TSV（AGPL-3.0，见 tables/README.md）。
 //! 语义保持 FGO-py：`list` = 章节/篇章入口，`map` = 章节地图上的地点坐标，
 //! `mictlan` = 米克特兰（LB7）竖井电梯，`ordael` = 奥尔加玛丽地标。

@@ -5,7 +5,7 @@
 > 本文件只留操作手册。
 
 模板匹配的规范实现仍是纯 Zig 的 `src/vision.zig`（SQDIFF_NORMED + mask，
-与旧 Go 版金样对拍）。本目录是 2026-12-13 基准对比后引入的可选加速：
+与基线对拍）。本目录是 2026-12-13 基准对比后引入的可选加速：
 OpenCV 只编 **core + imgproc** 两个模块、静态链接进一个 shim DLL，
 运行时由 `src/opencv_shim.zig` 经 `LoadLibraryExW` 动态加载，加载失败
 自动回退纯 Zig 实现。

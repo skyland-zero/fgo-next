@@ -1,6 +1,6 @@
 //! 前后端契约（DTO + 路由常量）。
 //!
-//! 字段名逐字对应旧 Go 工程 internal/api/service.go 的 JSON 标签，
+//! 字段名统一采用 snake_case：
 //! 前端 ui/src/types.ts 与本文件一一镜像；改一处必须改两处。
 //! 本文件只放纯数据，不依赖任何实现。
 

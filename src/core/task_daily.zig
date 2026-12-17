@@ -667,7 +667,7 @@ test "daily 免费1抽：菜单→召唤→免费按钮→决定→结果→主�
     const alloc = std.testing.allocator;
     var store = @import("../templates.zig").TemplateStore.init(alloc, std.testing.io, "assets/templates");
     defer store.deinit();
-    store.setFallback("../fgo-go/assets/templates");
+    store.setFallback("assets/templates");
     store.region = "cn";
 
     var frames: [7]vision.RgbaImage = undefined;
@@ -711,7 +711,7 @@ test "daily 免费友情：切卡池到友情页后点免费10连" {
     const alloc = std.testing.allocator;
     var store = @import("../templates.zig").TemplateStore.init(alloc, std.testing.io, "assets/templates");
     defer store.deinit();
-    store.setFallback("../fgo-go/assets/templates");
+    store.setFallback("assets/templates");
     store.region = "cn";
 
     var frames: [7]vision.RgbaImage = undefined;

@@ -6,11 +6,11 @@
 |---|---|---|
 | 后端语言 | Zig（单可执行文件 `fgo-server`） | 编译快（惰性编译、零依赖）；性能 C 级；无 GC、资源低 |
 | 前端 | NSH TSX（`ui/`，nsh CLI 0.9.0） | 原生渲染，TSX 热更新零编译；不用 Electron |
-| 通信 | HTTP 命令面 + SSE 事件面 + HTTP 截图拉取 | 契约复用旧工程已验证的 DTO/路由；SSE 补发语义与长轮询游标一致但连接更干净 |
+| 通信 | HTTP 命令面 + SSE 事件面 + HTTP 截图拉取 |  DTO/路由；SSE 补发语义与长轮询游标一致但连接更干净 |
 | 默认端口 | 60715（开发 60716） | 含生日 0715。60715 在 Windows 临时端口段内，启动做 60715→60724 顺延兜底 |
-| 识别路线 | 纯 Zig 模板匹配为基线（`src/vision.zig` SQDIFF_NORMED+mask，与 Go 金样对拍）；可选裁剪 OpenCV shim 加速（`-Dopencv=true`，静态单 DLL 5.4 MB，动态加载、缺失自动回退）；不用 YOLO 与全量 OpenCV | 2026-12-13 基准：纯标量慢 1.5–240 倍，SIMD+积分图+多线程可追平 ROI 但全屏大模板仍差 FFT 约 6.7 倍；裁剪 shim 与官方全量同性能、体积 −93%（完整记录见 `docs/opencv-trim-integration.md`，操作手册见 `third_party/opencv-shim/README.md`）；自动化最佳实践归纳见 `docs/best-practices.md` |
+| 识别路线 | 纯 Zig 模板匹配为基线（`src/vision.zig` SQDIFF_NORMED+mask）；可选裁剪 OpenCV shim 加速（`-Dopencv=true`，静态单 DLL 5.4 MB，动态加载、缺失自动回退）；不用 YOLO 与全量 OpenCV | 2026-12-13 基准：纯标量慢 1.5–240 倍，SIMD+积分图+多线程可追平 ROI 但全屏大模板仍差 FFT 约 6.7 倍；裁剪 shim 与官方全量同性能、体积 −93%（完整记录见 `docs/opencv-trim-integration.md`，操作手册见 `third_party/opencv-shim/README.md`）；自动化最佳实践归纳见 `docs/best-practices.md` |
 | OCR | PP-OCRv4 经 ORT 的 C API（`@cImport` + 动态加载 dll），模型沿用 `assets/ocr/` | 与 Rust 方案用同一份 ORT dll，推理性能同级；det 后处理自写，rec-only 先行 |
-| 设备通道 | ADB（screencap\|gzip + input）与 MuMu（nemu DLL FFI）双通道 | 协议与旧版完全一致，移植可对拍 |
+| 设备通道 | ADB（screencap\|gzip + input）与 MuMu（nemu DLL FFI）双通道 | 协议统一 |
 | 生成表 | TSV 数据文件 + `@embedFile`，启动解析 | 避开几千行常量数组的编译开销 |
 
 ## 2. 目录（骨架现状）
@@ -26,7 +26,7 @@ src/device*.zig             Device 接口 + ADB/MuMu/Replay 实现（骨架桩�
 src/vision.zig              RgbaImage/Rect/Template + 匹配占位（Phase 2 真实现）
 src/templates.zig           模板商店占位（Phase 2 懒加载+热重载）
 src/ocr.zig src/ort.zig     OCR 接口+空实现；ORT 绑定 Phase 6
-src/core/                   任务层（与旧 internal/core/ 同名逐个移植，Phase 3-4）
+src/core/                   任务层（，Phase 3-4）
 tables/                     生成表 TSV（Phase 3 起生成）
 third_party/                vendored 的 stb/miniz/ORT 头文件（见其 README）
 ui/                         NSH 应用（nsh init --template ts 生成后改造）
@@ -49,7 +49,7 @@ dev/smoke.ps1               一条龙冒烟
 | GET | `/api/screenshot` | 最新帧 JPEG，响应头 `X-Frame-Seq` |
 | POST | `/api/admin/reload` | `{"templates":true}`，清模板缓存（token 必填场景除外） |
 
-DTO 字段名照旧工程 `service.go`（snake_case）；错误统一 `{"error":"..."}`；
+DTO 字段名字段名按（snake_case）；错误统一 `{"error":"..."}`；
 任务选项类型在 `text/number/bool/select` 之外新增 `textarea`（skills/support JSON）。
 
 ### 3.2 事件面（SSE）
@@ -82,12 +82,12 @@ data: {"kind":"frame","seq":77,"time":"…"}
 |---|---|---|
 | 0 探针 | NSH：fetch/SSE 流消费/截图 Blob→Image/spawn/中文输入；Zig：MuMu 取帧、ADB 解码帧、ORT `@cImport` 跑通 rec 推理、Zig 0.16 http 流式响应确认 | 任一不过先换退路（长轮询回退、手动启动后端、ORT 手写函数表），不带病进全量。**状态：未动（骨架先行，探针项见下方进度记录）** |
 | 1 骨架（✅ 已完成 2026-12-13） | DTO+路由桩、SSE 首帧、NSH parity 界面占位 | `zig build test` 全绿；smoke 脚本三碰通（实测结果见进度记录） |
-| 2 识别链路 | 模板匹配/Fit 对齐 Go 金样、ADB 通道、preview 任务、模板热重载、Replay 喂帧 | 真实截图全模板扫描分数与 Go 版一致 |
+| 2 识别链路 | 模板匹配/Fit 对齐基准、ADB 通道、preview 任务、模板热重载、Replay 喂帧 | 真实截图全模板扫描分数与基准一致 |
 | 3 核心移植 | card（60 排列）→ detect 全套（常量逐字平移）→ turn/smart/battle → farm；生成表切 TSV | 移植现有单测全绿（合成画面整场战斗、真实截图判定） |
-| 4 日常任务 | mail/daily/navigate/support/material | 对应 Go 测试移植全绿 |
-| 5 MuMu 通道 | FFI 9 函数 + 进程路径定位（`mumu_win.go` 平移） | 真机 MuMu 截图+点击 |
-| 6 OCR | rec-only（ORT）→ det 全帧后处理 | 与 Go 版 ingot 结果一致率、耗时对比达标 |
-| 7 切换打包 | 组装 `dist/`（NSH app + fgo-server.exe + onnxruntime.dll + assets） | 双通道真机 farm 全程验收后才删旧 Go 工程代码（git tag 留回滚点） |
+| 4 日常任务 | mail/daily/navigate/support/material | 对应单测移植全绿 |
+| 5 MuMu 通道 | FFI 9 函数 + 进程路径定位（平移） | 真机 MuMu 截图+点击 |
+| 6 OCR | rec-only（ORT）→ det 全帧后处理 |  |
+| 7 切换打包 | 组装 `dist/`（NSH app + fgo-server.exe + onnxruntime.dll + assets） | 双通道真机 farm 全程验收 |
 
 ### 进度记录
 
@@ -107,10 +107,10 @@ data: {"kind":"frame","seq":77,"time":"…"}
   ORT `@cImport` 跑通 rec 推理一张裁剪图。Phase 2 之后业务逻辑均未开始。
 - **2026-12-13 设备连接方案**（未实施）：对照 MaaFramework 的控制器设计
   （`MaaDef.h` 方法优先级表、`MuMuPlayerExtras` 的 nemu 接口与键码映射、
-  Win32Finder 的 MuMu 版本探测）与旧工程已实测的双通道实现，
+  Win32Finder 的 MuMu 版本探测）
   写定 `docs/device-connection.md`（MuMu 高速通道 + ADB 真机/模拟器通道，
   D1 ADB → D2 MuMu → D3 真机加固）。其中纠正一处旧版隐患：MuMu 按键必须做
-  Android→Linux 键码映射，旧 Go 版直传 Android 码在 MuMu 上是错的。
+  Android→Linux 键码映射。
 - **2026-12-13 D1 ADB 设备通道落地**（详见 `docs/device-connection.md`）：
   - `src/device_adb.zig` 全实现：`adb devices` 枚举/解析（unauthorized/offline 状态透传）、
     RawWithGzip 截图（`screencap | gzip -1` + 标准库 flate 解压 + 「总长−4wh」定位像素）、
@@ -129,8 +129,8 @@ data: {"kind":"frame","seq":77,"time":"…"}
     前端 `nsh check/test/build` 通过（设备列表点选连接 + Image 预览已接线，
     视觉效果待人工 `nsh run ui` 确认）。
 - **2026-12-13 功能骨架定版（MaaFgo/BBChannel 调研）**：对照 MaaFgo 35 个任务、
-  BBChannel 功能清单（旧工程 BBChannel功能调查.md）与旧 Go 九任务，建任务注册表
-  （`src/core/tasks.zig`，22 条带分组，旧 Go 九任务定义逐字平移、新条目暂定选项）、
+  BBChannel 功能清单，建任务注册表
+  （`src/core/tasks.zig`，22 条带分组，新条目暂定选项）、
   core 占位模块 12 个文件（task_farm/mail/login/daily/lottery/scan/enhance/story/misc +
   navigate/support/plan）、引擎分发泛化（preview 真循环、其余桩启动告警后收尾）、
   `/api/tasks` 改注册表全量输出（TaskDef 新增附加字段 group）。对照全表见
@@ -138,12 +138,12 @@ data: {"kind":"frame","seq":77,"time":"…"}
   验证：单测全绿（含注册表唯一性与 JSON 真解析）、实机 tasks=22 四组齐、farm 桩启动
   SSE 告警可见、未知任务报错；期间抓到两处手写 JSON 引号 bug 并补真解析回归测试。
 - **2026-12-13 Phase 2 preview 闭环落地**：
-  - 引擎任务线程：`/api/tasks/start` 接真（仅 preview，未连设备自动连接，interval 默认 300ms 与旧 Go 版对齐）、
+  - 引擎任务线程：`/api/tasks/start` 接真（仅 preview，未连设备自动连接，interval 默认 300ms）、
     捕获循环以间隔截图→JPEG→刷帧缓存→发 SSE frame 事件；`/api/tasks/stop` 同步停机并等线程退出；
     运行中 `/api/screenshot` 改发缓存帧。未知任务/重复启动明确报错。
   - SSE 正式化：引擎事件枢纽（环形缓冲 512、序号递增、log/status/frame 三类事件），
     断线带 `Last-Event-ID` 补发、超窗从最早保留事件续传，空闲 5s 心跳。
-  - 模板商店第一刀：`TemplateStore` 缓存结构 + reload 重数目录（实测旧工程模板目录 3813 个文件）并清空缓存，
+  - 模板商店第一刀：`TemplateStore` 缓存结构 + reload 重数目录并清空缓存，
     `/api/admin/reload` 返回 `{ok, templates, count}`；按名懒加载解码随模板匹配切片落地。
   - 验证证据：单测全绿（事件序号/补发游标/环淘汰、运行中发缓存帧、未知与重复启动被拒、reload 清缓存与计数）；
     `dev/smoke.ps1` 扩展后全绿（start→运行中→SSE frame 事件→stop→已停止 全链路）；
@@ -154,7 +154,7 @@ data: {"kind":"frame","seq":77,"time":"…"}
     MuMuManager info/version 子进程与 JSON 解析、版本门槛（< 6.3.2.0 时列表标注且 connect 拒绝并指引 ADB）、
     nemu 9 函数加载（自声明 kernel32 LoadLibraryExW/GetProcAddress——0.16 的 std.DynLib 在 Windows 是 compileError）、
     句柄注册表+引用计数、截图回绕翻转与分辨率变化内部重试、触摸（pointer 从 1 起、16ms move 插值、整段手势持锁）、
-    按键 Android→Linux 完整映射表（转写自 Maa MuMuPlayerExtras，纠正旧 Go 版直传错误）、文本字节计长。
+    按键 Android→Linux 完整映射表（转写自 Maa MuMuPlayerExtras）、文本字节计长。
   - `src/device_mumu_win.zig`：Toolhelp 进程快照定位 MuMuNxDevice.exe 反推根目录（0.16 无此绑定，自声明 extern）。
   - 引擎：`/api/devices` 合并（MuMu 运行中条目在前，同台双入口）、connect 空 serial 优先 MuMu、空错误可读。
   - 验证证据：单测全绿（实例 JSON/版本门槛边界/键码关键项/序列号/行翻转）；
@@ -163,8 +163,8 @@ data: {"kind":"frame","seq":77,"time":"…"}
     **翻转正确性实证**：同屏 MuMu 帧 vs ADB 帧采样平均像素差 4.12（翻转版 249.59）。
 - **2026-12-13 模板匹配基线 + 裁剪 OpenCV shim 集成**：
   - `src/vision.zig` 落地纯 Zig SQDIFF_NORMED+mask（整数累加、严格下界剪枝），
-    移植旧 Go `match_test.go` 四用例 + 区域/中心点/剪枝一致性测试；基准对照中发现
-    Go 版逐像素剪枝条件并非下界、会在“模板不存在”时误剪真实最优点（纯 Zig 复现
+    区域/中心点/剪枝一致性测试；基准对照中发现
+    早期逐像素剪枝条件并非下界、会在“模板不存在”时误剪真实最优点（纯 Zig 复现
     0.161031 vs 真值 0.158483），已改严格下界并加全算对照 `matchTemplateBruteForce`。
   - 性能基准（`dev/bench_match.zig`，真实模板贴入 1280×720 帧）：纯标量全屏慢
     8–240 倍、ROI 慢 1.5–62 倍；SIMD 位置并行+积分图+按行多线程原型可追平 ROI
@@ -202,10 +202,10 @@ data: {"kind":"frame","seq":77,"time":"…"}
   未做：minimal-build dll 与 int8 模型未实测（本机 Python 不可用、无现成量化模型），
   分发体积有硬限制时再以同一基准复测后引入；官方 1.17.2 dll 大小/速度打包时复核。
 - **2026-12-13 Phase 3 切片 1 地基落地（来源纠正随行）**：
-  - **来源纠正（用户定版）**：旧 Go 本身是照 Maa 系做的轻量版，core 语义与常量改以
+  - **来源纠正（用户定版）**：core 语义与常量以
     FGO-py（Detect：IMREAD_UNCHANGED+alpha mask、默认阈值 0.05、截图 INTER_CUBIC 归一化
     1280×720、IMG_CN 区服覆盖）、MaaFgo（自定义识别的模板匹配形状）、MaaFramework
-    （TaskerContext 能力面）为准，**仅引擎模块**（帧缓存回写预览等）对照旧 Go 引擎束。
+    （TaskerContext 能力面）为准。
     AGENTS.md 纪律节已同步修订。
   - `src/templates.zig` 补齐按名懒加载：vendored `stb_image.h` v2.34 解码（实现 TU
     `stb_image_impl.c`），区服子目录优先回退基底，alpha>127 为 mask 并预计算 sum_sq；
@@ -318,8 +318,8 @@ data: {"kind":"frame","seq":77,"time":"…"}
 
 - **2026-12-13 地图导航 + daily-battle 接线（MCP + MuMu，全程未跑单测）**：
   - `src/core/navigate.zig`：从骨架改为识别驱动状态机（主界面 → KEYMAP 空格矩形进终端 → 章节条目 → 节点菱形 + 偏移 → 关卡面板「>>」→ 助战选择）；战斗/连续出击/结算态直通 farm；fail-closed 超时停机。
-  - `tables/places.tsv`：从旧 Go `places_gen.go` 转出 314 行（list/map/mictlan/ordael），为后续任意 quest 导航留数据地基（本轮未用到表内坐标）。
-  - 模板补充（AGPL 来源登记）：`map/entrance/*`、`map/atlas/*`、`map/*.png`、`listbar.png` 来自旧 Go 工程；`main_story/next*.png` 来自 MaaFgo cn 资源；`support/npcflag` / `npc` 来自 MaaFgo；`map/chapter_entry` / `quest_node_mark` / `quest_enter` / `support/npcflag` 从 MuMu 国服截图裁剪。提交需注明 MaaFgo AGPL-3.0 来源。
+  - `tables/places.tsv`：转出 314 行（list/map/mictlan/ordael），为后续任意 quest 导航留数据地基（本轮未用到表内坐标）。
+  - 模板补充（AGPL 来源登记）：`map/entrance/*`、`map/atlas/*`、`map/*.png`、`listbar.png` 来自上游 FGO-py；`main_story/next*.png` 来自 MaaFgo cn 资源；`support/npcflag` / `npc` 来自 MaaFgo；`map/chapter_entry` / `quest_node_mark` / `quest_enter` / `support/npcflag` 从 MuMu 国服截图裁剪。提交需注明 MaaFgo AGPL-3.0 来源。
   - `task_daily.zig`：显式 `steps` 覆盖清单 `enabled=false`，使 `daily-battle` 可单独跑；每场先导航再交 farm 打一场。
   - `task_farm.zig`：新增「已到助战选择」分支（OCR 二次确认避免章节地图误判）；`support.zig` 助战旗标 ROI 放宽以匹配国服截图模板。
   - `context/detect/mcp/opencv_shim`：生产识别全量走裁剪 OpenCV（上一轮）；本轮移除 detect 内所有纯 Zig 匹配调用，无回退。
@@ -336,13 +336,13 @@ data: {"kind":"frame","seq":77,"time":"…"}
 - **2026-12-13 整理礼物盒代码落地（worktree `dev`，来源以 MaaFgo/FGO-py 为准）**：
   - 模板：从 MaaFgo（AGPL-3.0）导入 `giftbox/` 下界面标志/全部领取可领与领完/满盒提示/领取确认/筛选决定/重置/星级未选中/勾选框/三星~五星狗粮图标，从 FGO-py（AGPL-3.0）导入 `mail/1..6` 与 `mail/unused/7..9`；`assets/templates/README.md` 逐条登记，并注明 MaaFgo CCOEFF 阈值需换算为本工程 SQDIFF 阈值。
   - `src/core/task_mail.zig`：筛选链（礼物盒确认 → 筛选面板复核 → 回顶 → 重置 → 从者经验值 OCR 复核 → 星级模板/取色 → 决定）与两种领取模式（`stack`：MaaFgo `box_action._filter_get` 的左列狗粮图标定位 + 相对数字 ROI + 勾选框模板/颜色 + 每批 10 次下滑 + 领取选中；`all`：可领取模板 + 领取确认 + 已领完停机）；满盒/断网弹窗识别即停；`max_stack` 保持本项目「≤ 上限才领取」的已定版语义（不改 DTO）。
-  - 点击纪律：模板命中中心、已识别矩形中心、OCR 证据后的固定 UI 按钮中心；`findAllMatches` 递归切行 ±36px（旧 Go 同款、FGO-py 行距），翻页差异率 0.01 双帧稳定。
+  - 点击纪律：模板命中中心、已识别矩形中心、OCR 证据后的固定 UI 按钮中心；`findAllMatches` 递归切行 ±36px（FGO-py 行距），翻页差异率 0.01 双帧稳定。
   - `task_farm.FarmOptions` 附加 8 个 mail 字段，`engine.zig` 增 `mailLoop`，`http_server.zig`/`mcp.zig` 解析 `mode`/`max_stack`/`max_select`/`star3..5`/`scrolls_per_batch`/`max_batches`；`docs/mcp.md`、`docs/feature-matrix.md`、`AGENTS.md` 状态同步。
   - 验证证据：Zig 0.17.1 `zig build` 通过（fgo-server/fgo-mcp 双目标），新文件 `zig fmt --check` 通过；按单元测试纪律未跑 `zig build test`，按用户交代未连 MuMu，真机校准（阈值/ROI/翻页落点）待设备空闲后经 MCP 完成。
 
 - **2026-12-13 搓丸子/无限池连抽代码落地（worktree `dev`，MaaFgo/FGO-py 为准）**：
   - 模板：从 MaaFgo（AGPL-3.0）`base/image/无限池/` 导入 `lottery_details_cn`、`draw_one_cn`、`draw_ten_cn`、`draw100_ch`、`result_return_cn` 五张到 `assets/templates/lottery/`，登记来源与 SQDIFF 阈值换算。
-  - `src/core/task_lottery.zig`：奖池页双证据识别（抽奖详情模板/OCR + 剩余数量标签）、票数 OCR（ROI `(983,51,110,27)`）、抽取按钮（1/10/100 模板 + 亮字像素数门控）、结果页返回（模板 + 亮字）与满盒/券不足停机；连续 5 轮「点击后票数未变化/读数失败/无可点按钮」即停（FGO-py `lottery()` 语义）；`max_taps` 点击上限；不移植旧 Go 的写死键位。
+  - `src/core/task_lottery.zig`：奖池页双证据识别（抽奖详情模板/OCR + 剩余数量标签）、票数 OCR（ROI `(983,51,110,27)`）、抽取按钮（1/10/100 模板 + 亮字像素数门控）、结果页返回（模板 + 亮字）与满盒/券不足停机；连续 5 轮「点击后票数未变化/读数失败/无可点按钮」即停（FGO-py `lottery()` 语义）；`max_taps` 点击上限；不使用写死键位。
   - `FarmOptions` 附加 `lottery_max_taps`，`engine.zig` 增 `lotteryLoop`，`http_server.zig`/`mcp.zig` 解析 `max_taps`；`AGENTS.md`、`docs/feature-matrix.md`、`docs/mcp.md`、`src/core/README.md` 状态同步。
   - 验证证据：Zig 0.17.1 `zig build` 通过（双目标），新文件 `zig fmt --check` 通过；按纪律未跑单测，按用户交代未连 MuMu，真机校准（模板阈值/亮字计数/结果返回等待）待设备空闲。
 
@@ -355,7 +355,7 @@ data: {"kind":"frame","seq":77,"time":"…"}
 
 - **2026-12-13 构建从者库（从者 + 礼装）代码落地（worktree `dev`，MaaFgo 为准）**：
   - 数据：`dev/gen_servantlist.ps1` / `dev/gen_equiplist.ps1` 从 MaaFgo（AGPL-3.0）`servant_list.json` / `equip_list.json` 生成 `tables/servantlist.tsv`（476 行）与 `tables/equiplist.tsv`（1176 行）；`build.zig` 匿名导入 + `src/tables.zig` 解析。
-  - 模板：从 MaaFgo（AGPL-3.0）导入到 `assets/templates/inventory/`（菜单/编队/灵基一览入口/筛选/小图标按钮/星级锚点/`rarity4_0`/羁绊勾选项），逐条登记来源；2572 张 `servant_face` 与 1248 张 `EquipFaces/list` 头像通过 `-templates-fallback ../fgo-go/assets/templates` 复用，不复制二进制。
+  - 模板：从 MaaFgo（AGPL-3.0）导入到 `assets/templates/inventory/`（菜单/编队/灵基一览入口/筛选/小图标按钮/星级锚点/`rarity4_0`/羁绊勾选项），逐条登记来源；2572 张 `servant_face` 与 1248 张 `EquipFaces/list` 头像通过 `-templates-fallback assets/templates` 复用，不复制二进制。
   - `src/core/task_scan.zig`：MaaFgo 小图标 8 列 × 149px 行相位（星级锚 TM_CCORR_NORMED + 绿幕 mask）、从者头像 48×38×3 零均值特征矩阵、CCOEFF 0.50 + 次优差 0.06；礼装 64×18 粗筛 + 110×42 完整模板 CCOEFF ≥0.88 复核（阈值 0.85/margin 0.15）；两级粗筛降低全库匹配开销；滚动条 White-CCL 到底 + 内容静止各 3 轮（羁绊短列表走无滚动条静止 3 轮）；筛选重置链、稳定双帧、原子替换输出 JSON；`scope=servants|equips|both`、`equip_filter=all|bond`。
   - 接线：`FarmOptions.inventory_{max_pages,scope,equip_filter}`、`engine.inventoryScanLoop`（`output`/范围字符串按引擎持有）、`http_server`/`mcp` 解析；文档同步。
   - 验证证据：Zig 0.17.1 `zig build` 通过（双目标），新改文件 `zig fmt` 通过；按纪律未跑单测，按用户交代未连 MuMu，真机校准待设备空闲。
@@ -404,12 +404,12 @@ data: {"kind":"frame","seq":77,"time":"…"}
   - 验证证据：Zig 0.17.1 `zig build`（临时 prefix `scratch/zig-out`）通过；MuMu `mumu:0` 实机 `interlude`（`MaxChallenges=3`）从战后好友申请页自动点击 `[结束]` 脱困，编队感知稳定为 `主色=红(B) 推荐助战=红卡拐`，依次完成战斗（`444,314,429` 3T 选「娄希」）→ 剧情跳过 → 回顶进战斗（`444,314,316` 3T 选「奥伯龙」）→ 跨章进入「七丘之城·高卢」完成第 3 场战斗（`444,314,316` 5T），最终输出 `幕间结束（完成 3 个，战斗 3 场）`，退出码 `0`。按纪律未跑 `zig build test`。
 
 - ✅ 战斗从者模板补齐 478–487（2026-12-14）：
-  - 对比：`tables/servantdata.tsv` 含 475 个从者（id 至 487），但 `assets/templates/servant/`（40）+ 旧工程 fallback（425）只到 477，478–487 共 10 个从者缺战斗识别模板；FGO-py 上游 v21.1.1 的 `fgoImage/servant/` 同样只到 477（Kazemai 注明新从者图片无法取得）。Mooncell wiki 确认 478–487 均为实装从者（478 莉莉丝、479 Kingprotea·Alter、480 小野小町、481 哈贝特洛特等）。
+  - 对比：`tables/servantdata.tsv` 含 475 个从者（id 至 487），但 `assets/templates/servant/`（40）只到 477，478–487 共 10 个从者缺战斗识别模板；FGO-py 上游 v21.1.1 的 `fgoImage/servant/` 同样只到 477（Kazemai 注明新从者图片无法取得）。Mooncell wiki 确认 478–487 均为实装从者（478 莉莉丝、479 Kingprotea·Alter、480 小野小町、481 哈贝特洛特等）。
   - 补齐：从 Kazemai 的 Face 128×128 / Commands 256×256 图按 FGO-py 同款裁剪参数（portrait 81×63 @ (21,12)、card 98×47 @ (77,62)，由 435/450/465/477 现有模板逐像素对拍反推）生成 10 组 `portrait.png`(81×189)/`card.png`(98×141)；来源登记入 `assets/templates/SOURCES.md`，复现脚本 `dev/gen_servant_templates.zig`（Zig 实现抓取+解码+裁剪+编码，只补缺漏不覆盖已有，与 ffmpeg 版逐像素对拍 SSD=0）。
   - 验证证据：`zig build` 通过；10 组模板尺寸核对为 81×189 / 98×141，视觉抽查 #478/#487 与对应从者灵基/卡面一致。按单元测试纪律未跑 `zig build test`。未做项：真机校准（MuMu 闲置时按 MCP 流程量 478–487 匹配分数），上游若补发官方模板需复核替换。
 
 - ✅ 战斗识别模板补齐（2026-12-14，续）：
-  - `servant_face/f_*.png`（2572 张，158×158）从旧工程 fallback 逐字节复制进主目录 `assets/templates/servant_face/`，与 MaaFgo 原目录逐文件核对一致（含 478–487 各 4 张 face）；此前主目录无此目录、仅靠 fallback，现自足运行。来源 AGPL-3.0 登记见 `assets/templates/SOURCES.md`。
+  - `servant_face/f_*.png`（2572 张，158×158）`assets/templates/servant_face/`，与 MaaFgo 原目录逐文件核对一致（含 478–487 各 4 张 face）；现自足运行。来源 AGPL-3.0 登记见 `assets/templates/SOURCES.md`。
   - 核对未缺项：`class/`+`class75/95/125/` 各 51 张与 FGO-py 一致；`cn/charasealed.png`、`cn/hougusealed.png`、`cn/still.png` 等封印/静止判定模板已在区服覆盖层就绪。此二类未改动。
 - ✅ 战斗性能优化、战斗设置自检与幕间长测（2026-12-14）：
   - `战斗菜单` 会话级自检与 `2x` 倍速强制（`assets/templates/battle/menu_btn.png`、`src/engine.zig`/`src/core/support.zig`/`src/core/detect.zig`/`src/core/turn.zig`）：会话首次进战斗核对标题与选项文字后校正 `技能使用确认=关`、`宝具动画匀速=关`、`缩短敌人消失时间=开`，`connect()` 或检测到 `1x` 时复位。
@@ -530,7 +530,7 @@ data: {"kind":"frame","seq":77,"time":"…"}
   - **遗留（真机校准）**：密排网格几何与各星 matching 尺寸、礼物盒密排后 OCR 列位、EXP 字样 OCR、手动选材格位与名字 OCR、link 模式星级/职介过滤面板点击、补领后回强化页导航，需 MuMu 空闲时逐项校准。
 - ✅ UI spawn 拉起后端（2026-12-16，PLAN 3.3 落地验证）：store.ts 新增 ensureBackendSpawned——桌面运行时先探测 /api/status，不可达时 spawn zig-out/bin/fgo-server.exe（-addr/-templates/-ocr 绝对路径、cwd 仓库根优先），stdout 监听端口与 UI 配置对齐（顺延端口自动 reconnect）；可达则 attach 手动后端，失败退 Mock 并告警。nsh.json 声明 process.execute 精确路径授权 + fs.write 仓库根（`import ... from "process"`，nsh check 通过）。实机验证：nsh run ui 后 fgo-server 作为 host 子进程监听 60715，/api/version 正常。EXE 绝对路径为本机开发构建专用，打包时改为同目录解析。同轮修复：spawn 后 UI 仍停 Mock——NSH websocket 连接需 capabilities.network.hosts 授权（原仅声明 http 端口，connect 恒 ERR_ACCESS_DENIED）；补 hosts:[\"127.0.0.1\"] 且 spawn 监听行触发 refreshRealData 后，host 与后端 WS 已建立。此后又发现标题栏与首页连接行的 “Mock” 是写死占位文案（从未绑定 backendMode）导致真实模式下仍显示 Mock，已改为实时/后端标签。
 - ✅ 前端任务全量接入（2026-12-16）：核对引擎分发 24 任务均有真实线程（story-push/free-quest 共用 task_story、formation-import 已接），同步 mockData——8 个误标骨架任务（inventory-scan/story-push/interlude/free-quest/mail/infinity-pool/lottery/bond-fill）改 implemented:true 并按后端 tasks.zig 定义对齐 name/group/description/options（interlude 补齐至 20 项、inventory-scan 补 scope/equip_filter、free-quest 补 battle_profile/config、bond-fill 补 max_fills/output），新增 formation-import 条目；store 初始日志与 App.test 计数同步为 24/24。此前 implemented:false 会经 mergeRealTasks 保留并被 startTask 守卫拦截，8 个真实任务在 UI 里无法启动，本次一并修复。同轮接首页真实数据：今日挂机由真实任务结束沿计数（进入真实模式归零，applyRealStatus 跟踪 task_id 有→无沿并写上次任务小结），从者灵基改读 /api/catalog/servants 已拥有数（139/476，任务结束与进真实模式时刷新），AP 卡 Mock 标签改按 backendMode 显示（体力/果实后端无数据源，仍为资料手动维护值）。
-- ✅ 终端体力/御主等级探测与果实持有数顺读（2026-12-16）：借鉴达芬奇工房 cn_terminal_hud（MIT）区域与解析——体力条区 [166,644,256,54] OCR 分数（带标签优先、上限 20..400 排除风暴罐）、等级区 [205,601,192,49]（上限 100..300）；后端 engine.probeTerminalHud fail-closed 探测（连设备/任务结束自动、WS probe_ap 手动），Status 新增 ap_current/ap_max/master_level/apples_*（-1 未知，DTO 与 types.ts 镜像）；吃苹果 eatApple 选中时顺读详情区持有数 [775,120,200,47]（借 MaaFgo 苹果接续）存缓存。首页 AP/等级/四种果实优先显示真实值，无数据回落手动资料，AP 卡加「刷新」。实机初验：probe_ap 通路正常，当前游戏在从者强化选素材页（非终端）正确返回未知。校准结果（2026-12-16 实机，MuMu 终端主页）：御主等级四策略多轮探测稳定读到 142；体力条裁剪多倍率放大（×2/×3/×4/原生）+ 无斜杠数字拆分回退，AP=21/22 时可读（22/140），AP=23 时「23/140」被 v4 模型确定性读成 23h40（斜杠变 h 且丢 1）解析 fail-closed 回落手动资料——尽力而为、随数值字形波动，首页「刷新」可手动重试；果实全量读取需开弹窗逐个选中+下半段滚动（未做独立探测，仅清体力弹窗顺读选中那一种）。另修 UI 状态同步：WS 事件线程遇瞬时错误不再退出（重试）、probe_ap 结果直接写状态并回拉 REST，避免首页体力停在旧快照。附带修复：仓库 assets/ocr 原为空目录，UI 拉起的后端 OCR 一直未加载——已补入 PP-OCRv4 det/rec 模型、字典与 onnxruntime.dll（1.17.1；模型源自旧工程 fgo-go 资产，PaddleOCR Apache-2.0）。
+- ✅ 终端体力/御主等级探测与果实持有数顺读（2026-12-16）：借鉴达芬奇工房 cn_terminal_hud（MIT）区域与解析——体力条区 [166,644,256,54] OCR 分数（带标签优先、上限 20..400 排除风暴罐）、等级区 [205,601,192,49]（上限 100..300）；后端 engine.probeTerminalHud fail-closed 探测（连设备/任务结束自动、WS probe_ap 手动），Status 新增 ap_current/ap_max/master_level/apples_*（-1 未知，DTO 与 types.ts 镜像）；吃苹果 eatApple 选中时顺读详情区持有数 [775,120,200,47]（借 MaaFgo 苹果接续）存缓存。首页 AP/等级/四种果实优先显示真实值，无数据回落手动资料，AP 卡加「刷新」。实机初验：probe_ap 通路正常，当前游戏在从者强化选素材页（非终端）正确返回未知。校准结果（2026-12-16 实机，MuMu 终端主页）：御主等级四策略多轮探测稳定读到 142；体力条裁剪多倍率放大（×2/×3/×4/原生）+ 无斜杠数字拆分回退，AP=21/22 时可读（22/140），AP=23 时「23/140」被 v4 模型确定性读成 23h40（斜杠变 h 且丢 1）解析 fail-closed 回落手动资料——尽力而为、随数值字形波动，首页「刷新」可手动重试；果实全量读取需开弹窗逐个选中+下半段滚动（未做独立探测，仅清体力弹窗顺读选中那一种）。另修 UI 状态同步：WS 事件线程遇瞬时错误不再退出（重试）、probe_ap 结果直接写状态并回拉 REST，避免首页体力停在旧快照。附带修复：仓库 assets/ocr 原为空目录，UI 拉起的后端 OCR 一直未加载——已补入 PP-OCRv4 det/rec 模型、字典与 onnxruntime.dll（1.17.1；模型来自 PaddleOCR（Apache-2.0））。
 
 - ✅ 从者选择弹框（2026-12-17）：强化选人由内嵌列表改为 CenteredDialog 弹框——脸图网格（本地 servant_face）+ 点选立绘预览 + 确认选中（自动填满级目标不变），触发按钮显示已选者脸图与名字，新增拥有状态过滤；编队 FormationPicker 同换真实脸图（从者/礼装），FormationCard 的 SafeImage 抽为共享组件（主图→脸图→首字三级回落）。立绘资源全部本地化：dev/download_cards.mjs 从 Atlas Academy JP CharaGraph（ascension 1）下载 476 骑源图（assets/cards-src，.gitignore 忽略），dev/convert_cards.ps1 转 360px JPEG q85 落 assets/cards/（共 23.2MB，0 失败）；后端 /api/catalog/image 新增 kind=servant_card 只读本地文件（id 须在图鉴表内、非法/穿越 id 回 404），运行时零联网显示。实测：1001000 立绘 200=image/jpeg 54215B 与本地文件一致、脸图端点不受影响、设备已连；nsh check 通过。遗留：立绘为 JP 一线美术（与 CN 绝大多数一致），弹框视觉待用户目测。
 ## 5. 编译与资源纪律

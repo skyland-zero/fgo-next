@@ -8,7 +8,6 @@
 - **定位**：FGO 国服自动化。Zig 后端 `fgo-server`（`src/`）+ NSH TSX 前端（`ui/`）。
 - **现状**：骨架已完成并验证（2026-12-13），识别与任务逻辑尚未移植。
   进度以 `PLAN.md` 第 4 节「进度记录」为准，每完成一步追加一条（日期 + 证据 + 未做项）。
-- **旧工程**在 `D:\Coding\fgo-go`（Go + MyGo），是移植对照组：Phase 7 对拍通过前不删、不改。
 
 ## 参考项目（只读，位于仓库外 `D:\Coding\fgo-refs\`）
 
@@ -17,7 +16,7 @@
 | `../fgo-refs/FGO-py` | github.com/hgjazhgj/FGO-py | AGPL-3.0 | Phase 3-4 移植源：`fgoDetect` 判定、选卡打分、`ClassicTurn`/`Turn` 策略、`chooseFriend`、选关导航、键位表、Recognizer 阈值；模板坐标系 1280×720 的出处 |
 | `../fgo-refs/MaaFgo` | github.com/xlxyvergil/MaaFgo | AGPL-3.0 | 助战筛选 `SupportAction` 的条件与执行顺序、`agent/custom/servant_list.json`、36 项任务功能矩阵；其仓库内的 BBChannel 战斗核心（`bbcdll/`）可看集成方式 |
 | `../fgo-refs/MaaFramework` | github.com/MaaXYZ/MaaFramework | LGPL-3.0 | Pipeline 低代码协议与识别接口设计参考。本项目**不链接、不依赖**它，Zig 自实现，仅借鉴协议思想 |
-| `../fgo-refs/BBChannel` | github.com/xiaoruanmm/FGOautomation-BBchannel- | 闭源，仅 README | 功能行为参考（操作序列 JSON、多页面、高级选卡条件、搓丸子/友情池/无限池/邮箱整理）。细节见旧工程 `../fgo-go/BBChannel功能调查.md` |
+| `../fgo-refs/BBChannel` | github.com/xiaoruanmm/FGOautomation-BBchannel- | 闭源，仅 README | 功能行为参考（操作序列 JSON、多页面、高级选卡条件、搓丸子/友情池/无限池/邮箱整理）。 |
 | `../fgo-refs/fgo-davinci-workshop` | github.com/leonzhou19940810/fgo-davinci-workshop | MIT（继承上游 Mash 的 MIT） | 国服增强工作流参考：`cn_chapter_clear`（0 AP 14 章 178 关首通连清、已清章节跳过、首通台账）、`cn_nav` 立体地图切层寻路、羁绊/种火/日常/活动 `cn_*` 状态机；Rust 编排 + Python CV 识别的分层方式。只参考流程，不引入 Tauri/Python 运行时 |
 
 纪律：
@@ -26,7 +25,7 @@
 2. 删除后按 `README.md`「参考项目」节的 clone 命令重建（`--depth 1` 即可）。
 3. **许可证红线**：FGO-py / MaaFgo 为 AGPL-3.0。参考逻辑、常量、数据表没有问题，
    但直接拷贝其代码或资源文件（尤其 MaaFgo 的图像模板资源包）进入 `assets/` 前，
-   必须先确认来源并在提交说明里写明——旧工程已按此先例使用过 MaaFgo 模板。
+   必须先确认来源并在提交说明里写明。
 4. BBChannel 为闭源分发软件：只参考公开的功能说明与流程，不做逆向分发包之外的事。
 5. 达芬奇工房（fgo-davinci-workshop）为 MIT（继承上游 Mash），拷贝其代码仍须保留原版权声明；
    只参考国服工作流逻辑，不引入 Tauri/Python CV 运行时。
@@ -45,7 +44,7 @@ src/device*.zig       Device 接口 + ADB/MuMu/Replay
 src/vision.zig        RgbaImage/Rect/模板匹配（Phase 2 真实现，@Vector SIMD）
 src/templates.zig     模板商店（Phase 2 懒加载 + /api/admin/reload 热重载）
 src/ocr.zig ort.zig   OCR 接口 + 空实现；ORT 绑定 Phase 6（-Dort=true）
-src/core/             任务层，与旧 internal/core/ 同名逐个移植（对照表见 src/core/README.md）
+src/core/             任务层（对照表见 src/core/README.md）
 tables/               生成表 TSV（Phase 3 起生成，细节见 tables/README.md）
 third_party/          vendored 单头文件（清单见其 README，Phase 0 落文件）
 ui/                   NSH 应用：App.tsx + src/api.ts（fetch + SSE 订阅）+ src/types.ts
@@ -72,9 +71,26 @@ dev/smoke.ps1         一条龙冒烟
 ```powershell
 zig build                                   # 构建 fgo-server.exe 与 fgo-mcp.exe（工具链 zig 0.17.1）
 zig build test -Doptimize=ReleaseFast       # 单测（仅在用户明确指定时运行）
-zig build run -- -addr 127.0.0.1:60715 -templates ../fgo-go/assets/templates -ocr ../fgo-go/assets/ocr
+zig build run -- -addr 127.0.0.1:60715 -templates assets/templates -ocr assets/ocr
 pwsh -File dev/smoke.ps1                    # 开发实例(60716)冒烟：version/status/tasks/SSE
 ```
+
+> **开发期增量编译纪律（2026-12-17 用户定版）**：本地验证自动化任务一律走最快的开发构建，
+> 只有性能测试/发布才用 ReleaseFast。Windows 下 `-fincremental --watch` 不可用（0.17 只支持
+> x86_64-linux），用收窄构建范围 + 自研后端代替：`dev-mcp`/`dev-server` 各只编一个 exe，
+> 默认 `use_llvm=false`（实测改公共模块后重编约 3.4s，LLVM 版约 14s）。
+
+```powershell
+pwsh -NoProfile -File dev/devbuild.ps1 -Target mcp       # 只增量编 fgo-mcp（MCP 调试验证用）
+pwsh -NoProfile -File dev/devbuild.ps1 -Target server    # 只增量编 fgo-server（HTTP/SSE 验证用）
+pwsh -NoProfile -File dev/devbuild.ps1 -Target mcp -Llvm # 需要 PDB/行号排查崩溃时（约 14s）
+pwsh -NoProfile -File dev/devbuild.ps1 -Target mcp -Watch # 保存源码自动重建
+pwsh -NoProfile -File dev/devbuild.ps1 -Target perf      # 性能测试：ReleaseFast 全量 + perf-bench
+pwsh -NoProfile -File dev/devbuild.ps1 -Target release   # 发布：ReleaseFast 全量
+```
+
+dev 构建输出与正式 exe **同名**，会覆盖 `zig-out\bin` 下的文件；跑 `-Target release/perf` 即恢复 ReleaseFast 版。
+`stb` DLL 只在首次/换机器时编译（约 42s），之后走缓存，不影响增量重编。
 
 ```powershell
 cd ui
@@ -133,8 +149,6 @@ nsh run .                                   # 开发运行（热更新）
 - 移植期阈值/矩形常量**逐字平移**，禁止顺手"优化"；每移植一个文件跑对应测试译本（按上述单元测试纪律，仅在用户指定跑单测时执行）。
   **来源纠正（2026-12-13）**：常量与语义以 FGO-py（detect 判定/选卡/策略/键位/阈值）、
   MaaFgo（助战筛选/任务矩阵）、MaaFramework（识别与控制器接口形状）为准；
-  旧 Go 工程本身是照 Maa 系做的轻量版，**仅引擎模块**（帧缓存/事件束）以其为对照，
-  core 其余部分不要再照搬 Go（其个别实现选择不是权威）。
 - **点击纪律（2026-12-13 用户定版）**：全项目禁止写死坐标点击；所有点击必须识别驱动
   （模板命中中心 / 已识别矩形中心 / OCR 列与区域中心），且点击前须有识别证据
   （预设失败回退、fail-closed）。FGO-py KEYMAP 点位仅作矩形来源，见 `docs/best-practices.md` 第 3 节。
@@ -150,7 +164,7 @@ nsh run .                                   # 开发运行（热更新）
 - ✅ D2 MuMu 高速通道（2026-12-13）：nemu FFI（自声明 kernel32 加载，std.DynLib 在 Windows 不可用）+ 键码映射 + 版本门槛，实机验证通过。
 - ✅ Phase 2 preview 闭环（2026-12-13）：任务启停接真 + 捕获线程 + SSE 事件枢纽（补发/心跳）+ 模板 reload 计数，实机验证通过。
 - ✅ 功能骨架（2026-12-13）：任务注册表 22 条 + core 占位模块 + 引擎注册表分发，对照见 `docs/feature-matrix.md`。
-- ✅ 模板匹配基线（2026-12-13）：纯 Zig SQDIFF_NORMED/mask 已落地并移植 Go 单测（剪枝已改严格下界）；
+- ✅ 模板匹配基线（2026-12-13）：纯 Zig SQDIFF_NORMED/mask 已落地并移植单测（剪枝已改严格下界）；
   可选裁剪 OpenCV shim 已集成（`-Dopencv=true`，见 `third_party/opencv-shim/README.md`）。SIMD 优化版待基准后择机并入 → Phase 3 核心移植。
 - ✅ OCR 集成（2026-12-13，Phase 6 提前）：`src/ort.zig` 动态加载 onnxruntime.dll 1.17.x + PP-OCRv4 fp32 det/rec 全管线（rec 默认线程/det 4 线程，基准见 `dev/bench_ocr.zig`）；engine `initOcr` 接线 `-ocr`，缺失降级 NullOcr。Context 的 OCRInt/OCRText 随 Phase 3 core 移植接入。
 - ✅ Phase 3 切片 1 地基（2026-12-13）：`TemplateStore.load/loadImage/names`（stb_image 解码、alpha mask、区服覆盖、稳定指针缓存）+ `vision.fit/resize`（1280×720 Catmull-Rom）+ 完整 `core.Context`（Refresh/Match/MatchAny/OCR/WaitUntil 等，语义按 FGO-py Detect 与 MaaContext 能力面）+ engine `createContext` 接线（共享取消令牌、日志与帧回调）。单测 81/82。

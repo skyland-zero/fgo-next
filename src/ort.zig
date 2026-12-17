@@ -4,10 +4,10 @@
 //! - 运行时动态加载 onnxruntime.dll：LoadLibraryExW -> OrtGetApiBase -> GetApi(17)，
 //!   与 MuMu nemu 加载同一模式（Zig 0.16 的 std.DynLib 在 Windows 不可用）；
 //!   类型经 @cImport vendored 的 onnxruntime_c_api.h（v1.17.1，与随包 dll 同版本）。
-//! - dll/模型缺失时 init 返回 OrtUnavailable，engine 降级 NullOcr（旧 Go 版同行为）。
+//! - dll/模型缺失时 init 返回 OrtUnavailable，engine 降级 NullOcr。
 //! - rec 会话用默认 intra-op 线程数（实测 intra=1 比默认慢 2.7 倍）；
 //!   det 会话 intra=4（实测最优）。会话创建约 160~240ms，一次性成本。
-//! - 预处理/CTC/DB 后处理语义逐项对齐 ingot（旧 Go 版管线）：
+//! - 预处理/CTC/DB 后处理语义逐项对齐 ingot：
 //!   rec 高 48、宽按长宽比 round 且 >=4、放大 >1.5x 走最近邻否则双线性、
 //!   归一化 v/255*2-1；det 最长边 960、边长 round 到 32 倍数、ImageNet 归一；
 //!   DB 二值 0.3 / box 0.6 / unclip 1.5 / minsize 3。
@@ -737,7 +737,7 @@ fn ctcGreedy(data: []const f32, T: usize, C: usize, dict: []const []const u8, w:
     return conf_sum / @as(f64, @floatFromInt(conf_n));
 }
 
-/// 从文本中提取数字（旧 Go 版 OCR.Int 语义；溢出饱和，空结果为 0）。
+/// 从文本中提取数字（溢出饱和，空结果为 0）。
 fn parseDigits(text: []const u8) i64 {
     var v: i64 = 0;
     var any = false;
@@ -798,7 +798,7 @@ fn preprocessDet(img: *const vision.RgbaImage, out: []f32) DetDims {
     return .{ .nw = nw, .nh = nh, .sx = @as(f64, @floatFromInt(nw)) / @as(f64, @floatFromInt(fw)), .sy = @as(f64, @floatFromInt(nh)) / @as(f64, @floatFromInt(fh)) };
 }
 
-// ---- DB 后处理（移植 ingot dbpost.go，阈值见文件头） ----
+// ---- DB 后处理（移植 ingot DB 后处理，阈值见文件头） ----
 
 pub const Box = struct { pts: [4]PtF, score: f64 };
 
@@ -1082,7 +1082,7 @@ test "ort 门控实测 rec" {
     if (!env.isSet(testing.allocator, "FGO_OCR_TEST")) return error.SkipZigTest;
     const dir_env = env.getAlloc(testing.allocator, "FGO_OCR_DIR");
     defer if (dir_env) |d| testing.allocator.free(d);
-    const dir: []const u8 = dir_env orelse "D:/Coding/fgo-go/assets/ocr";
+    const dir: []const u8 = dir_env orelse "assets/ocr";
     const impl = try OrtOcr.init(testing.allocator, testing.io, dir);
     defer impl.deinit();
     try testing.expect(std.mem.span(impl.version).len > 0);

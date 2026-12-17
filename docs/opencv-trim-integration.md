@@ -10,7 +10,7 @@
 ## 1. 背景与目标
 
 - 项目基线是纯 Zig 后端（`PLAN.md` 定版）：识别层不需要 OpenCV 运行时，
-  `src/vision.zig` 的 SQDIFF_NORMED + mask 与旧 Go 版金样对拍。
+  `src/vision.zig` 的 SQDIFF_NORMED + mask 与基线对拍。
 - 2026-12-13 做模板匹配样板时实测发现纯标量实现与 OpenCV 差距过大：
   全屏大模板搜索慢 50–240 倍、ROI 搜索慢 2–62 倍（数据见第 6 节），
   判定为不可直接接受，启动本方案。
@@ -92,7 +92,7 @@ void  ocv_destroy(void* handle);
 在官方版返回坐标越界的 (1262,60)。shim 内改为逐行手写扫描并跳过
 NaN/Inf（处理方式同 MaaFramework 的 TemplateMatcher.cpp），两版均恢复正确。
 
-（同批基准还发现旧 Go 版剪枝条件并非下界、在模板不存在时误剪真实最优点；
+（同批基准还发现早期剪枝条件并非下界、在模板不存在时误剪真实最优点；
 纯 Zig 基线已改严格下界剪枝，见 `PLAN.md` 进度记录——与本节独立，仅作关联备查。）
 
 ## 5. Zig 集成形态

@@ -26,7 +26,7 @@
   - CPU 核数 = 窗口内进程树 CPU 秒差分 / 墙钟秒；内存为采样点平均/峰值。
   - 同时使用逐线程 CPU 采样（`ProcessThread.TotalProcessorTime`）定位 ORT/OpenCV/任务线程的分布。
 - **场景**：同一台 MuMu、同一账号、第三特异点 0 AP 幕间「天之理」（选助战 → 编队 → 开始任务 → 地图流程），不消耗 AP、不使用付费道具；所有运行结束后均退回幕间地图（AP 140/140 未变）。
-- **fgo-next**：`zig build -Doptimize=ReleaseFast` 产物，参数 `-templates assets/templates -templates-fallback ../fgo-go/assets/templates -ocr ../fgo-go/assets/ocr`；设备 `mumu:0`；任务 `interlude`（`max_challenges=1, skip_story=true, auto_handle_restrictions=true, battle_profile=fast`）；另开一个 Node WebSocket 客户端连接 `/ws/ui?last_seq=0`，只统计 `fgo-server.exe` 进程树（**不含测试用 Node WS 客户端**），等价于 UI 预览打开时的服务端开销。
+- **fgo-next**：`zig build -Doptimize=ReleaseFast` 产物，参数 `-templates assets/templates -ocr assets/ocr`；设备 `mumu:0`；任务 `interlude`（`max_challenges=1, skip_story=true, auto_handle_restrictions=true, battle_profile=fast`）；另开一个 Node WebSocket 客户端连接 `/ws/ui?last_seq=0`，只统计 `fgo-server.exe` 进程树（**不含测试用 Node WS 客户端**），等价于 UI 预览打开时的服务端开销。
 - **MaaFgo**：`D:\Coding\MaaFgo` 现有安装，启动时其自动更新器把 v2.0.50 升到 **v2.0.52**；实例「性能对比-幕间」仅启用任务「自动幕间副本」（挑战次数 1、跳过剧情、自动处理编队限制、首个助战、不吃苹果）；关闭旧实例的自动任务；运行结束后恢复 `config/mxu-MaaFgo.json` 原备份。
   - MaaFgo 使用 `MaaFgo.exe --autostart -i "性能对比-幕间"` 启动任务，GUI 窗口（WebView2）保持打开，属于其正常产品形态。
   - MaaFgo 该场战斗打了 6 分钟以上（wave 2 第 8 回合 HP 仍有约 76 万）仍未结束，为采集数据人工停止并撤退；fgo-next 也在 104s（第 2 回合）停止采样后撤退。**因此这里的结论是资源占用对比，不是完整通关速度对比**。
@@ -174,7 +174,7 @@ MaaFgo 空闲拆分：`MaaFgo.exe` 150.9MB / 116.5MB（工作集/私有）、Web
 ## 6. 复现与参考
 
 - fgo-next 构建：`zig build -Doptimize=ReleaseFast`；启动样例：
-  `zig-out\bin\fgo-server.exe -addr 127.0.0.1:60750 -templates assets/templates -templates-fallback ../fgo-go/assets/templates -ocr ../fgo-go/assets/ocr`
+  `zig-out\bin\fgo-server.exe -addr 127.0.0.1:60750 -templates assets/templates -ocr assets/ocr`
 - 连接设备：`POST /api/device/connect {"serial":"mumu:0"}`；WS：`ws://127.0.0.1:<port>/ws/ui?last_seq=0`；
 - 启动 0 AP 幕间：`POST /api/tasks/start {"task_id":"interlude","max_challenges":1,"skip_story":true,"auto_handle_restrictions":true,"battle_profile":"fast"}`；调试时按 `[perf]` 日志（需 WS/SSE 接收 log 事件）或 `/api/events` 观察 `抓帧/skip/match(cache)/ocr(cache)`。
 - MaaFgo 对比：同目录 `D:\Coding\MaaFgo`，自动幕间副本实例（挑战 1、跳过剧情、自动处理编队限制、首个助战、不吃苹果）；记录前备份并测后恢复 `config/mxu-MaaFgo.json`。

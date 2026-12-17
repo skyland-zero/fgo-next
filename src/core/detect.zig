@@ -50,7 +50,7 @@ pub const Detect = struct {
     // 充能图标小图缓存（77% 缩放，6 敌阵型用；源 CHARGE{i}_SMALL）。
     charge_small: ?[3]vision.Template = null,
     // 场上从者识别切片缓存：servant/<id>/portrait.png 按 63px 行切、
-    // servant/<id>/card.png 按 47px 行切（源 FGO-py readSplit；旧 Go 同法）。
+    // servant/<id>/card.png 按 47px 行切（源 FGO-py readSplit）。
     portrait_cache: std.AutoHashMapUnmanaged(i32, []vision.Template) = .empty,
     card_cache: std.AutoHashMapUnmanaged(i32, []vision.Template) = .empty,
 
@@ -1398,7 +1398,7 @@ pub const Detect = struct {
         return rank;
     }
 
-    /// 按行高切片加载 servant/<id>/<kind>.png（源 FGO-py readSplit / 旧 Go servantChunks）。
+    /// 按行高切片加载 servant/<id>/<kind>.png（源 FGO-py readSplit ）。
     /// 进程内按 id 缓存；缺失资源返回空表（新从者不猜身份）。
     fn servantChunks(self: *Detect, id: i32, kind: []const u8, row_h: u32) []vision.Template {
         const alloc = self.ctx.deps.allocator;
@@ -1444,7 +1444,7 @@ pub const Detect = struct {
     }
 
     /// 场上第 pos 位从者身份：职阶过滤候选后，用 portrait 切片做 argmin；
-    /// 最佳分数 >= 0.35 视为不可信并返回 0（旧 Go servants 同源阈值）。
+    /// 最佳分数 >= 0.35 视为不可信并返回 0。
     pub fn getFieldServantIdWithClass(self: *Detect, pos: usize, cls: i32, rows: []const tables.ServantRow) i32 {
         _ = self.frame() orelse return 0;
         const x = 120 + 318 * @as(i32, @intCast(pos));
@@ -1590,7 +1590,7 @@ test "detect 判定矩形与原 FGO-py 一致（isTurnBegin 区）" {
 
 test "isTurnBegin 命中与未命中" {
     const alloc = std.testing.allocator;
-    var store = templates_mod.TemplateStore.init(alloc, std.testing.io, "../fgo-go/assets/templates");
+    var store = templates_mod.TemplateStore.init(alloc, std.testing.io, "assets/templates");
     defer store.deinit();
     store.region = "cn";
 
@@ -1716,7 +1716,7 @@ fn setupDetectFrame(alloc: std.mem.Allocator, store: *templates_mod.TemplateStor
 
 test "getCardColor 解码贴图卡色" {
     const alloc = std.testing.allocator;
-    var store = templates_mod.TemplateStore.init(alloc, std.testing.io, "../fgo-go/assets/templates");
+    var store = templates_mod.TemplateStore.init(alloc, std.testing.io, "assets/templates");
     defer store.deinit();
     store.region = "cn";
     var token: context.CancelToken = .{};
@@ -1742,7 +1742,7 @@ test "getCardColor 解码贴图卡色" {
 
 test "getCardGroup 同头像条纹聚类" {
     const alloc = std.testing.allocator;
-    var store = templates_mod.TemplateStore.init(alloc, std.testing.io, "../fgo-go/assets/templates");
+    var store = templates_mod.TemplateStore.init(alloc, std.testing.io, "assets/templates");
     defer store.deinit();
     var token: context.CancelToken = .{};
     var ctx = context.Context.init(.{ .allocator = alloc, .io = std.testing.io, .templates = &store, .token = &token });
@@ -1765,7 +1765,7 @@ test "getCardGroup 同头像条纹聚类" {
 
 test "isSkillReady 与 isHouguReady 合成画面" {
     const alloc = std.testing.allocator;
-    var store = templates_mod.TemplateStore.init(alloc, std.testing.io, "../fgo-go/assets/templates");
+    var store = templates_mod.TemplateStore.init(alloc, std.testing.io, "assets/templates");
     defer store.deinit();
     store.region = "cn";
     var token: context.CancelToken = .{};
@@ -1798,7 +1798,7 @@ test "敌方选中态：蓝框颜色判据与上下尖 ROI 同时命中" {
     try std.testing.expect(!Detect.targetBlueRgb(30, 220, 60));
 
     const alloc = std.testing.allocator;
-    var store = templates_mod.TemplateStore.init(alloc, std.testing.io, "../fgo-go/assets/templates");
+    var store = templates_mod.TemplateStore.init(alloc, std.testing.io, "assets/templates");
     defer store.deinit();
     var token: context.CancelToken = .{};
     var ctx = context.Context.init(.{ .allocator = alloc, .io = std.testing.io, .templates = &store, .token = &token });

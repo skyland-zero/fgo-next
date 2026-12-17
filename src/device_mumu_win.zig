@@ -1,4 +1,4 @@
-//! Windows 进程快照定位 MuMu 安装根目录（对照旧 Go 版 mumu_win.go）。
+//! Windows 进程快照定位 MuMu 安装根目录。
 //!
 //! Zig 0.16 的 std.os.windows 没有 Toolhelp 绑定，CreateToolhelp32Snapshot /
 //! Process32FirstW / QueryFullProcessImageNameW 在此自声明 extern（稳定 Win32 API）。

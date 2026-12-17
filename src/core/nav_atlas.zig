@@ -1,7 +1,6 @@
 //! 章节地图相机定位（2026-12-13）：帧中心裁剪 → 0.3 缩放 → 在 atlas 上反查。
 //!
-//! 来源：FGO-py `Detect.findMapCamera`（`fgoDetect.py`）与旧 Go
-//! `FindMapCamera`。atlas 模板来自 FGO-py（AGPL-3.0，见
+//! 来源：FGO-py `Detect.findMapCamera`（`fgoDetect.py`）。atlas 模板来自 FGO-py（AGPL-3.0，见
 //! assets/templates/README.md），坐标体系与 `places.tsv` 一致。
 //!
 //! 识别走裁剪 OpenCV shim（生产纪律：DLL 缺失 fail-closed，不回退纯 Zig）。

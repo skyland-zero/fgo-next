@@ -1,6 +1,6 @@
 //! fgo-next 后端模块索引。
 //!
-//! 文件命名与旧 Go 工程（fgo-go）一一对应，移植时逐文件对照。
+//! 按功能模块组织。
 //! 业务入口是 main.zig（fgo-server 可执行文件）。
 
 pub const api = @import("api.zig");
@@ -48,6 +48,7 @@ pub const core_task_story = @import("core/task_story.zig");
 pub const core_task_misc = @import("core/task_misc.zig");
 pub const core_navigate = @import("core/navigate.zig");
 pub const core_support = @import("core/support.zig");
+pub const core_servant_face = @import("core/servant_face.zig");
 pub const core_interlude_strategy = @import("core/interlude_strategy.zig");
 pub const core_battle_planner = @import("core/battle_planner.zig");
 pub const core_battlemeta = @import("core/battlemeta.zig");
@@ -85,6 +86,7 @@ test {
     _ = core_task_misc;
     _ = core_navigate;
     _ = core_support;
+    _ = core_servant_face;
     _ = core_interlude_strategy;
     _ = core_battle_planner;
     _ = core_battlemeta;

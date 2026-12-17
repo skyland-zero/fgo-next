@@ -1,4 +1,4 @@
-//! ADB 设备实现（D1，对照旧 Go 版 internal/device/adb.go 平移）。
+//! ADB 设备实现（D1）。
 //!
 //! 截图  adb -s <serial> exec-out "screencap | gzip -1"，主机端用标准库
 //!       flate 解 gzip，再按「总长 - 4*w*h」定位像素（对头部格式变化不敏感）；
@@ -346,7 +346,7 @@ pub fn escapeInputText(allocator: std.mem.Allocator, s: []const u8) ![]u8 {
     return out;
 }
 
-/// 归一化坐标 → 像素（截断；先钳到 0..1，与旧 Go 版 int(x*float64(w)) 对齐）。
+/// 归一化坐标 → 像素（截断；先钳到 0..1）。
 pub fn normToPx(v: f64, dim: i32) i32 {
     const clamped = std.math.clamp(v, 0.0, 1.0);
     return @intFromFloat(clamped * @as(f64, @floatFromInt(dim)));

@@ -1,6 +1,6 @@
 //! 整理礼物盒（狗粮）：MaaFgo `整理礼物盒.json` + `box_action.py` 为主参考，
 //! FGO-py `fgoKernel.mail()` / `fgoDetect.findMail` 为逐行与徽标参考；
-//! 旧 Go `mail.go` 只用于本工程已定版的选项语义与 UI 适配（不照搬其写死点击）。
+//! 选项语义与 UI 适配按本项目定版，点击一律识别驱动。
 //!
 //! 纪律：
 //!   - 模板阈值是 SQDIFF_NORMED（越低越像），MaaFgo 的 CCOEFF 0.65~0.9
@@ -22,7 +22,7 @@ pub const task_id = "mail";
 
 const Rect = vision.Rect;
 
-// ---- 界面/按钮矩形（MaaFgo pipeline；旧 Go 的同域点作为固定 UI 按钮中心） ----
+// ---- 界面/按钮矩形（MaaFgo pipeline） ----
 const giftbox_mark = Rect{ .x = 189, .y = 5, .w = 328, .h = 145 };
 const all_receive_btn = Rect{ .x = 1047, .y = 193, .w = 120, .h = 53 };
 const gift_full_roi = Rect{ .x = 785, .y = 389, .w = 287, .h = 130 };
@@ -99,7 +99,7 @@ const Row = struct {
 
 // ---- 纯判定（单测可离线覆盖，不依赖设备） ----
 
-/// `×N` / `xN` 堆叠数解析（译自旧 Go parseStackCount，语义未变）。
+/// `×N` / `xN` 堆叠数解析。
 pub fn parseStackCount(s: []const u8) ?i64 {
     var last_pos: ?usize = null;
     for ([_][]const u8{ "×", "x", "X" }) |mark| {
@@ -168,7 +168,7 @@ pub fn buttonSelected(r: u8, g: u8, b: u8) bool {
     return @as(i32, mx) - @as(i32, mn) < 50;
 }
 
-/// 勾选框已选中（橙）：R-B>70 且 R>150（旧 Go 真机采样）。
+/// 勾选框已选中（橙）：R-B>70 且 R>150。
 pub fn checkboxChosen(r: u8, g: u8, b: u8) bool {
     _ = g;
     return @as(i32, r) - @as(i32, b) > 70 and r > 150;
@@ -439,7 +439,7 @@ const Runner = struct {
         return self.ctx.deps.allocator.dupe(u8, img.pix) catch null;
     }
 
-    /// 命中后把该行 ±36px 切掉、上下递归（译自旧 Go findAllMatches，模板中心返回）。
+    /// 命中后把该行 ±36px 切掉、上下递归（模板中心返回）。
     fn findAll(self: *Runner, name: []const u8, region: Rect, thr: f64, out: *std.ArrayList(detect_mod.HitPoint)) !void {
         if (out.items.len >= max_rows_per_page or region.h < min_row_height or region.w < 10) return;
         const hit = self.ctx.match(name, region, thr);

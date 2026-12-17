@@ -22,6 +22,8 @@ pub fn build(b: *std.Build) void {
     const strip = b.option(bool, "strip", "Strip debug symbols") orelse false;
     // -Dno-llvm：Debug 模式改用 Zig 自研后端（~1.2s 极速编，但 Windows COFF 暂不生成 PDB 行号）。
     const no_llvm = b.option(bool, "no-llvm", "Use Zig self-hosted backend in Debug (~1.2s, no PDB line info)") orelse false;
+    // dev-mcp / dev-server 默认用自研后端换编译速度；需要 PDB/行号排查崩溃时传 -Ddev_llvm=true。
+    const dev_llvm = b.option(bool, "dev_llvm", "Dev steps: use LLVM backend (PDB + line numbers) instead of fast self-hosted") orelse false;
     const build_options = b.addOptions();
     build_options.addOption(bool, "ort", enable_ort);
     build_options.addOption(bool, "opencv", enable_opencv);
@@ -132,12 +134,59 @@ pub fn build(b: *std.Build) void {
     perf_bench_cmd.step.dependOn(b.getInstallStep());
     perf_bench_cmd.addPassthruArgs();
 
+    var install_shim_step: ?*std.Build.Step = null;
     if (enable_opencv) {
         const install_shim = b.addInstallFile(
             b.path("third_party/opencv-shim/prebuilt/fgo_opencv_shim.dll"),
             "bin/fgo_opencv_shim.dll",
         );
         b.getInstallStep().dependOn(&install_shim.step);
+        install_shim_step = &install_shim.step;
+    }
+
+    // 开发期快速增量构建：每个 step 只编一个 exe，默认走自研后端（Win 上比 LLVM/LLD 快很多）。
+    // 输出与正式 exe 同名，但只有 dev step 被显式请求时才安装，不进默认 install step。
+    const dev_use_llvm: ?bool = if (dev_llvm) null else false;
+    const dev_use_lld: ?bool = if (dev_llvm) null else false;
+    const server_dev_exe = b.addExecutable(.{
+        .name = "fgo-server",
+        .use_llvm = dev_use_llvm,
+        .use_lld = dev_use_lld,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/main.zig"),
+            .target = target,
+            .optimize = optimize,
+            .strip = strip,
+            .imports = &.{
+                .{ .name = "fgo_next", .module = mod },
+            },
+        }),
+    });
+    const mcp_dev_exe = b.addExecutable(.{
+        .name = "fgo-mcp",
+        .use_llvm = dev_use_llvm,
+        .use_lld = dev_use_lld,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/mcp_main.zig"),
+            .target = target,
+            .optimize = optimize,
+            .strip = strip,
+            .imports = &.{
+                .{ .name = "fgo_next", .module = mod },
+            },
+        }),
+    });
+    const server_dev_install = b.addInstallArtifact(server_dev_exe, .{});
+    const mcp_dev_install = b.addInstallArtifact(mcp_dev_exe, .{});
+    const dev_server_step = b.step("dev-server", "Fast dev build: only fgo-server (self-hosted backend unless -Ddev_llvm=true)");
+    const dev_mcp_step = b.step("dev-mcp", "Fast dev build: only fgo-mcp (self-hosted backend unless -Ddev_llvm=true)");
+    dev_server_step.dependOn(&server_dev_install.step);
+    dev_mcp_step.dependOn(&mcp_dev_install.step);
+    dev_server_step.dependOn(&install_stb.step);
+    dev_mcp_step.dependOn(&install_stb.step);
+    if (install_shim_step) |s| {
+        dev_server_step.dependOn(s);
+        dev_mcp_step.dependOn(s);
     }
 
     const run_step = b.step("run", "Run fgo-server");

@@ -1,9 +1,8 @@
 //! 设备抽象接口（Zig 式接口：指针 + vtable）。
 //!
-//! 语义与旧 Go 版 internal/device.Device 一一对应：
+//! Device 接口语义：
 //! 坐标为归一化值 0..1，截图返回原始分辨率 RGBA。
 //! launch/stop 为可选能力（仅 ADB 实现，其余返回 NotImplemented），
-//! 与旧 Go 版的 AppDevice 可选接口语义一致。
 
 const std = @import("std");
 const vision = @import("vision.zig");

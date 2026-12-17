@@ -6,4 +6,7 @@ debug/
 third_party/opencv-shim/work/
 logs/
 assets/cards-src/
+assets/portraits-src/
 assets/cards-missing.txt
+servant_inventory.json
+servant_inventory_equips.json

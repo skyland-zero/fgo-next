@@ -18,8 +18,8 @@ function parseArgs(argv) {
 const args = parseArgs(process.argv);
 const exe = args.exe || 'D:\\Coding\\fgo-next\\zig-out\\bin\\fgo-mcp.exe';
 const templates = args.templates || 'assets/templates';
-const templatesFallback = args['templates-fallback'] || '../fgo-go/assets/templates';
-const ocr = args.ocr || '../fgo-go/assets/ocr';
+const templatesFallback = args['templates-fallback'] || 'assets/templates';
+const ocr = args.ocr || 'assets/ocr';
 const device = args.device || '127.0.0.1:16384';
 const task = args.task || 'interlude';
 const screenshotDir = args['screenshot-dir'] || 'D:\\Coding\\fgo-next\\debug\\mcp_shots';

@@ -6,7 +6,6 @@
 > D2 落点：`src/device_mumu.zig`（Paths/实例/版本门槛/nemu 加载与注册表/键码映射）、
 > `src/device_mumu_win.zig`（Toolhelp 进程发现）；引擎 devices 合并 MuMu 条目在前、
 > connect 按 `mumu:<index>` 分发、空 serial 优先运行中 MuMu 实例。
-> 事实基线：旧工程 `fgo-go/internal/device/` 双通道已在 MuMu 与真机实测过；
 > 本方案在此基础上按 MaaFramework 的控制器设计补强，逐项对标见第 2 节。
 
 ## 1. 目标与范围
@@ -21,12 +20,11 @@
 
 | Maa / MaaFramework 设计 | 出处 | 本项目取舍 |
 |---|---|---|
-| 截图方法分级：EncodeToFileAndPull（慢/高兼容）< Encode < RawWithGzip（中/高兼容）< RawByNetcat < Minicap（有损，不推荐）< EmulatorExtras（最快/仅模拟器）；框架在连接时逐个探测取最快可用 | `MaaFramework/include/MaaFramework/MaaDef.h:307-342` | 借"按方法探测取最快"的结构，**首发只实现两档**：EmulatorExtras（MuMu）与 RawWithGzip（ADB），与旧工程实测组合一致；其余方法列为后续可选档 |
+| 截图方法分级：EncodeToFileAndPull（慢/高兼容）< Encode < RawWithGzip（中/高兼容）< RawByNetcat < Minicap（有损，不推荐）< EmulatorExtras（最快/仅模拟器）；框架在连接时逐个探测取最快可用 | `MaaFramework/include/MaaFramework/MaaDef.h:307-342` | 借"按方法探测取最快"的结构，**首发只实现两档**：EmulatorExtras（MuMu）与 RawWithGzip（ADB）；其余方法列为后续可选档 |
 | 输入方法优先级：EmulatorExtras > Maatouch > MinitouchAndAdbKey > AdbShell；默认档排除 EmulatorExtras，需配置开启 | `MaaDef.h:344-370` | 同上取两档：MuMu 走 nemu 输入、ADB 走 AdbShell。AdbShell 慢但兼容性最高，游戏点击场景足够 |
 | 设备发现（Toolkit）：按进程关键字识别模拟器家族（MuMu v3/v4/v5+）、解析其管理器输出拿到实例与 ADB 端口、生成设备配置（含 extras 的实例索引） | `MaaFramework/source/MaaToolkit/AdbDevice/AdbDeviceWin32Finder.cpp` | 借版本探测：`MuMuNxDevice.exe`→v5+、`MuMuPlayer.exe`→v4；并借其门槛判断——**MuMuManager 版本 ≥ 6.3.2.0 才支持 extras 输入**，低于门槛该实例只走 ADB |
-| MuMu extras：动态加载 `external_renderer_ipc.dll`，静态连接表 + 连接互斥（同实例句柄引用计数）、display_id 按应用启停清缓存、分辨率变化时断开重连、触摸 `contact+1`、touch_move 与 touch_down 同函数、Android→Linux 键码映射表 | `MaaFramework/source/MaaAdbControlUnit/EmulatorExtras/MuMuPlayerExtras.{h,cpp}` | 全盘借鉴（见第 4 节），其中键码映射是旧工程没有的一课：旧 Go 版把 Android keycode 直接传给了 nemu，按键在 MuMu 上实际是错的，新版必须做映射 |
+| MuMu extras：动态加载 `external_renderer_ipc.dll`，静态连接表 + 连接互斥（同实例句柄引用计数）、display_id 按应用启停清缓存、分辨率变化时断开重连、触摸 `contact+1`、touch_move 与 touch_down 同函数、Android→Linux 键码映射表 | `MaaFramework/source/MaaAdbControlUnit/EmulatorExtras/MuMuPlayerExtras.{h,cpp}` | 全盘借鉴（见第 4 节），其中键码映射必须把 Android keycode 转为 Linux 键码（MuMu 实际需要） |
 | 截图行序翻转（`cv::flip` 垂直翻转）、RGBA 处理 | `MuMuPlayerExtras.cpp:93-99` | 借语义：逐行逆序 memcpy 到自有缓冲，不依赖 OpenCV |
-| 旧工程已验证实现（基线，不重复论证） | `fgo-go/internal/device/{adb,open,mumu,mumu_win}.go` | ADB 的 screencap\|gzip 协议与"以截图实际尺寸为坐标基准"教训、MuMu 的实例枚举与 warmup、设备列表合并规则（MuMu 条目优先）全部平移 |
 
 ## 3. 模块与接口（对应现有骨架）
 
@@ -80,7 +78,7 @@ src/http_server.zig     /api/devices、/api/device/connect 路由接真
   最后 `touch_up(contact+1)`。整段手势在一把设备互斥锁内完成，中途取消也要补 `touch_up`。
 - 按键：`nemu_input_event_key_down/up`，**必须先做 Android→Linux 键码映射**
   （表见 `MuMuPlayerExtras.cpp:222-338`，如 BACK 4→158、ENTER 66→28、ESCAPE 111→1、HOME 3→102），
-  未知键码回退原值并记 warn——这是对旧 Go 实现的纠正，单测要覆盖这几个常用键。
+  未知键码回退原值并记 warn，单测要覆盖这几个常用键。
 - 文本：`nemu_input_text(handle, 字节长度, c_str)`（与 Maa 一致按字节计长，含中文）。
 
 ## 5. ADB 通道：模拟器与真机（D1 先行，D3 加固）

@@ -1,5 +1,5 @@
 // 前后端契约的 TS 镜像：与 Zig 端 src/api.zig 一一对应，
-// 改一处必须改两处。字段名（snake_case）与旧 Go 工程 service.go 一致。
+// 改一处必须改两处。字段名统一 snake_case。
 
 export interface VersionInfo {
   impl: string;

@@ -6,8 +6,7 @@
       "command": [
         "D:\\Coding\\fgo-next\\zig-out\\bin\\fgo-mcp.exe",
         "-templates", "assets/templates",
-        "-templates-fallback", "../fgo-go/assets/templates",
-        "-ocr", "../fgo-go/assets/ocr"
+        "-ocr", "assets/ocr"
       ],
       "enabled": true
     }

@@ -180,7 +180,7 @@ pub const Engine = struct {
         };
     }
 
-    /// 设置模板回退目录（开发期旧工程模板；空串=清除）。
+    /// 设置模板回退目录（空串=清除）。
     pub fn setTemplatesFallback(self: *Engine, dir: []const u8) void {
         self.templates.setFallback(dir);
     }
@@ -1219,7 +1219,7 @@ try w.print("\",\"ap_current\":{d},\"ap_max\":{d},\"master_level\":{d},\"apples_
     }
 
     /// GET /api/devices：MuMu 实例条目在前（高速通道）、ADB 设备在后。
-    /// 任一路枚举失败时只要另一路有结果就正常返回（旧 Go 版 List 语义）。
+    /// 任一路枚举失败时只要另一路有结果就正常返回。
     /// MuMuManager 版本 < 6.3.2.0 的实例仍展示，但在 name 上标注高速通道不可用。
     pub fn devicesJson(self: *Engine, alloc: std.mem.Allocator) ![]u8 {
         var mumu_paths: ?device_mumu.Paths = null;
@@ -1448,7 +1448,7 @@ try w.print("\",\"ap_current\":{d},\"ap_max\":{d},\"master_level\":{d},\"apples_
     }
 
     /// 启动任务（注册表分发；preview 与 farm（Phase 3）已接真循环，其余为骨架桩）。
-    /// 未连设备时先自动连接（同旧 Go 版 ensureConnected）。
+    /// 未连设备时先自动连接。
     pub fn startTaskOpts(self: *Engine, task_id: []const u8, interval_ms: i64, farm: task_farm.FarmOptions) device.CallError!void {
         const def = tasks_mod.find(task_id) orelse {
             const msg = std.fmt.allocPrint(self.allocator, "未知任务: {s}", .{task_id}) catch {
@@ -1532,7 +1532,8 @@ try w.print("\",\"ap_current\":{d},\"ap_max\":{d},\"master_level\":{d},\"apples_
             farm_opts.output = self.replaceOwned(&self.task_output, farm.output);
             farm_opts.inventory_scope = self.replaceOwned(&self.task_inventory_scope, farm.inventory_scope);
             farm_opts.inventory_equip_filter = self.replaceOwned(&self.task_inventory_equip_filter, farm.inventory_equip_filter);
-        } else if (std.mem.eql(u8, def.def.id, "enhance")) {
+        } else if (std.mem.eql(u8, def.def.id, "enhance") or std.mem.eql(u8, def.def.id, "skill-up") or std.mem.eql(u8, def.def.id, "append-skill")) {
+            // 三个强化任务共用 servant_id：必须拷贝持有，否则 MCP/HTTP 调用方的借用字符串释放后变乱码（2026-12-17 实测）。
             farm_opts.enhance_servant_id = self.replaceOwned(&self.task_enhance_servant, farm.enhance_servant_id);
         } else if (std.mem.eql(u8, def.def.id, "close-game")) {
             farm_opts.pkg = self.replaceOwned(&self.task_pkg, farm.pkg);
@@ -1864,7 +1865,7 @@ try w.print("\",\"ap_current\":{d},\"ap_max\":{d},\"master_level\":{d},\"apples_
     }
 
     /// preview 任务体：周期截图 → 编码 JPEG → 存缓存 → 发 frame 事件。
-    /// 行为对照旧 Go 版 previewTask（interval 默认 300ms、截图失败告警继续）。
+    /// 行为：interval 默认 300ms、截图失败告警继续。
     /// 任务线程收尾（preview 与桩共用）：复位状态并发结束日志与状态事件。
     fn finishTask(self: *Engine, name: []const u8) void {
         self.mutex.lockUncancelable(self.io);
@@ -1961,6 +1962,7 @@ try w.print("\",\"ap_current\":{d},\"ap_max\":{d},\"master_level\":{d},\"apples_
         defer self.capture_mutex.unlock(self.io);
 
         // 任务运行中且缓存足够新时直接发缓存；无消费者时任务帧不编码，过期则现场抓一帧。
+        // HTTP /api/screenshot 保留此语义；MCP 走 captureNow，绝不使用缓存。
         {
             self.mutex.lockUncancelable(self.io);
             const now_ms: i64 = @intCast(@divTrunc(std.Io.Timestamp.now(self.io, .awake).toNanoseconds(), 1_000_000));
@@ -1977,6 +1979,20 @@ try w.print("\",\"ap_current\":{d},\"ap_max\":{d},\"master_level\":{d},\"apples_
                 return c;
             }
         }
+        return self.captureLocked(seq_out);
+    }
+
+    /// fgo-mcp screenshot：无条件现抓一帧，绝不使用缓存帧。
+    /// 调试要求「所见即当前屏幕」：即便任务在跑、缓存很新，也重新从设备取图。
+    pub fn captureNow(self: *Engine, seq_out: *u64) device.CallError![]u8 {
+        self.capture_mutex.lockUncancelable(self.io);
+        defer self.capture_mutex.unlock(self.io);
+        return self.captureLocked(seq_out);
+    }
+
+    /// 现抓一帧：取设备截图 → 编码 → 刷新缓存/seq → 返回副本。
+    /// 调用方必须持有 capture_mutex。
+    fn captureLocked(self: *Engine, seq_out: *u64) device.CallError![]u8 {
 
         const dev_obj: ?device.Device = blk: {
             self.mutex.lockUncancelable(self.io);
@@ -2151,6 +2167,18 @@ test "事件环形缓冲淘汰最旧（512 条上限）" {
     const first = (try eng.eventAfter(0, testing.allocator)).?;
     defer testing.allocator.free(first.data);
     try testing.expectEqual(@as(u64, 9), first.id);
+}
+
+test "captureNow 不复用缓存帧（未连设备时也不返回注入的假帧）" {
+    const testing = std.testing;
+    var eng = Engine.init(testing.allocator, testing.io, "adb", "assets/templates");
+    defer eng.deinit();
+    eng.latest_jpeg = try testing.allocator.dupe(u8, "\xFF\xD8fakejpeg");
+    eng.frame_seq = 7;
+    eng.running = true;
+    var seq: u64 = 0;
+    try testing.expectError(error.DeviceUnavailable, eng.captureNow(&seq));
+    try testing.expectEqual(@as(u64, 7), seq);
 }
 
 test "运行中 captureFresh 直接发缓存帧" {

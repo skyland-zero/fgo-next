@@ -3523,7 +3523,7 @@ const FakeDevice = struct {
 
 test "ClassicTurn 宝具就绪时先点一号宝具" {
     const alloc = std.testing.allocator;
-    var store = @import("../templates.zig").TemplateStore.init(alloc, std.testing.io, "../fgo-go/assets/templates");
+    var store = @import("../templates.zig").TemplateStore.init(alloc, std.testing.io, "assets/templates");
     defer store.deinit();
     store.region = "cn";
 
@@ -3586,7 +3586,7 @@ test "ClassicTurn 宝具就绪时先点一号宝具" {
 
 test "PlanTurn 按计划点卡（1,3,5）并跳过技能" {
     const alloc = std.testing.allocator;
-    var store = @import("../templates.zig").TemplateStore.init(alloc, std.testing.io, "../fgo-go/assets/templates");
+    var store = @import("../templates.zig").TemplateStore.init(alloc, std.testing.io, "assets/templates");
     defer store.deinit();
     store.region = "cn";
 

@@ -3,9 +3,8 @@
 //! Detect：一帧多问、TM_SQDIFF_NORMED + alpha mask、默认阈值 0.05、
 //! 识别前把截图归一化到 1280x720）。
 //!
-//! 旧 Go 版 core.Context 是同形状的先行实现，本文件以其接口为对照、按
-//! FGO-py/Maa 语义落地（见 PLAN.md 进度记录的来源纠正注记）；引擎侧的
-//! 帧缓存回写（OnFrame 等价回调）按旧 Go 引擎束对接。
+//! //! FGO-py/Maa 语义落地（见 PLAN.md 进度记录的来源纠正注记）；引擎侧的
+//! 帧缓存回写（OnFrame 等价回调）按事件束对接。
 //!
 //! 线程约定：Context 由单个任务线程持有使用（无内部锁）；引擎的取消令牌
 //! 是唯一的跨线程同步点。Refresh 替换当前帧后，之前返回的帧指针失效。
@@ -1919,7 +1918,7 @@ fn nowNs(io: std.Io) i128 {
     return std.Io.Timestamp.now(io, .awake).toNanoseconds();
 }
 
-// ---- 测试（对照旧 context_test.go 用例语义，语义来源见文件头注记） ----
+// ---- 测试（语义来源见文件头注记） ----
 
 const FakeDevice = struct {
     alloc: std.mem.Allocator,
@@ -2025,7 +2024,7 @@ test "取消令牌" {
 
 test "Match 找到 attack 并点击中心 (TestContextMatchThenTap)" {
     const alloc = std.testing.allocator;
-    var store = templates_mod.TemplateStore.init(alloc, std.testing.io, "../fgo-go/assets/templates");
+    var store = templates_mod.TemplateStore.init(alloc, std.testing.io, "assets/templates");
     defer store.deinit();
     var frame_img = battleFrame(alloc, &store, 1157, 637) catch |err| {
         if (err == error.FileNotFound) return error.SkipZigTest;
@@ -2054,7 +2053,7 @@ test "Match 找到 attack 并点击中心 (TestContextMatchThenTap)" {
 
 test "Match 未命中时不误报 (TestContextMatchMiss)" {
     const alloc = std.testing.allocator;
-    var store = templates_mod.TemplateStore.init(alloc, std.testing.io, "../fgo-go/assets/templates");
+    var store = templates_mod.TemplateStore.init(alloc, std.testing.io, "assets/templates");
     defer store.deinit();
     var frame_img = battleFrame(alloc, &store, 10, 10) catch |err| {
         if (err == error.FileNotFound) return error.SkipZigTest;
@@ -2078,7 +2077,7 @@ fn condAttack(_: *anyopaque, ctx: *Context) bool {
 
 test "WaitUntil 条件满足返回、超时报错 (TestWaitUntil)" {
     const alloc = std.testing.allocator;
-    var store = templates_mod.TemplateStore.init(alloc, std.testing.io, "../fgo-go/assets/templates");
+    var store = templates_mod.TemplateStore.init(alloc, std.testing.io, "assets/templates");
     defer store.deinit();
     var frame_img = battleFrame(alloc, &store, 1157, 637) catch |err| {
         if (err == error.FileNotFound) return error.SkipZigTest;
@@ -2102,7 +2101,7 @@ fn condNever(_: *anyopaque, _: *Context) bool {
 
 test "WaitUntil 被取消立即返回" {
     const alloc = std.testing.allocator;
-    var store = templates_mod.TemplateStore.init(alloc, std.testing.io, "../fgo-go/assets/templates");
+    var store = templates_mod.TemplateStore.init(alloc, std.testing.io, "assets/templates");
     defer store.deinit();
     var fake = FakeDevice{ .alloc = alloc, .frame_pix = &.{} };
     defer fake.taps.deinit(alloc);
@@ -2115,7 +2114,7 @@ test "WaitUntil 被取消立即返回" {
 
 test "OCR 无帧与未启用分别报错" {
     const alloc = std.testing.allocator;
-    var store = templates_mod.TemplateStore.init(alloc, std.testing.io, "../fgo-go/assets/templates");
+    var store = templates_mod.TemplateStore.init(alloc, std.testing.io, "assets/templates");
     defer store.deinit();
     var frame_img = battleFrame(alloc, &store, 1157, 637) catch |err| {
         if (err == error.FileNotFound) return error.SkipZigTest;
@@ -2136,7 +2135,7 @@ test "OCR 无帧与未启用分别报错" {
 
 test "MatchAny 跳过缺失模板并选最优" {
     const alloc = std.testing.allocator;
-    var store = templates_mod.TemplateStore.init(alloc, std.testing.io, "../fgo-go/assets/templates");
+    var store = templates_mod.TemplateStore.init(alloc, std.testing.io, "assets/templates");
     defer store.deinit();
     var frame_img = battleFrame(alloc, &store, 1157, 637) catch |err| {
         if (err == error.FileNotFound) return error.SkipZigTest;

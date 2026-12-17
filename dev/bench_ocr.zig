@@ -280,7 +280,7 @@ fn preprocessDet(frame: []const u8, fw: usize, fh: usize, out: []f32) struct { n
     return .{ .nw = nw, .nh = nh, .sx = @as(f64, @floatFromInt(nw)) / @as(f64, @floatFromInt(fw)), .sy = @as(f64, @floatFromInt(nh)) / @as(f64, @floatFromInt(fh)) };
 }
 
-// ---------- DB 后处理（移植 ingot dbpost.go 语义） ----------
+// ---------- DB 后处理（移植 ingot DB 后处理语义） ----------
 
 const Pt = struct { x: f64, y: f64 };
 
@@ -500,9 +500,9 @@ fn boxesFromProb(
 // ---------- 驱动 ----------
 
 const default_dll = "C:\\Windows\\System32\\onnxruntime.dll";
-const default_rec = "D:\\Coding\\fgo-go\\assets\\ocr\\ch_PP-OCRv4_rec_mobile.onnx";
-const default_det = "D:\\Coding\\fgo-go\\assets\\ocr\\ch_PP-OCRv4_det_mobile.onnx";
-const default_dict = "D:\\Coding\\fgo-go\\assets\\ocr\\ppocr_keys_v1.txt";
+const default_rec = "assets/ocr/ch_PP-OCRv4_rec_mobile.onnx";
+const default_det = "assets/ocr/ch_PP-OCRv4_det_mobile.onnx";
+const default_dict = "assets/ocr/ppocr_keys_v1.txt";
 const default_frame = "C:\\Users\\skyland\\AppData\\Local\\Temp\\opencode\\ortbench\\frame.rgba";
 
 pub fn main(init: std.process.Init) !void {

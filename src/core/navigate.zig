@@ -435,7 +435,7 @@ fn panAndTapSpot(ctx: *context.Context, entry: places.Entry) bool {
         switch (action) {
             .tap => |p| {
                 ctx.techLogf("info", "点击地图地点 ({d:.0},{d:.0})", .{ p.x, p.y });
-                // FGO-py Map.__call__ / 旧 Go mapPlace：平移到位后先空格两次
+                // FGO-py Map.__call__：平移到位后先空格两次
                 // （确认/展开地图），再点地点；两次空格均有 atlas 相机识别证据。
                 keys.tapCenter(ctx, spaceRect());
                 _ = ctx.sleepMs(300);

@@ -62,7 +62,7 @@ pub const Ocr = struct {
     }
 };
 
-/// 从文本提取数字（与 Go 版 OCR.Int 同义；无数字返回 0，溢出饱和 maxInt(i64)）。
+/// 从文本提取数字（无数字返回 0，溢出饱和 maxInt(i64)）。
 pub fn parseDigits(text: []const u8) i64 {
     var v: i64 = 0;
     var any = false;
