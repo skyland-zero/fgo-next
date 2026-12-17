@@ -107,7 +107,7 @@ AGPL-3.0）`assets/resource/cn/image/`，已登记：
 `bond_fill/` 取自 **MaaFgo**（AGPL-3.0）`battle/{配置变更,编队决定,助战标记}.png`、
 `从者技能强化/卸下.png`、`EquipFaces/{礼装决定,满破判断}.png`、
 `整理礼物盒/图标缩放按钮大.png`，用于编队页定界/提交与礼装操作。
-`bond_fill/编成限制.png` 另为本项目 MuMu 国服实机截图（1280×720，裁图 140×35；透明 mask 仅含金色「编成限制」标题文字），用于在 OCR 读空的受限编队说明页识别 `hasRestrictedFormationBanner`，thr 0.08。
+`bond_fill/编成限制.png`（140×35，遮罩金色标题文字）与 `bond_fill/编队限制.png`（112×30，遮罩卡片徽标黄色文字）为本项目 MuMu 国服实机截图裁剪的透明 mask 模板，用于在 OCR 读空的受限编队说明/队伍确认页识别 `hasRestrictedFormationBanner`（实机命中 ≤0.001，普通编队/战斗/列表 ≥0.22），thr 0.08。
 
 `enhance/` 取自 **MaaFgo**（AGPL-3.0）`assets/resource/{cn,base}/image/`
 下的 `强化从者/` 与 `从者技能强化/`（以及根目录 `决定.png`/`实行按钮.png`），

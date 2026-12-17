@@ -693,11 +693,12 @@ pub fn hasRestriction(ctx: *const context.Context) bool {
 /// 这类关卡不能用常规攻略编队写入（没有编队栏号，开关切栏会失败）。
 pub fn hasRestrictedFormationBanner(ctx: *const context.Context) bool {
     const title_roi = Rect{ .x = 500, .y = 18, .w = 440, .h = 125 };
-    // 限制说明页（如「请将阿维斯布隆设置为首发队员」）的金/暗标题 OCR 实测读空，
-    // 以透明 mask 文字模板为主证据（实机命中 0.006）。
+    // 限制说明页（如「请将阿维斯布隆设置为首发队员」）的金/暗标题与卡片「编队限制」
+    // 徽标 OCR 实测读空，两侧均以透明 mask 文字模板为主证据（实机 0.006 / 0.000）。
     if (ctx.match("bond_fill/编成限制", title_roi, 0.08).found) return true;
+    const badge_roi = Rect{ .x = 40, .y = 310, .w = 200, .h = 80 };
+    if (ctx.match("bond_fill/编队限制", badge_roi, 0.08).found) return true;
     if (hasAnyText(ctx, title_roi, &.{ "单骑出击", "编制限制", "编成限制", "编队限制" })) return true;
-    const badge_roi = Rect{ .x = 55, .y = 360, .w = 190, .h = 90 };
     return hasAnyText(ctx, badge_roi, &.{ "编队限制", "编成限制", "编制限制" });
 }
 
