@@ -863,7 +863,7 @@ pub const Engine = struct {
         try w.print("\",\"turn\":{d},\"progress\":\"", .{self.turn});
         try api.writeJsonStringContent(w, self.progress);
 try w.print("\",\"ap_current\":{d},\"ap_max\":{d},\"master_level\":{d},\"apples_gold\":{d},\"apples_silver\":{d},\"apples_copper\":{d},\"apples_blue\":{d}", .{ self.ap_current, self.ap_max, self.master_level, self.apples[0], self.apples[1], self.apples[2], self.apples[3] });
-        try w.writeAll("\",\"updated_at\":\"");
+        try w.writeAll(",\"updated_at\":\"");
         try w.writeAll(now);
         try w.writeAll("\"}");
         return aw.toOwnedSlice();

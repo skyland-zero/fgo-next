@@ -787,6 +787,9 @@ pub fn hasSkip(ctx: *const context.Context) bool {
     // 白字「跳过」OCR 在国服剧情页不稳定（实测只出 "BI"），
     // 先尝试 OCR，再走蒙版模板；模板命中时排除纯白过场屏、有「后退」按钮或非剧情右上角标题的界面。
     if (hasAnyText(ctx, skip, &.{ "跳过", "SKIP" })) return true;
+    // 活动/公告类弹窗（如「终章开幕」）右上角的白 X 关闭按钮会被「跳过文字」模板以
+    // 0.13 误命中（实测）；帮助弹窗关闭叉号模板精确命中（该弹窗 0.004）时不是剧情页。
+    if (ctx.match("lottery/draw100_help_close_cn", top_close, 0.08).found) return false;
     const hit = ctx.match("battle/跳过文字", skip_search, 0.3);
     if (!hit.found) return false;
     const img = ctx.frame() orelse return false;

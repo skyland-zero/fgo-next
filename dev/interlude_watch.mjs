@@ -51,7 +51,11 @@ const proc = spawn(EXE, ['-templates', TEMPLATES, '-templates-fallback', FALLBAC
 
 proc.stderr.on('data', d => {
   for (const line of d.toString('utf8').split(/\r?\n/)) {
-    if (line.trim()) log('[mcp-err] ' + line.trim());
+    const t = line.trim();
+    if (!t) continue;
+    // MuMu 渲染/输入层每次触控都会往 stderr 打坐标轨迹，逐行记录会淹没监控日志。
+    if (/^(x: \d+, y: \d+, width:|after convert, x_point:)/.test(t)) continue;
+    log('[mcp-err] ' + t);
   }
 });
 
