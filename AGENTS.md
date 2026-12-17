@@ -156,6 +156,9 @@ nsh run .                                   # 开发运行（热更新）
   例外是裁剪 OpenCV shim（`third_party/opencv-shim/`，core+imgproc 静态单 DLL、动态加载可选）。
 - 帧缓冲复用不逐帧分配；模板懒加载；mask 目标格式为 bitset；ORT 会话限线程数。
 - 新依赖入场规则：优先 vendored 单头文件 C 库，新增前先量编译时间基线。
+- **风格参考**：`.agents/skills/zig-tiger-style`（TigerBeetle 风格，Apache-2.0）作为编码风格参考，不是硬规则。
+  项目例外：允许 vendored 依赖与预编译 DLL；探针/工具脚本沿用现有 `.mjs` / `.ps1`；
+  不主动跑单测（见上；仅用户明确指定时执行）；100 列上限与命名规范按现有代码风格执行，不强制重构。
 
 ## 阶段状态（以 PLAN.md 进度记录为准）
 
