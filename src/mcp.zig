@@ -85,7 +85,13 @@ const tool_defs = [_]ToolDef{
         .name = "identify_servant",
         .description = "从当前帧的 ROI 识别从者（只读）：归一化特征余弦相似度 + 次名 margin 判定，或缩放模板 SQDIFF；返回 id/名称/分数/次名/落点。用于校准选人与核验，不点击、不消耗材料",
         .schema = "{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"integer\",\"default\":0},\"y\":{\"type\":\"integer\",\"default\":0},\"w\":{\"type\":\"integer\",\"default\":1280},\"h\":{\"type\":\"integer\",\"default\":720},\"method\":{\"type\":\"string\",\"enum\":[\"feature\",\"sqdiff\"],\"default\":\"feature\"},\"class\":{\"type\":\"string\",\"description\":\"可选：按职阶过滤候选（如 berserker/saber）\"},\"rarity\":{\"type\":\"integer\",\"description\":\"可选：按稀有度过滤候选\"},\"id\":{\"type\":\"string\",\"description\":\"可选：只识别指定图鉴ID（如 704000 摩根）\"},\"prefix\":{\"type\":\"string\",\"description\":\"模板前缀，默认 servant_face_cn/（128/158px 列表头像格的眼部特征模板，x/y/w/h 传单个整格）；method=sqdiff 才可用 servant_card_cn/ 完整立绘\"},\"threshold\":{\"type\":\"number\",\"description\":\"feature 余弦阈值，默认 0.88；sqdiff 命中阈值，默认 0.22\"},\"margin\":{\"type\":\"number\",\"description\":\"feature 第一名与第二名最小差，默认 0.12\"}}}",
-    },    .{
+    },
+    .{
+        .name = "probe_feature",
+        .description = "只读调试：把当前帧 ROI 与任意模板文件（如 NarrowFigures/f_40001003）各自缩到 48x20 彩色归一化特征后返回余弦相似度；用于校准裁剪区域",
+        .schema = "{\"type\":\"object\",\"properties\":{\"template\":{\"type\":\"string\"},\"x\":{\"type\":\"integer\",\"default\":0},\"y\":{\"type\":\"integer\",\"default\":0},\"w\":{\"type\":\"integer\",\"default\":1280},\"h\":{\"type\":\"integer\",\"default\":720}},\"required\":[\"template\"]}",
+    },
+    .{
         .name = "identify_equip",
         .description = "从当前帧的 ROI 识别概念礼装（只读）：彩色归一化特征余弦 + 次名 margin；x/y/w/h 传单个卡面图块（列表横带或编队礼装槽），prefix 选模板集（EquipFaces/list/ 或 equipfaces_cn/）。用于校准礼装识别，不点击",
         .schema = "{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"integer\",\"default\":0},\"y\":{\"type\":\"integer\",\"default\":0},\"w\":{\"type\":\"integer\",\"default\":1280},\"h\":{\"type\":\"integer\",\"default\":720},\"prefix\":{\"type\":\"string\",\"description\":\"模板前缀，默认 EquipFaces/list/\"},\"id\":{\"type\":\"string\",\"description\":\"可选：只比对指定礼装图鉴ID（如 9403990）\"},\"threshold\":{\"type\":\"number\",\"description\":\"余弦阈值，默认 0.88\"},\"margin\":{\"type\":\"number\",\"description\":\"第一名与第二名最小差，默认 0.12\"}}}",
@@ -756,6 +762,29 @@ const Server = struct {
                     try r.put(a, "best", .{ .object = bo });
                 }
             }
+            return self.okValue(a, .{ .object = r });
+        }
+        if (std.mem.eql(u8, name, "probe_feature")) {
+            _ = ctx.refresh() catch return self.failEngine(a, "取帧失败");
+            const tname = getStr(args, "template") orelse return self.missing(a, "template");
+            const ef = fgo.core_equip_face;
+            const region = vision.Rect{
+                .x = @intCast(getInt(args, "x", 0)),
+                .y = @intCast(getInt(args, "y", 0)),
+                .w = @intCast(getInt(args, "w", 1280)),
+                .h = @intCast(getInt(args, "h", 720)),
+            };
+            const img = ctx.frame() orelse return self.failEngine(a, "取帧失败");
+            const live = try a.alloc(f32, ef.feature_len);
+            defer a.free(live);
+            const tpl = try a.alloc(f32, ef.feature_len);
+            defer a.free(tpl);
+            const ok_live = ef.fillRegionFeature(img, region, live);
+            const ok_tpl = ef.templateFeature(&ctx, a, tname, tpl);
+            var r: Obj = .empty;
+            try r.put(a, "live_ok", .{ .bool = ok_live });
+            try r.put(a, "tpl_ok", .{ .bool = ok_tpl });
+            if (ok_live and ok_tpl) try r.put(a, "cosine", numberValue(f64, ef.cosine(live, tpl)));
             return self.okValue(a, .{ .object = r });
         }
         if (std.mem.eql(u8, name, "identify_equip")) {

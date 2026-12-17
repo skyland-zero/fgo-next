@@ -45,7 +45,8 @@ pub const skip = Rect{ .x = 1143, .y = 24, .w = 80, .h = 35 };
 pub const skip_search = Rect{ .x = 1120, .y = 8, .w = 160, .h = 64 };
 pub const title_wide = Rect{ .x = 900, .y = 0, .w = 380, .h = 95 };
 pub const confirm_yes = Rect{ .x = 756, .y = 535, .w = 144, .h = 49 };
-pub const return_list = Rect{ .x = 25, .y = 105, .w = 150, .h = 45 };
+/// 专属地图左上角「前往幕间物语」按钮搜索区（含按钮本体 160×66 + 余量）。
+pub const return_list = Rect{ .x = 0, .y = 90, .w = 195, .h = 95 };
 /// 点击幕间条目后的「该关卡将在战斗前进行编队。是否开始关卡？」确认框按钮区。
 pub const start_confirm = Rect{ .x = 680, .y = 500, .w = 300, .h = 120 };
 /// 队伍确认页「编制限制：限制对象从者不可作为候补队员出击」弹窗（国服实测）。
@@ -674,22 +675,10 @@ pub fn isInterludeList(ctx: *const context.Context) bool {
     return ctx.match("chaldea_gate/标题-幕间物语", list_title, 0.08).found and hasBack(ctx);
 }
 
-/// 专属地图：后退按钮 + 非总列表 + 行/绿卡证据（fail-closed，不把列表误判地图）。
+/// 专属地图：严格以左上「前往幕间物语」按钮模板命中为唯一证据（不再用行/绿卡宽松判定）。
 pub fn isOnMap(ctx: *const context.Context, detect: *const detect_mod.Detect) bool {
     _ = detect;
-    if (!hasBack(ctx)) return false;
-    if (isInterludeList(ctx)) return false;
-    const img = ctx.frame() orelse return false;
-    const alloc = ctx.deps.allocator;
-    const candidates = rowCandidates(alloc, img) catch return false;
-    defer alloc.free(candidates);
-    for (candidates) |c| {
-        const j = classify(ctx, c, true);
-        if (j.accepted != null or j.locked or j.completed) return true;
-    }
-    const greens = greenRowTops(alloc, img) catch return false;
-    defer alloc.free(greens);
-    return greens.len > 0;
+    return hasReturnToList(ctx);
 }
 
 pub fn hasRestriction(ctx: *const context.Context) bool {
@@ -704,6 +693,9 @@ pub fn hasRestriction(ctx: *const context.Context) bool {
 /// 这类关卡不能用常规攻略编队写入（没有编队栏号，开关切栏会失败）。
 pub fn hasRestrictedFormationBanner(ctx: *const context.Context) bool {
     const title_roi = Rect{ .x = 500, .y = 18, .w = 440, .h = 125 };
+    // 限制说明页（如「请将阿维斯布隆设置为首发队员」）的金/暗标题 OCR 实测读空，
+    // 以透明 mask 文字模板为主证据（实机命中 0.006）。
+    if (ctx.match("bond_fill/编成限制", title_roi, 0.08).found) return true;
     if (hasAnyText(ctx, title_roi, &.{ "单骑出击", "编制限制", "编成限制", "编队限制" })) return true;
     const badge_roi = Rect{ .x = 55, .y = 360, .w = 190, .h = 90 };
     return hasAnyText(ctx, badge_roi, &.{ "编队限制", "编成限制", "编制限制" });
@@ -719,7 +711,7 @@ pub fn hasAutoFormationConfirm(ctx: *const context.Context) bool {
     // 弹窗标题/按钮 OCR 实测为空，模板命中是主证据；OCR 仅作旧版兜底。
     return findAutoFormationConfirmBtn(ctx).hit.found or
         (hasText(ctx, auto_formation_title, "自动编成执行确认") and
-         hasText(ctx, auto_formation_button, "自动编成"));
+            hasText(ctx, auto_formation_button, "自动编成"));
 }
 
 pub fn hasThirdSlotSelect(ctx: *const context.Context) bool {
@@ -939,8 +931,13 @@ pub fn findStoryChoiceRect(ctx: *const context.Context) ?Rect {
     return null;
 }
 
+/// 地图左上「前往幕间物语」按钮（透明 mask 模板，IO / 地图判定入口；不再走 OCR）。
+pub fn findReturnToList(ctx: *const context.Context) context.MatchHit {
+    return ctx.match("chaldea_gate/前往幕间物语", return_list, 0.08);
+}
+
 pub fn hasReturnToList(ctx: *const context.Context) bool {
-    return hasAnyText(ctx, return_list, &.{ "前往幕间物语", "前往幕" });
+    return findReturnToList(ctx).found;
 }
 
 /// 出击拦截弹窗：礼装/从者仓库已满（国服实测 1008/1000 概念礼装）。

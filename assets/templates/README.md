@@ -38,6 +38,7 @@ AGPL-3.0）`assets/resource/cn/image/`，已登记：
 | `chaldea_gate/标题-迦勒底之门.png` | 本项目 MuMu 国服实机截图（2026-12-17，2560×1440 归一化 1280×720 裁图，280×58；透明 mask 仅含白字核心+深色描边） | 迦勒底之门页标题，替换原「迦勒底之门」OCR，ROI `(940,0,340,90)`，thr 0.08 |
 | `chaldea_gate/标题-幕间物语.png` | 本项目 MuMu 国服实机截图（2026-12-17，2560×1440 归一化 1280×720 裁图，224×58；透明 mask 仅含白字核心+深色描边） | 幕间物语总列表标题，替换原「幕间物语」OCR，ROI `(1000,0,280,90)`，thr 0.08 |
 | `chaldea_gate/幕间物语.png` | `cn/image/chaldea_gate/幕间物语.png`（200×68） | 迦门页的幕间物语页签，thr 0.08；**已是预裁图**（源 pipeline crop `[776,210,200,68]`），不要再裁 |
+| `chaldea_gate/前往幕间物语.png` | 本项目 MuMu 国服实机截图（`debug/mcp/diag-map.jpg`，1280×720，裁图 160×66；透明 mask 仅含深蓝文字/图标与按钮暗描边，排除亮底避免白屏误匹配） | 专属地图左上「前往幕间物语」按钮；地图判定 `isOnMap` 与返回列表点击的唯一证据，ROI `(0,90,195,95)`，thr 0.08 |
 | `后退按钮.png` | `cn/image/后退按钮.png`（129×31） | 幕间列表/专属地图返回，thr 0.08 |
 | `battle/是.png` | `cn/image/battle/是.png` | 跳过剧情确认弹窗，thr 0.08 |
 | `battle/开始.png` | `cn/image/开始.png`（MaaFgo `进本-编队提示-点击开始`） | 幕间点击条目后的「是否开始关卡」确认框，thr 0.08 |
@@ -106,6 +107,7 @@ AGPL-3.0）`assets/resource/cn/image/`，已登记：
 `bond_fill/` 取自 **MaaFgo**（AGPL-3.0）`battle/{配置变更,编队决定,助战标记}.png`、
 `从者技能强化/卸下.png`、`EquipFaces/{礼装决定,满破判断}.png`、
 `整理礼物盒/图标缩放按钮大.png`，用于编队页定界/提交与礼装操作。
+`bond_fill/编成限制.png` 另为本项目 MuMu 国服实机截图（1280×720，裁图 140×35；透明 mask 仅含金色「编成限制」标题文字），用于在 OCR 读空的受限编队说明页识别 `hasRestrictedFormationBanner`，thr 0.08。
 
 `enhance/` 取自 **MaaFgo**（AGPL-3.0）`assets/resource/{cn,base}/image/`
 下的 `强化从者/` 与 `从者技能强化/`（以及根目录 `决定.png`/`实行按钮.png`），

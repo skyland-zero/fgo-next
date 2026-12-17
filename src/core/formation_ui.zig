@@ -11,6 +11,8 @@ const vision = @import("../vision.zig");
 const keys = @import("keys.zig");
 const formations = @import("../formations.zig");
 const tables = @import("../tables.zig");
+const equip_face = @import("equip_face.zig");
+const servant_face = @import("servant_face.zig");
 
 const Rect = vision.Rect;
 const full = Rect{ .x = 0, .y = 0, .w = 1280, .h = 720 };
@@ -18,8 +20,6 @@ const full = Rect{ .x = 0, .y = 0, .w = 1280, .h = 720 };
 // 编队页关键按钮（决定/配置变更/卸下等）真匹配约 0.002~0.017；0.14 过松会把
 // 礼装选择页的其它蓝色按钮（约 0.12）误判为编辑页「决定」，收紧到 0.06。
 const th: f64 = 0.06;
-const face_th: f64 = 0.20;
-const equip_th: f64 = 0.12;
 const filter_th: f64 = 0.14;
 
 // 编队确认/编辑页 6 个卡位（来自 MaaFgo formation_action.py，task_bond_fill 已用）。
@@ -40,9 +40,6 @@ const equip_slots = [_]Rect{
     .{ .x = 1055, .y = 436, .w = 188, .h = 120 },
 };
 
-const list_roi = Rect{ .x = 70, .y = 165, .w = 1160, .h = 530 };
-// 概念礼装选择页顶部固定信息面板约占 y<355，卡片可见区在其下方。
-const equip_list_roi = Rect{ .x = 70, .y = 355, .w = 1160, .h = 340 };
 const equip_confirm_roi = Rect{ .x = 1020, .y = 250, .w = 230, .h = 110 };
 const cancel_restore_roi = Rect{ .x = 680, .y = 580, .w = 340, .h = 120 };
 const unequip_roi = Rect{ .x = 30, .y = 350, .w = 1220, .h = 365 };
@@ -112,12 +109,6 @@ fn hasText(ctx: *context.Context, roi: Rect, needles: []const []const u8) bool {
     return false;
 }
 
-fn matchResizedPoint(ctx: *context.Context, name: []const u8, w: u32, h: u32, roi: Rect, threshold: f64) ?struct { x: i32, y: i32 } {
-    const hit = ctx.matchResized(name, w, h, roi, threshold);
-    if (!hit.found) return null;
-    return .{ .x = hit.x, .y = hit.y };
-}
-
 /// 灰度标准差 + 通道差 -> 空槽判定（与 task_bond_fill 相同阈值）。
 fn slotEmpty(ctx: *context.Context, roi: Rect, std_max: u8, delta_max: u8) bool {
     const img = ctx.frame() orelse return false;
@@ -145,21 +136,28 @@ fn slotEmpty(ctx: *context.Context, roi: Rect, std_max: u8, delta_max: u8) bool 
     return @sqrt(@max(variance, 0)) <= @as(f64, @floatFromInt(std_max)) and max_delta <= delta_max;
 }
 
-fn readCost(ctx: *context.Context) ?struct { used: i64, max: i64 } {
-    const text = ctx.ocrText(cost_roi) catch return null;
-    defer ctx.deps.allocator.free(text);
-    const slash = std.mem.indexOfScalar(u8, text, '/') orelse return null;
+const CostInfo = struct { used: i64, max: i64 };
+
+fn parseCostText(text: []const u8) ?CostInfo {
+    var slash: ?usize = null;
+    for (text, 0..) |c, idx| {
+        if (c == '/' or c == '／') {
+            slash = idx;
+            break;
+        }
+    }
+    const s = slash orelse return null;
     var used: i64 = 0;
     var max: i64 = 0;
     var u_digits: usize = 0;
     var m_digits: usize = 0;
-    for (text[0..slash]) |c| {
+    for (text[0..s]) |c| {
         if (c >= '0' and c <= '9') {
             used = used * 10 + (c - '0');
             u_digits += 1;
         }
     }
-    for (text[slash + 1 ..]) |c| {
+    for (text[s + 1 ..]) |c| {
         if (c >= '0' and c <= '9') {
             max = max * 10 + (c - '0');
             m_digits += 1;
@@ -167,6 +165,27 @@ fn readCost(ctx: *context.Context) ?struct { used: i64, max: i64 } {
     }
     if (u_digits == 0 or m_digits == 0 or max <= 0 or used > max) return null;
     return .{ .used = used, .max = max };
+}
+
+fn readCost(ctx: *context.Context) ?CostInfo {
+    // 编辑页/确认页数字字体与背景不同，OCR 偶发把 "/" 认成全角或整行空读；重试并记录原文便于校准。
+    for (0..3) |attempt| {
+        if (attempt > 0) {
+            _ = ctx.sleepMs(400);
+            _ = ctx.refresh() catch {};
+        }
+        const text = ctx.ocrText(cost_roi) catch |err| {
+            ctx.logf("warn", "COST OCR 调用失败（第 {d} 次）：{s}", .{ attempt + 1, @errorName(err) });
+            continue;
+        };
+        defer ctx.deps.allocator.free(text);
+        if (parseCostText(text)) |c| {
+            ctx.techLogf("debug", "COST OCR 命中 [{s}] -> {d}/{d}", .{ text, c.used, c.max });
+            return c;
+        }
+        ctx.logf("warn", "COST OCR 解析失败（第 {d} 次）：原文=[{s}]", .{ attempt + 1, text });
+    }
+    return null;
 }
 
 // 确认页「变更配置」与编辑页「决定」限定在底部按钮区匹配，避免全屏搜索误命中顶部「关闭」等按钮。
@@ -394,59 +413,137 @@ fn returnFromSelection(ctx: *context.Context) void {
     _ = ctx.sleepMs(1000);
 }
 
-/// 在选择列表中按模板定位并点选（有界滑动）。
-fn chooseFromListByTemplate(ctx: *context.Context, tpl_name: []const u8, equip: bool, max_swipes: usize) bool {
-    // 从者/礼装选择统一密排（4x4）减少翻页；模板匹配先试密排尺寸再回退大图尺寸。
+// 概念礼装选择列表（最密排每行 8 张）颜色特征扫描：实机校准横带 (x=106+140*col,
+// w=110,h=42)；模板 EquipFaces/list/f_*.png (147x56) 与横带同构，统一缩到 48x20 RGB 余弦。
+// 真机实测命中 0.978，错礼装 0.10~0.68；滑动仅用于翻页，不再依赖 SQDIFF。
+const equip_scan_cols: usize = 8;
+const equip_scan_x0: i32 = 106;
+const equip_scan_pitch: i32 = 140;
+const equip_scan_w: i32 = 110;
+const equip_scan_h: i32 = 42;
+const equip_scan_y_min: i32 = 360;
+const equip_scan_y_max: i32 = 678;
+const equip_scan_y_step: i32 = 2;
+const equip_scan_threshold: f32 = 0.82;
+
+/// 在概念礼装选择列表（已按 星级+类别 筛选）用彩带特征查找并点选目标礼装。
+fn chooseEquipFromList(ctx: *context.Context, images_raw: []const u8, max_swipes: usize) bool {
     if (!ensureListReady(ctx, false)) return false;
     // 选择列表会保留上次滚动位置（可能停在列表底部）；滑回顶部再从头查找。
     if (!scrollListToTop(ctx)) return false;
-    const roi = if (equip) equip_list_roi else list_roi;
+    const alloc = ctx.deps.allocator;
+    const max_variants = 8;
+    var feats: [max_variants][]f32 = undefined;
+    var nfeat: usize = 0;
+    defer for (feats[0..nfeat]) |f| alloc.free(f);
+    var it = std.mem.splitScalar(u8, images_raw, ',');
+    while (it.next()) |stem| {
+        if (stem.len == 0 or nfeat >= max_variants) continue;
+        const name = std.fmt.allocPrint(alloc, "EquipFaces/list/{s}", .{stem}) catch continue;
+        defer alloc.free(name);
+        const feat = alloc.alloc(f32, equip_face.feature_len) catch continue;
+        if (equip_face.templateFeature(ctx, alloc, name, feat)) {
+            feats[nfeat] = feat;
+            nfeat += 1;
+        } else alloc.free(feat);
+    }
+    if (nfeat == 0) {
+        ctx.logf("warn", "礼装 {s} 无可用的 EquipFaces/list 特征模板", .{images_raw});
+        return false;
+    }
+    const scratch = alloc.alloc(f32, equip_face.feature_len) catch return false;
+    defer alloc.free(scratch);
     var swipes: usize = 0;
     var prev_sig: ?[96]u8 = null;
     var same_streak: usize = 0;
     while (swipes <= max_swipes and !ctx.isCancelled()) : (swipes += 1) {
         if (!refreshOk(ctx)) return false;
-        const hit = blk: {
-            if (equip) {
-                // 最大密度礼装列表（每行 8 张）卡片缩略图约 110x42；
-                // 必须用 EquipFaces/list 模板（150x68 的 equipfaces_cn 裁剪不同，会失配）。
-                break :blk matchResizedPoint(ctx, tpl_name, 110, 42, roi, equip_th);
+        const fimg = ctx.frame() orelse return false;
+        var best_score: f32 = -2.0;
+        var second_score: f32 = -2.0;
+        var best_x: i32 = 0;
+        var best_y: i32 = 0;
+        var y: i32 = equip_scan_y_min;
+        while (y <= equip_scan_y_max) : (y += equip_scan_y_step) {
+            for (0..equip_scan_cols) |col| {
+                const x: i32 = equip_scan_x0 + equip_scan_pitch * @as(i32, @intCast(col));
+                if (!equip_face.fillFeatureRect(
+                    fimg,
+                    @floatFromInt(x),
+                    @floatFromInt(y),
+                    @floatFromInt(equip_scan_w),
+                    @floatFromInt(equip_scan_h),
+                    scratch,
+                )) continue;
+                var cell_best: f32 = -2.0;
+                for (feats[0..nfeat]) |feat| {
+                    const c = equip_face.cosine(scratch, feat);
+                    if (c > cell_best) cell_best = c;
+                }
+                const same_cluster = (x == best_x and @abs(y - best_y) <= 30);
+                if (cell_best > best_score) {
+                    if (!same_cluster and best_score > -1.5) second_score = best_score;
+                    best_score = cell_best;
+                    best_x = x;
+                    best_y = y;
+                } else if (cell_best > second_score and !same_cluster) {
+                    second_score = cell_best;
+                }
             }
-            if (matchResizedPoint(ctx, tpl_name, 96, 96, roi, face_th)) |p| break :blk p;
-            break :blk matchResizedPoint(ctx, tpl_name, 158, 158, roi, face_th);
-        };
-        if (hit) |p| {
-            const n = vision.toNormalized(p.x, p.y);
+        }
+        // 粗扫(2px)后逐像素精化 y，拿真实峰值。
+        if (best_score >= 0.60) {
+            var ry: i32 = @max(equip_scan_y_min, best_y - 2);
+            const ry_end: i32 = @min(equip_scan_y_max, best_y + 2);
+            while (ry <= ry_end) : (ry += 1) {
+                if (!equip_face.fillFeatureRect(
+                    fimg,
+                    @floatFromInt(best_x),
+                    @floatFromInt(ry),
+                    @floatFromInt(equip_scan_w),
+                    @floatFromInt(equip_scan_h),
+                    scratch,
+                )) continue;
+                for (feats[0..nfeat]) |feat| {
+                    const c = equip_face.cosine(scratch, feat);
+                    if (c > best_score) {
+                        best_score = c;
+                        best_y = ry;
+                    }
+                }
+            }
+        }
+        if (best_score >= equip_scan_threshold) {
+            const tx = best_x + @divTrunc(equip_scan_w, 2);
+            const ty = best_y + @divTrunc(equip_scan_h, 2);
+            ctx.logf("info", "礼装列表特征命中 score={d:.3} second={d:.3} band=({d},{d}) center=({d},{d})", .{ best_score, second_score, best_x, best_y, tx, ty });
+            const n = vision.toNormalized(tx, ty);
             ctx.tap(n.x, n.y) catch return false;
             _ = ctx.sleepMs(700);
             return true;
         }
-        if (equip) {
-            if (listThumbCenter(ctx)) |cy| {
-                if (swipes > 0 and swipes % 20 == 0) {
-                    ctx.logf("debug", "礼装列表扫描 第 {d} 步 thumb_y={d}", .{ swipes, cy });
-                }
-                // 当前帧已匹配过仍无目标，且滑块已在底部 -> 整表扫完未找到。
-                if (cy >= 652) {
-                    ctx.logf("debug", "礼装列表扫描到底（第 {d} 步）未命中", .{swipes});
-                    return false;
-                }
+        ctx.logf("debug", "礼装列表特征未命中 best={d:.3} second={d:.3} band=({d},{d})", .{ best_score, second_score, best_x, best_y });
+        if (listThumbCenter(ctx)) |cy| {
+            if (swipes > 0 and swipes % 20 == 0) {
+                ctx.logf("debug", "礼装列表扫描 第 {d} 步 thumb_y={d}", .{ swipes, cy });
+            }
+            if (cy >= 652) {
+                ctx.logf("debug", "礼装列表扫描到底（第 {d} 步）未命中", .{swipes});
+                return false;
             }
         }
         if (listSig(ctx)) |sig| {
             if (prev_sig) |ps| {
                 if (sigSame(ps, sig)) {
                     same_streak += 1;
-                    if (same_streak >= 2) return false; // 已滚动到底且未找到
+                    if (same_streak >= 2) return false;
                 } else same_streak = 0;
             }
             prev_sig = sig;
         }
-        // 每次约 300px/350ms：帧间位移约 1.4 行（小于卡片在可见区内的匹配窗口），
-        // 相邻帧保持重叠不跳过目标行；兼顾长列表（大量重复卡）扫描速度。
-        const s = vision.toNormalized(600, 660);
-        const e = vision.toNormalized(600, 350);
-        ctx.swipeHold(s.x, s.y, e.x, e.y, 350, 120) catch {};
+        const s = vision.toNormalized(600, 640);
+        const e = vision.toNormalized(600, 400);
+        ctx.swipeHold(s.x, s.y, e.x, e.y, 300, 120) catch {};
         _ = ctx.sleepMs(500);
     }
     return false;
@@ -457,200 +554,29 @@ fn firstTemplateStem(images_raw: []const u8) []const u8 {
     return it.next() orelse "";
 }
 
-const feat_side: usize = 48;
-const feat_dim: usize = feat_side * feat_side;
-const FeatVec = [feat_dim]f32;
-const feature_threshold: f32 = 0.78;
-const feature_margin: f32 = 0.10;
+// 编队确认/编辑页槽位识别（彩色特征 48x20 RGB 余弦，真机 2026-12-17 校准）：
+//   - 从者槽：NarrowFigures/f_*.png (185x184) ↔ 实机 (slot.x, slot.y+65, 185, 184)，
+//     正确从者 0.91~0.98，其它卡 ≤0.34；阈值 0.62。
+//   - 礼装槽：equipfaces_cn/f_*.png (150x68) ↔ 实机 (slot.x, slot.y-1, 187, 85)，
+//     正确礼装 0.91~0.97，错礼装 ≤0.40；阈值 0.62。
+// 旧 SQDIFF/灰度 48x48 方案已移除（曾被卡面文字叠层污染导致错选）。
+const slot_servant_feat_th: f32 = 0.62;
+const slot_servant_feat_margin: f32 = 0.12;
+const slot_equip_feat_th: f32 = 0.62;
+const slot_equip_feat_margin: f32 = 0.12;
 
-const FeatureGroup = struct {
-    id: []const u8,
-    start: usize,
-    count: usize,
-};
+const ColorFeat = [equip_face.feature_len]f32;
 
-const FeatureCandidates = struct {
-    allocator: std.mem.Allocator,
-    vecs: std.ArrayList(FeatVec) = .empty,
-    groups: std.ArrayList(FeatureGroup) = .empty,
-
-    fn init(allocator: std.mem.Allocator) FeatureCandidates {
-        return .{ .allocator = allocator };
-    }
-    fn deinit(self: *FeatureCandidates) void {
-        self.vecs.deinit(self.allocator);
-        self.groups.deinit(self.allocator);
-    }
-};
-
-const BestFeature = struct {
-    id: []const u8 = "",
-    score: f32 = -1.0,
-    second: f32 = -1.0,
-};
-
-/// 把图像区域按面积平均缩到 48x48 灰度，再减均值并 L2 归一化（对齐 MaaFgo
-/// current_bond_completion_action 的编队头像特征；比 SQDIFF 更能抵抗卡面文字叠加）。
-fn regionFeature(img: *const vision.RgbaImage, region: Rect, out: *FeatVec) bool {
-    const iw: i32 = @intCast(img.width);
-    const ih: i32 = @intCast(img.height);
-    const rx0 = @max(0, @min(region.x, iw));
-    const ry0 = @max(0, @min(region.y, ih));
-    const rx1 = @max(rx0, @min(region.x + region.w, iw));
-    const ry1 = @max(ry0, @min(region.y + region.h, ih));
-    const rw = rx1 - rx0;
-    const rh = ry1 - ry0;
-    if (rw <= 0 or rh <= 0) return false;
-    var idx: usize = 0;
-    var j: usize = 0;
-    while (j < feat_side) : (j += 1) {
-        const y0 = ry0 + @divTrunc(@as(i32, @intCast(j)) * rh, @as(i32, @intCast(feat_side)));
-        var y1 = ry0 + @divTrunc(@as(i32, @intCast(j + 1)) * rh, @as(i32, @intCast(feat_side)));
-        if (y1 <= y0) y1 = @min(ry1, y0 + 1);
-        var i: usize = 0;
-        while (i < feat_side) : (i += 1) {
-            const x0 = rx0 + @divTrunc(@as(i32, @intCast(i)) * rw, @as(i32, @intCast(feat_side)));
-            var x1 = rx0 + @divTrunc(@as(i32, @intCast(i + 1)) * rw, @as(i32, @intCast(feat_side)));
-            if (x1 <= x0) x1 = @min(rx1, x0 + 1);
-            var sum: f32 = 0;
-            var n: u32 = 0;
-            var y = y0;
-            while (y < y1 and y < ry1) : (y += 1) {
-                var x = x0;
-                while (x < x1 and x < rx1) : (x += 1) {
-                    const p = img.pix[(@as(usize, @intCast(y)) * img.width + @as(usize, @intCast(x))) * 4 ..][0..3];
-                    sum += 0.299 * @as(f32, @floatFromInt(p[0])) + 0.587 * @as(f32, @floatFromInt(p[1])) + 0.114 * @as(f32, @floatFromInt(p[2]));
-                    n += 1;
-                }
-            }
-            out[idx] = if (n > 0) sum / @as(f32, @floatFromInt(n)) else 0;
-            idx += 1;
-        }
-    }
-    var mean: f32 = 0;
-    for (out) |v| mean += v;
-    mean /= @as(f32, @floatFromInt(feat_dim));
-    var norm2: f32 = 0;
-    for (out) |*v| {
-        v.* -= mean;
-        norm2 += v.* * v.*;
-    }
-    if (norm2 <= 1e-6) return false;
-    const inv = 1.0 / @sqrt(norm2);
-    for (out) |*v| v.* *= inv;
-    return true;
+fn servantFeatureCrop(slot: Rect) Rect {
+    return .{ .x = slot.x, .y = slot.y + 65, .w = 185, .h = 184 };
 }
 
-fn appendTemplateFeature(
-    ctx: *context.Context,
-    list: *FeatureCandidates,
-    name: []const u8,
-) bool {
-    const store = ctx.deps.templates orelse return false;
-    const img = store.loadImage(name) catch return false;
-    defer ctx.deps.allocator.free(img.pix);
-    var vec: FeatVec = undefined;
-    if (!regionFeature(&img, .{ .x = 0, .y = 0, .w = @intCast(img.width), .h = @intCast(img.height) }, &vec)) return false;
-    list.vecs.append(list.allocator, vec) catch return false;
-    return true;
-}
-
-fn buildServantFeatures(alloc: std.mem.Allocator, ctx: *context.Context, srows: []const tables.ServantListRow, inv: *const formations.Inventory) FeatureCandidates {
-    var out = FeatureCandidates.init(alloc);
-    for (srows) |*row| {
-        if (!inv.servants.contains(row.id)) continue;
-        const start = out.vecs.items.len;
-        var stems = std.mem.splitScalar(u8, row.images_raw, ',');
-        while (stems.next()) |stem| {
-            if (stem.len == 0) continue;
-            const name = std.fmt.allocPrint(alloc, "servant_card_cn/{s}", .{stem}) catch continue;
-            defer alloc.free(name);
-            _ = appendTemplateFeature(ctx, &out, name);
-        }
-        const count = out.vecs.items.len - start;
-        if (count > 0) out.groups.append(alloc, .{ .id = row.id, .start = start, .count = count }) catch {};
-    }
-    return out;
-}
-
-fn buildEquipFeatures(alloc: std.mem.Allocator, ctx: *context.Context, erows: []const tables.EquipListRow, inv: *const formations.Inventory) FeatureCandidates {
-    var out = FeatureCandidates.init(alloc);
-    for (erows) |*row| {
-        if (!inv.equips.contains(row.id)) continue;
-        const start = out.vecs.items.len;
-        var stems = std.mem.splitScalar(u8, row.images_raw, ',');
-        while (stems.next()) |stem| {
-            if (stem.len == 0) continue;
-            const name = std.fmt.allocPrint(alloc, "equipfaces_cn/{s}", .{stem}) catch continue;
-            defer alloc.free(name);
-            _ = appendTemplateFeature(ctx, &out, name);
-        }
-        const count = out.vecs.items.len - start;
-        if (count > 0) out.groups.append(alloc, .{ .id = row.id, .start = start, .count = count }) catch {};
-    }
-    return out;
-}
-
-const servant_offsets = [_][2]i32{
-    .{ 0, 0 },  .{ 1, 0 },  .{ 2, 0 },
-    .{ 0, -1 }, .{ 1, -1 }, .{ 2, -1 },
-    .{ 0, 1 },  .{ 1, 1 },  .{ 2, 1 },
-};
-const equip_offsets = [_][2]i32{
-    .{ 0, 0 }, .{ -1, 0 }, .{ 1, 0 }, .{ 0, -1 }, .{ 0, 1 },
-};
-
-fn bestFeatureMatch(
-    ctx: *context.Context,
-    cands: *const FeatureCandidates,
-    base: Rect,
-    offsets: []const [2]i32,
-) BestFeature {
-    var out = BestFeature{};
-    if (cands.groups.items.len == 0) return out;
-    const img = ctx.frame() orelse return out;
-    var variants: [9]FeatVec = undefined;
-    var nv: usize = 0;
-    for (offsets) |off| {
-        if (nv >= variants.len) break;
-        const r = Rect{ .x = base.x + off[0], .y = base.y + off[1], .w = base.w, .h = base.h };
-        if (regionFeature(img, r, &variants[nv])) nv += 1;
-    }
-    if (nv == 0) return out;
-    for (cands.groups.items) |g| {
-        var best_group: f32 = -1.0;
-        var vi = g.start;
-        while (vi < g.start + g.count) : (vi += 1) {
-            const a = &cands.vecs.items[vi];
-            var vo: usize = 0;
-            while (vo < nv) : (vo += 1) {
-                var dot: f32 = 0;
-                const b = &variants[vo];
-                var k: usize = 0;
-                while (k < feat_dim) : (k += 1) dot += a[k] * b[k];
-                if (dot > best_group) best_group = dot;
-            }
-        }
-        if (best_group > out.score) {
-            out.second = out.score;
-            out.score = best_group;
-            out.id = g.id;
-        } else if (best_group > out.second) {
-            out.second = best_group;
-        }
-    }
-    return out;
-}
-
-fn servantCardCrop(slot: Rect) Rect {
-    // 编队卡 ROI 沿用旧 MaaFgo 几何（185x184，槽位 y+64）；模板已换成 CN 卡面
-    // servant_card_cn（360x509 JPG），特征比对按固定尺寸抽取，ROI 待真机复核。
-    return .{ .x = slot.x, .y = slot.y + 64, .w = 185, .h = 184 };
+fn equipFeatureCrop(slot: Rect) Rect {
+    return .{ .x = slot.x, .y = slot.y - 1, .w = 187, .h = 85 };
 }
 
 fn equipCardCrop(slot: Rect) Rect {
-    // 确认/编辑页 CE 卡面区域 187x82；equipfaces_cn 模板（150x68）是其中居中裁剪，
-    // 对齐偏移 x+18、y+7，真机三槽逐一像素对齐复核。
+    // 空礼装槽判定只看 CE 卡面内区 150x68（不含下方数值栏）。
     return .{ .x = slot.x + 18, .y = slot.y + 7, .w = 150, .h = 68 };
 }
 
@@ -658,6 +584,110 @@ fn equipCardCrop(slot: Rect) Rect {
 /// 已装备卡面 std≥28、通道差≥79；不能用包含下方数值栏的整槽 187x120 矩形。
 pub fn equipSlotEmpty(ctx: *context.Context, slot: Rect) bool {
     return slotEmpty(ctx, equipCardCrop(slot), 22, 55);
+}
+
+const NamedFeat = struct {
+    id: []const u8,
+    feat: []f32,
+};
+
+const FeatList = struct {
+    allocator: std.mem.Allocator,
+    items: std.ArrayList(NamedFeat) = .empty,
+
+    fn init(allocator: std.mem.Allocator) FeatList {
+        return .{ .allocator = allocator };
+    }
+
+    fn deinit(self: *FeatList) void {
+        for (self.items.items) |e| self.allocator.free(e.feat);
+        self.items.deinit(self.allocator);
+    }
+
+    fn addStems(self: *FeatList, ctx: *context.Context, prefix: []const u8, id: []const u8, images_raw: []const u8) usize {
+        const alloc = self.allocator;
+        var added: usize = 0;
+        var it = std.mem.splitScalar(u8, images_raw, ',');
+        while (it.next()) |stem| {
+            if (stem.len == 0) continue;
+            const name = std.fmt.allocPrint(alloc, "{s}{s}", .{ prefix, stem }) catch continue;
+            defer alloc.free(name);
+            const feat = alloc.alloc(f32, equip_face.feature_len) catch continue;
+            if (equip_face.templateFeature(ctx, alloc, name, feat)) {
+                self.items.append(alloc, .{ .id = id, .feat = feat }) catch {
+                    alloc.free(feat);
+                    continue;
+                };
+                added += 1;
+            } else {
+                alloc.free(feat);
+            }
+        }
+        return added;
+    }
+};
+
+const GroupMatch = struct {
+    id: []const u8 = "",
+    score: f32 = -1,
+    second: f32 = -1,
+};
+
+/// 把一帧的 crop 区缩成 48x20 彩色特征后，与 feats 逐模板比余弦；
+/// 同一 id 的多个灵基/阶段变体归为一组，返回组最优与组间第二名。
+fn matchCropFeatures(ctx: *context.Context, crop: Rect, feats: *const FeatList) GroupMatch {
+    var out: GroupMatch = .{};
+    if (feats.items.items.len == 0) return out;
+    const img = ctx.frame() orelse return out;
+    var live: ColorFeat = undefined;
+    if (!equip_face.fillRegionFeature(img, crop, live[0..])) return out;
+    var cur_id: []const u8 = "";
+    var cur_best: f32 = -1;
+    var have_cur = false;
+    for (feats.items.items) |e| {
+        if (!have_cur or !std.mem.eql(u8, e.id, cur_id)) {
+            if (have_cur) {
+                if (cur_best > out.score) {
+                    out.second = out.score;
+                    out.score = cur_best;
+                    out.id = cur_id;
+                } else if (cur_best > out.second) {
+                    out.second = cur_best;
+                }
+            }
+            cur_id = e.id;
+            cur_best = -1;
+            have_cur = true;
+        }
+        const c = equip_face.cosine(live[0..], e.feat);
+        if (c > cur_best) cur_best = c;
+    }
+    if (have_cur) {
+        if (cur_best > out.score) {
+            out.second = out.score;
+            out.score = cur_best;
+            out.id = cur_id;
+        } else if (cur_best > out.second) {
+            out.second = cur_best;
+        }
+    }
+    return out;
+}
+
+fn servantSlotScore(ctx: *context.Context, alloc: std.mem.Allocator, slot: Rect, servant_id: []const u8, srows: []const tables.ServantListRow) f32 {
+    const row = tables.findServantListById(srows, servant_id) orelse return -1;
+    var feats = FeatList.init(alloc);
+    defer feats.deinit();
+    if (feats.addStems(ctx, "NarrowFigures/", row.id, row.images_raw) == 0) return -1;
+    return matchCropFeatures(ctx, servantFeatureCrop(slot), &feats).score;
+}
+
+fn equipSlotScore(ctx: *context.Context, alloc: std.mem.Allocator, slot: Rect, equip_id: []const u8, erows: []const tables.EquipListRow) f32 {
+    const row = tables.findEquipListById(erows, equip_id) orelse return -1;
+    var feats = FeatList.init(alloc);
+    defer feats.deinit();
+    if (feats.addStems(ctx, "equipfaces_cn/", row.id, row.images_raw) == 0) return -1;
+    return matchCropFeatures(ctx, equipFeatureCrop(slot), &feats).score;
 }
 
 fn switchTabVerified(ctx: *context.Context, detect: *detect_mod.Detect, slot: u8) bool {
@@ -733,12 +763,24 @@ pub fn importFromGame(ctx: *context.Context, cfg_out: *formations.Config) bool {
     defer if (erows_opt) |rows| alloc.free(rows);
     const erows: []const tables.EquipListRow = if (erows_opt) |rows| rows else &.{};
 
-    var serv_feats = buildServantFeatures(alloc, ctx, srows, &inv);
+    var serv_feats = FeatList.init(alloc);
     defer serv_feats.deinit();
-    var equip_feats = buildEquipFeatures(alloc, ctx, erows, &inv);
+    var serv_groups: usize = 0;
+    for (srows) |*row| {
+        if (!inv.servants.contains(row.id)) continue;
+        if (serv_feats.addStems(ctx, "NarrowFigures/", row.id, row.images_raw) > 0) serv_groups += 1;
+    }
+    var equip_feats = FeatList.init(alloc);
     defer equip_feats.deinit();
-    ctx.logf("info", "读取编队候选特征：从者 {d} 组/{d} 模板、礼装 {d} 组/{d} 模板（库存过滤）", .{ serv_feats.groups.items.len, serv_feats.vecs.items.len, equip_feats.groups.items.len, equip_feats.vecs.items.len });
-    if (serv_feats.groups.items.len == 0) {
+    var equip_groups: usize = 0;
+    if (inv.equips_ready) {
+        for (erows) |*row| {
+            if (!inv.equips.contains(row.id)) continue;
+            if (equip_feats.addStems(ctx, "equipfaces_cn/", row.id, row.images_raw) > 0) equip_groups += 1;
+        }
+    }
+    ctx.logf("info", "读取编队候选特征：从者 {d} 组/{d} 模板、礼装 {d} 组/{d} 模板（库存过滤）", .{ serv_groups, serv_feats.items.items.len, equip_groups, equip_feats.items.items.len });
+    if (serv_groups == 0) {
         ctx.log("error", "读取编队：库存中没有可匹配的从者模板，请检查库存文件");
         return false;
     }
@@ -767,12 +809,12 @@ pub fn importFromGame(ctx: *context.Context, cfg_out: *formations.Config) bool {
                 f.slots[i] = sl;
                 continue;
             }
-            // 空槽快速判定后仍尝试模板；模板命中阈值拒绝空槽。
+            // 空槽快速判定后仍尝试特征识别；阈值+margin 拒绝空槽与近似误认。
             const s_slot = servant_slots[i];
             var best_id: []const u8 = "";
-            if (serv_feats.groups.items.len > 0) {
-                const best = bestFeatureMatch(ctx, &serv_feats, servantCardCrop(s_slot), &servant_offsets);
-                if (best.id.len > 0 and best.score >= feature_threshold and best.score - best.second >= feature_margin) {
+            if (serv_feats.items.items.len > 0) {
+                const best = matchCropFeatures(ctx, servantFeatureCrop(s_slot), &serv_feats);
+                if (best.id.len > 0 and best.score >= slot_servant_feat_th and best.score - best.second >= slot_servant_feat_margin) {
                     best_id = best.id;
                     ctx.techLogf("info", "读取编队栏 {d} 槽位 {d} 从者 {s} score={d:.3} second={d:.3}", .{ slot, i + 1, best.id, best.score, best.second });
                 } else if (best.id.len > 0) {
@@ -796,10 +838,10 @@ pub fn importFromGame(ctx: *context.Context, cfg_out: *formations.Config) bool {
                 ctx.logf("warn", "读取编队：编队 {d} 槽位 {d} 从者未能高置信识别，留空（不猜测）", .{ slot, i + 1 });
             }
             // 礼装（助战格跳过；空礼装/未就绪留空）
-            if (inv.equips_ready and equip_feats.groups.items.len > 0) {
+            if (inv.equips_ready and equip_feats.items.items.len > 0) {
                 const e_slot = equip_slots[i];
-                const ebest = bestFeatureMatch(ctx, &equip_feats, equipCardCrop(e_slot), &equip_offsets);
-                if (ebest.id.len > 0 and ebest.score >= feature_threshold and ebest.score - ebest.second >= feature_margin) {
+                const ebest = matchCropFeatures(ctx, equipFeatureCrop(e_slot), &equip_feats);
+                if (ebest.id.len > 0 and ebest.score >= slot_equip_feat_th and ebest.score - ebest.second >= slot_equip_feat_margin) {
                     sl.setEquip(ebest.id);
                     tab_equips += 1;
                     ctx.techLogf("info", "读取编队栏 {d} 槽位 {d} 礼装 {s} score={d:.3} second={d:.3}", .{ slot, i + 1, ebest.id, ebest.score, ebest.second });
@@ -859,65 +901,122 @@ fn clearExistingEquipSlot(ctx: *context.Context, slot: Rect) bool {
     return false;
 }
 
-/// 从者选择列表：遍历该从者全部头像模板（灵基肖像/再临阶段可能是任意变体），从列表顶部向下按页查找。
+// 从者选择列表（最密排 8 列）眼部特征扫描：实机校准格原点 x=90+140*col、格尺寸 128，
+// 行高约 149；扫描时 y 以 2px 步进覆盖视口并逐像素精化（不依赖列表停靠位置）。
+// 模板 servant_face_cn/f_*.png 取 (38,24,66,24) 眼部区，48x38 RGB 余弦。
+// 真机实测 U-Olga 0.872、Archetype Earth 0.903、雨之魔女梣 0.823、光之高扬斯卡娅 0.816。
+const servant_scan_cols: usize = 8;
+const servant_scan_x0: f64 = 90.0;
+const servant_scan_pitch_x: f64 = 140.0;
+const servant_scan_cell: f64 = 128.0;
+const servant_scan_y_min: i32 = 185;
+const servant_scan_y_max: i32 = 672;
+const servant_scan_y_step: i32 = 2;
+const servant_scan_threshold: f32 = 0.72;
+
+/// 从者选择列表：加载目标全部灵基头像的眼部特征，扫描当前视口找全局最优格并点选。
 fn chooseServantFromList(ctx: *context.Context, images_raw: []const u8, max_swipes: usize) bool {
     if (!ensureListReady(ctx, false)) return false;
     if (!scrollListToTop(ctx)) return false;
     const alloc = ctx.deps.allocator;
-    var names: std.ArrayList([]u8) = .empty;
-    defer {
-        for (names.items) |n| alloc.free(n);
-        names.deinit(alloc);
-    }
+    const max_variants = 32;
+    var feats: [max_variants][]f32 = undefined;
+    var nfeat: usize = 0;
+    defer for (feats[0..nfeat]) |f| alloc.free(f);
     var it = std.mem.splitScalar(u8, images_raw, ',');
     while (it.next()) |stem| {
-        if (stem.len == 0) continue;
+        if (stem.len == 0 or nfeat >= max_variants) continue;
         const name = std.fmt.allocPrint(alloc, "servant_face_cn/{s}", .{stem}) catch continue;
-        names.append(alloc, name) catch alloc.free(name);
+        defer alloc.free(name);
+        const feat = alloc.alloc(f32, servant_face.color_feature_len) catch continue;
+        if (servant_face.fillTemplateEyeFeature(ctx, alloc, name, feat)) {
+            feats[nfeat] = feat;
+            nfeat += 1;
+        } else alloc.free(feat);
     }
-    if (names.items.len == 0) return false;
+    if (nfeat == 0) {
+        ctx.logf("warn", "从者 {s} 无可用的眼部特征模板", .{images_raw});
+        return false;
+    }
+    const scratch = alloc.alloc(f32, servant_face.color_feature_len) catch return false;
+    defer alloc.free(scratch);
     var swipes: usize = 0;
+    var prev_sig: ?[96]u8 = null;
+    var same_streak: usize = 0;
     while (swipes <= max_swipes and !ctx.isCancelled()) : (swipes += 1) {
         if (!refreshOk(ctx)) return false;
-        // 同一帧内遍历全部变体取最低分（避免先命中的弱变体/近似卡面误点）：
-        // 若点选后未返回编辑页（例如点到「编成中」不可选卡片），再尝试次优候选。
-        while (names.items.len > 0 and !ctx.isCancelled()) {
-            var best_i: usize = 0;
-            var best_score: f64 = 2.0;
-            var best_x: i32 = 0;
-            var best_y: i32 = 0;
-            for (names.items, 0..) |name, idx| {
-                var info = ctx.matchResizedInfo(name, 96, 96, list_roi, face_th);
-                if (info.score >= face_th) {
-                    const info_large = ctx.matchResizedInfo(name, 158, 158, list_roi, face_th);
-                    if (info_large.score < info.score) info = info_large;
+        const fimg = ctx.frame() orelse return false;
+        var best_score: f64 = -2.0;
+        var second_score: f32 = -2.0;
+        var best_col: usize = 0;
+        var best_origin_y: i32 = 0;
+        var best_origin_x: f64 = 0;
+        var y: i32 = servant_scan_y_min;
+        while (y <= servant_scan_y_max) : (y += servant_scan_y_step) {
+            for (0..servant_scan_cols) |col| {
+                const cx = servant_scan_x0 + servant_scan_pitch_x * @as(f64, @floatFromInt(col));
+                if (!servant_face.fillCellEyeFeature(fimg, cx, @floatFromInt(y), servant_scan_cell, servant_scan_cell, scratch)) continue;
+                var cell_best: f32 = -2.0;
+                for (feats[0..nfeat]) |feat| {
+                    const d = equip_face.cosine(scratch, feat);
+                    if (d > cell_best) cell_best = d;
                 }
-                if (info.score < best_score) {
-                    best_score = info.score;
-                    best_x = info.hit.x;
-                    best_y = info.hit.y;
-                    best_i = idx;
+                const same_cluster = (col == best_col and @abs(y - best_origin_y) <= 64);
+                if (cell_best > best_score) {
+                    if (!same_cluster and best_score > -1.5) second_score = @floatCast(best_score);
+                    best_score = cell_best;
+                    best_col = col;
+                    best_origin_y = y;
+                    best_origin_x = cx;
+                } else if (cell_best > second_score and !same_cluster) {
+                    second_score = cell_best;
                 }
-                if (best_score <= 0.13) break;
             }
-            if (best_score >= face_th) break;
-            const picked = names.swapRemove(best_i);
-            defer alloc.free(picked);
-            const n = vision.toNormalized(best_x, best_y);
+        }
+        if (best_score >= 0.60) {
+            var ry: i32 = @max(servant_scan_y_min, best_origin_y - 2);
+            const ry_end: i32 = @min(servant_scan_y_max, best_origin_y + 2);
+            while (ry <= ry_end) : (ry += 1) {
+                if (!servant_face.fillCellEyeFeature(fimg, best_origin_x, @floatFromInt(ry), servant_scan_cell, servant_scan_cell, scratch)) continue;
+                for (feats[0..nfeat]) |feat| {
+                    const d = equip_face.cosine(scratch, feat);
+                    if (@as(f64, d) > best_score) {
+                        best_score = d;
+                        best_origin_y = ry;
+                    }
+                }
+            }
+        }
+        // 目标从者可能持有多个同名副本（列表中相邻多格同卡），不能用与次优格的
+        // margin 拒绝；阈值已能与其它从者（≤0.65）区分，点选后另有编辑页复核。
+        if (best_score >= servant_scan_threshold) {
+            const tx = @as(i32, @intFromFloat(best_origin_x)) + 71;
+            const ty = best_origin_y + 36;
+            ctx.logf("info", "从者列表眼部特征命中 score={d:.3} second={d:.3} cell=({d},{d}) center=({d},{d})", .{ best_score, second_score, @as(i32, @intFromFloat(best_origin_x)), best_origin_y, tx, ty });
+            const n = vision.toNormalized(tx, ty);
             ctx.tap(n.x, n.y) catch return false;
-            // 点选后等待返回编辑页（淡出动画偶尔超过 700ms）。
-            for (0..10) |_| {
+            for (0..12) |_| {
                 _ = ctx.sleepMs(300);
                 if (!refreshOk(ctx)) continue;
-                if (onEditPage(ctx)) {
-                    ctx.logf("info", "从者列表命中选择 {s} score={d:.3}", .{ picked, best_score });
-                    return true;
-                }
+                if (onEditPage(ctx)) return true;
             }
-            ctx.logf("warn", "点选从者 {s} (score={d:.3}) 后未返回编辑页，尝试其他候选", .{ picked, best_score });
-            if (!refreshOk(ctx)) return false;
+            ctx.logf("warn", "点选从者特征命中格 ({d},{d}) 后未返回编辑页", .{ tx, ty });
+            return false;
         }
-        if (ctx.isCancelled()) return false;
+        const thumb: i32 = listThumbCenter(ctx) orelse -1;
+        ctx.logf("debug", "从者列表眼部特征未命中 第 {d} 步 best={d:.3} second={d:.3} col={d} cellY={d} thumb_y={d}", .{ swipes, best_score, second_score, best_col, best_origin_y, thumb });
+        if (listSig(ctx)) |sig| {
+            if (prev_sig) |ps| {
+                if (sigSame(ps, sig)) {
+                    same_streak += 1;
+                    if (same_streak >= 2) {
+                        ctx.logf("info", "从者列表扫描到底（第 {d} 步）未命中目标，最后 best={d:.3} second={d:.3} cell=({d},{d})", .{ swipes, best_score, second_score, best_col, best_origin_y });
+                        return false;
+                    }
+                } else same_streak = 0;
+            }
+            prev_sig = sig;
+        }
         const s = vision.toNormalized(600, 660);
         const e = vision.toNormalized(600, 350);
         ctx.swipeHold(s.x, s.y, e.x, e.y, 350, 120) catch {};
@@ -935,7 +1034,6 @@ fn selectServantForSlot(ctx: *context.Context, srows: []const tables.ServantList
     tapRect(ctx, slot_roi, "选择从者槽");
     _ = ctx.sleepMs(1000);
     if (!refreshOk(ctx)) return false;
-    // 若仍停留在弹窗（如“解除”确认），先取消/退出；非选择列表时不要盲选。
     if (onEditPage(ctx)) {
         ctx.log("warn", "点击从者槽后未进入选择列表");
         return false;
@@ -945,8 +1043,14 @@ fn selectServantForSlot(ctx: *context.Context, srows: []const tables.ServantList
         returnFromSelection(ctx);
         return false;
     }
-    _ = refreshOk(ctx);
-    return onEditPage(ctx);
+    if (!refreshOk(ctx) or !onEditPage(ctx)) return false;
+    const score = servantSlotScore(ctx, ctx.deps.allocator, slot_roi, servant_id, srows);
+    if (score < slot_servant_feat_th) {
+        ctx.logf("error", "编队槽位 {d} 从者替换后复核失败：目标 {s} 余弦 {d:.3} < {d:.2}", .{ slot_i + 1, servant_id, score, slot_servant_feat_th });
+        return false;
+    }
+    ctx.logf("info", "编队槽位 {d} 已装备从者 {s}（余弦 {d:.3}）", .{ slot_i + 1, servant_id, score });
+    return true;
 }
 
 fn selectEquipForSlot(ctx: *context.Context, erows: []const tables.EquipListRow, slot_roi: Rect, slot_i: usize, equip_id: []const u8) bool {
@@ -954,10 +1058,7 @@ fn selectEquipForSlot(ctx: *context.Context, erows: []const tables.EquipListRow,
         ctx.logf("warn", "编队应用中槽位 {d} 礼装 ID {s} 不在图鉴表", .{ slot_i + 1, equip_id });
         return false;
     };
-    const stem = firstTemplateStem(row.images_raw);
-    if (stem.len == 0) return false;
-    const tpl = std.fmt.allocPrint(ctx.deps.allocator, "EquipFaces/list/{s}", .{stem}) catch return false;
-    defer ctx.deps.allocator.free(tpl);
+    if (firstTemplateStem(row.images_raw).len == 0) return false;
     // 旧礼装已在 applyLineup 预清理阶段卸下；这里点槽进入概念礼装选择页，直接选目标礼装并点决定。
     tapRect(ctx, slot_roi, "选择礼装槽");
     _ = ctx.sleepMs(1000);
@@ -971,54 +1072,63 @@ fn selectEquipForSlot(ctx: *context.Context, erows: []const tables.EquipListRow,
         returnFromSelection(ctx);
         return false;
     }
-    if (!chooseFromListByTemplate(ctx, tpl, true, 110)) {
+    if (!chooseEquipFromList(ctx, row.images_raw, 110)) {
         ctx.logf("warn", "选择列表未找到目标礼装 {s}", .{equip_id});
         returnFromSelection(ctx);
         return false;
     }
     // 点选礼装后：部分界面直接装备并返回编辑页；否则需按信息面板「决定」按钮。
+    var returned = false;
     for (0..5) |_| {
         _ = ctx.sleepMs(300);
         if (!refreshOk(ctx)) return false;
         if (onEditPage(ctx)) {
-            if (equipSlotEmpty(ctx, slot_roi)) {
-                ctx.logf("warn", "编队槽位 {d} 选择礼装后槽位仍为空", .{slot_i + 1});
-                return false;
-            }
-            ctx.logf("info", "编队槽位 {d} 已装备礼装 {s}", .{ slot_i + 1, equip_id });
-            return true;
+            returned = true;
+            break;
         }
     }
-    if (!tapHit(ctx, "bond_fill/equip_confirm", equip_confirm_roi, "确认装备礼装")) {
-        ctx.log("warn", "概念礼装选择页未找到决定按钮");
-        returnFromSelection(ctx);
+    if (!returned) {
+        if (!tapHit(ctx, "bond_fill/equip_confirm", equip_confirm_roi, "确认装备礼装")) {
+            ctx.log("warn", "概念礼装选择页未找到决定按钮");
+            returnFromSelection(ctx);
+            return false;
+        }
+        for (0..8) |_| {
+            _ = ctx.sleepMs(300);
+            if (!refreshOk(ctx)) return false;
+            if (onEditPage(ctx)) {
+                returned = true;
+                break;
+            }
+        }
+    }
+    if (!returned) {
+        ctx.log("warn", "装备礼装后未返回编队编辑页");
         return false;
     }
-    for (0..8) |_| {
-        _ = ctx.sleepMs(300);
-        if (!refreshOk(ctx)) return false;
-        if (onEditPage(ctx)) {
-            if (equipSlotEmpty(ctx, slot_roi)) {
-                ctx.logf("warn", "编队槽位 {d} 确认礼装后槽位仍为空", .{slot_i + 1});
-                return false;
-            }
-            ctx.logf("info", "编队槽位 {d} 已装备礼装 {s}", .{ slot_i + 1, equip_id });
-            return true;
-        }
+    if (equipSlotEmpty(ctx, slot_roi)) {
+        ctx.logf("warn", "编队槽位 {d} 选择礼装后槽位仍为空", .{slot_i + 1});
+        return false;
     }
-    ctx.log("warn", "装备礼装后未返回编队编辑页");
-    return false;
+    const score = equipSlotScore(ctx, ctx.deps.allocator, slot_roi, equip_id, erows);
+    if (score < slot_equip_feat_th) {
+        ctx.logf("error", "编队槽位 {d} 礼装复核失败：目标 {s} 余弦 {d:.3} < {d:.2}", .{ slot_i + 1, equip_id, score, slot_equip_feat_th });
+        return false;
+    }
+    ctx.logf("info", "编队槽位 {d} 已装备礼装 {s}（余弦 {d:.3}）", .{ slot_i + 1, equip_id, score });
+    return true;
 }
 
 /// 判断当前队伍确认页（已切到目标编队栏）的从者/礼装是否已与目标编队完全一致。
-/// 任一槽位识别低置信、支持位不一致或无法确认时返回 false（绝不据此跳过写入）。
+/// 用窄立绘/礼装卡面彩色特征逐一复核目标；任一槽位低置信、支持位不一致或无法确认时返回 false。
 fn currentTabMatches(
     ctx: *context.Context,
     lineup: *const formations.OwnedFormation,
-    serv_feats: *const FeatureCandidates,
-    equip_feats: *const FeatureCandidates,
+    srows: []const tables.ServantListRow,
+    erows: []const tables.EquipListRow,
 ) bool {
     if (!refreshOk(ctx) or !onConfirmPage(ctx)) return false;
+    const alloc = ctx.deps.allocator;
     const lineup_support = lineup.supportIndex() orelse return false;
     const game_support = detectSupportSlotOnPage(ctx) orelse {
         ctx.log("info", "编队比对：未识别到助战位，按不匹配处理");
@@ -1033,20 +1143,23 @@ fn currentTabMatches(
         if (ctx.isCancelled()) return false;
         const want_s = lineup.slots[i].servant();
         if (want_s.len > 0) {
-            if (serv_feats.groups.items.len == 0) return false;
-            const cur = bestFeatureMatch(ctx, serv_feats, servantCardCrop(servant_slots[i]), &servant_offsets);
-            const s_ok = cur.id.len > 0 and cur.score >= feature_threshold and cur.score - cur.second >= feature_margin and std.mem.eql(u8, cur.id, want_s);
-            ctx.logf("info", "编队比对槽位 {d} 从者 {s}：识别 {s} score={d:.3} second={d:.3} -> {s}", .{ i + 1, want_s, cur.id, cur.score, cur.second, if (s_ok) "一致" else "不一致" });
+            if (!refreshOk(ctx)) return false;
+            const score = servantSlotScore(ctx, alloc, servant_slots[i], want_s, srows);
+            const s_ok = score >= slot_servant_feat_th;
+            ctx.logf("info", "编队比对槽位 {d} 从者 {s}：余弦={d:.3} -> {s}", .{ i + 1, want_s, score, if (s_ok) "一致" else "不一致" });
             if (!s_ok) return false;
         } else if (!slotEmpty(ctx, servant_slots[i], 25, 6)) return false;
         const want_e = lineup.slots[i].equip();
         if (want_e.len > 0) {
-            if (equip_feats.groups.items.len == 0) return false;
-            const cur_e = bestFeatureMatch(ctx, equip_feats, equipCardCrop(equip_slots[i]), &equip_offsets);
-            const e_ok = cur_e.id.len > 0 and cur_e.score >= feature_threshold and cur_e.score - cur_e.second >= feature_margin and std.mem.eql(u8, cur_e.id, want_e);
-            ctx.logf("info", "编队比对槽位 {d} 礼装 {s}：识别 {s} score={d:.3} second={d:.3} -> {s}", .{ i + 1, want_e, cur_e.id, cur_e.score, cur_e.second, if (e_ok) "一致" else "不一致" });
+            if (!refreshOk(ctx)) return false;
+            const score = equipSlotScore(ctx, alloc, equip_slots[i], want_e, erows);
+            const e_ok = score >= slot_equip_feat_th;
+            ctx.logf("info", "编队比对槽位 {d} 礼装 {s}：余弦={d:.3} -> {s}", .{ i + 1, want_e, score, if (e_ok) "一致" else "不一致" });
             if (!e_ok) return false;
-        } else if (!equipSlotEmpty(ctx, equip_slots[i])) return false;
+        } else if (!equipSlotEmpty(ctx, equip_slots[i])) {
+            ctx.logf("info", "编队比对槽位 {d} 应为空礼装槽 -> 不一致", .{i + 1});
+            return false;
+        }
     }
     return true;
 }
@@ -1087,13 +1200,7 @@ pub fn applyLineup(ctx: *context.Context, game_slot: u8, lineup: *const formatio
     const erows_opt = tables.loadEquipList(alloc) catch null;
     defer if (erows_opt) |rows| alloc.free(rows);
     const erows: []const tables.EquipListRow = if (erows_opt) |rows| rows else &.{};
-    var inv = formations.loadInventory(alloc, ctx.deps.io);
-    defer inv.deinit();
-    var serv_feats = buildServantFeatures(alloc, ctx, srows, &inv);
-    defer serv_feats.deinit();
-    var equip_feats = buildEquipFeatures(alloc, ctx, erows, &inv);
-    defer equip_feats.deinit();
-    if (currentTabMatches(ctx, lineup, &serv_feats, &equip_feats)) {
+    if (currentTabMatches(ctx, lineup, srows, erows)) {
         ctx.logf("info", "编队栏 {d} 已是目标编队「{s}」，跳过写入", .{ game_slot, lineup.nameSlice() });
         return;
     }
@@ -1138,12 +1245,10 @@ pub fn applyLineup(ctx: *context.Context, game_slot: u8, lineup: *const formatio
         const s_slot = servant_slots[i];
         if (lineup.slots[i].servant_len > 0) {
             var already_target = false;
-            if (serv_feats.groups.items.len > 0) {
-                const cur = bestFeatureMatch(ctx, &serv_feats, servantCardCrop(s_slot), &servant_offsets);
-                if (cur.id.len > 0 and cur.score >= feature_threshold and cur.score - cur.second >= feature_margin and std.mem.eql(u8, cur.id, lineup.slots[i].servant())) {
-                    already_target = true;
-                    ctx.logf("info", "编队槽位 {d} 已是目标从者 {s}，跳过替换", .{ i + 1, cur.id });
-                }
+            const cur_score = servantSlotScore(ctx, alloc, s_slot, lineup.slots[i].servant(), srows);
+            if (cur_score >= slot_servant_feat_th) {
+                already_target = true;
+                ctx.logf("info", "编队槽位 {d} 已是目标从者 {s}（余弦 {d:.3}），跳过替换", .{ i + 1, lineup.slots[i].servant(), cur_score });
             }
             if (!already_target) {
                 if (!selectServantForSlot(ctx, srows, s_slot, i, lineup.slots[i].servant())) {
@@ -1187,6 +1292,39 @@ pub fn applyLineup(ctx: *context.Context, game_slot: u8, lineup: *const formatio
     if (!refreshOk(ctx) or !onEditPage(ctx)) {
         abortSafely(ctx);
         return error.SlotReplaceFailed;
+    }
+    // 提交前最终复核：所有非助战槽位的从者/礼装都必须与目标一致，否则放弃提交。
+    for (0..formations.slot_count) |i| {
+        if (i == lineup_support) continue;
+        if (ctx.isCancelled()) {
+            abortSafely(ctx);
+            return error.Cancelled;
+        }
+        if (!refreshOk(ctx) or !onEditPage(ctx)) {
+            abortSafely(ctx);
+            return error.SlotReplaceFailed;
+        }
+        if (lineup.slots[i].servant_len > 0) {
+            const sc = servantSlotScore(ctx, alloc, servant_slots[i], lineup.slots[i].servant(), srows);
+            if (sc < slot_servant_feat_th) {
+                ctx.logf("error", "编队提交前复核失败：槽位 {d} 从者 {s} 余弦 {d:.3}", .{ i + 1, lineup.slots[i].servant(), sc });
+                abortSafely(ctx);
+                return error.SlotReplaceFailed;
+            }
+        }
+        if (lineup.slots[i].equip_len > 0) {
+            const ec = equipSlotScore(ctx, alloc, equip_slots[i], lineup.slots[i].equip(), erows);
+            if (ec < slot_equip_feat_th) {
+                ctx.logf("error", "编队提交前复核失败：槽位 {d} 礼装 {s} 余弦 {d:.3}", .{ i + 1, lineup.slots[i].equip(), ec });
+                abortSafely(ctx);
+                return error.SlotReplaceFailed;
+            }
+        } else if (!equipSlotEmpty(ctx, equip_slots[i])) {
+            ctx.logf("error", "编队提交前复核失败：槽位 {d} 应为空礼装槽", .{i + 1});
+            abortSafely(ctx);
+            return error.SlotReplaceFailed;
+        }
+        ctx.logf("info", "编队提交前复核槽位 {d} 通过", .{i + 1});
     }
     const cost = readCost(ctx) orelse {
         ctx.log("error", "应用编队失败：COST 无法读取，放弃提交");

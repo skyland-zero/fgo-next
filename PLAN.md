@@ -564,6 +564,13 @@ data: {"kind":"frame","seq":77,"time":"…"}
   - **P2 帧路径**：OpenCV shim ABI v5 新增 `ocv_resize_flipped`（倒置源帧缩放后原地翻目标行，合成图 64×40/320×180/1280×720/2560×1440 对拍与 flip+resize 逐字节一致）；`MuMuDevice` 去掉常驻 `buf`（2560×1440 约 14.7 MB），capture_display 直接写调用方 dst，新增 `screenshot_raw_into` vtable，Context.refresh 走 raw+resize_flipped，省每帧 14.7 MB 全帧翻转拷贝；旧 DLL 或 ADB 路径回退原逻辑（MuMu `screenshot_into` 也改为直接抓取+原地翻转，同样省内部 buf）。已重编 `prebuilt/fgo_opencv_shim.dll`（5.62 MB，abi=5）。
   - 验证：`dev/devbuild.ps1 -Target mcp/server` 通过；MCP 初始化/status/list_devices 实测空闲私有 26.9 MB；连接 mumu:0 后 HUD 探测触发懒加载，frame_info/match 正常（raw 路径）；按单元测试纪律未跑 `zig build test`，未跑完整战斗任务。
 
+- ✅ 幕间编队识别全面彩色特征化 + 幕间入口/受限编队修复（2026-12-18）：
+  - **编队特征识别**（`src/core/formation_ui.zig`）：移除旧灰度 48×48 SQDIFF 与 `servant_card_cn`；从者选择列表改为 8 列眼部特征滑扫（`servant_face` 48×38 彩色余弦，格原点 x=90+140c、格 128，y 步进 2 后逐像素精化，阈值 0.72；同名多副本不用 margin 拒绝，点选后编辑页 NarrowFigures 复核），礼装列表改为 8 列横带特征扫描（`equip_face` 48×20，x=106+140c、w=110 h=42，阈值 0.82，筛选后扫描）；确认/编辑页槽位复核改为 NarrowFigures 185×184 vs 实机 `(slot.x,slot.y+65,185,184)` 与 equipfaces_cn vs `(slot.x,slot.y-1,187,85)` 彩色余弦（阈值 0.62），替换后逐个复核并在提交前全槽最终复核。COST OCR 加 3 次重试与原文告警。
+  - **实机验证**（MuMu `mumu:0`，`formation_mode=specified, formation_id=1`）：首轮逐槽命中并写入（从者 0.837~0.991、礼装 0.866~0.970，提交前 5 槽复核全通过，COST 112/112）→ `编队已写入游戏编队栏 1`；第二轮 5s 内 9 项识别全一致并跳过写入（`编队栏 1 已是目标编队「红卡主力·U奥尔加」，跳过写入`）。因原编队 1 总消耗 125>112，经 `set_formation` 将 6 号位玛修（16 费）换为 1★ 阿斯忒里俄斯 700900（3 费），保留 4 名主力与 4 张礼装（备份在原临时目录 `formations_backup_before_slot6.json`）。
+  - **受限编队页**：实测「编成限制/请将阿维斯布隆设置为首发队员」页 OCR 读空导致误入编队写入并失败停机；新增 `bond_fill/编成限制.png` 透明 mask 模板（实机 0.006），`hasRestrictedFormationBanner` 模板优先，任务跳过编队写入并沿用固定 NPC 编队，实机 3 回合胜利并正常结算（★ 完成 1）。
+  - **幕间地图判定**：新增 `chaldea_gate/前往幕间物语.png` 透明 mask 模板（仅含深蓝文字/图标与暗描边，避免亮底在白屏误匹配；战斗画面实测 0.478 不命中，地图目标页待实机复核），`detect_interlude.isOnMap` 改为严格要求该模板命中并删除行/绿卡宽松判定；`backToList` 的返回列表点击改用模板命中中心。标题/入口/列表/地图均以模板为主，不再用 OCR 判定入口。
+  - **验证备注**：按单测纪律未跑 `zig build test`；`dev/devbuild.ps1 -Target mcp` 通过；已重启 `dev/watch_supervisor.mjs` 持续自动刷幕间。
+
 ## 5. 编译与资源纪律
 
 - 依赖预算：除 `third_party/` 的单头文件外零外部依赖；新增任何库先过

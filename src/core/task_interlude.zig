@@ -432,28 +432,28 @@ const Runner = struct {
                 ctx.techLog("info", "未识别到滚动条滑块，改用内容滑动回顶");
             }
             if (!at_top) {
-            ctx.log("info", "确保幕间列表已滚动至顶部");
-            var resets: usize = 0;
-            var stable_top: usize = 0;
-            var prev_top = il.signature(alloc, ctx) catch null;
-            while (resets < 12 and !ctx.isCancelled()) : (resets += 1) {
-                const e = il.swipeEnds(il.row, true).normalized();
-                ctx.swipeHold(e.x1, e.y1, e.x2, e.y2, 350, 120) catch {};
+                ctx.log("info", "确保幕间列表已滚动至顶部");
+                var resets: usize = 0;
+                var stable_top: usize = 0;
+                var prev_top = il.signature(alloc, ctx) catch null;
+                while (resets < 12 and !ctx.isCancelled()) : (resets += 1) {
+                    const e = il.swipeEnds(il.row, true).normalized();
+                    ctx.swipeHold(e.x1, e.y1, e.x2, e.y2, 350, 120) catch {};
+                    self.sleep(500);
+                    if (!self.refresh()) return null;
+                    // 不再用 isScrollAtTop 单点亮度提前 break（误判会跳过回顶）；
+                    // 连续两次下滑后列表签名不变即为到顶。
+                    const sig = il.signature(alloc, ctx) catch null;
+                    if (prev_top != null and sig != null and il.same(prev_top.?, sig.?)) {
+                        stable_top += 1;
+                        if (stable_top >= 2) break;
+                    } else {
+                        stable_top = 0;
+                    }
+                    prev_top = sig;
+                }
                 self.sleep(500);
                 if (!self.refresh()) return null;
-                // 不再用 isScrollAtTop 单点亮度提前 break（误判会跳过回顶）；
-                // 连续两次下滑后列表签名不变即为到顶。
-                const sig = il.signature(alloc, ctx) catch null;
-                if (prev_top != null and sig != null and il.same(prev_top.?, sig.?)) {
-                    stable_top += 1;
-                    if (stable_top >= 2) break;
-                } else {
-                    stable_top = 0;
-                }
-                prev_top = sig;
-            }
-            self.sleep(500);
-            if (!self.refresh()) return null;
             }
         }
         self.skip_next_reset = false;
@@ -866,8 +866,8 @@ const Runner = struct {
                 // 进入队伍确认页后可能新弹出「编制限制 / 自动编成执行确认 / 先发成员不足」，须先清理再缓存编队与点开战。
                 if (!self.clearDialogs()) return .failed;
                 if (!self.handleRestrictedFormation()) {
-                return if (self.skip_current) .skipped else .failed;
-            }
+                    return if (self.skip_current) .skipped else .failed;
+                }
                 if (!self.refresh()) return .failed;
                 if (saw_restriction and self.opts.formation_mode.len > 0) {
                     ctx.log("info", "受限编队/自动编成场景：跳过编队写入，沿用游戏当前编队");
@@ -1185,9 +1185,11 @@ const Runner = struct {
             ctx.log("info", "检测到主界面/迦勒底之门，重新进入幕间物语列表");
             return self.reenterFromHome(true);
         }
-        const returned = il.hasReturnToList(ctx);
-        if (returned) {
-            keys.tapCenter(ctx, il.return_list);
+        const return_hit = il.findReturnToList(ctx);
+        const returned = return_hit.found;
+        if (return_hit.found) {
+            const rn = vision.toNormalized(return_hit.x, return_hit.y);
+            ctx.tap(rn.x, rn.y) catch {};
             self.sleep(1200);
         }
         const hit = il.findBack(ctx);
@@ -1205,8 +1207,10 @@ const Runner = struct {
                 ctx.log("info", "检测到主界面/迦勒底之门，重新进入幕间物语列表");
                 return self.reenterFromHome(true);
             }
-            if (il.hasReturnToList(ctx)) {
-                keys.tapCenter(ctx, il.return_list);
+            const rh = il.findReturnToList(ctx);
+            if (rh.found) {
+                const rn = vision.toNormalized(rh.x, rh.y);
+                ctx.tap(rn.x, rn.y) catch {};
                 self.sleep(800);
                 continue;
             }
