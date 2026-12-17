@@ -213,7 +213,7 @@ MaaFgo 空闲拆分：`MaaFgo.exe` 150.9MB / 116.5MB（工作集/私有）、Web
 1. **`getEnemyNp` / `countComponents` 逐格调用 OpenCV**
    - `charge*.png` 为 19×14；grid=0 区域 90×21 → 网格 72×8=576 位置，3 模板 × 最多 3 敌 ≈ 5000+ 次 `scoreAt`；grid=2 缩放后约 15×11，区域 80×23 → 66×13=858 位置，最多近 7000 次。
    - 每次 `scoreAt` 跨 DLL → `cv::matchTemplate` → 新建 `cv::Mat result`，开销远大于 19×14 模板本身。
-   - 建议给 shim 增加整区结果矩阵接口（例如 `ocv_match_grid` 输出 scores 或在 C++ 内直接二值化并返回连通域计数），一次 `cv::matchTemplate` 即可得到整个网格；至少复用 shim 内 `result` Mat scratch。也可考虑小模板纯 Zig `@Vector`/积分图实现。
+   - 建议给 shim 增加整区结果矩阵接口（例如 `ocv_match_grid` 输出 scores 或在 C++ 内直接二值化并返回连通域计数），一次 `cv::matchTemplate` 即可得到整个网格；至少复用 shim 内 `result` Mat scratch。
 2. **`roiFingerprint` 重复整区哈希**
    - `rawTemplate` 查 `match_memo` 前算一次，写入 memo 前再算一次；`ocrText` / `ocrTextBatch` 同样二次计算。
    - 全屏 ROI 3.69MB：单模板 miss 两次哈希读 7.4MB；20 个大 ROI 模板一帧可读 ~150MB。`matchMemoFind/Put` 还是最多 128 项线性扫描；批量匹配路径不查 memo，只在单模板 `bestMatchIndex`/`selectBestEarly`/`firstHit` 外的 `matchInfo`/`matchScore` 路径有效。`getFieldServantIdWithClass` 这类同 ROI 数百模板扫描会反复哈希同一区域。
@@ -243,7 +243,7 @@ MaaFgo 空闲拆分：`MaaFgo.exe` 150.9MB / 116.5MB（工作集/私有）、Web
 
 ### 7.4 P2 微优化清单
 
-- `detect.getCardGroup`：`vision.makeTemplate` 已算 `sum_sq`，随后又手动 `computeSumSq` 一次；`matchEphemeralTemplate` 每次 `ocv_tmpl_create/destroy`，可复用临时模板或小区域纯 Zig/`@Vector`。
+- `detect.getCardGroup`：`matchEphemeralTemplate` 每次 `ocv_tmpl_create/destroy`，可复用临时模板或改走 shim 整区匹配/连通域接口。
 - `ocrMemoPut` 满 48 项后每次插入整体前移数组，改环形索引。
 - `ocrTextBatch` 每次分配 `out/done/ArrayList`，小批量可栈上固定缓冲；`areaLocked` 批次循环内 `alloc.alloc(f32,...)` 可复用 `det_buf`/scratch。
 - `main.zig:192-203` 每个 HTTP 请求 detach 一个 OS 线程（含频繁 status/screenshot 轮询），请求频率高时可改固定线程池/keep-alive；WS/SSE 每连接 2 线程当前可接受。
@@ -364,7 +364,7 @@ MaaFgo 空闲拆分：`MaaFgo.exe` 150.9MB / 116.5MB（工作集/私有）、Web
 ## 8. 2026-12-16 离线基准工具与场上 HP/NP 批 OCR
 
 - 新增 `dev/bench_perf.zig` + `build.zig` 的 `perf-bench` 步骤（产物 `fgo-perf-bench.exe`，不进正式发布包）：合成帧假设备驱动真实 `Context`/`Detect`/OpenCV shim/ORT 管线，不依赖真机。运行：`zig build -Doptimize=ReleaseFast perf-bench -- --templates assets/templates --ocr <ocr目录> [--frame <1280x720 RGBA raw>] [--reps n]`。输出 `BENCH <name> median_ms=.. mean_ms=.. min_ms=.. reps=..`（ocr_serial3/batch3 另含 `cpu_per_rep_ms`，经 GetProcessTimes 计 user+kernel）。
-- 基线结论（ReleaseFast）：refresh 约 0.19ms、小 ROI 匹配（含整帧转 RGB）约 0.39ms、战斗轮询链约 1.15ms/拍，均非热点；全帧匹配约 112ms（生产轮询不走全帧）、纯 Zig 全帧约 8.6~10.8s（运行时已 fail-closed，不在路径上）。OCR 单条约 12~13ms（宽 ROI 28ms），且 bench_ocr 拆分显示预处理 0.05~0.5ms、CTC 解码 0.16~0.8ms，耗时几乎全在 ORT 推理本身，故 fillQuad/CTC 微优化上限 <3%，本轮未做。
+- 基线结论（ReleaseFast）：refresh 约 0.19ms、小 ROI 匹配（含整帧转 RGB）约 0.39ms、战斗轮询链约 1.15ms/拍，均非热点；全帧匹配约 112ms（生产轮询不走全帧）。OCR 单条约 12~13ms（宽 ROI 28ms），且 bench_ocr 拆分显示预处理 0.05~0.5ms、CTC 解码 0.16~0.8ms，耗时几乎全在 ORT 推理本身，故 fillQuad/CTC 微优化上限 <3%，本轮未做。
 - 优化：`Detect` 新增 `getFieldServantHpList`/`getFieldServantNpList`（只读 positions 里的槽位、一次批 OCR、批失败逐个回退，HP 回退 0 / NP 回退 -1 与单条版一致，解析同走 parseDigits）；`Turn` 的 `captureTurnState`/`ensureServantHp`/`chooseTacticalTarget` 改为批量读取。ROI、解析、回退、同一帧读取语义与单条版逐项对齐，任务流程/点击/等待未动。
 - 对比（同一轮、同一图、3 个 HP ROI）：串行墙钟 36.8ms / 总 CPU 65.6ms → 批处理 30.7ms（-17%）/ 53.1ms（-19%）。批处理省的是单次 Run 的线程唤醒/张量创建等固定开销，计算量不变，故墙钟与总 CPU 同降。
 - 验证：ReleaseFast 全量构建（双目标 + perf-bench）通过；bench_perf 前后两轮 + CPU 复测一致；未跑 `zig build test`（按单元测试纪律）；未实机跑战斗复测（离线口径，批/串行文本一致）。

@@ -203,7 +203,7 @@ pub fn start(allocator: std.mem.Allocator, io: std.Io, channel: *anyopaque, ctx:
     try sessions.append(allocator, s);
     const thread_host = try allocator.dupe(u8, host);
     const thread_path = try allocator.dupe(u8, request_path);
-    s.thread = std.Thread.spawn(.{}, sessionLoop, .{ s, thread_host, port, thread_path }) catch {
+    s.thread = std.Thread.spawn(.{ .stack_size = 1024 * 1024 }, sessionLoop, .{ s, thread_host, port, thread_path }) catch {
         allocator.free(thread_host);
         allocator.free(thread_path);
         _ = sessions.pop();

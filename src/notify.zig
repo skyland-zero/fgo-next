@@ -164,7 +164,7 @@ pub const Hub = struct {
     }
 
     fn spawnWorker(self: *Hub) void {
-        self.thread = std.Thread.spawn(.{}, workerLoop, .{self}) catch null;
+        self.thread = std.Thread.spawn(.{ .stack_size = 1024 * 1024 }, workerLoop, .{self}) catch null;
     }
 
     fn clearChannels(self: *Hub) void {

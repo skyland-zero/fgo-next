@@ -1,6 +1,6 @@
 //! 识别矩形表（原 FGO-py KEYMAP 点位改制，2026-12-13 纪律定版）：
 //! **全项目禁止写死坐标点击**——一切点击必须由识别结果驱动：
-//!   - 模板命中 → 点命中中心（findCenter）；
+//!   - 模板命中 → 点命中中心；
 //!   - 区域判定（颜色/暴击/冷却/OCR 已读）→ 点该识别矩形的中心；
 //!   - 固定 UI 按钮（技能/卡牌/宝具/返回）→ 点其布局矩形中心，
 //!     且必须先有对应屏幕/按钮的识别证据（isTurnBegin/isSkillReady/isHouguReady 等）。
@@ -86,7 +86,7 @@ pub fn enemyClickRectGrid0(pos: usize) Rect {
 /// 顺序必须与 getEnemyClass/getEnemyHp/HP 矩形一致：0..2 上排，3..5 下排。
 pub fn enemyClickRectGrid2(pos: usize) Rect {
     const pts = [_][2]i32{
-        .{ 142, 31 },  .{ 342, 31 },  .{ 542, 31 },
+        .{ 142, 31 }, .{ 342, 31 },  .{ 542, 31 },
         .{ 42, 130 }, .{ 242, 130 }, .{ 442, 130 },
     };
     const p = pts[@min(5, pos)];

@@ -18,6 +18,7 @@ const context = @import("context.zig");
 const vision = @import("../vision.zig");
 const tables = @import("../tables.zig");
 const task_farm = @import("task_farm.zig");
+const formation_ui = @import("formation_ui.zig");
 
 pub const task_id = "bond-fill";
 
@@ -27,6 +28,7 @@ const face_th: f64 = 0.20;
 const equip_th: f64 = 0.16;
 const full = Rect{ .x = 0, .y = 0, .w = 1280, .h = 720 };
 const list_roi = Rect{ .x = 70, .y = 165, .w = 1160, .h = 530 };
+const equip_list_roi = Rect{ .x = 70, .y = 355, .w = 1160, .h = 340 };
 const cost_roi = Rect{ .x = 915, .y = 671, .w = 154, .h = 43 };
 const filter_toggle = Rect{ .x = 972, .y = 122, .w = 19, .h = 10 };
 const filter_panel_top = Rect{ .x = 1135, .y = 99, .w = 1, .h = 1 };
@@ -60,6 +62,7 @@ const Candidate = struct {
     template: []const u8,
     rarity: i32,
     order: i32,
+    filter_tag: []const u8 = "",
 };
 
 fn refreshOk(ctx: *context.Context) bool {
@@ -207,8 +210,8 @@ fn lessCandidate(_: void, a: Candidate, b: Candidate) bool {
 }
 
 fn ensureListReady(ctx: *context.Context, category_needed: bool) bool {
-    // 选择列表统一密排（4x4），减少翻页；状态确认不了按共享 helper 的结论停机。
-    if (!ctx.ensureDenseList()) return false;
+    // 选择列表统一切到最大密度（4x4 小图标 / 每行 8 张），减少翻页；状态确认不了停机。
+    if (!ctx.ensureFinestList()) return false;
     if (!refreshOk(ctx)) return false;
     const all_ready = ctx.match("inventory/filter_all", filter_all_roi, th).found or
         ctx.match("inventory/filter_all_inventory", filter_all_roi, th).found or
@@ -234,13 +237,30 @@ fn ensureListReady(ctx: *context.Context, category_needed: bool) bool {
             _ = ctx.sleepMs(800);
         }
     }
-    tapRect(ctx, list_reset, "列表复位顶部");
-    _ = ctx.sleepMs(1200);
+    _ = ctx.sleepMs(300);
     return refreshOk(ctx);
 }
 
 fn chooseCandidate(ctx: *context.Context, candidates: []const Candidate, equip: bool, max_swipes: usize) ?Candidate {
+    if (equip and !ctx.ensureFinestList()) return null;
+    const roi = if (equip) equip_list_roi else list_roi;
+    var last_rarity: i32 = -1;
+    var last_tag: []const u8 = "";
     for (candidates) |c| {
+        if (equip) {
+            if (c.rarity != last_rarity or !std.mem.eql(u8, c.filter_tag, last_tag)) {
+                if (!formation_ui.applyEquipFilter(ctx, c.rarity, c.filter_tag)) {
+                    ctx.logf("warn", "礼装筛选失败（{d}星 + {s}），跳过候选 {s}", .{ c.rarity, c.filter_tag, c.id });
+                    continue;
+                }
+                last_rarity = c.rarity;
+                last_tag = c.filter_tag;
+            }
+        }
+        if (!formation_ui.scrollListToTop(ctx)) {
+            ctx.log("warn", "选择列表未能拖回顶部，放弃候选查找");
+            return null;
+        }
         const name = if (equip)
             std.fmt.allocPrint(ctx.deps.allocator, "equipfaces_cn/{s}", .{c.template}) catch continue
         else
@@ -251,11 +271,11 @@ fn chooseCandidate(ctx: *context.Context, candidates: []const Candidate, equip: 
             if (!refreshOk(ctx)) return null;
             const hit = blk: {
                 if (equip) {
-                    if (matchResized(ctx, name, 68, 26, list_roi, equip_th)) |p| break :blk p;
-                    break :blk matchResized(ctx, name, 110, 42, list_roi, equip_th);
+                    if (matchResized(ctx, name, 68, 26, roi, equip_th)) |p| break :blk p;
+                    break :blk matchResized(ctx, name, 110, 42, roi, equip_th);
                 }
-                if (matchResized(ctx, name, 96, 96, list_roi, face_th)) |p| break :blk p;
-                break :blk matchResized(ctx, name, 158, 158, list_roi, face_th);
+                if (matchResized(ctx, name, 96, 96, roi, face_th)) |p| break :blk p;
+                break :blk matchResized(ctx, name, 158, 158, roi, face_th);
             };
             if (hit) |p| {
                 const n = vision.toNormalized(p.x, p.y);
@@ -266,7 +286,7 @@ fn chooseCandidate(ctx: *context.Context, candidates: []const Candidate, equip: 
             }
             const s = vision.toNormalized(600, 560);
             const e = vision.toNormalized(if (equip) @as(i32, 404) else @as(i32, 236), 560 - (if (equip) @as(i32, 156) else @as(i32, 324)));
-            ctx.swipe(s.x, s.y, e.x, e.y, 400) catch {};
+            ctx.swipeHold(s.x, s.y, e.x, e.y, 400, 120) catch {};
             _ = ctx.sleepMs(500);
         }
     }
@@ -362,6 +382,7 @@ pub fn run(ctx: *context.Context, opts: task_farm.FarmOptions, progress: task_fa
             .template = stem,
             .rarity = row.rarity,
             .order = bond_first * 100000 + @divTrunc(row.collection_no, 10),
+            .filter_tag = row.filter_tag,
         }) catch {};
     }
     std.mem.sort(Candidate, equip_candidates.items, {}, lessCandidate);

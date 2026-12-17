@@ -6,7 +6,7 @@
 //!   - 区服子目录（cn/jp/na/tw）优先：先找 dir/<region>/<name>.png，不存在回退
 //!     dir/<name>.png（与 FGO-py 的 IMG_CN 子类覆盖同语义；本机资源 cn/attack.png
 //!     不存在时自动回退基底）；
-//!   - 懒加载：首次 load 才读盘解码并算 sum_sq，之后命中缓存；
+//!   - 懒加载：首次 load 才读盘解码，之后命中缓存；
 //!     reload 清空缓存（调用方持有的模板指针在 reload 后失效，任务运行中禁 reload，
 //!     同上）。
 //! 缓存值是堆分配的 *Template（指针在表扩容后仍稳定，供任务层跨帧持有）。
@@ -142,7 +142,6 @@ pub const TemplateStore = struct {
             .rgb = rgb,
             .mask = mask,
         };
-        tmpl.sum_sq = vision.Template.computeSumSq(tmpl);
 
         // 双重检查：解码期间另一线程可能已放入同名条目，保留先到者。
         self.mutex.lockUncancelable(self.io);
@@ -374,7 +373,6 @@ test "load attack 模板并缓存命中同一指针" {
         if (m != 0) mask_n += 1;
     }
     try testing.expect(mask_n > 0);
-    try testing.expectEqual(vision.Template.computeSumSq(t1), t1.sum_sq);
     try testing.expectEqualStrings("attack", t1.name);
 
     const t2 = try store.load("attack");

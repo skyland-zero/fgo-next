@@ -384,7 +384,7 @@ const MatchPool = struct {
         while (n < self.want_workers) : (n += 1) {
             const wm = base.cloneForWorker(self.allocator) catch break;
             self.workers[n].matcher = wm;
-            self.workers[n].thread = std.Thread.spawn(.{}, workerMain, .{ self, n }) catch {
+            self.workers[n].thread = std.Thread.spawn(.{ .stack_size = 1024 * 1024 }, workerMain, .{ self, n }) catch {
                 wm.deinit();
                 self.allocator.destroy(wm);
                 self.workers[n].matcher = null;
@@ -471,12 +471,17 @@ const MatchPool = struct {
     }
 };
 
-/// 缩放模板缓存：matchResized 按 (基础模板指针, w, h) 跨帧复用，避免每帧重新
-/// 解码 PNG + OpenCV 缩放 + 重建 mask。上限 512（满时淘汰最旧项）。
+/// 缩放模板缓存：matchResized 按 (模板名, w, h) 跨帧复用，避免每次重新
+/// 解码 PNG + OpenCV 缩放 + 重建 mask。按字节预算（32 MB）+ 512 项上限做 LRU；
+/// 不常驻基础模板原图（未命中只解码一次 RGBA），缓存项建立 prepared 后释放 raw。
 const ResizedEntry = struct {
-    base: *const vision.Template,
+    key: u64,
+    /// 归属名（Template.name 指向它），缓存项释放时一起 free。
+    name: []u8,
     w: u32,
     h: u32,
+    bytes: usize,
+    last_used: u64,
     /// 独立堆分配保证指针稳定：帧缓存与 worker 共享都按模板指针识别。
     tmpl: *vision.Template,
 };
@@ -484,7 +489,11 @@ const ResizedEntry = struct {
 const ResizedCache = struct {
     allocator: std.mem.Allocator,
     items: std.ArrayList(ResizedEntry) = .empty,
+    index: std.AutoHashMapUnmanaged(u64, usize) = .empty,
+    total_bytes: usize = 0,
+    clock: u64 = 0,
     const max_entries: usize = 512;
+    const max_bytes: usize = 32 << 20;
 
     fn init(allocator: std.mem.Allocator) *ResizedCache {
         const p = allocator.create(ResizedCache) catch @panic("Context: 缩放模板缓存分配失败");
@@ -492,41 +501,94 @@ const ResizedCache = struct {
         return p;
     }
 
+    fn hashKey(name: []const u8, w: u32, h: u32) u64 {
+        var hsh = std.hash.Wyhash.init(0);
+        hsh.update(name);
+        hsh.update(std.mem.asBytes(&w));
+        hsh.update(std.mem.asBytes(&h));
+        return hsh.final();
+    }
+
     fn freeEntry(self: *ResizedCache, e: ResizedEntry) void {
         vision.deinitTemplate(self.allocator, e.tmpl);
         self.allocator.destroy(e.tmpl);
+        self.allocator.free(e.name);
     }
 
     fn deinit(self: *ResizedCache) void {
         for (self.items.items) |e| self.freeEntry(e);
         self.items.deinit(self.allocator);
+        self.index.deinit(self.allocator);
         self.allocator.destroy(self);
     }
 
-    fn find(self: *ResizedCache, base: *const vision.Template, w: u32, h: u32) ?*vision.Template {
-        for (self.items.items) |e| {
-            if (e.base == base and e.w == w and e.h == h) return e.tmpl;
-        }
-        return null;
+    fn find(self: *ResizedCache, key: u64, w: u32, h: u32) ?*vision.Template {
+        const idx = self.index.get(key) orelse return null;
+        if (idx >= self.items.items.len) return null;
+        const e = &self.items.items[idx];
+        if (e.key != key or e.w != w or e.h != h) return null;
+        self.clock += 1;
+        e.last_used = self.clock;
+        return e.tmpl;
     }
 
-    fn put(self: *ResizedCache, base: *const vision.Template, w: u32, h: u32, tmpl: vision.Template, evicted: *bool) ?*vision.Template {
-        evicted.* = false;
-        if (self.items.items.len >= max_entries) {
-            self.freeEntry(self.items.orderedRemove(0));
-            evicted.* = true;
+    fn wouldExceed(self: *const ResizedCache, bytes: usize) bool {
+        return self.items.items.len + 1 > max_entries or self.total_bytes + bytes > max_bytes;
+    }
+
+    fn evictOldest(self: *ResizedCache) ?ResizedEntry {
+        if (self.items.items.len == 0) return null;
+        var oldest: usize = 0;
+        var i: usize = 1;
+        while (i < self.items.items.len) : (i += 1) {
+            if (self.items.items[i].last_used < self.items.items[oldest].last_used) oldest = i;
         }
+        const e = self.items.swapRemove(oldest);
+        _ = self.index.remove(e.key);
+        if (oldest < self.items.items.len) {
+            self.index.put(self.allocator, self.items.items[oldest].key, oldest) catch {};
+        }
+        self.total_bytes -= e.bytes;
+        return e;
+    }
+
+    fn put(self: *ResizedCache, key: u64, name: []const u8, w: u32, h: u32, bytes: usize, tmpl: vision.Template) ?*vision.Template {
         const owned = self.allocator.create(vision.Template) catch {
             var tmp = tmpl;
             vision.deinitTemplate(self.allocator, &tmp);
             return null;
         };
         owned.* = tmpl;
-        self.items.append(self.allocator, .{ .base = base, .w = w, .h = h, .tmpl = owned }) catch {
+        const owned_name = self.allocator.dupe(u8, name) catch {
             vision.deinitTemplate(self.allocator, owned);
             self.allocator.destroy(owned);
             return null;
         };
+        self.clock += 1;
+        self.items.append(self.allocator, .{
+            .key = key,
+            .name = owned_name,
+            .w = w,
+            .h = h,
+            .bytes = bytes,
+            .last_used = self.clock,
+            .tmpl = owned,
+        }) catch {
+            self.allocator.free(owned_name);
+            vision.deinitTemplate(self.allocator, owned);
+            self.allocator.destroy(owned);
+            return null;
+        };
+        const idx = self.items.items.len - 1;
+        self.index.put(self.allocator, key, idx) catch {
+            _ = self.items.pop();
+            self.allocator.free(owned_name);
+            vision.deinitTemplate(self.allocator, owned);
+            self.allocator.destroy(owned);
+            return null;
+        };
+        owned.name = owned_name;
+        self.total_bytes += bytes;
         return owned;
     }
 };
@@ -897,6 +959,27 @@ pub const Context = struct {
     fn clearMatchMemo(self: *Context) void {
         self.match_memo_count = 0;
         self.match_memo_next = 0;
+    }
+
+    /// 缩放模板淘汰前局部失效：仅移除引用该模板的帧匹配缓存与跨帧 memo，
+    /// 不再清空全场缓存而误伤其他模板。
+    fn forgetTemplate(self: *Context, tmpl: *const vision.Template) void {
+        var i: usize = 0;
+        while (i < self.cache.match_count) {
+            if (self.cache.matches[i].tmpl == tmpl) {
+                var j = i;
+                while (j + 1 < self.cache.match_count) : (j += 1) {
+                    self.cache.matches[j] = self.cache.matches[j + 1];
+                }
+                self.cache.match_count -= 1;
+            } else {
+                i += 1;
+            }
+        }
+        i = 0;
+        while (i < self.match_memo_count) : (i += 1) {
+            if (self.match_memo[i].tmpl == tmpl) self.match_memo[i] = .{};
+        }
     }
 
     /// 图像识别日志（仅技术文件）：记录查询区域、实际命中位置/分数与耗时，供后续收缩识别区域分析。
@@ -1474,24 +1557,29 @@ pub const Context = struct {
         };
     }
 
-    /// 取得 matchResized 的缩放模板：按 (基础模板指针, w, h) 跨帧缓存，
-    /// 未命中才解码 PNG + OpenCV 缩放 + 重建 mask。
+    /// 取得 matchResized 的缩放模板：按 (模板名, w, h) 跨帧缓存（字节预算 LRU），
+    /// 未命中只解码一次 PNG → OpenCV 缩放 → 重建 mask，且不把基础模板常驻进 TemplateStore。
     fn resizedTemplate(self: *const Context, name: []const u8, w: u32, h: u32) ?*vision.Template {
         const store = self.deps.templates orelse return null;
-        const base = store.load(name) catch return null;
-        if (self.resized.find(base, w, h)) |t| return t;
+        const cache_key = ResizedCache.hashKey(name, w, h);
+        if (self.resized.find(cache_key, w, h)) |t| return t;
+        const bytes = @as(usize, w) * @as(usize, h) * 4 + 256;
+        if (bytes > ResizedCache.max_bytes) return null;
         const api = opencv_shim.load(self.deps.io, self.deps.allocator, null) catch return null;
         var img = store.loadImage(name) catch return null;
         defer img.deinit(self.deps.allocator);
         var small = opencv_shim.resizeRgba(api, self.deps.allocator, &img, w, h) catch return null;
         defer small.deinit(self.deps.allocator);
-        const tmpl = vision.makeTemplate(self.deps.allocator, &small, base.name) catch return null;
-        var evicted = false;
-        if (self.resized.put(base, w, h, tmpl, &evicted)) |t| {
-            // 被淘汰的旧缩放模板指针可能仍在帧缓存/跨帧备忘录里；清掉避免地址复用串值。
-            if (evicted) {
-                self.cache.clear(self.deps.allocator);
-                @constCast(self).clearMatchMemo();
+        const tmpl = vision.makeTemplate(self.deps.allocator, &small, name) catch return null;
+        while (self.resized.wouldExceed(bytes)) {
+            const ev = self.resized.evictOldest() orelse break;
+            @constCast(self).forgetTemplate(ev.tmpl);
+            self.resized.freeEntry(ev);
+        }
+        if (self.resized.put(cache_key, name, w, h, bytes, tmpl)) |t| {
+            if (self.ocvReady()) |m| {
+                m.prepareTemplate(t);
+                if (t.prepared != null) vision.dropTemplateRaw(self.deps.allocator, t);
             }
             return t;
         }
@@ -1794,6 +1882,44 @@ pub const Context = struct {
         }
         return self.matchInfoQuiet("bond_fill/icon_scale_dense", zoom_roi, 0.14).hit.found or
             self.matchInfoQuiet("inventory/icon_scale_small", zoom_roi, 0.14).hit.found;
+    }
+
+    /// 确保当前选择列表处于最大密度（左下角 4x4 图标 / 每行 8 张）。
+    /// 三档状态：large(2x2) / dense(3x3 中图标) / small(4x4 最大密度)；
+    /// 只有 exact 命中 inventory/icon_scale_small 才返回 true，其它状态点匹配
+    /// 到的按钮中心继续切换；三档都无法确认时 fail-closed 返回 false。
+    pub fn ensureFinestList(self: *Context) bool {
+        const zoom_roi = vision.Rect{ .x = 2, .y = 598, .w = 110, .h = 122 };
+        var unknown_streak: usize = 0;
+        for (0..6) |_| {
+            if (self.isCancelled()) return false;
+            _ = self.refresh() catch return false;
+            const small = self.matchInfoQuiet("inventory/icon_scale_small", zoom_roi, 0.14);
+            if (small.hit.found) return true;
+            var btn: ?MatchInfo = null;
+            const large = self.matchInfoQuiet("bond_fill/icon_scale_large", zoom_roi, 0.14);
+            if (large.hit.found) {
+                btn = large;
+            } else {
+                const medium = self.matchInfoQuiet("bond_fill/icon_scale_dense", zoom_roi, 0.14);
+                if (medium.hit.found) btn = medium;
+            }
+            if (btn) |b| {
+                unknown_streak = 0;
+                const n = vision.toNormalized(b.hit.x, b.hit.y);
+                self.logf("debug", "列表图标缩放按钮命中 ({d},{d})，切换最大密度", .{ b.hit.x, b.hit.y });
+                self.tap(n.x, n.y) catch return false;
+                _ = self.sleepMs(900);
+                continue;
+            }
+            unknown_streak += 1;
+            if (unknown_streak >= 2) {
+                self.log("warn", "列表图标缩放按钮三档模板均未命中，保持当前布局");
+                return false;
+            }
+            _ = self.sleepMs(500);
+        }
+        return false;
     }
 
     /// 轮询直到 cond 为真；每轮自动 Refresh（截图失败算这一轮没看见）。

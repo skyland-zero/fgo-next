@@ -41,7 +41,7 @@ src/http_server.zig   命令面路由（version/status/devices/tasks 已通，�
 src/sse.zig           事件面（骨架：首帧 status + 5s 心跳；Phase 1 做环形缓冲+补发）
 src/engine.zig        状态快照与任务线程占位
 src/device*.zig       Device 接口 + ADB/MuMu/Replay
-src/vision.zig        RgbaImage/Rect/模板匹配（Phase 2 真实现，@Vector SIMD）
+src/vision.zig        RgbaImage/Rect/Template 数据结构与模板构造（匹配/缩放/裁剪走 OpenCV shim）
 src/templates.zig     模板商店（Phase 2 懒加载 + /api/admin/reload 热重载）
 src/ocr.zig ort.zig   OCR 接口 + 空实现；ORT 绑定 Phase 6（-Dort=true）
 src/core/             任务层（对照表见 src/core/README.md）
@@ -142,6 +142,8 @@ nsh run .                                   # 开发运行（热更新）
 - OpenCV 的 `cv::minMaxLoc` 在结果矩阵含 NaN（窗口能量 0 的 0/0）时会漏掉真实
   最小值：取最优位置须手写扫描跳过 NaN/Inf（`third_party/opencv-shim/shim.cpp` 已这么做）。
   裁剪静态构建须加 `-DOPENCV_PYTHON_SKIP_DETECTION=ON`，否则 5.1 的 Python 检测宏报错。
+- 新建线程统一 `.stack_size = 1024 * 1024`（1 MB）：Zig 默认 16 MB，Windows 上经
+  `NtCreateThreadEx` 整段提交，每线程实测占 16 MB 私有提交（2026-12-17 内存优化）。
 
 ## 编码与移植纪律
 
@@ -153,7 +155,8 @@ nsh run .                                   # 开发运行（热更新）
   （模板命中中心 / 已识别矩形中心 / OCR 列与区域中心），且点击前须有识别证据
   （预设失败回退、fail-closed）。FGO-py KEYMAP 点位仅作矩形来源，见 `docs/best-practices.md` 第 3 节。
 - 不引入全量 OpenCV / YOLO / MaaFramework 运行时（决策见 `PLAN.md` 第 1 节）；
-  例外是裁剪 OpenCV shim（`third_party/opencv-shim/`，core+imgproc 静态单 DLL、动态加载可选）。
+  例外是裁剪 OpenCV shim（`third_party/opencv-shim/`，core+imgproc 静态单 DLL、动态加载）：
+  模板匹配/缩放/裁剪的唯一运行时实现，DLL 缺失 fail-closed，无纯 Zig 匹配回退。
 - 帧缓冲复用不逐帧分配；模板懒加载；mask 目标格式为 bitset；ORT 会话限线程数。
 - 新依赖入场规则：优先 vendored 单头文件 C 库，新增前先量编译时间基线。
 - **风格参考**：`.agents/skills/zig-tiger-style`（TigerBeetle 风格，Apache-2.0）作为编码风格参考，不是硬规则。
@@ -167,8 +170,7 @@ nsh run .                                   # 开发运行（热更新）
 - ✅ D2 MuMu 高速通道（2026-12-13）：nemu FFI（自声明 kernel32 加载，std.DynLib 在 Windows 不可用）+ 键码映射 + 版本门槛，实机验证通过。
 - ✅ Phase 2 preview 闭环（2026-12-13）：任务启停接真 + 捕获线程 + SSE 事件枢纽（补发/心跳）+ 模板 reload 计数，实机验证通过。
 - ✅ 功能骨架（2026-12-13）：任务注册表 22 条 + core 占位模块 + 引擎注册表分发，对照见 `docs/feature-matrix.md`。
-- ✅ 模板匹配基线（2026-12-13）：纯 Zig SQDIFF_NORMED/mask 已落地并移植单测（剪枝已改严格下界）；
-  可选裁剪 OpenCV shim 已集成（`-Dopencv=true`，见 `third_party/opencv-shim/README.md`）。SIMD 优化版待基准后择机并入 → Phase 3 核心移植。
+- ✅ 模板匹配（2026-12-13，2026-12-17 清理）：裁剪 OpenCV shim 为生产唯一实现（默认 `-Dopencv=true` 随 exe 安装，缺失 fail-closed，见 `third_party/opencv-shim/README.md`）；`src/vision.zig` 只保留图像/模板数据结构与调用辅助，纯 Zig 模板匹配实现与基准已移除。
 - ✅ OCR 集成（2026-12-13，Phase 6 提前）：`src/ort.zig` 动态加载 onnxruntime.dll 1.17.x + PP-OCRv4 fp32 det/rec 全管线（rec 默认线程/det 4 线程，基准见 `dev/bench_ocr.zig`）；engine `initOcr` 接线 `-ocr`，缺失降级 NullOcr。Context 的 OCRInt/OCRText 随 Phase 3 core 移植接入。
 - ✅ Phase 3 切片 1 地基（2026-12-13）：`TemplateStore.load/loadImage/names`（stb_image 解码、alpha mask、区服覆盖、稳定指针缓存）+ `vision.fit/resize`（1280×720 Catmull-Rom）+ 完整 `core.Context`（Refresh/Match/MatchAny/OCR/WaitUntil 等，语义按 FGO-py Detect 与 MaaContext 能力面）+ engine `createContext` 接线（共享取消令牌、日志与帧回调）。单测 81/82。
 - ✅ Phase 3 切片 2 card（2026-12-13）：`core/card.zig` 移植 FGO-py `ClassicTurn.selectCard` 无宝具打分（60 排列全枚举、卡色/相性/暴击/封印/同组连锁/首卡加成逐字对拍），`Turn.evaluate` 带状态评分与 MaaFgo 补牌分层留 turn 切片。单测 87/88。

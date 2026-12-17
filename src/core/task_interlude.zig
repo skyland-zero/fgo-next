@@ -416,7 +416,8 @@ const Runner = struct {
                     ctx.techLogf("info", "滚动条滑块 y={d}..{d}，拖动回顶", .{ thumb.top, thumb.bottom });
                     const from = vision.toNormalized(thumb.x, thumb.center);
                     const to = vision.toNormalized(thumb.x, 95);
-                    ctx.swipe(from.x, from.y, to.x, to.y, 500) catch {};
+                    // 终点按住 120ms 再抬手，避免惯性滑过顶部/跳过目标。
+                    ctx.swipeHold(from.x, from.y, to.x, to.y, 500, 120) catch {};
                     self.sleep(700);
                     if (self.refresh()) {
                         if (il.scrollThumb(ctx)) |after| {
@@ -437,7 +438,7 @@ const Runner = struct {
             var prev_top = il.signature(alloc, ctx) catch null;
             while (resets < 12 and !ctx.isCancelled()) : (resets += 1) {
                 const e = il.swipeEnds(il.row, true).normalized();
-                ctx.swipe(e.x1, e.y1, e.x2, e.y2, 350) catch {};
+                ctx.swipeHold(e.x1, e.y1, e.x2, e.y2, 350, 120) catch {};
                 self.sleep(500);
                 if (!self.refresh()) return null;
                 // 不再用 isScrollAtTop 单点亮度提前 break（误判会跳过回顶）；
@@ -504,7 +505,7 @@ const Runner = struct {
                 }
             }
             const e = il.swipeEnds(il.row, false).normalized();
-            ctx.swipe(e.x1, e.y1, e.x2, e.y2, 350) catch {};
+            ctx.swipeHold(e.x1, e.y1, e.x2, e.y2, 350, 120) catch {};
             self.sleep(if (map_mode) 2400 else 2400);
             if (!self.refresh()) return null;
             const sig = il.signature(alloc, ctx) catch null;
@@ -1337,7 +1338,43 @@ const Runner = struct {
         return .aborted;
     }
 
-    /// 迦勒底之门内查找幕间物语入口：先查找一次 → 不在顶部则回顶后再找 → 逐次下滚识别到底停机。
+    /// 迦勒底之门滚动到底：优先直接拖动滚动条滑块，滑块缺失/失败时用内容滑动兜底。
+    fn dragGateScrollToBottom(self: *Runner) bool {
+        const ctx = self.ctx;
+        if (il.isGateAtBottom(ctx)) return true;
+        if (il.scrollThumb(ctx)) |thumb| {
+            ctx.log("info", "当前不在迦勒底之门底部，拖动滚动条到底部");
+            const from = vision.toNormalized(thumb.x, thumb.center);
+            const to_y: i32 = il.interlude_tab.y + il.interlude_tab.h - 50;
+            const to = vision.toNormalized(thumb.x, to_y);
+            ctx.swipeHold(from.x, from.y, to.x, to.y, 500, 120) catch {};
+            self.sleep(800);
+            if (!self.refresh()) return false;
+            if (il.isGateAtBottom(ctx)) return true;
+        } else {
+            ctx.techLog("info", "未识别到滚动条滑块，改用内容滑动到底部");
+        }
+        var tries: usize = 0;
+        var stable_bot: usize = 0;
+        var prev_sig = il.gateSignature(ctx);
+        while (tries < 12 and !ctx.isCancelled()) : (tries += 1) {
+            if (il.isGateAtBottom(ctx)) return true;
+            self.swipeRect(il.interlude_tab, false);
+            self.sleep(600);
+            if (!self.refresh()) return false;
+            const cur_sig = il.gateSignature(ctx);
+            if (prev_sig != null and cur_sig != null and il.gateSame(prev_sig.?, cur_sig.?)) {
+                stable_bot += 1;
+                if (stable_bot >= 2) return true;
+            } else {
+                stable_bot = 0;
+            }
+            prev_sig = cur_sig;
+        }
+        return il.isGateAtBottom(ctx);
+    }
+
+    /// 迦勒底之门内查找幕间物语入口：先找一次 → 不在底部则拖动滚动条到底部 → 从底部逐行向上扫到顶部停机。
     fn enterInterludeFromGate(self: *Runner) bool {
         const ctx = self.ctx;
         if (!self.refresh()) return false;
@@ -1346,46 +1383,26 @@ const Runner = struct {
             .aborted => return false,
             .not_found => {},
         }
-        if (!il.isGateAtTop(ctx)) {
-            ctx.log("info", "当前不在迦勒底之门顶部，先滚动回顶部");
-            var resets: usize = 0;
-            var stable_top: usize = 0;
-            var prev_sig = il.gateSignature(ctx);
-            while (resets < 12 and !ctx.isCancelled()) : (resets += 1) {
-                self.swipeRect(il.interlude_tab, true);
-                self.sleep(500);
-                if (!self.refresh()) return false;
-                if (il.isInterludeList(ctx)) {
-                    ctx.log("info", "已进入幕间物语总列表");
-                    return true;
-                }
-                if (il.isGateAtTop(ctx)) break;
-                const cur_sig = il.gateSignature(ctx);
-                if (prev_sig != null and cur_sig != null and il.gateSame(prev_sig.?, cur_sig.?)) {
-                    stable_top += 1;
-                    if (stable_top >= 2) break;
-                } else {
-                    stable_top = 0;
-                }
-                prev_sig = cur_sig;
-            }
-            switch (self.tryEnterInterludeTab()) {
-                .entered => return true,
-                .aborted => return false,
-                .not_found => {},
-            }
+        if (!self.dragGateScrollToBottom()) {
+            ctx.log("error", "未能将迦勒底之门滚动到底部，停止任务");
+            return false;
         }
-        ctx.log("info", "从顶部开始向下滚动识别幕间物语入口");
+        switch (self.tryEnterInterludeTab()) {
+            .entered => return true,
+            .aborted => return false,
+            .not_found => {},
+        }
+        ctx.log("info", "从底部开始向上滚动识别幕间物语入口");
         // SQDIFF_NORMED 阈值 0.08：真匹配约 0.0077，误匹配 >=0.19（曾把「每日任务」0.268 误点）。
         var tab: usize = 0;
-        var stable_bot: usize = 0;
+        var stable_top: usize = 0;
         var prev_sig = il.gateSignature(ctx);
         while (tab < 24 and !ctx.isCancelled()) : (tab += 1) {
-            if (il.isGateAtBottom(ctx) or stable_bot >= 2) {
-                ctx.log("error", "迦勒底之门已滚动至底部仍未识别到幕间物语入口，停止任务");
+            if (il.isGateAtTop(ctx) or stable_top >= 2) {
+                ctx.log("error", "迦勒底之门已滚动至顶部仍未识别到幕间物语入口，停止任务");
                 return false;
             }
-            self.swipeStep(il.interlude_tab, false);
+            self.swipeStep(il.interlude_tab, true);
             self.sleep(600);
             if (!self.refresh()) return false;
             switch (self.tryEnterInterludeTab()) {
@@ -1395,9 +1412,9 @@ const Runner = struct {
             }
             const cur_sig = il.gateSignature(ctx);
             if (prev_sig != null and cur_sig != null and il.gateSame(prev_sig.?, cur_sig.?)) {
-                stable_bot += 1;
+                stable_top += 1;
             } else {
-                stable_bot = 0;
+                stable_top = 0;
             }
             prev_sig = cur_sig;
         }
@@ -1411,13 +1428,15 @@ const Runner = struct {
 
     fn swipeRect(self: *Runner, region: vision.Rect, to_bottom: bool) void {
         const e = il.swipeEnds(region, to_bottom).normalized();
-        self.ctx.swipe(e.x1, e.y1, e.x2, e.y2, 350) catch {};
+        // 终点按住 120ms 再抬手，消除惯性滑动。
+        self.ctx.swipeHold(e.x1, e.y1, e.x2, e.y2, 350, 120) catch {};
     }
 
     /// 小步滑动：逐屏扫描入口时用，每次约一行，避免整屏滑动跳过目标。
     fn swipeStep(self: *Runner, region: vision.Rect, to_bottom: bool) void {
         const e = il.swipeStepEnds(region, to_bottom).normalized();
-        self.ctx.swipe(e.x1, e.y1, e.x2, e.y2, 300) catch {};
+        // 终点按住 120ms 再抬手，避免小步扫描变成惯性滑屏。
+        self.ctx.swipeHold(e.x1, e.y1, e.x2, e.y2, 300, 120) catch {};
     }
 };
 

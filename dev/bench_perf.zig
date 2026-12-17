@@ -14,11 +14,11 @@
 //!
 //! 输出：每项一行 BENCH <name> median_ms=.. mean_ms=.. min_ms=.. reps=.. [extra]，
 //! OCR 项另有 TEXT 行（识别文本，供优化前后一致性核对）。对比时只看 median_ms。
-//! 可选 --frame 传入真实截图 raw（如 dev/bench_match 的 hay.raw）时 OCR 文本为真实内容；
+//! 可选 --frame 传入真实截图 raw（1280x720 RGBA）时 OCR 文本为真实内容；
 //! 不传时用程序化合成帧（OCR 计时仍具代表性：rec 耗时主要取决于 ROI 宽度）。
 //!
-//! 注：与 dev/bench_match.zig（纯 Zig 匹配微基准）、dev/bench_ocr.zig（ORT 原始吞吐）
-//! 互补：本工具测的是生产组合路径（refresh+cvtColor+匹配、串行 vs 批 OCR 等）。
+//! 注：与 dev/bench_ocr.zig（ORT 原始吞吐）互补：
+//! 本工具测的是生产组合路径（refresh+cvtColor+匹配、串行 vs 批 OCR 等）。
 
 const std = @import("std");
 const root = @import("fgo_next");
@@ -369,33 +369,6 @@ pub fn main(init: std.process.Init) !void {
         const extra = std.fmt.bufPrint(&buf, "hits={d}", .{hits}) catch "";
         st.report("match_any_batch_with_refresh", extra);
     }
-    // 6) 纯 Zig 匹配参考（不走 refresh/转 RGB，直接对合成帧）
-    if (attack_tmpl) |tmpl| {
-        var st = Stats{};
-        var last = vision.matchTemplate(&still, tmpl, attack_roi);
-        var r: usize = 0;
-        while (r < reps_of(opt, 30)) : (r += 1) {
-            const t0 = nowNs(io);
-            last = vision.matchTemplate(&still, tmpl, attack_roi);
-            st.add(nowNs(io) - t0);
-        }
-        var buf: [64]u8 = undefined;
-        const extra = std.fmt.bufPrint(&buf, "score={d:.4}", .{last.score}) catch "";
-        st.report("purezig_match_small_roi", extra);
-    }
-    if (menu_tmpl) |tmpl| {
-        var st = Stats{};
-        var last = vision.matchTemplate(&still, tmpl, vision.default_rect);
-        var r: usize = 0;
-        while (r < reps_of(opt, 2)) : (r += 1) {
-            const t0 = nowNs(io);
-            last = vision.matchTemplate(&still, tmpl, vision.default_rect);
-            st.add(nowNs(io) - t0);
-        }
-        var buf: [64]u8 = undefined;
-        const extra = std.fmt.bufPrint(&buf, "score={d:.4}", .{last.score}) catch "";
-        st.report("purezig_match_full", extra);
-    }
     // 7) 战斗轮询谓词链（每拍 refresh + 4 个谓词，动画帧口径）
     {
         var st = Stats{};
@@ -515,7 +488,7 @@ pub fn main(init: std.process.Init) !void {
     const p = ctx.takePerf();
     std.debug.print("PERF refresh={d}/{d}ms skip={d} match={d}/{d}ms cache_hit={d} ocr={d}/{d}ms ocr_cache={d} batch={d} batch_parallel={d}\n", .{
         p.refresh_count, p.refresh_ns / 1_000_000, p.frame_skip_count, p.match_count, p.match_ns / 1_000_000, p.match_cache_hit,
-        p.ocr_count, p.ocr_ns / 1_000_000, p.ocr_cache_hit, p.batch_count, p.batch_parallel_count,
+        p.ocr_count,     p.ocr_ns / 1_000_000,     p.ocr_cache_hit,    p.batch_count, p.batch_parallel_count,
     });
     std.debug.print("perf-bench done\n", .{});
 }

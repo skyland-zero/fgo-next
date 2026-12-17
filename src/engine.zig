@@ -50,6 +50,9 @@ pub const EventCopy = struct {
     data: []const u8,
 };
 
+/// 普通业务线程栈 1 MB 足够（Zig 默认 16 MB，Windows 上整段提交每线程占 16 MB）。
+const worker_spawn: std.Thread.SpawnConfig = .{ .stack_size = 1024 * 1024 };
+
 const max_events: usize = 512;
 /// UI 日志环容量（供 set_log 拉取最新 200 条，留余量避免边界）。
 const max_ui_logs: usize = 256;
@@ -609,7 +612,7 @@ pub const Engine = struct {
         self.mutex.unlock(self.io);
         if (busy) return;
         if (self.hud_probe_running.swap(true, .acq_rel)) return;
-        const th = std.Thread.spawn(.{}, probeHudThread, .{self}) catch {
+        const th = std.Thread.spawn(worker_spawn, probeHudThread, .{self}) catch {
             _ = self.hud_probe_running.store(false, .release);
             return;
         };
@@ -674,7 +677,7 @@ pub const Engine = struct {
             return;
         }
         if (self.preview_thread == null) {
-            self.preview_thread = std.Thread.spawn(.{}, previewWorkerMain, .{self}) catch null;
+            self.preview_thread = std.Thread.spawn(worker_spawn, previewWorkerMain, .{self}) catch null;
         }
         if (self.preview_thread == null) {
             self.preview_mutex.unlock(self.io);
@@ -1589,53 +1592,53 @@ try w.print("\",\"ap_current\":{d},\"ap_max\":{d},\"master_level\":{d},\"apples_
         }
 
         const th = (if (std.mem.eql(u8, def.def.id, "preview"))
-            std.Thread.spawn(.{}, previewLoop, .{ self, interval_ms })
+            std.Thread.spawn(worker_spawn, previewLoop, .{ self, interval_ms })
         else if (std.mem.eql(u8, def.def.id, "farm"))
-            std.Thread.spawn(.{}, farmLoop, .{ self, farm_opts })
+            std.Thread.spawn(worker_spawn, farmLoop, .{ self, farm_opts })
         else if (std.mem.eql(u8, def.def.id, "interlude"))
-            std.Thread.spawn(.{}, interludeLoop, .{ self, farm_opts })
+            std.Thread.spawn(worker_spawn, interludeLoop, .{ self, farm_opts })
         else if (std.mem.eql(u8, def.def.id, "story-push"))
-            std.Thread.spawn(.{}, storyLoop, .{ self, farm_opts, task_story.Mode.story_push })
+            std.Thread.spawn(worker_spawn, storyLoop, .{ self, farm_opts, task_story.Mode.story_push })
         else if (std.mem.eql(u8, def.def.id, "free-quest"))
-            std.Thread.spawn(.{}, storyLoop, .{ self, farm_opts, task_story.Mode.free_quest })
+            std.Thread.spawn(worker_spawn, storyLoop, .{ self, farm_opts, task_story.Mode.free_quest })
         else if (std.mem.eql(u8, def.def.id, "map-nav"))
-            std.Thread.spawn(.{}, mapNavLoop, .{ self, farm_opts })
+            std.Thread.spawn(worker_spawn, mapNavLoop, .{ self, farm_opts })
         else if (std.mem.eql(u8, def.def.id, "mail"))
-            std.Thread.spawn(.{}, mailLoop, .{ self, farm_opts })
+            std.Thread.spawn(worker_spawn, mailLoop, .{ self, farm_opts })
         else if (std.mem.eql(u8, def.def.id, "lottery"))
-            std.Thread.spawn(.{}, lotteryLoop, .{ self, farm_opts })
+            std.Thread.spawn(worker_spawn, lotteryLoop, .{ self, farm_opts })
         else if (std.mem.eql(u8, def.def.id, "infinity-pool"))
-            std.Thread.spawn(.{}, infinityPoolLoop, .{ self, farm_opts })
+            std.Thread.spawn(worker_spawn, infinityPoolLoop, .{ self, farm_opts })
         else if (std.mem.eql(u8, def.def.id, "inventory-scan"))
-            std.Thread.spawn(.{}, inventoryScanLoop, .{ self, farm_opts })
+            std.Thread.spawn(worker_spawn, inventoryScanLoop, .{ self, farm_opts })
         else if (std.mem.eql(u8, def.def.id, "roster-scan"))
-            std.Thread.spawn(.{}, rosterScanLoop, .{ self, farm_opts })
+            std.Thread.spawn(worker_spawn, rosterScanLoop, .{ self, farm_opts })
         else if (std.mem.eql(u8, def.def.id, "enhance"))
-            std.Thread.spawn(.{}, enhanceLoop, .{ self, farm_opts, task_enhance.Mode.enhance })
+            std.Thread.spawn(worker_spawn, enhanceLoop, .{ self, farm_opts, task_enhance.Mode.enhance })
         else if (std.mem.eql(u8, def.def.id, "skill-up"))
-            std.Thread.spawn(.{}, enhanceLoop, .{ self, farm_opts, task_enhance.Mode.skill_up })
+            std.Thread.spawn(worker_spawn, enhanceLoop, .{ self, farm_opts, task_enhance.Mode.skill_up })
         else if (std.mem.eql(u8, def.def.id, "append-skill"))
-            std.Thread.spawn(.{}, enhanceLoop, .{ self, farm_opts, task_enhance.Mode.append_skill })
+            std.Thread.spawn(worker_spawn, enhanceLoop, .{ self, farm_opts, task_enhance.Mode.append_skill })
         else if (std.mem.eql(u8, def.def.id, "bond-fill"))
-            std.Thread.spawn(.{}, bondFillLoop, .{ self, farm_opts })
+            std.Thread.spawn(worker_spawn, bondFillLoop, .{ self, farm_opts })
         else if (std.mem.eql(u8, def.def.id, "formation-import"))
-            std.Thread.spawn(.{}, formationImportLoop, .{ self })
+            std.Thread.spawn(worker_spawn, formationImportLoop, .{ self })
         else if (std.mem.eql(u8, def.def.id, "daily"))
-            std.Thread.spawn(.{}, dailyLoop, .{ self, farm_opts })
+            std.Thread.spawn(worker_spawn, dailyLoop, .{ self, farm_opts })
         else if (std.mem.eql(u8, def.def.id, "login"))
-            std.Thread.spawn(.{}, loginLoop, .{ self, farm_opts.pkg, farm_opts.timeout_ms })
+            std.Thread.spawn(worker_spawn, loginLoop, .{ self, farm_opts.pkg, farm_opts.timeout_ms })
         else if (std.mem.eql(u8, def.def.id, "daily-fp") or
             std.mem.eql(u8, def.def.id, "daily-story") or
             std.mem.eql(u8, def.def.id, "daily-permanent") or
             std.mem.eql(u8, def.def.id, "fp") or
             std.mem.eql(u8, def.def.id, "talisman"))
-            std.Thread.spawn(.{}, dailyTaskLoop, .{ self, def.def.id })
+            std.Thread.spawn(worker_spawn, dailyTaskLoop, .{ self, def.def.id })
         else if (std.mem.eql(u8, def.def.id, "screenshot"))
-            std.Thread.spawn(.{}, screenshotLoop, .{ self, farm_opts.output })
+            std.Thread.spawn(worker_spawn, screenshotLoop, .{ self, farm_opts.output })
         else if (std.mem.eql(u8, def.def.id, "close-game"))
-            std.Thread.spawn(.{}, closeGameLoop, .{ self, farm_opts.pkg })
+            std.Thread.spawn(worker_spawn, closeGameLoop, .{ self, farm_opts.pkg })
         else
-            std.Thread.spawn(.{}, stubLoop, .{ self, def })) catch {
+            std.Thread.spawn(worker_spawn, stubLoop, .{ self, def })) catch {
             self.mutex.lockUncancelable(self.io);
             self.running = false;
             self.task_id = "";

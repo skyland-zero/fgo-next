@@ -489,7 +489,7 @@ pub fn run(
     sendSnapshot(&session, start_seq);
 
     var event_thread: ?std.Thread = null;
-    event_thread = std.Thread.spawn(.{}, eventLoop, .{ &session, start_seq }) catch null;
+    event_thread = std.Thread.spawn(.{ .stack_size = 1024 * 1024 }, eventLoop, .{ &session, start_seq }) catch null;
     defer if (event_thread) |t| {
         session.stop.store(true, .release);
         t.join();

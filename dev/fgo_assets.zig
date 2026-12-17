@@ -662,7 +662,7 @@ fn downloadFamily(alloc: std.mem.Allocator, io: std.Io, fam: Family, rows: []con
     };
     const thread_count: usize = 12;
     var threads: [thread_count]std.Thread = undefined;
-    for (0..thread_count) |i| threads[i] = try std.Thread.spawn(.{}, worker, .{&job});
+    for (0..thread_count) |i| threads[i] = try std.Thread.spawn(.{ .stack_size = 1024 * 1024 }, worker, .{&job});
     for (&threads) |t| t.join();
     std.debug.print("[{s}] ok={d} skip={d} fail={d} dir={s}\n", .{
         fam.cmd, ok.load(.monotonic), skip.load(.monotonic), fail.load(.monotonic), fam.dir,

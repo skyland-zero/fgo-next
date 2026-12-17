@@ -1,7 +1,8 @@
 # OpenCV 裁剪与集成方案
 
-> 状态：**已实施（2026-12-13）**。裁剪静态 shim DLL（5.42 MB）+ Zig 动态加载集成
-> 落地，`-Dopencv=true` 时随 exe 分发，缺失时自动回退纯 Zig 实现。
+> 状态：**已实施（2026-12-13，2026-12-17 清理）**。裁剪静态 shim DLL（5.42 MB）+ Zig 动态加载集成
+> 落地，默认构建（`-Dopencv=true`）随 exe 分发，是模板匹配/缩放/裁剪的唯一运行时实现；
+> DLL 缺失时 fail-closed（已移除纯 Zig 匹配实现与回退路径）。
 > 落点：`third_party/opencv-shim/`（shim.cpp、构建脚本、预编译产物）、
 > `src/opencv_shim.zig`（动态加载与 `Matcher`）、`build.zig` 的 `-Dopencv` 开关。
 > 本文档是本方案的完整记录（背景基准、选型、构建配置、体积/性能数据、踩坑、验证），
@@ -9,11 +10,11 @@
 
 ## 1. 背景与目标
 
-- 项目基线是纯 Zig 后端（`PLAN.md` 定版）：识别层不需要 OpenCV 运行时，
-  `src/vision.zig` 的 SQDIFF_NORMED + mask 与基线对拍。
-- 2026-12-13 做模板匹配样板时实测发现纯标量实现与 OpenCV 差距过大：
-  全屏大模板搜索慢 50–240 倍、ROI 搜索慢 2–62 倍（数据见第 6 节），
+- 项目后端为 Zig（`PLAN.md` 定版）：早期曾评测纯 Zig 模板匹配实现，
+  但 2026-12-13 基准显示全屏/大模板场景与 OpenCV 差距过大（见第 6 节），
   判定为不可直接接受，启动本方案。
+- 2026-12-17 清理：生产路径只保留 OpenCV shim，纯 Zig 模板匹配实现与配套基准已移除；
+  DLL 缺失时识别/缩放/裁剪 fail-closed。
 - 目标（用户定版）：**保性能，同时控制打包体积**。官方全量
   `opencv_world510.dll` 为 79.5 MB，明显过大；需要裁剪后直接使用，
   且不能要求终端用户安装任何 OpenCV/VS 运行时。
@@ -24,11 +25,7 @@
 |---|---|---|---|
 | 官方全量 DLL | 79.5 MB（`opencv_world510.dll`，含 dnn/video/calib/gapi 等全模块） | 基准上限 | 否决：体积过大，90% 模块用不到 |
 | 裁剪共享库 | 19.7 MB（core+imgproc+geometry+flann 四个 DLL） | 与官方全量基本一致 | 可行，但四文件分发、且仍拆成多 DLL |
-| **裁剪静态 shim DLL** | **5.42 MB，单文件** | 与官方全量基本一致（第 6 节） | **选定**：链接器只保留 `matchTemplate` 依赖闭包，体积最小、分发最简 |
-| 纯 Zig（标量基线） | 0 | 全屏大模板慢 50–240 倍 | 保留为默认回退路径（已落地 `src/vision.zig`） |
-| 纯 Zig SIMD+积分图+多线程 | 0 | ROI 追平（≤5 ms），全屏大模板仍差约 6.7 倍（FFT 差距） | 原型已验证（`dev/bench_match.zig` 一代），未合入主线；本方案下为备选优化 |
-| 自研 FFT 卷积 | 0 | 理论可追，但要写出能赢 IPP 的 FFT 工作量大 | 否决（本阶段） |
-| 混合（小搜索纯 Zig + 大搜索 shim） | 5.4 MB | — | 否决：现阶段双路径复杂度不值，动态加载失败回退纯 Zig 已等价于混合 |
+| **裁剪静态 shim DLL** | **5.42 MB，单文件** | 与官方全量基本一致（第 6 节） | **选定**：链接器只保留 `matchTemplate` 依赖闭包，体积最小、分发最简，且为唯一匹配路径 |
 
 选定形态：**OpenCV 静态链进单个 shim DLL，Zig 侧动态加载**。
 不用静态 `.obj` 链进 Zig exe 的原因：MSVC 编出的 shim.obj 需要
@@ -70,7 +67,7 @@ MSVC 的 DLL 默认不导出全部符号，不写 `/EXPORT` 时产物是空导�
 
 ## 4. shim ABI 与两个关键正确性问题
 
-`third_party/opencv-shim/shim.cpp` 只暴露三个 extern "C" 函数（全文以该文件为准）：
+`third_party/opencv-shim/shim.cpp` 初始 ABI 暴露三个 extern "C" 函数（后续 ABI v2/v3/v4 扩展了 resize/crop、模板预处理、整区连通域计数，完整清单见 `third_party/opencv-shim/README.md`，全文以 shim.cpp 为准）：
 
 ```c
 void* ocv_create(const unsigned char* rgba, int w, int h, int threads);
@@ -92,9 +89,6 @@ void  ocv_destroy(void* handle);
 在官方版返回坐标越界的 (1262,60)。shim 内改为逐行手写扫描并跳过
 NaN/Inf（处理方式同 MaaFramework 的 TemplateMatcher.cpp），两版均恢复正确。
 
-（同批基准还发现早期剪枝条件并非下界、在模板不存在时误剪真实最优点；
-纯 Zig 基线已改严格下界剪枝，见 `PLAN.md` 进度记录——与本节独立，仅作关联备查。）
-
 ## 5. Zig 集成形态
 
 ```
@@ -106,7 +100,7 @@ third_party/opencv-shim/
     fgo_opencv_shim.dll     5,684,736 字节（5.42 MiB）
     fgo_opencv_shim.lib     导入库（动态加载路线下链接期不需要，留作备用）
     LICENSE-OpenCV.txt      Apache-2.0，分发须保留
-src/opencv_shim.zig         动态加载 + Matcher（模板 RGB+mask 转 RGBA scratch 复用）
+src/opencv_shim.zig         动态加载 + Matcher（ABI v3 模板预处理 / v4 整区连通域）
 build.zig                   -Dopencv 开关：装 DLL 进 zig-out/bin + build_options.opencv
 ```
 
@@ -115,24 +109,17 @@ build.zig                   -Dopencv 开关：装 DLL 进 zig-out/bin + build_op
   的 `std.DynLib` 在 Windows 是 compileError）。搜索顺序：
   显式路径 → exe 同目录 → cwd 下 `third_party/opencv-shim/prebuilt/` → 裸文件名；
   进程内只加载一次、永不卸载。测试也走这条路径（在仓库根跑 `zig build test` 可直接命中）。
-- **回退语义**：加载失败返回 `DllNotFound`，调用方回退 `vision.matchTemplate`
-  纯 Zig 实现；exe 不链接该 DLL，缺文件照常启动。
-- **开关语义**：默认构建（不带 `-Dopencv=true`）不装 DLL，但动态加载代码恒编入；
-  dist 打包时用 `-Dopencv=true`。
+- **失败语义**：加载失败返回 `DllNotFound`，生产识别/缩放/裁剪 fail-closed
+  （记 error + 未命中/报错），不存在纯 Zig 回退；exe 不链接该 DLL（缺文件仍可启动，
+  但识别不可用）。
+- **开关语义**：默认构建（`-Dopencv=true`）把 DLL 装进 `zig-out/bin`；
+  `-Dopencv=false` 仅用于无识别构建，动态加载代码恒编入。
 - `Matcher` 创建时把帧交给 shim 转存，之后反复 `match` 任意模板；
   模板 RGB+mask 转 RGBA 在内部 scratch 缓冲中复用，不逐帧分配。
 
 ## 6. 性能与效果数据
 
-### 6.1 纯 Zig 路线为何不够（背景）
-
-同基准下纯 Zig 的优化进程（标量基线 → SIMD 位置并行 → SIMD32 + 积分图 → 按行多线程）：
-ROI 搜索最终可达 0.24–5.04 ms（官方 OpenCV 默认线程 0.52–4.40 ms，基本追平）；
-但全屏大模板始终差 FFT 路径一个数量级（face158：纯 Zig 315.7 ms vs OpenCV 47.2 ms；
-attack 全屏 45.4 ms 已可接受）。纯标量基线（已合并进 `src/vision.zig`）则全屏慢
-8–240 倍。结论：纯 Zig 可保底，但全屏/大模板场景必须有 OpenCV 这一档。
-
-### 6.2 裁剪版 vs 官方全量（最终形态验证）
+### 6.1 裁剪版 vs 官方全量（最终形态验证）
 
 方法：1280×720 底图（真实游戏截图拉伸）上植入 7 个真实模板
 （19×14～334×78，含部分掩膜与不存在模板），全屏与植入点周边 ROI 两组搜索，
@@ -153,7 +140,7 @@ attack 全屏 45.4 ms 已可接受）。纯标量基线（已合并进 `src/visi
 （无 IPP 所致），默认多线程下被摊平到 +3%。分数与定位逐项一致
 （含第 4 节 NaN 用例在手写扫描后两版均正确）。
 
-### 6.3 体积
+### 6.2 体积
 
 | 形态 | 体积 |
 |---|---|
@@ -203,7 +190,6 @@ DLL 体积增量与基准（预期仍为个位数 MB 区间，超 15 MB 须重�
 **版本升级时**：改脚本的 `$Version` 与链接行中的库文件名版本段
 （510→新版本），重跑第 8 节验证全套；CMake 配置项如有更名以新版文档为准。
 
-**未做**：detect/引擎层尚未接线 `Matcher` 分发（当前只有 shim 绑定与单测，
-任务代码仍走纯 Zig `vision.matchTemplate`）；纯 Zig SIMD 优化版（原型在
-`dev/bench_match.zig` 一代）是否合入主线待定。二者择一接入 detect 时，
-保持“shim 可用则快路径、不可用回退纯 Zig”的既有语义不变。
+**接线现状**：`Context`/`Detect`/MCP 已全部走 OpenCV shim `Matcher`（一帧多问复用；
+缩放/裁剪/连通域计数同走 shim）；DLL 缺失 fail-closed。纯 Zig 模板匹配实现与基准
+已移除，不再保留双路径。

@@ -351,15 +351,13 @@ fn buildGreenMaskedTemplate(alloc: std.mem.Allocator, img: *const vision.RgbaIma
     }
     if (masked == 0) return error.EmptyMask;
 
-    var tmpl = vision.Template{
+    return vision.Template{
         .name = "",
         .width = img.width,
         .height = img.height,
         .rgb = rgb,
         .mask = mask,
     };
-    tmpl.sum_sq = vision.Template.computeSumSq(&tmpl);
-    return tmpl;
 }
 
 // ---- 不依赖设备的测试 ----

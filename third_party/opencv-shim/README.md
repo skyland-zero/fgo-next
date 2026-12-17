@@ -1,14 +1,13 @@
-# OpenCV 裁剪 shim（可选加速路径）
+# OpenCV 裁剪 shim（生产模板匹配后端）
 
-> 完整记录（背景基准、选型对比、体积/性能数据、踩坑与验证证据）见
+> 完整记录（背景、选型对比、体积/性能数据、踩坑与验证证据）见
 > [`docs/opencv-trim-integration.md`](../../docs/opencv-trim-integration.md)；
 > 本文件只留操作手册。
 
-模板匹配的规范实现仍是纯 Zig 的 `src/vision.zig`（SQDIFF_NORMED + mask，
-与基线对拍）。本目录是 2026-12-13 基准对比后引入的可选加速：
-OpenCV 只编 **core + imgproc** 两个模块、静态链接进一个 shim DLL，
-运行时由 `src/opencv_shim.zig` 经 `LoadLibraryExW` 动态加载，加载失败
-自动回退纯 Zig 实现。
+模板匹配/缩放/裁剪的运行时唯一实现：OpenCV 只编 **core + imgproc** 两个模块、
+静态链接进一个 shim DLL，运行时由 `src/opencv_shim.zig` 经 `LoadLibraryExW`
+动态加载。DLL 缺失时识别/缩放/裁剪 fail-closed，不再回退纯 Zig 实现
+（`src/vision.zig` 只保留图像/模板数据结构与调用辅助）。
 
 ## 产物（prebuilt/）
 
@@ -82,13 +81,14 @@ void  ocv_destroy(void* handle);
   最小值（2026-12-13 在官方版与裁剪版双双复现，处理方式同 MaaFramework）；
 - `ocv_resize` 是 4 通道 RGBA `INTER_CUBIC`（与 FGO-py `cv2.resize` 同口径）；
 - `ocv_crop` 是 4 通道 RGBA 矩形裁剪（调用方保证区域在界内）；
-- `src/opencv_shim.zig` 对 v2/v3/v4 符号做**可选绑定**，旧 DLL 缺符号时回退旧路径/纯 Zig。
+- `src/opencv_shim.zig` 对 v2/v3/v4 符号做**可选绑定**，旧 DLL 缺符号时调用方走旧 shim 入口或返回不可用（缺缩放/裁剪 API 即失败，不回到纯 Zig）。
 
 ## 构建开关
 
 ```powershell
-zig build -Dopencv=true   # 把 fgo_opencv_shim.dll 装进 zig-out/bin
+zig build                 # 默认（-Dopencv=true）把 fgo_opencv_shim.dll 装进 zig-out/bin
+zig build -Dopencv=false  # 仅用于无识别构建：不装 DLL
 ```
 
-不开时 exe 照常构建运行（无 DLL），`opencv_shim.load` 返回 `DllNotFound`，
-`vision.matchTemplate` 纯 Zig 路径不受影响。
+默认构建随 exe 安装 DLL；无 DLL 时 `opencv_shim.load` 返回 `DllNotFound`，
+识别/缩放/裁剪 fail-closed（记 error + 未命中），无纯 Zig 回退路径。

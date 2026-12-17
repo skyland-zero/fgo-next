@@ -661,16 +661,17 @@ pub fn findTutorialAdvance(ctx: *const context.Context) ?context.MatchHit {
     return null;
 }
 
-/// 迦勒底之门页：标题 OCR +（后退按钮或主界面页签）双证据。
+/// 迦勒底之门页：标题模板 +（后退按钮或主界面页签）双证据。
+/// 标题模板用透明 mask 只匹配文字核心与深色描边，换主界面背景不掉分；不再走 OCR。
 pub fn isGatePage(ctx: *const context.Context) bool {
-    return hasText(ctx, gate_title, "迦勒底之门") and
+    return ctx.match("chaldea_gate/标题-迦勒底之门", gate_title, 0.08).found and
         (hasBack(ctx) or hasGateTab(ctx));
 }
 
 pub fn isInterludeList(ctx: *const context.Context) bool {
     // 左上角「关闭」按钮带菱形图标，rec-only OCR 会读成「《翔」而非「关闭」（实测），
-    // 故改用「后退按钮」模板（实测 0.0048）+ 标题 OCR 双证据。
-    return hasText(ctx, list_title, "幕间物语") and hasBack(ctx);
+    // 故用「后退按钮」模板 + 标题透明 mask 模板双证据，避开标题 OCR。
+    return ctx.match("chaldea_gate/标题-幕间物语", list_title, 0.08).found and hasBack(ctx);
 }
 
 /// 专属地图：后退按钮 + 非总列表 + 行/绿卡证据（fail-closed，不把列表误判地图）。

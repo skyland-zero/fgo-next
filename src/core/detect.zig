@@ -811,7 +811,6 @@ pub const Detect = struct {
                 return result;
             };
             strip.deinit(alloc);
-            tmpl.sum_sq = vision.Template.computeSumSq(&tmpl);
             // 按原算法逐个尝试同簇合并（条纹来自 item，在 item 区内含自身必中）：
             var j: usize = 0;
             while (j < 5) : (j += 1) {

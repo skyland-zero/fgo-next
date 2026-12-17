@@ -162,6 +162,7 @@ async function main() {
   await startTask('start_task');
 
   let lastId = 0, lastLogTime = Date.now(), lastShot = 0;
+  let lastTurn = -1, lastStage = '';
   const start = Date.now();
   let totalLogs = 0, seenRunning = true, tick = 0;
   const recentMsgs = [];
@@ -201,6 +202,14 @@ async function main() {
           alert('repeat', '连续 8 条相同日志：' + recentMsgs.at(-1).slice(0, 100));
         }
       } else if (kind === 'status') {
+        const s = d.status ?? d;
+        const stTurn = s.turn ?? 0;
+        const stStage = s.stage ?? '';
+        if (stTurn !== lastTurn || stStage !== lastStage) {
+          lastLogTime = Date.now();
+          lastTurn = stTurn;
+          lastStage = stStage;
+        }
         log('[status#' + eid + '] ' + JSON.stringify(d).slice(0, 300));
       } else if (kind !== 'frame') {
         log('[event#' + eid + '] ' + kind + ' ' + JSON.stringify(d).slice(0, 200));
@@ -212,6 +221,11 @@ async function main() {
     const stage = status.stage ?? '';
     const turn = status.turn ?? 0;
     const running = !!status.task_id;
+    if (turn !== lastTurn || stage !== lastStage) {
+      lastLogTime = Date.now();
+      lastTurn = turn;
+      lastStage = stage;
+    }
     tick++;
     log('[tick#' + tick + '] running=' + running + ' stage=' + stage + ' turn=' + turn +
         ' logs=' + totalLogs + ' last_event=#' + lastId +
@@ -231,6 +245,8 @@ async function main() {
           await startTask('auto-restart');
           seenRunning = true;
           lastLogTime = Date.now();
+          lastTurn = -1;
+          lastStage = '';
           recentMsgs.length = 0;
         }
       } else {

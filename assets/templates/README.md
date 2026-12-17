@@ -35,6 +35,8 @@ AGPL-3.0）`assets/resource/cn/image/`，已登记：
 | 文件 | 来源文件 | 用途 |
 |---|---|---|
 | `chaldea_gate/主界面页签-迦勒底之门.png` | `cn/image/chaldea_gate/主界面页签-迦勒底之门.png`（210×45；base 版 211×49，CN 优先） | 主界面迦勒底之门页签，thr 0.08 |
+| `chaldea_gate/标题-迦勒底之门.png` | 本项目 MuMu 国服实机截图（2026-12-17，2560×1440 归一化 1280×720 裁图，280×58；透明 mask 仅含白字核心+深色描边） | 迦勒底之门页标题，替换原「迦勒底之门」OCR，ROI `(940,0,340,90)`，thr 0.08 |
+| `chaldea_gate/标题-幕间物语.png` | 本项目 MuMu 国服实机截图（2026-12-17，2560×1440 归一化 1280×720 裁图，224×58；透明 mask 仅含白字核心+深色描边） | 幕间物语总列表标题，替换原「幕间物语」OCR，ROI `(1000,0,280,90)`，thr 0.08 |
 | `chaldea_gate/幕间物语.png` | `cn/image/chaldea_gate/幕间物语.png`（200×68） | 迦门页的幕间物语页签，thr 0.08；**已是预裁图**（源 pipeline crop `[776,210,200,68]`），不要再裁 |
 | `后退按钮.png` | `cn/image/后退按钮.png`（129×31） | 幕间列表/专属地图返回，thr 0.08 |
 | `battle/是.png` | `cn/image/battle/是.png` | 跳过剧情确认弹窗，thr 0.08 |
@@ -95,6 +97,8 @@ AGPL-3.0）`assets/resource/cn/image/`，已登记：
 | `inventory/rarity4_0.png` | MaaFgo `base/image/个人库存/稀有度/rarity4_0.png` | 羁绊礼装短列表行相位（同绿幕 mask） |
 | `inventory/equip_bond_checkbox.png` | MaaFgo `cn/image/EquipFaces/羁绊效果礼装勾选项.png`（base 版 138×27） | 礼装筛选「羁绊效果」勾选项，ROI `(160,90,900,500)` |
 | `礼装星标` 复用 `giftbox/5星未选中.png`、`giftbox/4星未选中.png` | 见 `giftbox/` 表 | 礼装「全部四五星」筛选 |
+
+`EquipFaces/礼装类别筛选项/`（8 张，通常/羁绊礼装/活动报酬/活动召唤/纪念配布/达芬奇工坊/经验值礼装/巧克力）取自 **MaaFgo**（AGPL-3.0）`assets/resource/cn/image/EquipFaces/礼装类别筛选项/`，用于概念礼装选择页的类别筛选。
 
 `EquipFaces/list/`（1248 张，`f_*.png`，147×56）取自 **MaaFgo**（AGPL-3.0）
 `assets/resource/base/image/EquipFaces/list/`，供礼装扫描与羁绊补齐的礼装定位使用；

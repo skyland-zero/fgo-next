@@ -1,13 +1,8 @@
-//! 图像基础与模板匹配。
+//! 图像基础数据与归一化工具。
 //!
-//! 正式实现（Phase 2 首个原语，2026-12-13）：SQDIFF_NORMED + mask，
-//! 公式与 mask 语义一致；
-//! 累加用整数精确求和再转 f64，与逐像素 f64 累加在末位浮点上可能有
-//! 微小差异，分数比对用容差）。剪枝改用严格下界（见 scoreAt），
-//! 条件——2026-12-13 与 OpenCV 基准对比发现早期条件会在“模板不存在”时误剪
-//! 真实最优点（代价只是剪枝变弱，不改变全算分数）。
-//! 内层循环当前是标量实现（2026-12-13 与 OpenCV 的对比基准见 dev/bench_match.zig）；
-//! @Vector SIMD 版待基准结论后再定（属可选优化，不改变分数语义）。
+//! 模板匹配、缩放、裁剪的运行时实现全部走 OpenCV shim（src/opencv_shim.zig，
+//! 缺失时 fail-closed），本文件只保留 RgbaImage/Rect/Template 数据结构、
+//! 模板构造与释放、坐标换算，以及供单测使用的缩放参考实现。
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -39,10 +34,7 @@ pub const RgbaImage = struct {
     }
 };
 
-/// 已加载模板：RGB 三通道 + mask（>0 参与匹配）+ 预计算平方和。
-/// sum_sq 为 masked 像素的 Σ(T²)（三通道），加载方填好以免每次重算；
-/// 为 0 时 matchTemplate 内部现场计算。
-/// Phase 2 后续改 bitset 压缩 mask。
+/// 已加载模板：RGB 三通道 + mask（>0 参与匹配）。
 /// OpenCV 预处理模板句柄释放回调（ABI v3）：由 opencv_shim.load 注入，
 /// 避免 vision.zig 反向依赖 shim；prepared 为空时无需调用。
 pub const TemplateReleaseFn = *const fn (*anyopaque) void;
@@ -54,25 +46,9 @@ pub const Template = struct {
     height: u32,
     rgb: []u8,
     mask: []u8,
-    sum_sq: f64 = 0,
     /// 可选：opencv_shim 预处理后的模板句柄（RGB + mask 只构造一次）。
     /// 释放必须走 deinitTemplate / templates 清理路径，不能直接 free(rgb/mask)。
     prepared: ?*anyopaque = null,
-
-    /// 计算 masked 像素的 Σ(T²)（三通道）。
-    pub fn computeSumSq(tmpl: *const Template) f64 {
-        var s: f64 = 0;
-        var i: usize = 0;
-        while (i < tmpl.mask.len) : (i += 1) {
-            if (tmpl.mask[i] != 0) {
-                const r: f64 = @floatFromInt(tmpl.rgb[i * 3]);
-                const g: f64 = @floatFromInt(tmpl.rgb[i * 3 + 1]);
-                const b: f64 = @floatFromInt(tmpl.rgb[i * 3 + 2]);
-                s += r * r + g * g + b * b;
-            }
-        }
-        return s;
-    }
 };
 
 /// 从 RGBA 图像构造模板（全部像素参与匹配；alpha 忽略）。
@@ -90,29 +66,35 @@ pub fn templateFromImage(allocator: std.mem.Allocator, img: *const RgbaImage) !T
         rgb[i * 3 + 2] = img.pix[i * 4 + 2];
         mask[i] = 255;
     }
-    var tmpl = Template{
+    return Template{
         .name = "",
         .width = img.width,
         .height = img.height,
         .rgb = rgb,
         .mask = mask,
     };
-    tmpl.sum_sq = Template.computeSumSq(&tmpl);
-    return tmpl;
 }
 
 pub fn deinitTemplate(allocator: std.mem.Allocator, tmpl: *const Template) void {
     if (tmpl.prepared) |p| {
         if (template_release_impl) |f| f(p);
     }
-    allocator.free(tmpl.rgb);
-    allocator.free(tmpl.mask);
+    if (tmpl.rgb.len > 0) allocator.free(tmpl.rgb);
+    if (tmpl.mask.len > 0) allocator.free(tmpl.mask);
 }
 
-/// 匹配结果。score 是 SQDIFF_NORMED 分数：0 最相似、越大越不像
-/// （理论上可超过 1，如模板与窗口正交时）。x/y 是命中左上角在
-/// haystack 全图坐标系下的位置（与区域坐标系不同，
-/// detect 层用 findCenter 取中心点，不依赖该约定）。
+/// 释放模板的 CPU 侧 rgb/mask 副本（仅当 OpenCV prepared 句柄已建立时调用）。
+/// 调用后模板只能走 shim 的 prepared 路径；用于内存敏感的缩放模板缓存。
+pub fn dropTemplateRaw(allocator: std.mem.Allocator, tmpl: *Template) void {
+    if (tmpl.rgb.len > 0) allocator.free(tmpl.rgb);
+    if (tmpl.mask.len > 0) allocator.free(tmpl.mask);
+    tmpl.rgb = &.{};
+    tmpl.mask = &.{};
+}
+
+/// 匹配结果（OpenCV shim 返回值）。score 是 SQDIFF_NORMED 分数：
+/// 0 最相似、越大越不像（理论上可超过 1，如模板与窗口正交时）。
+/// x/y 是命中左上角在 haystack 全图坐标系下的位置。
 /// 无效输入（模板为空/大于区域/掩膜全空）时 score=1.0、x=y=0。
 pub const MatchResult = struct {
     score: f64 = 1.0,
@@ -127,131 +109,6 @@ fn clampRegion(hayW: i32, hayH: i32, region: Rect) ?Rect {
     const y1: i32 = @intCast(@min(@as(i64, region.y) + region.h, @as(i64, hayH)));
     if (x1 <= x0 or y1 <= y0) return null;
     return .{ .x = x0, .y = y0, .w = x1 - x0, .h = y1 - y0 };
-}
-
-/// 在 (ox, oy) 处计算分数；可选剪枝（partial sq 已不可能优于 best 时提前返回大值）。
-/// 剪枝用严格下界：score_full >= sq_partial / sqrt((isum_partial + 剩余像素最大能量) * sumSqT)，
-/// 故 sq_partial > best * sqrt((isum_partial + rem_max) * sumSqT) 时真实分数必 > best，可安全剪。
-/// 注意：早期剪枝条件（分母只用 partial 能量）并非下界，2026-12-13 对 OpenCV
-/// 对比基准中在“模板不存在”用例上误剪了真实最优点，故这里不照搬该条件。
-fn scoreAt(
-    hay: *const RgbaImage,
-    tmpl: *const Template,
-    ox: i32,
-    oy: i32,
-    sum_sq_t: f64,
-    masked_total: u64,
-    best: f64,
-    prune: bool,
-) f64 {
-    const tw: usize = tmpl.width;
-    const th: usize = tmpl.height;
-    const hay_stride: usize = @as(usize, hay.width) * 4;
-    var sq: u64 = 0;
-    var isum: u64 = 0;
-    var masked_count: u32 = 0;
-    var ty: usize = 0;
-    while (ty < th) : (ty += 1) {
-        const tmpl_row: usize = ty * tw;
-        const hay_base: usize = @as(usize, @intCast(oy + @as(i32, @intCast(ty)))) * hay_stride + @as(usize, @intCast(ox)) * 4;
-        var tx: usize = 0;
-        while (tx < tw) : (tx += 1) {
-            const pi = tmpl_row + tx;
-            if (tmpl.mask[pi] == 0) continue;
-            const hp = hay_base + tx * 4;
-            const tp = pi * 3;
-            const dr: i32 = @as(i32, tmpl.rgb[tp]) - @as(i32, hay.pix[hp]);
-            const dg: i32 = @as(i32, tmpl.rgb[tp + 1]) - @as(i32, hay.pix[hp + 1]);
-            const db: i32 = @as(i32, tmpl.rgb[tp + 2]) - @as(i32, hay.pix[hp + 2]);
-            sq += @intCast(dr * dr);
-            sq += @intCast(dg * dg);
-            sq += @intCast(db * db);
-            const hr: u64 = hay.pix[hp];
-            const hg: u64 = hay.pix[hp + 1];
-            const hb: u64 = hay.pix[hp + 2];
-            isum += hr * hr + hg * hg + hb * hb;
-            masked_count += 1;
-            if (prune and (masked_count & 0xF) == 0 and best != std.math.inf(f64)) {
-                if (sq > 0) {
-                    const remaining: u64 = masked_total - masked_count;
-                    const max_isum: u64 = isum + remaining * 3 * 65025;
-                    const bound = best * std.math.sqrt(@as(f64, @floatFromInt(max_isum)) * sum_sq_t);
-                    if (@as(f64, @floatFromInt(sq)) > bound) return std.math.inf(f64);
-                }
-            }
-        }
-    }
-    if (isum == 0 or sum_sq_t == 0) return std.math.inf(f64);
-    return @as(f64, @floatFromInt(sq)) / std.math.sqrt(@as(f64, @floatFromInt(isum)) * sum_sq_t);
-}
-
-fn search(hay: *const RgbaImage, tmpl: *const Template, region: Rect, prune: bool) MatchResult {
-    if (tmpl.width == 0 or tmpl.height == 0 or hay.width == 0 or hay.height == 0) return .{};
-    const reg = clampRegion(@intCast(hay.width), @intCast(hay.height), region) orelse return .{};
-    if (@as(u32, @intCast(reg.w)) < tmpl.width or @as(u32, @intCast(reg.h)) < tmpl.height) return .{};
-    const sum_sq_t: f64 = if (tmpl.sum_sq != 0) tmpl.sum_sq else Template.computeSumSq(tmpl);
-    if (sum_sq_t == 0) return .{};
-    var masked_total: u64 = 0;
-    for (tmpl.mask) |m| {
-        if (m != 0) masked_total += 1;
-    }
-    if (masked_total == 0) return .{};
-
-    var best: f64 = std.math.inf(f64);
-    var best_x: i32 = 0;
-    var best_y: i32 = 0;
-    const max_x: i32 = reg.x + reg.w - @as(i32, @intCast(tmpl.width));
-    const max_y: i32 = reg.y + reg.h - @as(i32, @intCast(tmpl.height));
-    var y: i32 = reg.y;
-    while (y <= max_y) : (y += 1) {
-        var x: i32 = reg.x;
-        while (x <= max_x) : (x += 1) {
-            const s = scoreAt(hay, tmpl, x, y, sum_sq_t, masked_total, best, prune);
-            if (s < best) {
-                best = s;
-                best_x = x;
-                best_y = y;
-                if (best == 0) return .{ .score = 0, .x = x, .y = y };
-            }
-        }
-    }
-    if (best == std.math.inf(f64)) return .{};
-    return .{ .score = best, .x = best_x, .y = best_y };
-}
-
-/// 在 region 内搜索模板，返回最小 SQDIFF_NORMED 分数与命中左上角（全图坐标）。
-/// 匹配公式：R = Σ(T-I)² / sqrt(ΣT² · ΣI²)，只统计 mask 内像素。
-pub fn matchTemplate(hay: *const RgbaImage, tmpl: *const Template, region: Rect) MatchResult {
-    return search(hay, tmpl, region, true);
-}
-
-/// 全算参考实现（不剪枝），结果应与 matchTemplate 一致，仅用于测试/基准对照。
-pub fn matchTemplateBruteForce(hay: *const RgbaImage, tmpl: *const Template, region: Rect) MatchResult {
-    return search(hay, tmpl, region, false);
-}
-
-/// 单点分数（全算）：供需要结果矩阵的判定（连通域计数等）逐点取值。
-pub fn matchScoreAt(hay: *const RgbaImage, tmpl: *const Template, ox: i32, oy: i32) f64 {
-    if (tmpl.width == 0 or tmpl.height == 0) return std.math.inf(f64);
-    const sum_sq_t: f64 = if (tmpl.sum_sq != 0) tmpl.sum_sq else Template.computeSumSq(tmpl);
-    if (sum_sq_t == 0) return std.math.inf(f64);
-    var masked_total: u64 = 0;
-    for (tmpl.mask) |m| {
-        if (m != 0) masked_total += 1;
-    }
-    if (masked_total == 0) return std.math.inf(f64);
-    return scoreAt(hay, tmpl, ox, oy, sum_sq_t, masked_total, std.math.inf(f64), false);
-}
-
-/// 命中时返回命中中心点（全图坐标），score >= threshold 时返回 null。
-/// 查找入口。
-pub fn findCenter(hay: *const RgbaImage, tmpl: *const Template, region: Rect, threshold: f64) ?struct { x: i32, y: i32 } {
-    const r = matchTemplate(hay, tmpl, region);
-    if (r.score >= threshold) return null;
-    return .{
-        .x = r.x + @as(i32, @intCast(tmpl.width / 2)),
-        .y = r.y + @as(i32, @intCast(tmpl.height / 2)),
-    };
 }
 
 /// 按矩形裁剪（越界收敛；空区域返回 0x0 图）。
@@ -270,7 +127,7 @@ pub fn crop(allocator: std.mem.Allocator, src: *const RgbaImage, region: Rect) !
     return .{ .width = @intCast(w), .height = @intCast(h), .pix = out };
 }
 
-/// 由任意 RGBA 图构造模板（RGB 三通道 + alpha>127 掩膜 + 预计算 sum_sq）；
+/// 由任意 RGBA 图构造模板（RGB 三通道 + alpha>127 掩膜）；
 /// 掩膜全空返回 error.EmptyMask。rgb/mask 所有权归调用方（按字段逐个 free）。
 pub fn makeTemplate(allocator: std.mem.Allocator, img: *const RgbaImage, name: []const u8) !Template {
     if (img.width == 0 or img.height == 0) return error.EmptyMask;
@@ -293,9 +150,7 @@ pub fn makeTemplate(allocator: std.mem.Allocator, img: *const RgbaImage, name: [
         }
     }
     if (mask_n == 0) return error.EmptyMask;
-    var t = Template{ .name = name, .width = img.width, .height = img.height, .rgb = rgb, .mask = mask };
-    t.sum_sq = Template.computeSumSq(&t);
-    return t;
+    return Template{ .name = name, .width = img.width, .height = img.height, .rgb = rgb, .mask = mask };
 }
 
 /// 归一化画面尺寸（1280x720，与 FGO-py/MaaFgo 模板坐标系一致）。
@@ -401,36 +256,6 @@ pub fn toNormalized(x: i32, y: i32) struct { x: f64, y: f64 } {
 
 // ---- 测试（同名用例） ----
 
-fn makeHay(alloc: std.mem.Allocator, w: u32, h: u32, patch: ?*const RgbaImage, at_x: i32, at_y: i32) !RgbaImage {
-    const pix = try alloc.alloc(u8, @as(usize, w) * h * 4);
-    var y: u32 = 0;
-    while (y < h) : (y += 1) {
-        var x: u32 = 0;
-        while (x < w) : (x += 1) {
-            const i = (@as(usize, y) * w + x) * 4;
-            pix[i] = @intCast((x * 37 + y * 91) % 251);
-            pix[i + 1] = @intCast(x % 256);
-            pix[i + 2] = @intCast(y % 256);
-            pix[i + 3] = 255;
-        }
-    }
-    if (patch) |p| {
-        var py: u32 = 0;
-        while (py < p.height) : (py += 1) {
-            var px: u32 = 0;
-            while (px < p.width) : (px += 1) {
-                const si = (@as(usize, py) * p.width + px) * 4;
-                const di = (@as(usize, @intCast(at_y + @as(i32, @intCast(py)))) * w + @as(usize, @intCast(at_x + @as(i32, @intCast(px))))) * 4;
-                pix[di] = p.pix[si];
-                pix[di + 1] = p.pix[si + 1];
-                pix[di + 2] = p.pix[si + 2];
-                pix[di + 3] = p.pix[si + 3];
-            }
-        }
-    }
-    return .{ .width = w, .height = h, .pix = pix };
-}
-
 fn solidPatch(alloc: std.mem.Allocator, w: u32, h: u32) !RgbaImage {
     const pix = try alloc.alloc(u8, @as(usize, w) * h * 4);
     var y: u32 = 0;
@@ -447,141 +272,10 @@ fn solidPatch(alloc: std.mem.Allocator, w: u32, h: u32) !RgbaImage {
     return .{ .width = w, .height = h, .pix = pix };
 }
 
-fn testTemplateFromImage(alloc: std.mem.Allocator, img: *const RgbaImage, mask_zero_right_half: bool) !Template {
-    const n = @as(usize, img.width) * img.height;
-    const rgb = try alloc.alloc(u8, n * 3);
-    const mask = try alloc.alloc(u8, n);
-    var i: usize = 0;
-    while (i < n) : (i += 1) {
-        rgb[i * 3] = img.pix[i * 4];
-        rgb[i * 3 + 1] = img.pix[i * 4 + 1];
-        rgb[i * 3 + 2] = img.pix[i * 4 + 2];
-        const px: u32 = @intCast(i % img.width);
-        mask[i] = if (mask_zero_right_half and px >= img.width / 2) 0 else 255;
-    }
-    var t = Template{ .name = "test", .width = img.width, .height = img.height, .rgb = rgb, .mask = mask };
-    t.sum_sq = Template.computeSumSq(&t);
-    return t;
-}
-
-fn freeTemplate(alloc: std.mem.Allocator, t: *Template) void {
-    alloc.free(t.rgb);
-    alloc.free(t.mask);
-}
-
 test "区域中心点" {
     const c = (Rect{ .x = 10, .y = 20, .w = 100, .h = 50 }).center();
     try std.testing.expectEqual(@as(i32, 60), c.x);
     try std.testing.expectEqual(@as(i32, 45), c.y);
-}
-
-test "matchTemplate 找到完整贴图 (TestMatchFindsExactPatch)" {
-    const alloc = std.testing.allocator;
-    var patch = try solidPatch(alloc, 24, 18);
-    defer patch.deinit(alloc);
-    var hay = try makeHay(alloc, 120, 100, &patch, 40, 30);
-    defer hay.deinit(alloc);
-    var tmpl = try testTemplateFromImage(alloc, &patch, false);
-    defer freeTemplate(alloc, &tmpl);
-    const r = matchTemplate(&hay, &tmpl, default_rect);
-    try std.testing.expect(r.score < 0.01);
-    try std.testing.expectEqual(@as(i32, 40), r.x);
-    try std.testing.expectEqual(@as(i32, 30), r.y);
-}
-
-test "matchTemplate 拒绝不存在的模板 (TestMatchRejectsAbsentTemplate)" {
-    const alloc = std.testing.allocator;
-    var hay = try makeHay(alloc, 120, 100, null, 0, 0);
-    defer hay.deinit(alloc);
-    var patch = try solidPatch(alloc, 24, 18);
-    defer patch.deinit(alloc);
-    var tmpl = try testTemplateFromImage(alloc, &patch, false);
-    defer freeTemplate(alloc, &tmpl);
-    const r = matchTemplate(&hay, &tmpl, default_rect);
-    try std.testing.expect(r.score >= 0.05);
-}
-
-test "matchTemplate 遵守 mask (TestMatchHonorsMask)" {
-    const alloc = std.testing.allocator;
-    // 模板右半 mask=0 且 RGB 全 255；hay 右半放底纹（与模板 RGB 不同），
-    // 左半精确贴合时分数应 ~0。
-    var base = try solidPatch(alloc, 30, 20);
-    defer base.deinit(alloc);
-    var i: usize = 0;
-    while (i < base.pix.len) : (i += 4) {
-        const px = (i / 4) % 30;
-        if (px >= 15) {
-            base.pix[i] = 255;
-            base.pix[i + 1] = 255;
-            base.pix[i + 2] = 255;
-        }
-    }
-    var hay = try makeHay(alloc, 60, 40, null, 0, 0);
-    defer hay.deinit(alloc);
-    // 只把左半贴进 hay
-    var py: u32 = 0;
-    while (py < 20) : (py += 1) {
-        var px: u32 = 0;
-        while (px < 15) : (px += 1) {
-            const si = (@as(usize, py) * 30 + px) * 4;
-            const di = (@as(usize, 8 + py) * 60 + (10 + px)) * 4;
-            hay.pix[di] = base.pix[si];
-            hay.pix[di + 1] = base.pix[si + 1];
-            hay.pix[di + 2] = base.pix[si + 2];
-        }
-    }
-    var tmpl = try testTemplateFromImage(alloc, &base, true);
-    defer freeTemplate(alloc, &tmpl);
-    const r = matchTemplate(&hay, &tmpl, default_rect);
-    try std.testing.expect(r.score < 0.01);
-    try std.testing.expectEqual(@as(i32, 10), r.x);
-    try std.testing.expectEqual(@as(i32, 8), r.y);
-}
-
-test "matchTemplate 区域命中与中心点 (TestMatchRegionIsRelativeToRegion)" {
-    const alloc = std.testing.allocator;
-    var patch = try solidPatch(alloc, 16, 16);
-    defer patch.deinit(alloc);
-    var hay = try makeHay(alloc, 160, 120, &patch, 100, 70);
-    defer hay.deinit(alloc);
-    var tmpl = try testTemplateFromImage(alloc, &patch, false);
-    defer freeTemplate(alloc, &tmpl);
-    const region = Rect{ .x = 80, .y = 50, .w = 80, .h = 70 };
-    const r = matchTemplate(&hay, &tmpl, region);
-    try std.testing.expect(r.score < 0.01);
-    // 本实现的 x/y 是全图坐标
-    try std.testing.expectEqual(@as(i32, 100), r.x);
-    try std.testing.expectEqual(@as(i32, 70), r.y);
-    const c = findCenter(&hay, &tmpl, region, 0.05) orelse return error.TestExpectedResult;
-    try std.testing.expectEqual(@as(i32, 108), c.x);
-    try std.testing.expectEqual(@as(i32, 78), c.y);
-}
-
-test "matchTemplate 模板大于区域返回最差分数" {
-    const alloc = std.testing.allocator;
-    var patch = try solidPatch(alloc, 24, 18);
-    defer patch.deinit(alloc);
-    var hay = try makeHay(alloc, 120, 100, &patch, 40, 30);
-    defer hay.deinit(alloc);
-    var tmpl = try testTemplateFromImage(alloc, &patch, false);
-    defer freeTemplate(alloc, &tmpl);
-    const r = matchTemplate(&hay, &tmpl, .{ .x = 0, .y = 0, .w = 10, .h = 10 });
-    try std.testing.expectEqual(@as(f64, 1.0), r.score);
-}
-
-test "matchTemplate 剪枝与全算结果一致" {
-    const alloc = std.testing.allocator;
-    var patch = try solidPatch(alloc, 24, 18);
-    defer patch.deinit(alloc);
-    var hay = try makeHay(alloc, 120, 100, &patch, 40, 30);
-    defer hay.deinit(alloc);
-    var tmpl = try testTemplateFromImage(alloc, &patch, false);
-    defer freeTemplate(alloc, &tmpl);
-    const a = search(&hay, &tmpl, default_rect, true);
-    const b = search(&hay, &tmpl, default_rect, false);
-    try std.testing.expectEqual(b.x, a.x);
-    try std.testing.expectEqual(b.y, a.y);
-    try std.testing.expectApproxEqAbs(b.score, a.score, 1e-12);
 }
 
 test "fit 同尺寸返回独立副本" {

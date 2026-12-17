@@ -202,7 +202,7 @@ pub fn main(init: std.process.Init) !void {
             continue;
         };
         ctx.* = .{ .io = io, .stream = stream, .cfg = cfg };
-        const th = std.Thread.spawn(.{}, http_server.handleConnection, .{ctx}) catch {
+        const th = std.Thread.spawn(.{ .stack_size = 1024 * 1024 }, http_server.handleConnection, .{ctx}) catch {
             page.destroy(ctx);
             stream.socket.close(io);
             continue;

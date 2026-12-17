@@ -1,11 +1,9 @@
-//! OpenCV 模板匹配 shim 的动态加载绑定（可选加速路径）。
+//! OpenCV 模板匹配 shim 的动态加载绑定（生产模板匹配/缩放/裁剪后端）。
 //!
-//! 背景（2026-12-13 基准结论）：纯 Zig 标量 SQDIFF_NORMED 与 OpenCV 在
-//! 全屏/大模板场景差距过大；裁剪静态构建的 OpenCV shim DLL 只有 5.4 MB
-//! 且性能与官方全量一致，故以可选方式集成：
-//!   - 构建：`zig build -Dopencv=true` 时把预编译 DLL 装进 zig-out/bin；
-//!   - 运行：经 LoadLibraryExW 动态加载（不进链接期），加载失败时调用方
-//!     回退到 vision.matchTemplate 纯 Zig 实现，exe 本身不依赖该 DLL；
+//! 裁剪静态构建的 OpenCV shim DLL 只有 5.4 MB 且性能与官方全量一致：
+//!   - 构建：默认 `zig build` 把预编译 DLL 装进 zig-out/bin（`-Dopencv=false` 仅用于无识别构建）；
+//!   - 运行：经 LoadLibraryExW 动态加载（不进链接期），加载失败时识别/缩放/裁剪
+//!     fail-closed，不再回退纯 Zig 实现（exe 本身不链接该 DLL）；
 //!   - 重建 DLL：third_party/opencv-shim/build_opencv_shim.ps1。
 //! Zig 0.16 的 std.DynLib 在 Windows 上是 compileError，
 //! 故 LoadLibraryExW / GetProcAddress 自声明 extern（同 device_mumu.zig 模式）。
@@ -22,8 +20,8 @@ const builtin = @import("builtin");
 const build_options = @import("build_options");
 const vision = @import("vision.zig");
 
-/// 构建开关（-Dopencv=true）：开启时打包安装 shim DLL；动态加载代码本身
-/// 恒编译，DLL 缺失时 load 返回 DllNotFound，由调用方回退纯 Zig 实现。
+/// 构建开关（默认 true）：开启时打包安装 shim DLL；动态加载代码本身
+/// 恒编译，DLL 缺失时 load 返回 DllNotFound，由调用方 fail-closed。
 pub const enabled = build_options.opencv;
 
 pub const supported = builtin.os.tag == .windows;
@@ -53,7 +51,7 @@ pub const Api = struct {
     create: FnCreate,
     match: FnMatch,
     destroy: FnDestroy,
-    /// ABI v2 新增；旧 DLL 为空，调用方回退纯 Zig 实现。
+    /// ABI v2 新增；旧 DLL 为空，调用方返回不可用/失败。
     resize: ?FnResize = null,
     crop: ?FnCrop = null,
     /// ABI v3 新增；旧 DLL 为空，回退旧 ocv_create/ocv_match 路径。
@@ -245,8 +243,6 @@ pub const Matcher = struct {
     /// finite(score) < threshold 的连通域数；旧 DLL 或参数越界返回 null 由调用方回退。
     pub fn countComponents(self: *Matcher, tmpl: *const vision.Template, region: vision.Rect, threshold: f64) ?usize {
         if (tmpl.width == 0 or tmpl.height == 0) return null;
-        const n: usize = @as(usize, tmpl.width) * tmpl.height;
-        if (tmpl.rgb.len < n * 3 or tmpl.mask.len < n) return null;
         const f = self.api.count_components orelse return null;
         if (region.x < 0 or region.y < 0 or region.w < @as(i32, @intCast(tmpl.width)) or
             region.h < @as(i32, @intCast(tmpl.height))) return null;
@@ -270,7 +266,6 @@ pub const Matcher = struct {
     pub fn scoreAt(self: *Matcher, tmpl: *const vision.Template, x: i32, y: i32) f64 {
         if (tmpl.width == 0 or tmpl.height == 0) return 1.0;
         const n: usize = @as(usize, tmpl.width) * tmpl.height;
-        if (tmpl.rgb.len < n * 3 or tmpl.mask.len < n) return 1.0;
         self.prepareTemplate(tmpl);
         if (tmpl.prepared) |ph| {
             if (self.api.match_tmpl) |f| {
@@ -282,6 +277,7 @@ pub const Matcher = struct {
                 return score;
             }
         }
+        if (tmpl.rgb.len < n * 3 or tmpl.mask.len < n) return 1.0;
         self.fillScratch(tmpl, n);
         var score: f64 = 0;
         var ox: i32 = 0;
@@ -317,7 +313,6 @@ pub const Matcher = struct {
         if (rw < @as(i32, @intCast(tmpl.width)) or rh < @as(i32, @intCast(tmpl.height))) return .{};
 
         const n: usize = @as(usize, tmpl.width) * tmpl.height;
-        if (tmpl.rgb.len < n * 3 or tmpl.mask.len < n) return .{};
         self.prepareTemplate(tmpl);
         if (tmpl.prepared) |ph| {
             if (self.api.match_tmpl) |f| {
@@ -329,6 +324,7 @@ pub const Matcher = struct {
                 return .{ .score = score, .x = x, .y = y };
             }
         }
+        if (tmpl.rgb.len < n * 3 or tmpl.mask.len < n) return .{};
         self.ensureScratch(n * 4) catch return .{};
         var i: usize = 0;
         while (i < n) : (i += 1) {
@@ -459,8 +455,7 @@ test "opencv shim 匹配植入模板" {
             hay_pix[di + 3] = 255;
         }
     }
-    var tmpl = vision.Template{ .name = "test", .width = 24, .height = 18, .rgb = tmpl_rgb, .mask = tmpl_mask };
-    tmpl.sum_sq = vision.Template.computeSumSq(&tmpl);
+    const tmpl = vision.Template{ .name = "test", .width = 24, .height = 18, .rgb = tmpl_rgb, .mask = tmpl_mask };
     var hay = vision.RgbaImage{ .width = 120, .height = 100, .pix = hay_pix };
 
     var matcher = try Matcher.init(alloc, api, &hay, 1);

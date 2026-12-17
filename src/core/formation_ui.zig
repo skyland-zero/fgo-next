@@ -20,6 +20,7 @@ const full = Rect{ .x = 0, .y = 0, .w = 1280, .h = 720 };
 const th: f64 = 0.06;
 const face_th: f64 = 0.20;
 const equip_th: f64 = 0.16;
+const filter_th: f64 = 0.14;
 
 // 编队确认/编辑页 6 个卡位（来自 MaaFgo formation_action.py，task_bond_fill 已用）。
 const servant_slots = [_]Rect{
@@ -81,7 +82,11 @@ fn tapRect(ctx: *context.Context, r: Rect, label: []const u8) void {
 }
 
 fn tapHit(ctx: *context.Context, name: []const u8, roi: Rect, label: []const u8) bool {
-    const h = ctx.match(name, roi, th);
+    return tapHitTh(ctx, name, roi, label, th);
+}
+
+fn tapHitTh(ctx: *context.Context, name: []const u8, roi: Rect, label: []const u8, threshold: f64) bool {
+    const h = ctx.match(name, roi, threshold);
     if (!h.found) return false;
     const n = vision.toNormalized(h.x, h.y);
     ctx.logf("debug", "编队点击 {s} ({d},{d})", .{ label, h.x, h.y });
@@ -213,17 +218,17 @@ fn sigSame(a: [96]u8, b: [96]u8) bool {
     return sum < 96 * 2;
 }
 
-/// 选择列表右侧滚动条滑块中心 y（亮滑块，x≈1240，y 340..715）；找不到返回 null。
+/// 选择列表右侧滚动条滑块中心 y（亮滑块，x≈1240，y 150..715；从者/礼装列表顶部布局不同）。
 fn listThumbCenter(ctx: *context.Context) ?i32 {
     const img = ctx.frame() orelse return null;
     const h: i32 = @min(@as(i32, @intCast(img.height)), 715);
-    if (img.width <= 1252 or h <= 360) return null;
+    if (img.width <= 1252 or h <= 170) return null;
     var found = false;
     var found_center: i32 = 0;
     var best_len: i32 = 0;
     for ([2]i32{ 1240, 1244 }) |x| {
         var cur_start: i32 = -1;
-        var y: i32 = 340;
+        var y: i32 = 150;
         while (y < h) : (y += 1) {
             const off = (@as(usize, @intCast(y)) * img.width + @as(usize, @intCast(x))) * 4;
             const lum = (@as(u32, img.pix[off]) + img.pix[off + 1] + img.pix[off + 2]) / 3;
@@ -248,45 +253,31 @@ fn listThumbCenter(ctx: *context.Context) ?i32 {
     return found_center;
 }
 
-fn scrollListToTop(ctx: *context.Context) bool {
+/// 选择列表右侧滚动条直接拖回顶部：识别滑块中心后按住拖到顶部，确认滑块不再上移即到位。
+/// 不再用多次内容滑动兜底；滑块无法识别/拖动失败返回 false（fail-closed）。
+pub fn scrollListToTop(ctx: *context.Context) bool {
     if (!refreshOk(ctx)) return false;
-    // 优先拖动右侧滚动条滑块回顶（快速且不受列表长度影响）。
-    for (0..3) |_| {
-        const cy = listThumbCenter(ctx) orelse break;
-        if (cy <= 396) return true;
+    var cy = listThumbCenter(ctx) orelse {
+        // 筛选后条目很少时没有滚动条滑块：此时列表本来就在顶部，直接开始查找。
+        ctx.log("debug", "选择列表未识别到右侧滚动条滑块（短列表），从当前顶部开始查找");
+        return true;
+    };
+    for (0..4) |_| {
         const n = vision.toNormalized(1240, cy);
-        const t = vision.toNormalized(1240, 320);
-        ctx.swipe(n.x, n.y, t.x, t.y, 700) catch break;
-        _ = ctx.sleepMs(700);
+        const t = vision.toNormalized(1240, 160);
+        ctx.swipeHold(n.x, n.y, t.x, t.y, 500, 120) catch return false;
+        _ = ctx.sleepMs(500);
         if (!refreshOk(ctx)) return false;
+        const next = listThumbCenter(ctx) orelse return true;
+        if (next >= cy - 4) return true;
+        cy = next;
     }
-    if (listThumbCenter(ctx)) |cy| {
-        if (cy <= 400) return true;
-    }
-    // 兜底：快速下滑（内容向下 = 列表回顶），带签名静止提前结束。
-    var prev: ?[96]u8 = null;
-    var stable: usize = 0;
-    for (0..40) |_| {
-        const ds = vision.toNormalized(600, 430);
-        const de = vision.toNormalized(600, 660);
-        ctx.swipe(ds.x, ds.y, de.x, de.y, 140) catch {};
-        _ = ctx.sleepMs(110);
-        if (!refreshOk(ctx)) return false;
-        const sig = listSig(ctx) orelse break;
-        if (prev) |p| {
-            if (sigSame(p, sig)) {
-                stable += 1;
-                if (stable >= 2) break;
-            } else stable = 0;
-        }
-        prev = sig;
-    }
-    return refreshOk(ctx);
+    return false;
 }
 
 fn ensureListReady(ctx: *context.Context, want_large: bool) bool {
-    // 密排（4x4）走共享 helper；大图标为旧路径（装备列表等按大图模板匹配时用）。
-    if (!want_large) return ctx.ensureDenseList();
+    // 编队/礼装选择必须切到最大密度（4x4 小图标 / 每行 8 张）；大图标走旧路径。
+    if (!want_large) return ctx.ensureFinestList();
     // 选择列表中：大图标模式左下角是 2x2 图标（bond_fill/icon_scale_large），
     // 小图标模式是 3x3 图标（不匹配大图标模板，也不等同灵基一览的 4x4 模板）。
     const zoom_roi = Rect{ .x = 2, .y = 598, .w = 110, .h = 122 };
@@ -298,6 +289,82 @@ fn ensureListReady(ctx: *context.Context, want_large: bool) bool {
         _ = ctx.sleepMs(1000);
     }
     return refreshOk(ctx);
+}
+
+/// 概念礼装选择页：先重置筛选，再按 星级 + 类别标签 设置筛选并决定。
+/// 模板来自 MaaFgo（AGPL-3.0，已登记 assets/templates/README.md）。
+pub fn applyEquipFilter(ctx: *context.Context, rarity: i32, filter_tag: []const u8) bool {
+    const tag = std.mem.trim(u8, filter_tag, " \t\r\n");
+    if (tag.len == 0) {
+        ctx.log("warn", "礼装筛选缺少类别标签，放弃筛选");
+        return false;
+    }
+    const star_tpl = switch (rarity) {
+        3 => "giftbox/3星未选中",
+        4 => "giftbox/4星未选中",
+        5 => "giftbox/5星未选中",
+        else => "",
+    };
+    if (star_tpl.len == 0) {
+        ctx.logf("warn", "礼装星级 {d} 无可用筛选模板，放弃筛选", .{rarity});
+        return false;
+    }
+    var opened = false;
+    for (0..2) |_| {
+        if (!refreshOk(ctx)) return false;
+        if (ctx.matchInfoQuiet("inventory/filter_reset", full, filter_th).hit.found) {
+            opened = true;
+            break;
+        }
+        tapRect(ctx, filter_toggle, "打开礼装筛选");
+        _ = ctx.sleepMs(1000);
+        if (!refreshOk(ctx)) return false;
+        if (ctx.matchInfoQuiet("inventory/filter_reset", full, filter_th).hit.found) {
+            opened = true;
+            break;
+        }
+    }
+    if (!opened) {
+        ctx.log("warn", "礼装筛选面板未打开（未命中初始设定模板）");
+        return false;
+    }
+    tapRect(ctx, filter_panel_top, "筛选面板回顶");
+    _ = ctx.sleepMs(500);
+    if (!refreshOk(ctx)) return false;
+    if (!tapHitTh(ctx, "inventory/filter_reset", full, "筛选初始设定", filter_th)) {
+        ctx.log("warn", "礼装筛选未找到初始设定按钮");
+        return false;
+    }
+    _ = ctx.sleepMs(500);
+    if (!refreshOk(ctx)) return false;
+    if (!tapHitTh(ctx, star_tpl, full, "筛选礼装星级", filter_th)) {
+        ctx.logf("warn", "礼装筛选未找到 {d} 星按钮", .{rarity});
+        return false;
+    }
+    _ = ctx.sleepMs(400);
+    if (!refreshOk(ctx)) return false;
+    const tag_tpl = std.fmt.allocPrint(ctx.deps.allocator, "EquipFaces/礼装类别筛选项/{s}", .{tag}) catch return false;
+    defer ctx.deps.allocator.free(tag_tpl);
+    if (!tapHitTh(ctx, tag_tpl, full, "筛选礼装类别", filter_th)) {
+        ctx.logf("warn", "礼装筛选未找到类别 {s}", .{tag});
+        return false;
+    }
+    _ = ctx.sleepMs(400);
+    if (!refreshOk(ctx)) return false;
+    if (!tapHitTh(ctx, "inventory/filter_confirm", full, "礼装筛选决定", filter_th) and
+        !tapHitTh(ctx, "giftbox/筛选面板决定按钮", full, "礼装筛选决定", filter_th))
+    {
+        ctx.log("warn", "礼装筛选未找到决定按钮");
+        return false;
+    }
+    _ = ctx.sleepMs(1000);
+    if (!refreshOk(ctx)) return false;
+    if (ctx.matchInfoQuiet("inventory/filter_reset", full, filter_th).hit.found) {
+        ctx.log("warn", "礼装筛选决定后筛选面板仍未关闭");
+        return false;
+    }
+    ctx.logf("info", "礼装筛选已设置：{d}星 + {s}", .{ rarity, tag });
+    return true;
 }
 
 const back_roi = Rect{ .x = 0, .y = 0, .w = 300, .h = 140 };
@@ -361,8 +428,8 @@ fn chooseFromListByTemplate(ctx: *context.Context, tpl_name: []const u8, equip: 
         // 相邻帧保持重叠不跳过目标行；兼顾长列表（大量重复卡）扫描速度。
         const s = vision.toNormalized(600, 660);
         const e = vision.toNormalized(600, 350);
-        ctx.swipe(s.x, s.y, e.x, e.y, 350) catch {};
-        _ = ctx.sleepMs(450);
+        ctx.swipeHold(s.x, s.y, e.x, e.y, 350, 120) catch {};
+        _ = ctx.sleepMs(500);
     }
     return false;
 }
@@ -817,8 +884,8 @@ fn chooseServantFromList(ctx: *context.Context, images_raw: []const u8, max_swip
         if (ctx.isCancelled()) return false;
         const s = vision.toNormalized(600, 660);
         const e = vision.toNormalized(600, 350);
-        ctx.swipe(s.x, s.y, e.x, e.y, 350) catch {};
-        _ = ctx.sleepMs(450);
+        ctx.swipeHold(s.x, s.y, e.x, e.y, 350, 120) catch {};
+        _ = ctx.sleepMs(500);
     }
     return false;
 }
@@ -863,6 +930,11 @@ fn selectEquipForSlot(ctx: *context.Context, erows: []const tables.EquipListRow,
         ctx.log("warn", "点击礼装槽后未进入选择列表");
         return false;
     }
+    if (!applyEquipFilter(ctx, row.rarity, row.filter_tag)) {
+        ctx.logf("warn", "礼装筛选失败（{d}星 + {s}），放弃槽位 {d}", .{ row.rarity, row.filter_tag, slot_i + 1 });
+        returnFromSelection(ctx);
+        return false;
+    }
     if (!chooseFromListByTemplate(ctx, tpl, true, 110)) {
         ctx.logf("warn", "选择列表未找到目标礼装 {s}", .{equip_id});
         returnFromSelection(ctx);
@@ -885,6 +957,37 @@ fn selectEquipForSlot(ctx: *context.Context, erows: []const tables.EquipListRow,
         if (onEditPage(ctx)) return true;
     }
     return false;
+}
+
+/// 判断当前队伍确认页（已切到目标编队栏）的从者/礼装是否已与目标编队完全一致。
+/// 任一槽位识别低置信、支持位不一致或无法确认时返回 false（绝不据此跳过写入）。
+fn currentTabMatches(
+    ctx: *context.Context,
+    lineup: *const formations.OwnedFormation,
+    serv_feats: *const FeatureCandidates,
+    equip_feats: *const FeatureCandidates,
+) bool {
+    if (!refreshOk(ctx) or !onConfirmPage(ctx)) return false;
+    const lineup_support = lineup.supportIndex() orelse return false;
+    const game_support = detectSupportSlotOnPage(ctx) orelse return false;
+    if (game_support != lineup_support) return false;
+    for (0..formations.slot_count) |i| {
+        if (i == lineup_support) continue;
+        if (ctx.isCancelled()) return false;
+        const want_s = lineup.slots[i].servant();
+        if (want_s.len > 0) {
+            if (serv_feats.groups.items.len == 0) return false;
+            const cur = bestFeatureMatch(ctx, serv_feats, servantCardCrop(servant_slots[i]), &servant_offsets);
+            if (!(cur.id.len > 0 and cur.score >= feature_threshold and cur.score - cur.second >= feature_margin and std.mem.eql(u8, cur.id, want_s))) return false;
+        } else if (!slotEmpty(ctx, servant_slots[i], 25, 6)) return false;
+        const want_e = lineup.slots[i].equip();
+        if (want_e.len > 0) {
+            if (equip_feats.groups.items.len == 0) return false;
+            const cur_e = bestFeatureMatch(ctx, equip_feats, equipCardCrop(equip_slots[i]), &equip_offsets);
+            if (!(cur_e.id.len > 0 and cur_e.score >= feature_threshold and cur_e.score - cur_e.second >= feature_margin and std.mem.eql(u8, cur_e.id, want_e))) return false;
+        } else if (!slotEmpty(ctx, equip_slots[i], 35, 40)) return false;
+    }
+    return true;
 }
 
 /// 在队伍确认页切到目标编队栏并写入指定阵容（跳过助战位），核对 COST 后提交。
@@ -916,6 +1019,24 @@ pub fn applyLineup(ctx: *context.Context, game_slot: u8, lineup: *const formatio
         ctx.logf("warn", "编队页未识别到助战标记，按配置助战位第 {d} 格跳过", .{lineup_support + 1});
     }
 
+    const alloc = ctx.deps.allocator;
+    const srows_opt = tables.loadServantList(alloc) catch null;
+    defer if (srows_opt) |rows| alloc.free(rows);
+    const srows: []const tables.ServantListRow = if (srows_opt) |rows| rows else &.{};
+    const erows_opt = tables.loadEquipList(alloc) catch null;
+    defer if (erows_opt) |rows| alloc.free(rows);
+    const erows: []const tables.EquipListRow = if (erows_opt) |rows| rows else &.{};
+    var inv = formations.loadInventory(alloc, ctx.deps.io);
+    defer inv.deinit();
+    var serv_feats = buildServantFeatures(alloc, ctx, srows, &inv);
+    defer serv_feats.deinit();
+    var equip_feats = buildEquipFeatures(alloc, ctx, erows, &inv);
+    defer equip_feats.deinit();
+    if (currentTabMatches(ctx, lineup, &serv_feats, &equip_feats)) {
+        ctx.logf("info", "编队栏 {d} 已是目标编队「{s}」，跳过写入", .{ game_slot, lineup.nameSlice() });
+        return;
+    }
+
     // 进入编辑页
     if (!tapHit(ctx, "bond_fill/config_change", confirm_btn_roi, "配置变更")) return error.EditEnterFailed;
     _ = ctx.sleepMs(1000);
@@ -941,18 +1062,6 @@ pub fn applyLineup(ctx: *context.Context, game_slot: u8, lineup: *const formatio
             }
         }
     }
-
-    const alloc = ctx.deps.allocator;
-    const srows_opt = tables.loadServantList(alloc) catch null;
-    defer if (srows_opt) |rows| alloc.free(rows);
-    const srows: []const tables.ServantListRow = if (srows_opt) |rows| rows else &.{};
-    const erows_opt = tables.loadEquipList(alloc) catch null;
-    defer if (erows_opt) |rows| alloc.free(rows);
-    const erows: []const tables.EquipListRow = if (erows_opt) |rows| rows else &.{};
-    var inv = formations.loadInventory(alloc, ctx.deps.io);
-    defer inv.deinit();
-    var serv_feats = buildServantFeatures(alloc, ctx, srows, &inv);
-    defer serv_feats.deinit();
 
     for (0..formations.slot_count) |i| {
         if (ctx.isCancelled()) {

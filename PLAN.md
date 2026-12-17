@@ -8,7 +8,7 @@
 | 前端 | NSH TSX（`ui/`，nsh CLI 0.9.0） | 原生渲染，TSX 热更新零编译；不用 Electron |
 | 通信 | HTTP 命令面 + SSE 事件面 + HTTP 截图拉取 |  DTO/路由；SSE 补发语义与长轮询游标一致但连接更干净 |
 | 默认端口 | 60715（开发 60716） | 含生日 0715。60715 在 Windows 临时端口段内，启动做 60715→60724 顺延兜底 |
-| 识别路线 | 纯 Zig 模板匹配为基线（`src/vision.zig` SQDIFF_NORMED+mask）；可选裁剪 OpenCV shim 加速（`-Dopencv=true`，静态单 DLL 5.4 MB，动态加载、缺失自动回退）；不用 YOLO 与全量 OpenCV | 2026-12-13 基准：纯标量慢 1.5–240 倍，SIMD+积分图+多线程可追平 ROI 但全屏大模板仍差 FFT 约 6.7 倍；裁剪 shim 与官方全量同性能、体积 −93%（完整记录见 `docs/opencv-trim-integration.md`，操作手册见 `third_party/opencv-shim/README.md`）；自动化最佳实践归纳见 `docs/best-practices.md` |
+| 识别路线 | 模板匹配走裁剪 OpenCV shim（`third_party/opencv-shim/`，静态单 DLL 5.4 MB，动态加载；默认 `-Dopencv=true` 随 exe 安装，缺失 fail-closed）；OCR 走 PP-OCRv4+ORT；不用 YOLO 与全量 OpenCV | 2026-12-13 基准：裁剪 shim 与官方全量同性能、体积 −93%；2026-12-17 清理纯 Zig 模板匹配实现，生产只保留 OpenCV shim 单一路径（完整记录见 `docs/opencv-trim-integration.md`，操作手册见 `third_party/opencv-shim/README.md`）；自动化最佳实践归纳见 `docs/best-practices.md` |
 | OCR | PP-OCRv4 经 ORT 的 C API（`@cImport` + 动态加载 dll），模型沿用 `assets/ocr/` | 与 Rust 方案用同一份 ORT dll，推理性能同级；det 后处理自写，rec-only 先行 |
 | 设备通道 | ADB（screencap\|gzip + input）与 MuMu（nemu DLL FFI）双通道 | 协议统一 |
 | 生成表 | TSV 数据文件 + `@embedFile`，启动解析 | 避开几千行常量数组的编译开销 |
@@ -161,25 +161,19 @@ data: {"kind":"frame","seq":77,"time":"…"}
     门控真机测试 `FGO_MUMU_TEST=auto` 直跑 test.exe 31/31（实例 0 帧 1280×720、连拍 20 帧 capture 平均约 5ms、tap/swipe/key/text 通）——注：经 `zig build test` 跑时 DLL 的 printf 会污染 runner 的 stdout 协议行（测试本身通过，直跑 exe 为准）；
     HTTP 实测：devices 见 mumu:0 在首位、connect/screenshot 通、ADB↔MuMu 来回切换干净、mumu:9999 报可读错误；
     **翻转正确性实证**：同屏 MuMu 帧 vs ADB 帧采样平均像素差 4.12（翻转版 249.59）。
-- **2026-12-13 模板匹配基线 + 裁剪 OpenCV shim 集成**：
-  - `src/vision.zig` 落地纯 Zig SQDIFF_NORMED+mask（整数累加、严格下界剪枝），
-    区域/中心点/剪枝一致性测试；基准对照中发现
-    早期逐像素剪枝条件并非下界、会在“模板不存在”时误剪真实最优点（纯 Zig 复现
-    0.161031 vs 真值 0.158483），已改严格下界并加全算对照 `matchTemplateBruteForce`。
-  - 性能基准（`dev/bench_match.zig`，真实模板贴入 1280×720 帧）：纯标量全屏慢
-    8–240 倍、ROI 慢 1.5–62 倍；SIMD 位置并行+积分图+按行多线程原型可追平 ROI
-    （≤5 ms）、全屏大模板仍差 OpenCV 的 FFT 约 6.7 倍（原型未合入主线）。
-  - 裁剪构建：OpenCV 5.1.0 只编 core+imgproc（关 IPP/OpenCL/FFMPEG，AVX2 派发），
+- **2026-12-13 裁剪 OpenCV shim 集成（模板匹配选型）**：
+  - 选型：确定 OpenCV 5.1.0 只编 core+imgproc（关 IPP/OpenCL/FFMPEG，AVX2 派发），
     静态链接进单个 `fgo_opencv_shim.dll`（5.42 MB，链接器死代码剥离；官方全量
     79.5 MB、裁剪共享库 19.7 MB），性能与官方全量基本一致；脚本与踩坑见
     `third_party/opencv-shim/README.md`。期间定位 `cv::minMaxLoc` 含 NaN 时漏最小值
     的问题，shim 内改手写扫描跳过 NaN/Inf。
   - 集成形态：`src/opencv_shim.zig` 经 LoadLibraryExW 动态加载（kernel32 自声明，
-    同 MuMu 模式），`zig build -Dopencv=true` 把 DLL 装进 `zig-out/bin`；
-    默认构建不带 DLL 时自动回退纯 Zig 实现，exe 仍可运行。
+    同 MuMu 模式），`zig build -Dopencv=true` 把 DLL 装进 `zig-out/bin`。
   - 验证证据：`zig build test` 全绿（62/62，含 shim 匹配植入模板用例）；
     `zig build -Dopencv=true` 后 `zig-out/bin/` 有 exe + shim DLL，实机启动
     `/api/version`、`/api/status` 正常。
+  - 注：同日早期曾落地纯 Zig SQDIFF_NORMED 模板匹配基线及配套基准，
+    后生产全量切到 OpenCV shim；该实现与基准已于 2026-12-17 清除（见下方记录）。
 - **2026-12-13 参考项目与文档**：主要参考确定为 MaaFgo、FGO-py、BBChannel、
   MaaFramework，已浅克隆到仓库外临时目录 `D:\Coding\fgo-refs\`
   （MaaFgo `614e1f5c` 约 416 MB、FGO-py `7b0cb32`、MaaFramework `30ec971`、
@@ -208,7 +202,7 @@ data: {"kind":"frame","seq":77,"time":"…"}
     （TaskerContext 能力面）为准。
     AGENTS.md 纪律节已同步修订。
   - `src/templates.zig` 补齐按名懒加载：vendored `stb_image.h` v2.34 解码（实现 TU
-    `stb_image_impl.c`），区服子目录优先回退基底，alpha>127 为 mask 并预计算 sum_sq；
+    `stb_image_impl.c`），区服子目录优先回退基底，alpha>127 为 mask；
     缓存改堆分配稳定指针（reload 后失效，运行中禁 reload）；新增 `loadImage`、`names`。
   - `src/vision.zig` 新增 `fit/resize/toNormalized`：Catmull-Rom 双三次（与 FGO-py
     INTER_CUBIC 同族）缩放/归一化到 1280×720，取代不引入 stb_image_resize2 的决定。
@@ -223,7 +217,7 @@ data: {"kind":"frame","seq":77,"time":"…"}
     模板目录对拍）；ReleaseFast 构建通过；`dev/smoke.ps1` 全绿。
   - 未做：非 16:9 真机帧的黑边裁剪（FGO-py 按渲染区裁边，本机 MuMu 1280×720 不需要，
     归 D3 真机加固）；OpenCV shim 快路径尚未接入 `Context.Match`（detect 切片再接，
-    保持纯 Zig 对拍语义）；生成表 TSV 待 detect_map/navigate 前生成。
+    保持既有匹配语义）；生成表 TSV 待 detect_map/navigate 前生成。
 - **2026-12-13 自动化最佳实践方案归纳**（`docs/best-practices.md`）：结合 MaaFgo 官方文档
   （原生战斗结算/识别耗时优化/高级策略/羁绊满停等实录）、MaaFramework Pipeline 协议文档与
   FGO-py 源码，整理五层分工、识别纪律（ROI 优先、计分族不混阈值、OCR 按需单槽读、
@@ -312,7 +306,7 @@ data: {"kind":"frame","seq":77,"time":"…"}
   - `src/mcp.zig`：`tap`/`swipe` 参数原为 1280×720 像素却直传 `ctx.tap`（要 0..1 归一化），导致调试点击落到屏幕外；已用 `vision.toNormalized` 修正。
   - `src/core/context.zig`：生产识别**全量切到已集成的裁剪 OpenCV shim**（`opencv_shim.Matcher`，一帧多问复用），不再用自实现纯 Zig 匹配；DLL 缺失改为 fail-closed（记 error + 未命中），不再静默回退。`refresh` 后按帧重建 matcher。
   - `src/core/task_daily.zig`：修 `waitMain` 取帧失败分支跳过超时检查的 bug；去掉主界面/召唤子页盲按 `key(4)`（会弹「是否退出游戏？」遮挡 UI），改为识别驱动（back/结果页/决定弹窗模板）+ fail-closed；新增退出确认框 OCR 检测与取消；连续步骤间 MENU 点击加长等待 + 一次重试（OCR 判断抽屉是否已开，避免点关）。
-  - 性能证据：纯 Zig 标量匹配 Debug 单次 ~8.5s、ReleaseFast ~0.5s；切 OpenCV + ReleaseFast 后单次 MCP match 总耗时 ~0.9s（含截图/fit/JPEG 回写），任务内一帧多问复用 matcher 后一键日常全程 ~51s。
+  - 性能证据：切 OpenCV + ReleaseFast 后单次 MCP match 总耗时 ~0.9s（含截图/fit/JPEG 回写），任务内一帧多问复用 matcher 后一键日常全程 ~51s。
   - 功能证据：实机跑通 `daily-fp`（进召唤→友情页→未见免费按钮→幂等跳过→回主界面）；`daily-permanent`（今日次数已用→幂等跳过）；`daily` 一键日常 3/3 步（login + daily-fp + daily-permanent）全部完成、无 error。OpenCV 分数仍满足阈值：`menu` 0.0034 命中、`summon/back` 主界面误匹配 0.077 拒绝、付费按钮对免费模板误匹配 0.15 拒绝。
   - 未做：`daily-battle`（选关导航 `navigate.zig` 仍是骨架；当前模板库只有 `summon/`，缺地图/章节/关卡模板，且涉及 AGPL 资源来源登记）；`daily-story` 有偿 1 石默认关闭、未实抽（仅确认门控）；`mail`/`lottery` 仍为骨架。
 
@@ -546,13 +540,27 @@ data: {"kind":"frame","seq":77,"time":"…"}
   - **全量结果**（`servant_details.json`）：`count=83`（★5 24 / ★4 59，唯一 id，`scan_complete=true`，pages=8）；`with_level=83`、`with_np_level=83`、`with_skills=83`；45 名低练度从者存在未解放持有技能槽（null + `skills_locked=true`），宝具分布 Lv1=51/Lv2=10/Lv3=10/Lv4=6/Lv5=6。单名 `roster perf` 4.1~5.8s（OCR≈0.4~0.5s/步），首次全量约 6~7 分钟，断点续跑/全量校验遍历 8 页约 40s。二次校验（83 名检查点重跑遍历）无新条目且 servants 逐字段一致；旧 `servant_inventory.json`（2026-12-16，74 名 4/5★）与本轮差异：新增识别 10 名（含摩根/阿尔托莉雅·卡斯特/超人俄里翁等），旧库「卫宫〔Alter〕」(201600) 未在本次列表出现（旧库该条 score 仅 0.585 且本轮格位日志无该 id，疑旧库误识别或已不在仓库）。
   - **模板/文档/清单**：新增 `inventory/detail_tab_ability.png` 并登记 `SOURCES.md`；`docs/mcp.md` 补 `ocr_area` 与断点说明；`docs/servant-recognition.md` 第 5 节；`dev/roster_report.mjs` 从 JSON 生成可读清单 `docs/servant-details.md`。单测按纪律未跑，仅 ReleaseFast 编译验证。
 
+- ✅ 清理纯 Zig 模板匹配实现（2026-12-17，用户定版：生产只用 OpenCV shim）：
+  - `src/vision.zig` 移除纯 Zig 模板匹配（`matchTemplate`/`matchTemplateBruteForce`/`matchScoreAt`/`findCenter`/`scoreAt`/`search`）、`Template.sum_sq`/`computeSumSq` 及对应测试辅助与单测；保留 RgbaImage/Rect/Template、模板构造/释放、`toNormalized` 与单测用缩放参考实现。
+  - 调用点清理 `src/templates.zig`/`src/core/detect.zig`/`src/core/mystic_code.zig`/`src/opencv_shim.zig`（移除 sum_sq 预计算）；删除 `dev/bench_match.zig`，`dev/bench_perf.zig` 移除 purezig 匹配基准项与注释；`src/opencv_shim.zig` 注释改为生产唯一后端（缺失 fail-closed，无纯 Zig 回退）。
+  - 文档同步：`AGENTS.md`、`docs/opencv-trim-integration.md`、`docs/best-practices.md`、`docs/performance-optimization.md`、`third_party/opencv-shim/README.md`、`third_party/README.md` 移除纯 Zig/SIMD/标量匹配与回退说明，统一为 OpenCV shim 单一路径。
+  - 验证证据：`zig build --prefix <临时目录>` 全量构建通过（fgo-server/fgo-mcp 等）；`dev/devbuild.ps1 -Target mcp` 编译通过（install 阶段因运行中的 fgo-mcp.exe 占用被拒，非代码错误）；按单元测试纪律未跑 `zig build test`。未连真机复测。
+
+- ✅ 线程栈精简（2026-12-17，内存优化）：Zig `std.Thread.spawn` 默认栈 16 MB；Windows 上 Zig 将其作为 StackCommit 传给 NtCreateThreadEx，整段立即提交（实测每个 worker 线程占 16 MB 私有提交，常驻 6 线程约 96 MB、任务期 8 线程约 128 MB）。将全部 spawn 点改为 1 MB：`src/engine.zig` 统一 `worker_spawn` 配置（HUD 探测/预览/通知/任务线程等 24 处）、`src/core/context.zig` 匹配池 worker、`src/main.zig` HTTP 连接线程、`src/notify.zig` worker、`src/ui_ws.zig` WS 事件线程、`src/feishu_ws.zig` 会话线程、`dev/fgo_assets.zig` 下载 worker。预计常驻私有提交下降约 90 MB。验证：`zig build --prefix <临时目录>` 通过；`dev/devbuild.ps1 -Target mcp/server` 均通过并更新 `zig-out/bin`；按单元测试纪律未跑 `zig build test`，未实机复测（每线程栈 commit 待下次后端启动用 TEB/VirtualQueryEx 扫描确认）。
+
+- ✅ 模板缓存优化（2026-12-17，内存/CPU）：
+  - **缩放模板缓存重构**：`matchResized` 不再 `TemplateStore.load` 常驻基础原图（原实现先 `load` 常驻 rgb/mask 又 `loadImage` 再解码一次，扫描类任务会把数千张头像/礼装原图永久留在内存）；改为按 `(name,w,h)` 哈希 key 直接 `loadImage` 单次解码缩放，基础模板不入 `TemplateStore`。`ResizedCache` 由 512 项 FIFO 线性扫描改为 **32 MB 字节预算 + 512 项上限 LRU**，Find O(1)（name/w/h Wyhash）。
+  - **局部失效**：缓存项淘汰时调用 `Context.forgetTemplate` 仅移除引用被淘汰模板的帧匹配缓存与 `match_memo` 项，不再清空全部帧缓存/Memo 误伤其他模板（指针地址复用前已解除引用）。
+  - **prepared-only**：缩放模板首次建立 OpenCV prepared 句柄后调用 `vision.dropTemplateRaw` 释放 CPU 侧 rgb/mask（`opencv_shim` 的 match/scoreAt/countComponents 允许 prepared-only，旧 DLL 回退路径仍检查 raw 长度），缩放缓存单模板内存约减半。
+  - 验证：`zig build --prefix <临时目录>` 通过；`dev/devbuild.ps1 -Target mcp/server` 均通过并更新 `zig-out/bin`；按单元测试纪律未跑 `zig build test`，未实机复测；基础 `TemplateStore` 仍为无界懒加载（未做任务级清理，常用 UI 模板量小，后续按实测再定）。
+
 ## 5. 编译与资源纪律
 
 - 依赖预算：除 `third_party/` 的单头文件外零外部依赖；新增任何库先过
   `zig build --timings` 基线对比（`cargo` 类教训：先量再扩）。
   例外：裁剪 OpenCV shim 预编译 DLL（先过性能/体积基准后定版，见
   `third_party/opencv-shim/`），生产识别走它；DLL 缺失时 fail-closed 停机，
-  不再回退纯 Zig（自实现仅留作测试/基准对照）。
+  无纯 Zig 匹配回退（纯 Zig 模板匹配实现与基准已移除）。
 - 开发内循环：`zig build test` 按模块过滤；`zig build run` 用开发端口 60716 + Replay 设备，
   不碰真机正式实例（60715）。发布：`zig build -Doptimize=ReleaseFast -Dort=true`。
 - 资源：帧缓冲复用不逐帧分配；mask bitset；ORT 会话限线程；模板懒加载；
