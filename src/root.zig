@@ -26,6 +26,7 @@ pub const tables = @import("tables.zig");
 pub const notify = @import("notify.zig");
 pub const notify_feishu = @import("notify_feishu.zig");
 pub const feishu_ws = @import("feishu_ws.zig");
+pub const formations = @import("formations.zig");
 
 pub const core_context = @import("core/context.zig");
 pub const core_keys = @import("core/keys.zig");
@@ -93,6 +94,7 @@ test {
     _ = core_mystic_code;
     _ = notify;
     _ = notify_feishu;
+    _ = formations;
     _ = feishu_ws;
     _ = ui_ws;
 }

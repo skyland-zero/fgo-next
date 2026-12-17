@@ -13,6 +13,7 @@ const Engine = fgo.engine.Engine;
 const vision = fgo.vision;
 const task_farm = fgo.core_task_farm;
 const notify_mod = fgo.notify;
+const formations = fgo.formations;
 
 const protocol_version = "2024-11-05";
 const server_name = "fgo-next";
@@ -35,6 +36,8 @@ const tool_defs = [_]ToolDef{
     .{ .name = "status", .description = "当前引擎状态：连接设备、任务 id、阶段、回合、时间戳", .schema = "{\"type\":\"object\",\"properties\":{}}" },
     .{ .name = "perf", .description = "读取并清零自上次调用以来的识别性能计数：截图/匹配/并发批次/缓存命中/OCR/帧跳过", .schema = "{\"type\":\"object\",\"properties\":{}}" },
     .{ .name = "list_tasks", .description = "列出全部已注册任务 id 与选项说明", .schema = "{\"type\":\"object\",\"properties\":{}}" },
+    .{ .name = "get_formations", .description = "读取后端编队配置（%LOCALAPPDATA%\\fgo-next\\formations.json，同 GET /api/formations；只读，不连设备）", .schema = "{\"type\":\"object\",\"properties\":{}}" },
+    .{ .name = "set_formation", .description = "设置后端保存编队 1-9 中的一个（只改本地 formations.json，不改游戏内编队；编队 10 保留给智能/自动编队）。slots 按游戏第 1/2/4/5/6 号位顺序给出己方槽位，第 3 号位固定为助战空位；指定编队战斗时任务会按该配置应用到游戏", .schema = "{\"type\":\"object\",\"properties\":{\"slot\":{\"type\":\"integer\",\"description\":\"编队槽位 1-9（10 保留给智能/自动编队，不允许修改）\"},\"name\":{\"type\":\"string\",\"description\":\"编队名称，可选；省略则保留当前名称\"},\"slots\":{\"type\":\"array\",\"maxItems\":5,\"description\":\"己方槽位，按游戏第 1、2、4、5、6 号位顺序；每项可给 servant_id/equip_id，空槽留空字符串或省略\",\"items\":{\"type\":\"object\",\"properties\":{\"servant_id\":{\"type\":\"string\",\"description\":\"从者图鉴 ID（纯数字，可空）\"},\"equip_id\":{\"type\":\"string\",\"description\":\"礼装图鉴 ID（纯数字，可空）\"}}}}},\"required\":[\"slot\",\"slots\"]}" },
     .{
         .name = "start_task",
         .description = "启动任务（与 POST /api/tasks/start 等价，支持 farm/daily/login 选项）",
@@ -203,6 +206,110 @@ const Server = struct {
         return self.failText(a, msg);
     }
 
+    fn setFormationTool(self: *Server, a: std.mem.Allocator, args: Value) !Value {
+        if (args != .object) return self.failText(a, "参数必须是对象");
+        const slot_i = getInt(args, "slot", 0);
+        if (slot_i < 1 or slot_i > 9) return self.failText(a, "slot 必须是 1-9（编队 10 保留给智能/自动编队，不允许通过 MCP 修改）");
+        const slot: u8 = @intCast(slot_i);
+        const slots_val = args.object.get("slots") orelse return self.missing(a, "slots");
+        if (slots_val != .array) return self.failText(a, "slots 必须是数组");
+        if (slots_val.array.items.len > 5) return self.failText(a, "slots 最多 5 个己方槽位（按第 1/2/4/5/6 号位顺序，第 3 号位固定为助战空位）");
+
+        var cfg = formations.loadConfig(self.alloc, self.io, null);
+        const f = cfg.get(slot) orelse return self.failText(a, "slot 无效");
+
+        var old_name: [formations.max_name_len]u8 = @splat(0);
+        const old_name_slice = f.nameSlice();
+        const old_name_len = old_name_slice.len;
+        if (old_name_len > 0) @memcpy(old_name[0..old_name_len], old_name_slice);
+
+        f.* = .{};
+        f.slot = slot;
+        if (getStr(args, "name")) |raw_name| {
+            const nm = std.mem.trim(u8, raw_name, " \t\r\n");
+            if (nm.len > 0) f.setName(nm);
+        }
+        if (f.name_len == 0 and old_name_len > 0) f.setName(old_name[0..old_name_len]);
+        if (f.name_len == 0) {
+            var name_buf: [32]u8 = undefined;
+            const title = std.fmt.bufPrint(&name_buf, "编队 {d}", .{slot}) catch "编队";
+            f.setName(title);
+        }
+        // 第 3 号位固定为助战空位，与游戏编队界面一致。
+        f.slots[2].support = true;
+
+        const own_slot_indices = [_]usize{ 0, 1, 3, 4, 5 };
+        for (slots_val.array.items, 0..) |item, idx| {
+            if (item != .object) return self.failText(a, "slots 每项必须是对象");
+            const so = item.object;
+            var sl = formations.OwnedSlot{};
+            if (so.get("servant_id")) |v| {
+                switch (v) {
+                    .string => |s| {
+                        const id = std.mem.trim(u8, s, " \t\r\n");
+                        if (id.len > 0) {
+                            formations.validateId(id) catch return self.failText(a, "servant_id 无效（只能是 1-24 位数字）");
+                            sl.setServant(id);
+                        }
+                    },
+                    .null => {},
+                    else => return self.failText(a, "servant_id 必须是字符串"),
+                }
+            }
+            if (so.get("equip_id")) |v| {
+                switch (v) {
+                    .string => |s| {
+                        const id = std.mem.trim(u8, s, " \t\r\n");
+                        if (id.len > 0) {
+                            formations.validateId(id) catch return self.failText(a, "equip_id 无效（只能是 1-24 位数字）");
+                            sl.setEquip(id);
+                        }
+                    },
+                    .null => {},
+                    else => return self.failText(a, "equip_id 必须是字符串"),
+                }
+            }
+            f.slots[own_slot_indices[idx]] = sl;
+        }
+
+        formations.validateConfig(&cfg) catch |err| {
+            const msg = try std.fmt.allocPrint(a, "编队校验失败: {s}", .{@errorName(err)});
+            return self.failText(a, msg);
+        };
+        for (f.slots, 0..) |sl, i| {
+            if (sl.equip_len == 0) continue;
+            for (f.slots[0..i]) |prev| {
+                if (prev.equip_len > 0 and std.mem.eql(u8, prev.equip(), sl.equip())) {
+                    const msg = try std.fmt.allocPrint(a, "同一编队内礼装重复: {s}", .{sl.equip()});
+                    return self.failText(a, msg);
+                }
+            }
+        }
+
+        formations.saveConfig(self.alloc, self.io, null, &cfg) catch |err| {
+            const msg = try std.fmt.allocPrint(a, "编队配置保存失败: {s}", .{@errorName(err)});
+            return self.failText(a, msg);
+        };
+
+        var r: Obj = .empty;
+        try r.put(a, "ok", .{ .bool = true });
+        try putInt(&r, a, "slot", slot);
+        try putString(&r, a, "name", try a.dupe(u8, f.nameSlice()));
+        const path_opt: ?[]u8 = formations.configPathAlloc(self.alloc) catch null;
+        defer if (path_opt) |p| self.alloc.free(p);
+        if (path_opt) |p| try putString(&r, a, "path", try a.dupe(u8, p));
+        var slot_arr: Arr = .init(a);
+        for (f.slots) |sl| {
+            var so: Obj = .empty;
+            try putString(&so, a, "servant_id", try a.dupe(u8, sl.servant()));
+            try putString(&so, a, "equip_id", try a.dupe(u8, sl.equip()));
+            try so.put(a, "support", .{ .bool = sl.support });
+            try slot_arr.append(.{ .object = so });
+        }
+        try r.put(a, "slots", .{ .array = slot_arr });
+        return self.okValue(a, .{ .object = r });
+    }
+
     fn callTool(self: *Server, a: std.mem.Allocator, name: []const u8, args: Value) !Value {
         if (std.mem.eql(u8, name, "list_devices")) {
             const data = try self.eng.devicesJson(self.alloc);
@@ -258,6 +365,14 @@ const Server = struct {
             const data = try self.eng.tasksJson(self.alloc);
             defer self.alloc.free(data);
             return self.ok(a, data);
+        }
+        if (std.mem.eql(u8, name, "get_formations")) {
+            const data = formations.configResponseJson(self.alloc, self.io, null) catch return self.failText(a, "编队配置读取失败");
+            defer self.alloc.free(data);
+            return self.ok(a, data);
+        }
+        if (std.mem.eql(u8, name, "set_formation")) {
+            return self.setFormationTool(a, args);
         }
         if (std.mem.eql(u8, name, "start_task")) {
             const task_id = getStr(args, "task_id") orelse return self.missing(a, "task_id");

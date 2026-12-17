@@ -70,6 +70,8 @@ OpenCode（`opencode.json`）：
 | `connect_device` | `serial` | 连接设备 |
 | `status` | — | 引擎状态（设备/任务/阶段/回合） |
 | `list_tasks` | — | 任务注册表（id/名称/选项） |
+| `get_formations` | — | 读取后端编队配置（`%LOCALAPPDATA%\fgo-next\formations.json`，同 `GET /api/formations`；只读，不连设备） |
+| `set_formation` | `slot`（1-9），`slots`（按第 1/2/4/5/6 号位顺序最多 5 个 `{servant_id, equip_id}`），可选 `name` | 修改本地保存编队 1-9（第 3 号位自动固定为助战空位；**10 保留给智能/自动编队，不允许修改**）；只写 `formations.json`，不动游戏内编队；指定编队战斗时任务会按它应用到游戏 |
 | `start_task` | `task_id`，可选 `interval_ms`/`times`/`quest`/`chapter`/`preset`/`steps`/`config`/`paid_story`/`battle_times`/`timeout_ms`/`output`/`pkg`/`formation_mode`/`formation_id`/`formation_fallback_auto`/`formation_fallback_builtin`（编队默认 smart + 回退编队 1 + 关闭自动/内置回退），幕间另可传 `max_challenges`/`skip_story`/`auto_handle_restrictions`，礼物盒另可传 `mode`/`max_stack`/`max_select`/`star3`/`star4`/`star5`/`scrolls_per_batch`/`max_batches`，搓丸子另可传 `max_taps`，无限池另可传 `max_rounds`，从者库另可传 `max_pages`/`scope`/`equip_filter`（`output` 指定输出 JSON），强化类另可传 `servant_id`/`target_level`/`max_upgrades`/`unlock_skills`，羁绊补齐另可传 `replace_existing`/`max_fills`（`output` 指定本地库存 JSON） | 启动任务，语义同 `POST /api/tasks/start` |
 | `stop_task` | — | 停止任务 |
 | `screenshot` | 可选 `filename`、`inline` | **实时现抓**一帧（不走任务缓存，所见即当前屏幕）并落盘；`inline=true` 同时返回 base64 image 内容 |

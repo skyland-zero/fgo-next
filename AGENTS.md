@@ -34,7 +34,7 @@
 
 ```
 src/main.zig          入口：参数解析、顺延监听（60715→60724）、每连接一线程
-src/mcp.zig           stdio MCP 服务端（20 个调试工具：识别/OCR/截图/点击/任务启停）
+src/mcp.zig           stdio MCP 服务端（调试工具：识别/OCR/截图/点击/任务启停/编队配置）
 src/mcp_main.zig      fgo-mcp 入口（复用 Engine，不占 HTTP 端口；见 docs/mcp.md）
 src/api.zig           DTO + 路由常量（与 ui/src/types.ts 镜像，改一处改两处）
 src/http_server.zig   命令面路由（version/status/devices/tasks 已通，其余 501）

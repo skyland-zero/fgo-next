@@ -185,7 +185,7 @@ pub fn parseConfig(allocator: std.mem.Allocator, raw: []const u8, out: *Config) 
     out.* = cfg;
 }
 
-fn validateId(id: []const u8) !void {
+pub fn validateId(id: []const u8) !void {
     if (id.len > max_id_len) return error.InvalidId;
     for (id) |c| {
         if (!(c >= '0' and c <= '9')) return error.InvalidId;
