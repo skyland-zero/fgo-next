@@ -458,19 +458,19 @@ pub fn equipsCatalogJson(allocator: std.mem.Allocator, io: std.Io) ![]u8 {
     return aw.toOwnedSlice();
 }
 
-/// 从者/礼装模板名（供缩略图接口回溯）。servant -> servant_face/<img>；equip -> EquipFaces/list/<img>。
+/// 从者/礼装模板名（供缩略图接口回溯）。servant -> servant_face_cn/<img>；equip -> equipfaces_cn/<img>。
 pub fn templateNameForCatalogId(allocator: std.mem.Allocator, kind: []const u8, id: []const u8) ?[]u8 {
     if (std.mem.eql(u8, kind, "servant")) {
         const rows = tables.loadServantList(allocator) catch return null;
         defer allocator.free(rows);
         const row = tables.findServantListById(rows, id) orelse return null;
-        return std.fmt.allocPrint(allocator, "servant_face/{s}", .{firstImageStem(row.images_raw)}) catch null;
+        return std.fmt.allocPrint(allocator, "servant_face_cn/{s}", .{firstImageStem(row.images_raw)}) catch null;
     }
     if (std.mem.eql(u8, kind, "equip")) {
         const rows = tables.loadEquipList(allocator) catch return null;
         defer allocator.free(rows);
         const row = tables.findEquipListById(rows, id) orelse return null;
-        return std.fmt.allocPrint(allocator, "EquipFaces/list/{s}", .{firstImageStem(row.images_raw)}) catch null;
+        return std.fmt.allocPrint(allocator, "equipfaces_cn/{s}", .{firstImageStem(row.images_raw)}) catch null;
     }
     return null;
 }

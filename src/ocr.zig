@@ -19,12 +19,22 @@ pub const TextResult = struct {
     confidence: f64 = 0,
 };
 
+/// 区域 OCR 的框过滤选项（用于只读标题/标签行时跳过宽描述行以加速；默认不过滤）。
+pub const AreaFilter = struct {
+    /// 跳过 det 框中「宽 >= 360 且 高 <= 20」的宽行（详情页正文描述多为此形态）。
+    skip_wide_short: bool = false,
+    /// 可选 det 输入最长边上限（0=默认 960）；降低只影响检测框定位，rec 仍按原图裁剪。
+    det_max_side: u32 = 0,
+};
+
 pub const VTable = struct {
     text: *const fn (std.mem.Allocator, *anyopaque, *const vision.RgbaImage, vision.Rect) OcrError!TextResult,
     int: *const fn (std.mem.Allocator, *anyopaque, *const vision.RgbaImage, vision.Rect) OcrError!i64,
     area: *const fn (std.mem.Allocator, *anyopaque, *const vision.RgbaImage) OcrError![][]const u8,
     /// 可选批量 rec（MaaFramework OCRBatcher 形状）；为空时由 textBatch 逐 ROI 回退。
     text_batch: ?*const fn (std.mem.Allocator, *anyopaque, *const vision.RgbaImage, []const vision.Rect) OcrError![]TextResult = null,
+    /// 可选带框过滤的 area；为空时回退 area（忽略过滤）。
+    area_filtered: ?*const fn (std.mem.Allocator, *anyopaque, *const vision.RgbaImage, AreaFilter) OcrError![][]const u8 = null,
 };
 
 pub const Ocr = struct {
@@ -40,6 +50,11 @@ pub const Ocr = struct {
     }
 
     pub fn area(self: Ocr, alloc: std.mem.Allocator, img: *const vision.RgbaImage) OcrError![][]const u8 {
+        return self.vtable.area(alloc, self.ptr, img);
+    }
+
+    pub fn areaFiltered(self: Ocr, alloc: std.mem.Allocator, img: *const vision.RgbaImage, filter: AreaFilter) OcrError![][]const u8 {
+        if (self.vtable.area_filtered) |f| return f(alloc, self.ptr, img, filter);
         return self.vtable.area(alloc, self.ptr, img);
     }
 

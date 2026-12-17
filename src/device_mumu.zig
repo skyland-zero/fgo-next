@@ -625,6 +625,7 @@ pub const MuMuDevice = struct {
         .screenshot_into = screenshotIntoFn,
         .tap = tapFn,
         .swipe = swipeFn,
+        .swipe_hold = swipeHoldFn,
         .key = keyFn,
         .text = textFn,
         .launch_app = notImplFn,
@@ -737,8 +738,8 @@ pub const MuMuDevice = struct {
         flipRows(self.buf, w, h, dst.pix);
     }
 
-    /// 整段手势在 mu 内完成：down → move 插值（仍是 touch_down）→ up；中途失败也补 up。
-    fn touchGestureLocked(self: *MuMuDevice, x1: f64, y1: f64, x2: f64, y2: f64, ms: i32) device.CallError!void {
+    /// 整段手势在 mu 内完成：down → move 插值（仍是 touch_down）→ 可选终点保持 → up；中途失败也补 up。
+    fn touchGestureLocked(self: *MuMuDevice, x1: f64, y1: f64, x2: f64, y2: f64, ms: i32, hold_ms: i32) device.CallError!void {
         const api = self.api.?;
         try self.ensureBufLocked();
         const disp = self.resolveDisplayLocked();
@@ -764,6 +765,9 @@ pub const MuMuDevice = struct {
                 self.io.sleep(std.Io.Duration.fromMilliseconds(16), .awake) catch {};
             }
         }
+        if (hold_ms > 0) {
+            self.io.sleep(std.Io.Duration.fromMilliseconds(hold_ms), .awake) catch {};
+        }
         if (api.touch_up(self.handle, disp, pointer) != 0) {
             up_err = error.DeviceUnavailable;
             self.setLastErrorCopy("nemu touch_up 失败");
@@ -775,14 +779,21 @@ pub const MuMuDevice = struct {
         const self = selfOf(ptr);
         self.mu.lockUncancelable(self.io);
         defer self.mu.unlock(self.io);
-        try self.touchGestureLocked(x, y, x, y, 0);
+        try self.touchGestureLocked(x, y, x, y, 0, 0);
     }
 
     fn swipeFn(ptr: *anyopaque, x1: f64, y1: f64, x2: f64, y2: f64, ms: i32) device.CallError!void {
         const self = selfOf(ptr);
         self.mu.lockUncancelable(self.io);
         defer self.mu.unlock(self.io);
-        try self.touchGestureLocked(x1, y1, x2, y2, ms);
+        try self.touchGestureLocked(x1, y1, x2, y2, ms, 0);
+    }
+
+    fn swipeHoldFn(ptr: *anyopaque, x1: f64, y1: f64, x2: f64, y2: f64, ms: i32, hold_ms: i32) device.CallError!void {
+        const self = selfOf(ptr);
+        self.mu.lockUncancelable(self.io);
+        defer self.mu.unlock(self.io);
+        try self.touchGestureLocked(x1, y1, x2, y2, ms, hold_ms);
     }
 
     fn keyFn(ptr: *anyopaque, android_key: i32) device.CallError!void {

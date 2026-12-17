@@ -3,25 +3,26 @@
 //! 参考项目的两条路线都在这里固化，供 fgo-mcp 与各自动化任务共用：
 //!   - FGO-py getFieldServant / MaaFgo：模板缩放到格子尺寸 + SQDIFF_NORMED，
 //!     分数越低越像；先按职阶/稀有度缩小候选，再取全局最优。
-//!   - MaaFgo formation_action 归一化特征 / 达芬奇工房 servant_faces：
-//!     头像区缩到固定尺寸、减均值 + L2 归一化后余弦相似度（越接近 1 越像），
-//!     并要求第一名明显优于第二名（margin）才认，抗卡面文字叠加。
+//!   - MaaFgo formation_action / inventory_scan_action 归一化特征：
+//!     裁头像内部「眼部/面部特征区」SERVANT_LIST_FEATURE_REGION=(44,44,158,101)
+//!     （相对 158x158 头像格），缩到 48x38、减均值 + L2 归一化后算彩色余弦相似度，
+//!     并要求第一名明显优于第二名（margin）才认。该区域避开等级/锁/星级/COST 叠加层，
+//!     对 CN 从者选择列表的密集 128px 小头像格同样成立。
 //!
-//! 本模块不引入新依赖：解码/缩放走 vision + opencv_shim（与 context.matchResized
-//! 同一路径），图鉴走 tables.ServantListRow。所有函数只读，不做任何点击。
+//! 本模块不引入新依赖：模板解码走 TemplateStore（stb），图鉴走 tables.ServantListRow。
+//! 所有函数只读，不做任何点击。
 //!
-//! 真机校准状态（2026-12-17）：feature 模式的 MaaFgo 参数在「技能强化选择列表」上
-//! 未通过——该列表格子是带武器/特效的战斗立绘，而 servant_face/NarrowFigures 模板
-//! 是半身像，构图不同导致余弦偏低；SQDIFF 也因「可以强化/等级/锁」文字叠加使真身
-//! 分数（~0.28）高于部分误匹配（~0.17）。因此本页识别仍以已真机验证的
-//! task_enhance.selectServant（多尺寸 SQDIFF + 黑名单 + HP/ATK 数值指纹）为准，
-//! identify_servant 仅供调试观察分数，勿当作自动判定依据。
+//! 真机校准（2026-12-17，MuMu 16384，1280x720）：
+//!   - 从者强化/技能强化选择列表-密集模式（格子 128px，6 列）：Morgan f_7040003
+//!     余弦 0.9679 @ cell (236,197)；同屏其他从者/其他灵基模板 <= 0.49。
+//!   - 大图模式（格子 158px，5 列）：同一模板 0.9864 @ cell (266,200)。
+//!   因此 task_enhance.selectServant 用本模块的颜色特征定位目标格，不再用整格 SQDIFF
+//!   （整格匹配被等级/星级叠字污染，真身分数约 0.1~0.3 且背景存在 0.13 假匹配）。
 
 const std = @import("std");
 const context = @import("context.zig");
 const vision = @import("../vision.zig");
 const tables = @import("../tables.zig");
-const opencv_shim = @import("../opencv_shim.zig");
 
 const Rect = vision.Rect;
 pub const Allocator = std.mem.Allocator;
@@ -53,14 +54,14 @@ pub const Result = struct {
     reason: []const u8 = "",
 };
 
-/// 从 ServantListRow 的 images_raw 构造模板名列表（servant_face/<stem>）。
+/// 从 ServantListRow 的 images_raw 构造模板名列表（servant_face_cn/<stem>）。
 /// 返回数量；调用方持有 names 内存。
 pub fn templateNames(alloc: Allocator, row: *const tables.ServantListRow, out: *std.ArrayList([]u8)) usize {
     var it = std.mem.splitScalar(u8, row.images_raw, ',');
     var n: usize = 0;
     while (it.next()) |stem| {
         if (stem.len == 0) continue;
-        const name = std.fmt.allocPrint(alloc, "servant_face/{s}", .{stem}) catch continue;
+        const name = std.fmt.allocPrint(alloc, "servant_face_cn/{s}", .{stem}) catch continue;
         out.append(alloc, name) catch {
             alloc.free(name);
             continue;
@@ -76,7 +77,7 @@ fn freeNames(alloc: Allocator, names: *std.ArrayList([]u8)) void {
 }
 
 /// 在一帧内对一组模板做缩放 SQDIFF 匹配，取每个模板的最低分与命中中心。
-/// sizes 为空时用默认 {72,84,96,104,118,132,158}（与 task_enhance 选人一致）。
+/// sizes 为空时用默认 {72,84,96,104,118,132,158}（旧选人路径保留给 MCP 调试）。
 /// 返回调用方需 free 的 Candidate 列表（按 sqdiff 升序）。
 pub fn matchTemplates(
     ctx: *const Ctx,
@@ -100,7 +101,7 @@ pub fn matchTemplates(
             const info = ctx.matchResizedInfo(name, sz, sz, region, threshold);
             // 始终按分数取最优（即使未达阈值）：MCP 校准需要看真实分数/排名再定阈值；
             // 命中判定留给调用方（accepted = best <= threshold）。
-            // c.x/c.y 是匹配左上角，中心需加模板半宽；MatchInfo.x/y 即左上角。
+            // info.hit.x/y 是模板中心，info.x/y 是左上角。
             if (info.score < best) {
                 best = info.score;
                 bx = info.x + @as(i32, @intCast(sz / 2));
@@ -124,8 +125,126 @@ pub fn matchTemplates(
     return out.toOwnedSlice(alloc);
 }
 
-/// 取一帧指定区域，缩到固定尺寸后减均值 + L2 归一化成特征向量。
-/// feature 尺寸默认 48x48，与 formation_ui.regionFeature 同口径。
+pub const color_feature_w: usize = 48;
+pub const color_feature_h: usize = 38;
+pub const color_feature_len: usize = color_feature_w * color_feature_h * 3;
+
+/// 头像格内的特征区（归一化比例）。默认取「眼部横带」：在 128x128 头像上为
+/// (38,24)-(104,48)，避开顶部等级文字、左下锁标、底部星级，以及技能强化选人列表
+/// 中央的「可以强化 / 1/1/1」叠字；同时保持双眼与刘海的区分力。
+/// 真机实测（2026-12-17）：技能强化选人列表（有「可以强化」叠字）Morgan f_7040003
+/// 余弦 0.9676，普通从者强化列表 0.9675，其他从者卡 ~0.18。
+pub const FaceRegion = struct {
+    x0: f32 = 38.0 / 128.0,
+    y0: f32 = 24.0 / 128.0,
+    x1: f32 = 104.0 / 128.0,
+    y1: f32 = 48.0 / 128.0,
+};
+pub const maafgo_eye_region = FaceRegion{};
+
+fn sampleBilinearRgb(src: []const u8, sw: usize, sh: usize, sx_in: f64, sy_in: f64, out: *[3]f32) void {
+    const x = std.math.clamp(sx_in, 0, @as(f64, @floatFromInt(sw - 1)));
+    const y = std.math.clamp(sy_in, 0, @as(f64, @floatFromInt(sh - 1)));
+    const x0: usize = @intFromFloat(@floor(x));
+    const y0: usize = @intFromFloat(@floor(y));
+    const x1 = @min(x0 + 1, sw - 1);
+    const y1 = @min(y0 + 1, sh - 1);
+    const fx: f32 = @floatCast(x - @as(f64, @floatFromInt(x0)));
+    const fy: f32 = @floatCast(y - @as(f64, @floatFromInt(y0)));
+    const p00 = src[(y0 * sw + x0) * 4 ..][0..3];
+    const p10 = src[(y0 * sw + x1) * 4 ..][0..3];
+    const p01 = src[(y1 * sw + x0) * 4 ..][0..3];
+    const p11 = src[(y1 * sw + x1) * 4 ..][0..3];
+    for (0..3) |c| {
+        const top = @as(f32, @floatFromInt(p00[c])) * (1 - fx) + @as(f32, @floatFromInt(p10[c])) * fx;
+        const bot = @as(f32, @floatFromInt(p01[c])) * (1 - fx) + @as(f32, @floatFromInt(p11[c])) * fx;
+        out[c] = top * (1 - fy) + bot * fy;
+    }
+}
+
+/// 把源图矩形 (rx,ry,rw,rh)（浮点像素坐标）双线性缩到 48x38，拼接 RGB 后
+/// 减全局均值 + L2 归一化写入 out（长度须为 color_feature_len）。
+/// 等价于 MaaFgo _normalized_servant_list_feature 的 cv2.resize(48,38) 彩色向量。
+pub fn fillColorFeatureRect(
+    img: *const vision.RgbaImage,
+    rx: f64,
+    ry: f64,
+    rw: f64,
+    rh: f64,
+    out: []f32,
+) bool {
+    if (out.len < color_feature_len or rw <= 0 or rh <= 0 or img.width == 0 or img.height == 0) return false;
+    const sw: usize = img.width;
+    const sh: usize = img.height;
+    var idx: usize = 0;
+    for (0..color_feature_h) |j| {
+        const sy = ry + ((@as(f64, @floatFromInt(j)) + 0.5) * rh / @as(f64, color_feature_h)) - 0.5;
+        for (0..color_feature_w) |i| {
+            const sx = rx + ((@as(f64, @floatFromInt(i)) + 0.5) * rw / @as(f64, color_feature_w)) - 0.5;
+            var px: [3]f32 = .{ 0, 0, 0 };
+            sampleBilinearRgb(img.pix, sw, sh, sx, sy, &px);
+            out[idx] = px[0];
+            out[idx + 1] = px[1];
+            out[idx + 2] = px[2];
+            idx += 3;
+        }
+    }
+    var mean: f32 = 0;
+    for (out[0..color_feature_len]) |v| mean += v;
+    mean /= @floatFromInt(color_feature_len);
+    var norm2: f32 = 0;
+    for (out[0..color_feature_len]) |*v| {
+        v.* -= mean;
+        norm2 += v.* * v.*;
+    }
+    if (norm2 <= 1e-6) return false;
+    const inv = 1.0 / @sqrt(norm2);
+    for (out[0..color_feature_len]) |*v| v.* *= inv;
+    return true;
+}
+
+/// 从一帧里的头像格 (cell_x, cell_y, cell_w, cell_h) 提取 MaaFgo 眼部特征。
+/// 格子与实际渲染尺寸无关：大图模式 158px、密集模式 128px 都按同一相对区域取样。
+pub fn fillCellEyeFeature(
+    img: *const vision.RgbaImage,
+    cell_x: f64,
+    cell_y: f64,
+    cell_w: f64,
+    cell_h: f64,
+    out: []f32,
+) bool {
+    const rel = maafgo_eye_region;
+    const rx = cell_x + cell_w * @as(f64, rel.x0);
+    const ry = cell_y + cell_h * @as(f64, rel.y0);
+    const rw = cell_w * (@as(f64, rel.x1) - @as(f64, rel.x0));
+    const rh = cell_h * (@as(f64, rel.y1) - @as(f64, rel.y0));
+    return fillColorFeatureRect(img, rx, ry, rw, rh, out);
+}
+
+/// 读取头像模板（servant_face_cn/f_*.png）并提取同口径的眼部特征。
+pub fn fillTemplateEyeFeature(
+    ctx: *const Ctx,
+    alloc: Allocator,
+    name: []const u8,
+    out: []f32,
+) bool {
+    const store = ctx.deps.templates orelse return false;
+    const img = store.loadImage(name) catch return false;
+    defer alloc.free(img.pix);
+    const iw: f64 = @floatFromInt(img.width);
+    const ih: f64 = @floatFromInt(img.height);
+    const rel = maafgo_eye_region;
+    return fillColorFeatureRect(
+        &img,
+        iw * @as(f64, rel.x0),
+        ih * @as(f64, rel.y0),
+        iw * (@as(f64, rel.x1) - @as(f64, rel.x0)),
+        ih * (@as(f64, rel.y1) - @as(f64, rel.y0)),
+        out,
+    );
+}
+
+/// 旧接口保留：按区域（裁剪后）生成彩色特征，写入动态分配的 out。
 pub fn regionFeature(
     alloc: Allocator,
     img: *const vision.RgbaImage,
@@ -134,59 +253,21 @@ pub fn regionFeature(
     feat_h: usize,
     out: *[]f32,
 ) !bool {
-    const dim = feat_w * feat_h;
+    _ = feat_w;
+    _ = feat_h;
+    const dim = color_feature_len;
     if (out.*.len != dim) {
         if (out.*.len > 0) alloc.free(out.*);
         out.* = try alloc.alloc(f32, dim);
     }
-    const vec = out.*;
-    const iw: i32 = @intCast(img.width);
-    const ih: i32 = @intCast(img.height);
-    const x0 = @max(0, @min(region.x, iw));
-    const y0 = @max(0, @min(region.y, ih));
-    const x1 = @max(x0, @min(region.x + region.w, iw));
-    const y1 = @max(y0, @min(region.y + region.h, ih));
-    const rw = x1 - x0;
-    const rh = y1 - y0;
-    if (rw <= 0 or rh <= 0) return false;
-    var idx: usize = 0;
-    var j: usize = 0;
-    while (j < feat_h) : (j += 1) {
-        const ya = y0 + @divTrunc(@as(i32, @intCast(j)) * rh, @as(i32, @intCast(feat_h)));
-        var yb = y0 + @divTrunc(@as(i32, @intCast(j + 1)) * rh, @as(i32, @intCast(feat_h)));
-        if (yb <= ya) yb = @min(y1, ya + 1);
-        var i: usize = 0;
-        while (i < feat_w) : (i += 1) {
-            const xa = x0 + @divTrunc(@as(i32, @intCast(i)) * rw, @as(i32, @intCast(feat_w)));
-            var xb = x0 + @divTrunc(@as(i32, @intCast(i + 1)) * rw, @as(i32, @intCast(feat_w)));
-            if (xb <= xa) xb = @min(x1, xa + 1);
-            var sum: f32 = 0;
-            var n: u32 = 0;
-            var y = ya;
-            while (y < yb and y < y1) : (y += 1) {
-                var x = xa;
-                while (x < xb and x < x1) : (x += 1) {
-                    const p = img.pix[(@as(usize, @intCast(y)) * img.width + @as(usize, @intCast(x))) * 4 ..][0..3];
-                    sum += 0.299 * @as(f32, @floatFromInt(p[0])) + 0.587 * @as(f32, @floatFromInt(p[1])) + 0.114 * @as(f32, @floatFromInt(p[2]));
-                    n += 1;
-                }
-            }
-            vec[idx] = if (n > 0) sum / @as(f32, @floatFromInt(n)) else 0;
-            idx += 1;
-        }
-    }
-    var mean: f32 = 0;
-    for (vec) |v| mean += v;
-    mean /= @as(f32, @floatFromInt(dim));
-    var norm2: f32 = 0;
-    for (vec) |*v| {
-        v.* -= mean;
-        norm2 += v.* * v.*;
-    }
-    if (norm2 <= 1e-6) return false;
-    const inv = 1.0 / @sqrt(norm2);
-    for (vec) |*v| v.* *= inv;
-    return true;
+    return fillColorFeatureRect(
+        img,
+        @floatFromInt(region.x),
+        @floatFromInt(region.y),
+        @floatFromInt(region.w),
+        @floatFromInt(region.h),
+        out.*,
+    );
 }
 
 fn cosine(a: []const f32, b: []const f32) f32 {
@@ -195,26 +276,19 @@ fn cosine(a: []const f32, b: []const f32) f32 {
     return dot;
 }
 
-/// MaaFgo SERVANT_LIST_FEATURE_REGION (44,44,158,101) 换算成 158x158 内的相对比例：
-/// 两边（卡面格子与头像模板）必须用同一比例裁内部头像区，否则文字/边框会把分数拉低。
-pub const FaceRegion = struct {
-    x0: f32 = 0.278, // 44/158（MaaFgo SERVANT_LIST_FEATURE_REGION）
-    y0: f32 = 0.278,
-    x1: f32 = 1.0,
-    y1: f32 = 0.639,
+pub const FeatureOptions = struct {
+    rows: []const tables.ServantListRow,
+    prefix: []const u8 = "servant_face_cn/",
+    crop: ?Rect = null,
+    /// 内部头像区相对比例；卡面格子与模板两边统一，默认 MaaFgo (44,44,158,101)。
+    face_region: FaceRegion = maafgo_eye_region,
+    feat_w: usize = color_feature_w,
+    feat_h: usize = color_feature_h,
+    threshold: f32 = 0.88,
+    margin: f32 = 0.12,
 };
 
-fn applyRel(r: Rect, rel: FaceRegion) Rect {
-    const w: i32 = @intFromFloat(@as(f32, @floatFromInt(r.w)) * (rel.x1 - rel.x0));
-    const h: i32 = @intFromFloat(@as(f32, @floatFromInt(r.h)) * (rel.y1 - rel.y0));
-    return .{
-        .x = r.x + @as(i32, @intFromFloat(@as(f32, @floatFromInt(r.w)) * rel.x0)),
-        .y = r.y + @as(i32, @intFromFloat(@as(f32, @floatFromInt(r.h)) * rel.y0)),
-        .w = @max(1, w),
-        .h = @max(1, h),
-    };
-}
-/// 把模板图（先按 face_rel 裁内部头像区）缩到 feat_w x feat_h 后算特征。失败返回 false。
+/// 模板按 face_region 裁眼部特征区并生成颜色特征。
 pub fn templateFeature(
     ctx: *const Ctx,
     alloc: Allocator,
@@ -224,27 +298,30 @@ pub fn templateFeature(
     feat_h: usize,
     out: *[]f32,
 ) !bool {
+    _ = feat_w;
+    _ = feat_h;
+    const dim = color_feature_len;
+    if (out.*.len != dim) {
+        if (out.*.len > 0) alloc.free(out.*);
+        out.* = try alloc.alloc(f32, dim);
+    }
     const store = ctx.deps.templates orelse return false;
     const img = store.loadImage(name) catch return false;
-    defer ctx.deps.allocator.free(img.pix);
-    const crop = applyRel(.{ .x = 0, .y = 0, .w = @intCast(img.width), .h = @intCast(img.height) }, rel);
-    return regionFeature(alloc, &img, crop, feat_w, feat_h, out);
+    defer alloc.free(img.pix);
+    const iw: f64 = @floatFromInt(img.width);
+    const ih: f64 = @floatFromInt(img.height);
+    return fillColorFeatureRect(
+        &img,
+        iw * @as(f64, rel.x0),
+        ih * @as(f64, rel.y0),
+        iw * (@as(f64, rel.x1) - @as(f64, rel.x0)),
+        ih * (@as(f64, rel.y1) - @as(f64, rel.y0)),
+        out.*,
+    );
 }
 
-pub const FeatureOptions = struct {
-    rows: []const tables.ServantListRow,
-    prefix: []const u8 = "servant_face/",
-    crop: ?Rect = null,
-    /// 内部头像区相对比例；卡面格子与模板两边统一，默认 MaaFgo (44,44,158,101)。
-    face_region: FaceRegion = .{},
-    feat_w: usize = 48,
-    feat_h: usize = 48,
-    threshold: f32 = 0.88,
-    margin: f32 = 0.12,
-};
-
-/// 在当前帧的 region 内，用归一化特征从候选从者里识别。
-/// 这是 fgo-mcp identify_servant 与各任务选人/核验共用的核心。
+/// 在当前帧的 region 内（region 应为一个完整头像格方形区域），用归一化特征识别从者。
+/// 这是 fgo-mcp identify_servant 的调试核心；任务选人用 fillCellEyeFeature 扫描网格。
 pub fn identifyByFeature(
     ctx: *const Ctx,
     alloc: Allocator,
@@ -252,18 +329,25 @@ pub fn identifyByFeature(
     opts: FeatureOptions,
 ) !Result {
     const img = ctx.frame() orelse return .{ .reason = "no_frame" };
-    const crop = applyRel(opts.crop orelse region, opts.face_region);
-    var cell_feat: []f32 = &.{};
-    defer if (cell_feat.len > 0) alloc.free(cell_feat);
-    if (!try regionFeature(alloc, img, crop, opts.feat_w, opts.feat_h, &cell_feat)) {
+    const cell = opts.crop orelse region;
+    const cell_feat: []f32 = try alloc.alloc(f32, color_feature_len);
+    defer alloc.free(cell_feat);
+    if (!fillCellEyeFeature(
+        img,
+        @floatFromInt(cell.x),
+        @floatFromInt(cell.y),
+        @floatFromInt(cell.w),
+        @floatFromInt(cell.h),
+        cell_feat,
+    )) {
         return .{ .reason = "empty_crop" };
     }
     var best = Candidate{ .id = "", .name = "", .class = "" };
     var second = Candidate{ .id = "", .name = "", .class = "" };
     best.cosine = -1;
     second.cosine = -1;
-    var tf: []f32 = &.{};
-    defer if (tf.len > 0) alloc.free(tf);
+    var tf: []f32 = try alloc.alloc(f32, color_feature_len);
+    defer alloc.free(tf);
     for (opts.rows) |*row| {
         var it = std.mem.splitScalar(u8, row.images_raw, ',');
         while (it.next()) |stem| {
@@ -277,8 +361,8 @@ pub fn identifyByFeature(
                 .name = row.name,
                 .class = row.class,
                 .cosine = sc,
-                .x = crop.x + @divTrunc(crop.w, 2),
-                .y = crop.y + @divTrunc(crop.h, 2),
+                .x = cell.x + @divTrunc(cell.w, 2),
+                .y = cell.y + @divTrunc(cell.h, 2),
             };
             if (sc > best.cosine) {
                 second = best;
@@ -319,5 +403,5 @@ test "templateNames 解析逗号分隔 stem" {
     var names: std.ArrayList([]u8) = .empty;
     defer freeNames(alloc, &names);
     try std.testing.expectEqual(@as(usize, 3), templateNames(alloc, &row, &names));
-    try std.testing.expectEqualStrings("servant_face/f_7040000", names.items[0]);
+    try std.testing.expectEqualStrings("servant_face_cn/f_7040000", names.items[0]);
 }

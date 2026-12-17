@@ -91,6 +91,10 @@ pub const Engine = struct {
     master_level: i64 = -1,
     apples: [5]i64 = .{ -1, -1, -1, -1, -1 },
     hud_probe_running: std.atomic.Value(bool) = .init(false),
+    /// 设备切换/任务启动期间阻止启动新的 HUD 探测（在途探测会持有设备指针与截图通道）。
+    hud_probe_blocked: std.atomic.Value(bool) = .init(false),
+    /// 引擎收尾中：不再启动新的 HUD 探测。
+    engine_shutting_down: std.atomic.Value(bool) = .init(false),
     /// 最新一帧的序号，截图端点标注在 X-Frame-Seq 响应头。
     frame_seq: u64 = 0,
     latest_jpeg: []u8 = &.{},
@@ -187,8 +191,11 @@ pub const Engine = struct {
 
     /// 释放引擎持有的设备与字符串（进程级单例可不调，测试须调）。
     pub fn deinit(self: *Engine) void {
+        _ = self.engine_shutting_down.store(true, .release);
         self.stopTask();
         self.shutdownPreview();
+        // 在途 HUD 探测线程持有设备指针；未等它退出就释放设备会 UAF（2026-12-17 实测退出时崩溃）。
+        self.waitHudProbeIdle();
         if (self.adb_device) |d| d.deinit();
         if (self.mumu_device) |d| d.deinit();
         if (self.device.len > 0) self.allocator.free(self.device);
@@ -483,9 +490,17 @@ pub const Engine = struct {
     /// 终端 HUD 探测：左下角体力条读「当前/上限」、上方读御主等级分数（区域按达芬奇工房
     /// cn_terminal_hud 比例换算并收窄至体力段；小字区域裁剪后放大再 OCR，达芬奇同法）。
     /// 仅当读到合法分数才更新缓存（fail-closed）。
+    /// 等待在途 HUD 探测线程收尾（设备切换/任务启动/引擎释放前调用，防探测线程使用已释放的旧设备指针）。
+    fn waitHudProbeIdle(self: *Engine) void {
+        var waited_ms: usize = 0;
+        while (self.hud_probe_running.load(.acquire)) {
+            if (waited_ms >= 30_000) break;
+            self.io.sleep(.fromMilliseconds(50), .awake) catch break;
+            waited_ms += 50;
+        }
+    }
+
     pub fn probeTerminalHud(self: *Engine) void {
-        if (self.hud_probe_running.swap(true, .acq_rel)) return;
-        defer _ = self.hud_probe_running.store(false, .release);
         {
             self.mutex.lockUncancelable(self.io);
             const has_dev = self.device_obj != null;
@@ -587,16 +602,22 @@ pub const Engine = struct {
     }
 
     fn spawnHudProbe(self: *Engine) void {
+        if (self.engine_shutting_down.load(.acquire) or self.hud_probe_blocked.load(.acquire)) return;
         // 任务运行中不启动 HUD 探测：探测线程与任务线程并发抓帧/OCR 会互相踩共享帧缓冲。
         self.mutex.lockUncancelable(self.io);
-        const busy = self.task_id.len > 0;
+        const busy = self.task_id.len > 0 or self.running;
         self.mutex.unlock(self.io);
         if (busy) return;
-        const th = std.Thread.spawn(.{}, probeHudThread, .{self}) catch return;
+        if (self.hud_probe_running.swap(true, .acq_rel)) return;
+        const th = std.Thread.spawn(.{}, probeHudThread, .{self}) catch {
+            _ = self.hud_probe_running.store(false, .release);
+            return;
+        };
         th.detach();
     }
 
     fn probeHudThread(self: *Engine) void {
+        defer _ = self.hud_probe_running.store(false, .release);
         self.probeTerminalHud();
     }
     fn previewNowMs(self: *Engine) i64 {
@@ -1300,6 +1321,12 @@ try w.print("\",\"ap_current\":{d},\"ap_max\":{d},\"master_level\":{d},\"apples_
                 return error.DeviceUnavailable;
             }
         }
+        if (self.hud_probe_blocked.swap(true, .acq_rel)) {
+            self.setLastErrorCopy("正在进行设备切换或任务启动，稍后再试");
+            return error.DeviceUnavailable;
+        }
+        errdefer _ = self.hud_probe_blocked.store(false, .release);
+        self.waitHudProbeIdle();
 
         var serial: []u8 = undefined;
         if (serial_req.len == 0) {
@@ -1427,6 +1454,7 @@ try w.print("\",\"ap_current\":{d},\"ap_max\":{d},\"master_level\":{d},\"apples_
         if (old_serial.len > 0) self.allocator.free(old_serial);
         if (old_jpeg.len > 0) self.allocator.free(old_jpeg);
 
+        _ = self.hud_probe_blocked.store(false, .release);
         std.debug.print("[info] 已连接设备 {s} ({d}x{d})\n", .{ serial, img.width, img.height });
         self.spawnHudProbe();
     }
@@ -1484,6 +1512,14 @@ try w.print("\",\"ap_current\":{d},\"ap_max\":{d},\"master_level\":{d},\"apples_
             _ = self.templates.load(nm) catch continue;
         }
 
+        // 等在途 HUD 探测退出再启动任务线程，避免两者并发抓帧/共用设备（探测线程可能仍持旧设备指针）。
+        if (self.hud_probe_blocked.swap(true, .acq_rel)) {
+            self.setLastErrorCopy("正在进行设备切换，稍后再启动任务");
+            return error.DeviceUnavailable;
+        }
+        errdefer _ = self.hud_probe_blocked.store(false, .release);
+        self.waitHudProbeIdle();
+
         self.perf_counters = .{};
         self.mutex.lockUncancelable(self.io);
         self.running = true;
@@ -1527,7 +1563,7 @@ try w.print("\",\"ap_current\":{d},\"ap_max\":{d},\"master_level\":{d},\"apples_
         }
         // 通用小任务选项。
         if (std.mem.eql(u8, def.def.id, "screenshot") or std.mem.eql(u8, def.def.id, "inventory-scan") or
-            std.mem.eql(u8, def.def.id, "bond-fill"))
+            std.mem.eql(u8, def.def.id, "roster-scan") or std.mem.eql(u8, def.def.id, "bond-fill"))
         {
             farm_opts.output = self.replaceOwned(&self.task_output, farm.output);
             farm_opts.inventory_scope = self.replaceOwned(&self.task_inventory_scope, farm.inventory_scope);
@@ -1572,6 +1608,8 @@ try w.print("\",\"ap_current\":{d},\"ap_max\":{d},\"master_level\":{d},\"apples_
             std.Thread.spawn(.{}, infinityPoolLoop, .{ self, farm_opts })
         else if (std.mem.eql(u8, def.def.id, "inventory-scan"))
             std.Thread.spawn(.{}, inventoryScanLoop, .{ self, farm_opts })
+        else if (std.mem.eql(u8, def.def.id, "roster-scan"))
+            std.Thread.spawn(.{}, rosterScanLoop, .{ self, farm_opts })
         else if (std.mem.eql(u8, def.def.id, "enhance"))
             std.Thread.spawn(.{}, enhanceLoop, .{ self, farm_opts, task_enhance.Mode.enhance })
         else if (std.mem.eql(u8, def.def.id, "skill-up"))
@@ -1611,6 +1649,7 @@ try w.print("\",\"ap_current\":{d},\"ap_max\":{d},\"master_level\":{d},\"apples_
         self.mutex.lockUncancelable(self.io);
         self.task_thread = th;
         self.mutex.unlock(self.io);
+        _ = self.hud_probe_blocked.store(false, .release);
     }
 
     /// 停止当前任务并等线程退出（无任务时无操作）。
@@ -1736,6 +1775,16 @@ try w.print("\",\"ap_current\":{d},\"ap_max\":{d},\"master_level\":{d},\"apples_
         defer ctx.deinit();
         if (!task_scan.run(&ctx, opts, .{ .ptr = self, .set = farmProgressSet })) {
             self.publishLog("error", "从者库扫描未完成（已有库存文件保持不变）");
+        }
+    }
+
+    /// 整理 4/5 星从者详情（灵基一览头像定位 + 详情页 OCR）。
+    fn rosterScanLoop(self: *Engine, opts: task_farm.FarmOptions) void {
+        defer finishTask(self, "整理从者详情");
+        var ctx = self.createContext();
+        defer ctx.deinit();
+        if (!task_scan.runRoster(&ctx, opts, .{ .ptr = self, .set = farmProgressSet })) {
+            self.publishLog("error", "整理从者详情未完成（见上条日志，现场已保留）");
         }
     }
 

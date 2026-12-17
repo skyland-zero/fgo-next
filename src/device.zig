@@ -24,6 +24,9 @@ pub const VTable = struct {
     screenshot_into: ?*const fn (*anyopaque, std.mem.Allocator, *vision.RgbaImage) CallError!void = null,
     tap: *const fn (*anyopaque, f64, f64) CallError!void,
     swipe: *const fn (*anyopaque, f64, f64, f64, f64, i32) CallError!void,
+    /// 可选：滑动到终点后保持按住 hold_ms 毫秒再抬手（MaaFramework Swipe.end_hold 语义，
+    /// 用于消除惯性滚动）；空则调用方回退到普通 swipe + 自行等待。
+    swipe_hold: ?*const fn (*anyopaque, f64, f64, f64, f64, i32, i32) CallError!void = null,
     key: *const fn (*anyopaque, i32) CallError!void,
     text: *const fn (*anyopaque, []const u8) CallError!void,
     launch_app: *const fn (*anyopaque, []const u8) CallError!void,
@@ -53,6 +56,15 @@ pub const Device = struct {
 
     pub fn swipe(self: Device, x1: f64, y1: f64, x2: f64, y2: f64, ms: i32) CallError!void {
         return self.vtable.swipe(self.ptr, x1, y1, x2, y2, ms);
+    }
+
+    /// 滑动并在终点保持 hold_ms 后抬手；设备不支持时返回 false（调用方回退）。
+    pub fn swipeHold(self: Device, x1: f64, y1: f64, x2: f64, y2: f64, ms: i32, hold_ms: i32) CallError!bool {
+        if (self.vtable.swipe_hold) |f| {
+            try f(self.ptr, x1, y1, x2, y2, ms, hold_ms);
+            return true;
+        }
+        return false;
     }
 
     pub fn key(self: Device, android_key: i32) CallError!void {

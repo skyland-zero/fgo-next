@@ -78,6 +78,7 @@ OpenCode（`opencode.json`）：
 | `match` | `name`，可选 `x/y/w/h`、`threshold` | 单模板匹配，返回 **分数 + 命中中心** |
 | `match_any` | `names[]`，可选 ROI/`threshold` | 多模板按序匹配，返回首个命中（任务分支同款） |
 | `ocr` | 可选 `x/y/w/h` | ROI 内文字识别 |
+| `ocr_area` | 可选 `x/y/w/h` | ROI 内多行 OCR（det+rec，按阅读顺序返回 lines；调试校准用） |
 | `tap` | `x,y` | 点击（1280×720 基准） |
 | `swipe` | `x1,y1,x2,y2`，可选 `duration_ms` | 滑动 |
 | `key` | 可选 `key`（默认 4=返回） | Android 按键 |
@@ -86,8 +87,12 @@ OpenCode（`opencode.json`）：
 | `events` | 可选 `after_id`/`limit` | 读事件环（log/status/frame），看任务日志 |
 | `reload_templates` | — | 热重载模板，返回数量 |
 | `enemy_target_probe` | 可选 `grid`（0=单排3敌，2=双排6敌） | 探测当前帧敌方蓝框选中态：各敌位上尖/左尖命中像素数与 `targeted`（只读，校准用） |
-| `identify_servant` | `x/y/w/h` ROI，可选 `method`(feature/sqdiff)、`prefix`(默认 `NarrowFigures/`)、`class`/`rarity`/`id` 过滤、`threshold`、`margin` | 只读识别 ROI 内的从者：归一化特征余弦 + 次名 margin，或缩放模板 SQDIFF。返回 id/名称/分数/中心。**调试观察用，非自动判定**：技能强化列表真机校准未通过（格子是战斗立绘、模板是半身像，且文字叠加），选人仍以 task_enhance 的数值指纹核验为准 |
+| `identify_servant` | `x/y/w/h` ROI（传**单个完整头像格**：密集 128×128 或大图 158×158），可选 `method`(feature/sqdiff)、`prefix`(默认 `servant_face_cn/`)、`class`/`rarity`/`id` 过滤、`threshold`、`margin` | 只读识别 ROI 内的从者：feature 走眼部/面部彩色归一化特征余弦 + 次名 margin（阈值 0.88 / margin 0.12，真机校准 128px 密集格 0.9679、158px 大图 0.9864、技能强化选人 0.980），或缩放模板 SQDIFF。返回 id/名称/分数/次名/中心。**调试观察/校准用，非自动判定**：选人仍以 `task_enhance.selectServant` 的眼部滑扫 + HP/ATK 数值配对核验为准；各识别点现状见 `docs/servant-recognition.md` |
 | `publish_log` | `message`，可选 `level` | 向事件环打一条标记日志 |
+
+> 任务说明：`roster-scan`（整理从者详情）每次读完一名从者即原子写入
+> `<output>.checkpoint.json`；中途失败/取消后用同一 `output` 重启会自动恢复并跳过已完成条目，
+> 全部写出成功后删除检查点。详情扫描日志含 `roster perf <id>: total/open/meta/ocr/swipe/wait/close/steps`。
 
 ### 分数语义（调阈值必读）
 

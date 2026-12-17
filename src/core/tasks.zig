@@ -78,6 +78,19 @@ pub const defs: []const Def = &.{
     },
     .{
         .def = .{
+            .id = "roster-scan",
+            .name = "整理从者详情",
+            .description = "自动进入灵基一览（等级顺序降序/小图标），遍历持有从者并进入 4/5 星从者详情页 OCR 读取从者等级、宝具等级、3 个持有技能与 5 个追加技能等级（及羁绊等级），原子输出 JSON。默认输出 servant_details.json。",
+            .options = &.{
+                .{ .key = "output", .label = "输出文件", .type = "text", .default = "servant_details.json" },
+                .{ .key = "max_pages", .label = "最多页数", .type = "number", .default = "400" },
+            },
+            .group = "基础流程",
+        },
+        .phase = "Phase 4",
+    },
+    .{
+        .def = .{
             .id = "close-game",
             .name = "关闭游戏",
             .description = "强停游戏进程（骨架；仅 ADB 设备支持）。",

@@ -111,6 +111,28 @@ pub fn build(b: *std.Build) void {
     });
     b.installArtifact(mcp_exe);
 
+    // dev-assets：Atlas Academy CN 图资源抓取工具（dev/fgo_assets.zig）。
+    // 独立 exe，不进默认 install step；只在显式请求 dev-assets 时构建。
+    const assets_exe = b.addExecutable(.{
+        .name = "fgo-assets",
+        .use_llvm = if (use_self_hosted) false else null,
+        .use_lld = if (use_self_hosted) false else null,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("dev/fgo_assets.zig"),
+            .target = target,
+            .optimize = optimize,
+            .strip = strip,
+            .link_libc = true,
+        }),
+    });
+    // 卡面转 JPEG 用 vendored stb，C 源直接编进本工具，不引入新依赖。
+    assets_exe.root_module.addIncludePath(b.path("third_party"));
+    assets_exe.root_module.addCSourceFile(.{ .file = b.path("third_party/stb_image_impl.c"), .flags = &.{} });
+    assets_exe.root_module.addCSourceFile(.{ .file = b.path("third_party/stb_image_write_impl.c"), .flags = &.{} });
+    const assets_install = b.addInstallArtifact(assets_exe, .{});
+    const dev_assets_step = b.step("dev-assets", "Fast dev build: only fgo-assets (Atlas CN assets fetcher)");
+    dev_assets_step.dependOn(&assets_install.step);
+
     // 离线性能基准工具（合成帧驱动真实管线，见 dev/bench_perf.zig 头注释）。
     const perf_bench_exe = b.addExecutable(.{
         .name = "fgo-perf-bench",

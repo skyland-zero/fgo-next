@@ -823,6 +823,14 @@ pub const Context = struct {
         return dev.swipe(x1, y1, x2, y2, ms);
     }
 
+    /// 滑动到终点后保持按住 hold_ms 毫秒再抬手（无 end_hold 能力的设备回退为 swipe + 等待）。
+    pub fn swipeHold(self: *const Context, x1: f64, y1: f64, x2: f64, y2: f64, ms: i32, hold_ms: i32) device.CallError!void {
+        const dev = self.deps.device orelse return error.DeviceUnavailable;
+        if (try dev.swipeHold(x1, y1, x2, y2, ms, hold_ms)) return;
+        try dev.swipe(x1, y1, x2, y2, ms);
+        if (hold_ms > 0) _ = self.sleepMs(@intCast(hold_ms));
+    }
+
     pub fn key(self: *const Context, android_key: i32) device.CallError!void {
         const dev = self.deps.device orelse return error.DeviceUnavailable;
         return dev.key(android_key);

@@ -276,8 +276,8 @@ test "mysticcode 解析与查找" {
     try std.testing.expectEqual(@as(usize, 28), rows.len);
     const combat = findMysticCode(rows, 20).?;
     try std.testing.expect(combat.order_change);
-    try std.testing.expectEqualStrings("mystic_codes/masterequip00021.png", combat.male_icon);
-    try std.testing.expectEqualStrings("mystic_codes/masterequip00022.png", combat.female_icon);
+    try std.testing.expectEqualStrings("mystic_codes_cn/masterequip00021.png", combat.male_icon);
+    try std.testing.expectEqualStrings("mystic_codes_cn/masterequip00022.png", combat.female_icon);
     try std.testing.expect(!findMysticCode(rows, 1).?.order_change);
     try std.testing.expect(findMysticCode(rows, 9999) == null);
 }

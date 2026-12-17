@@ -242,9 +242,9 @@ fn ensureListReady(ctx: *context.Context, category_needed: bool) bool {
 fn chooseCandidate(ctx: *context.Context, candidates: []const Candidate, equip: bool, max_swipes: usize) ?Candidate {
     for (candidates) |c| {
         const name = if (equip)
-            std.fmt.allocPrint(ctx.deps.allocator, "EquipFaces/list/{s}", .{c.template}) catch continue
+            std.fmt.allocPrint(ctx.deps.allocator, "equipfaces_cn/{s}", .{c.template}) catch continue
         else
-            std.fmt.allocPrint(ctx.deps.allocator, "servant_face/{s}", .{c.template}) catch continue;
+            std.fmt.allocPrint(ctx.deps.allocator, "servant_face_cn/{s}", .{c.template}) catch continue;
         defer ctx.deps.allocator.free(name);
         var swipes: usize = 0;
         while (swipes <= max_swipes and !ctx.isCancelled()) : (swipes += 1) {

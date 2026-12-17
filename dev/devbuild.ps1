@@ -2,7 +2,7 @@
 # 只有性能测试/发布才用 ReleaseFast；默认构建与 release 路径不受影响。
 param(
   [Parameter(Mandatory = $true)]
-  [ValidateSet('mcp', 'server', 'perf', 'release')]
+  [ValidateSet('mcp', 'server', 'assets', 'perf', 'release')]
   [string]$Target,
   [switch]$Watch,
   [switch]$Llvm,
@@ -14,10 +14,11 @@ Set-Location (Join-Path $PSScriptRoot '..')
 $step = switch ($Target) {
   'mcp'     { 'dev-mcp' }
   'server'  { 'dev-server' }
+  'assets'  { 'dev-assets' }
   'perf'    { 'perf-bench' }
   'release' { 'install' }
 }
-$optimize = if ($Target -in @('mcp', 'server')) { 'Debug' } else { 'ReleaseFast' }
+$optimize = if ($Target -in @('mcp', 'server', 'assets')) { 'Debug' } else { 'ReleaseFast' }
 $buildArgs = @('build', $step, "-Doptimize=$optimize")
 if ($Llvm -and $Target -in @('mcp', 'server')) { $buildArgs += '-Ddev_llvm=true' }
 if ($Watch) { $buildArgs += '--watch' }

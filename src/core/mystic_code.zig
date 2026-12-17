@@ -1,7 +1,7 @@
 //! 御主礼装 / 御主技能 / 技能选项菜单探测（2026-12-15）。
 //!
 //! 素材与几何参数来自 MaaFgo（AGPL-3.0，来源登记见 assets/templates/SOURCES.md）：
-//!   - mystic_codes/masterequip*.png：编队确认页左下角御主礼装图标；
+//!   - mystic_codes_cn/masterequip*.png：编队确认页左下角御主礼装图标；
 //!   - battle/digits/0..9.png：御主技能 CD 数字（纯绿 #00FF00 背景，须 green_mask）；
 //!   - battle/master_skill_open.png：御主技能菜单展开时的蓝色高亮按钮轮廓。
 //!
@@ -381,8 +381,8 @@ test "containsOptionMenuKeyword 不误判普通战斗文本" {
 }
 
 test "礼装图标名去扩展名与特殊尺寸判断" {
-    try std.testing.expectEqualStrings("mystic_codes/masterequip00001", stripPngSuffix("mystic_codes/masterequip00001.png"));
-    try std.testing.expectEqualStrings("mystic_codes/masterequip00001", stripPngSuffix("mystic_codes/masterequip00001"));
-    try std.testing.expect(isExtraAreaIcon("mystic_codes/masterequip00062.png"));
-    try std.testing.expect(!isExtraAreaIcon("mystic_codes/masterequip00061.png"));
+    try std.testing.expectEqualStrings("mystic_codes_cn/masterequip00001", stripPngSuffix("mystic_codes_cn/masterequip00001.png"));
+    try std.testing.expectEqualStrings("mystic_codes_cn/masterequip00001", stripPngSuffix("mystic_codes_cn/masterequip00001"));
+    try std.testing.expect(isExtraAreaIcon("mystic_codes_cn/masterequip00062.png"));
+    try std.testing.expect(!isExtraAreaIcon("mystic_codes_cn/masterequip00061.png"));
 }

@@ -7,7 +7,7 @@
 //!     滚动条到底 + 内容静止各 3 轮。
 //!   - 点击一律识别驱动：模板命中中心 / 已确认面板的 UI 矩形派生点；
 //!     OpenCV 不可用或模板缺失即 fail-closed，不写半截结果覆盖旧文件。
-//!   - 头像模板 `servant_face/f_*.png`（2572 张，MaaFgo AGPL-3.0）通过
+//!   - 头像模板 `servant_face_cn/f_*.png`（2572 张，MaaFgo AGPL-3.0）通过
 //!     图鉴表 `tables/servantlist.tsv`
 //!     由 `dev/gen_servantlist.ps1` 从 MaaFgo `servant_list.json` 生成。
 //!   - MaaFgo 的 CCOEFF 特征相似度与本工程 SQDIFF 模板分数是两套量纲，
@@ -19,7 +19,9 @@ const context = @import("context.zig");
 const detect_mod = @import("detect.zig");
 const vision = @import("../vision.zig");
 const tables = @import("../tables.zig");
+const ocr_mod = @import("../ocr.zig");
 const task_farm = @import("task_farm.zig");
+const servant_detail = @import("servant_detail.zig");
 
 pub const task_id = "inventory-scan";
 
@@ -91,13 +93,17 @@ fn tapRect(ctx: *context.Context, r: Rect, label: []const u8) void {
     ctx.tap(n.x, n.y) catch {};
 }
 
-fn tapMatch(ctx: *context.Context, name: []const u8, r: Rect, label: []const u8) bool {
-    const hit = ctx.match(name, r, th_template);
+fn tapMatchTh(ctx: *context.Context, name: []const u8, r: Rect, th: f64, label: []const u8) bool {
+    const hit = ctx.match(name, r, th);
     if (!hit.found) return false;
     const n = vision.toNormalized(hit.x, hit.y);
     ctx.logf("debug", "点击 {s} ({d},{d})", .{ label, hit.x, hit.y });
     ctx.tap(n.x, n.y) catch return false;
     return true;
+}
+
+fn tapMatch(ctx: *context.Context, name: []const u8, r: Rect, label: []const u8) bool {
+    return tapMatchTh(ctx, name, r, th_template, label);
 }
 
 fn hasAnyText(ctx: *context.Context, r: Rect, needles: []const []const u8) bool {
@@ -194,7 +200,7 @@ fn initDb(ctx: *context.Context, catalog: []const tables.ServantListRow) !Db {
         var images = std.mem.splitScalar(u8, row.images_raw, ',');
         while (images.next()) |stem| {
             if (stem.len == 0) continue;
-            const name = try std.fmt.allocPrint(alloc, "servant_face/{s}", .{stem});
+            const name = try std.fmt.allocPrint(alloc, "servant_face_cn/{s}", .{stem});
             defer alloc.free(name);
             var face = ctx.templateImage(name) catch continue;
             defer face.deinit(alloc);
@@ -327,7 +333,7 @@ fn initEquipDb(ctx: *context.Context, catalog: []const tables.EquipListRow) !Equ
         if (!has_fallback) try names.append(alloc, try alloc.dupe(u8, fallback));
 
         for (names.items) |stem| {
-            const name = try std.fmt.allocPrint(alloc, "EquipFaces/list/{s}", .{stem});
+            const name = try std.fmt.allocPrint(alloc, "equipfaces_cn/{s}", .{stem});
             defer alloc.free(name);
             var img = ctx.templateImage(name) catch continue;
             defer img.deinit(alloc);
@@ -718,6 +724,24 @@ fn finerHit(ctx: *context.Context, db: *const Db, frame: *const vision.RgbaImage
 
     var crop = ctx.cropImage(frame, .{ .x = left, .y = top, .w = right - left, .h = bottom - top }) catch return null;
     defer crop.deinit(alloc);
+    // 空槽位/背景拒绝：底部部分可见行的空列只是平滑渐变，L2 归一化后会与任意头像产生
+    // 偶然高余弦（实测空列亮度 sd≈11~25，真实卡片 sd≥39）；低于阈值直接判无卡片。
+    {
+        var lum_sum: f64 = 0;
+        var lum_sq: f64 = 0;
+        const px_n = crop.pix.len / 4;
+        var pi: usize = 0;
+        while (pi < px_n) : (pi += 1) {
+            const o = pi * 4;
+            const l = (@as(f64, @floatFromInt(crop.pix[o])) + @as(f64, @floatFromInt(crop.pix[o + 1])) + @as(f64, @floatFromInt(crop.pix[o + 2]))) / 3.0;
+            lum_sum += l;
+            lum_sq += l * l;
+        }
+        const nf: f64 = @floatFromInt(px_n);
+        const lum_mean = lum_sum / nf;
+        const lum_var = @max(0.0, lum_sq / nf - lum_mean * lum_mean);
+        if (@sqrt(lum_var) < 30.0) return null;
+    }
     const coarse = normalizedVector(ctx, &crop, coarse_w, coarse_h, true) catch return null;
     defer alloc.free(coarse);
     const fine = normalizedVector(ctx, &crop, feature_w, feature_h, false) catch return null;
@@ -767,6 +791,12 @@ fn finerHit(ctx: *context.Context, db: *const Db, frame: *const vision.RgbaImage
         }
     }
     const b = best orelse return null;
+    if (ctx.recogLogEnabled()) {
+        ctx.logf("debug", "roster cell oy={d} x={d} reg={d}: best={s} score={d:.3} margin={d:.3} accepted={}", .{
+            origin_y, x, reg.y1, b.v.id, b.score, b.score - second,
+            b.score >= servant_threshold and b.score - second >= servant_margin,
+        });
+    }
     if (b.score < servant_threshold or b.score - second < servant_margin) return null;
     const row = tables.findServantListById(ctx_catalog, b.v.id) orelse return null;
     return .{
@@ -795,7 +825,10 @@ fn pageHits(ctx: *context.Context, db: *const Db, origins: []const i32, out: *st
                 if (ri == 1 and oy + y2 <= rarity_search_bottom) continue;
                 if (finerHit(ctx, db, frame, oy, x, reg)) |hit| {
                     if (out.get(hit.id)) |old| {
-                        if (hit.score > old.score) try out.put(hit.id, hit);
+                        // 同一从者多张重复卡（灵基一览逐副本展示）：按「等级顺序 降序」取列表
+                        // 更靠前（等级更高）的那张，而不是取特征分更高的那张。
+                        const earlier = hit.cy < old.cy or (hit.cy == old.cy and hit.cx < old.cx);
+                        if (earlier) try out.put(hit.id, hit);
                     } else {
                         try out.put(hit.id, hit);
                     }
@@ -947,17 +980,19 @@ fn enterInventory(ctx: *context.Context, detect: *detect_mod.Detect) bool {
             _ = ctx.sleepMs(1000);
             continue;
         }
-        if (tapMatch(ctx, "inventory/menu", menu_roi, "主界面 MENU")) {
+        // 用严格阈值避免误命中：formation 真命中≈0.002（假≈0.15）、
+        // servant_list_entry 真≈0.003（主界面假≈0.07）、menu 真≈0.002（关闭按钮假≈0.057）。
+        if (tapMatchTh(ctx, "inventory/formation", formation_roi, 0.05, "编队菜单")) {
             _ = ctx.sleepMs(1000);
             continue;
         }
-        if (tapMatch(ctx, "inventory/formation", formation_roi, "编队菜单")) {
-            _ = ctx.sleepMs(1000);
-            continue;
-        }
-        if (tapMatch(ctx, "inventory/servant_list_entry", servant_entry_roi, "灵基一览")) {
+        if (tapMatchTh(ctx, "inventory/servant_list_entry", servant_entry_roi, 0.03, "灵基一览")) {
             entered = true;
             _ = ctx.sleepMs(1500);
+            continue;
+        }
+        if (tapMatchTh(ctx, "inventory/menu", menu_roi, 0.03, "主界面 MENU")) {
+            _ = ctx.sleepMs(1000);
             continue;
         }
         if (detect.isMainInterface() and !entered) {
@@ -975,8 +1010,197 @@ fn enterInventory(ctx: *context.Context, detect: *detect_mod.Detect) bool {
 }
 
 fn filterPanelVisible(ctx: *context.Context) bool {
-    if (ctx.match("inventory/filter_reset", .{ .x = 0, .y = 0, .w = 1280, .h = 720 }, th_template).found) return true;
-    if (ctx.match("inventory/filter_servant_unselected", servant_category_roi, th_template).found) return true;
+    // 列表页的「返回」等按钮会被 filter_confirm 的宽松阈值误命中（实测 score≈0.06，
+    // 真面板为 0.005）；因此限定在面板底部按钮条内并以严格阈值同时确认
+    // 「回到初始设定」+「决定」两个按钮（真面板 score 分别约 0.024 / 0.005）。
+    const bottom_bar = Rect{ .x = 0, .y = 590, .w = 1280, .h = 100 };
+    if (!ctx.match("inventory/filter_reset", bottom_bar, 0.05).found) return false;
+    if (!ctx.match("inventory/filter_confirm", bottom_bar, 0.05).found) return false;
+    return true;
+}
+
+fn openFilterPanel(ctx: *context.Context) bool {
+    if (filterPanelVisible(ctx)) return true;
+    tapRect(ctx, filter_toggle, "打开筛选面板");
+    _ = ctx.sleepMs(1200);
+    _ = refreshOk(ctx);
+    if (!filterPanelVisible(ctx)) {
+        _ = ctx.sleepMs(700);
+        _ = refreshOk(ctx);
+    }
+    return filterPanelVisible(ctx);
+}
+
+const full_screen_roi = Rect{ .x = 0, .y = 0, .w = 1280, .h = 720 };
+
+// 筛选面板固定布局（「筛选设定」面板经 filter_reset / filter_confirm 模板确认后使用）：
+// 顶部稀有度按钮行；种类行（在面板滚动到「种类」小节后动态扫描定位）。
+const filter_rarity5_btn = Rect{ .x = 175, .y = 211, .w = 180, .h = 64 };
+const filter_rarity4_btn = Rect{ .x = 363, .y = 211, .w = 180, .h = 64 };
+
+fn insetRect(r: Rect, d: i32) Rect {
+    return .{ .x = r.x + d, .y = r.y + d, .w = r.w - 2 * d, .h = r.h - 2 * d };
+}
+
+fn rectAvgColor(ctx: *context.Context, r: Rect) [3]f64 {
+    const img = ctx.frame() orelse return .{ 0, 0, 0 };
+    const iw: i32 = @intCast(img.width);
+    const ih: i32 = @intCast(img.height);
+    const x0 = @max(0, @min(r.x, iw - 1));
+    const y0 = @max(0, @min(r.y, ih - 1));
+    const x1 = @max(x0 + 1, @min(r.x + r.w, iw));
+    const y1 = @max(y0 + 1, @min(r.y + r.h, ih));
+    var sum = [3]u64{ 0, 0, 0 };
+    var count: u64 = 0;
+    var y = y0;
+    while (y < y1) : (y += 1) {
+        var x = x0;
+        while (x < x1) : (x += 2) {
+            const i = (@as(usize, @intCast(y)) * img.width + @as(usize, @intCast(x))) * 4;
+            sum[0] += img.pix[i];
+            sum[1] += img.pix[i + 1];
+            sum[2] += img.pix[i + 2];
+            count += 1;
+        }
+    }
+    if (count == 0) return .{ 0, 0, 0 };
+    const n: f64 = @floatFromInt(count);
+    return .{ @as(f64, @floatFromInt(sum[0])) / n, @as(f64, @floatFromInt(sum[1])) / n, @as(f64, @floatFromInt(sum[2])) / n };
+}
+
+/// 筛选按钮选中态：灰白（低饱和）为选中，蓝为未选中（与 task_mail 的礼物盒筛选按钮同语义）。
+fn filterButtonSelected(ctx: *context.Context, r: Rect) bool {
+    const c = rectAvgColor(ctx, insetRect(r, 6));
+    const mx = @max(c[0], @max(c[1], c[2]));
+    const mn = @min(c[0], @min(c[1], c[2]));
+    return mx - mn < 50.0;
+}
+
+fn rectOcrHas(ctx: *context.Context, r: Rect, needle: []const u8) bool {
+    const text = ctx.ocrText(r) catch return false;
+    defer ctx.deps.allocator.free(text);
+    return std.mem.indexOf(u8, text, needle) != null;
+}
+
+/// 把筛选面板上的一个开关按钮确保设为选中态：先 OCR 核对按钮标签，再点击并复核灰白选中色。
+fn ensureFilterSelected(ctx: *context.Context, r: Rect, label: []const u8, label_text: []const u8) bool {
+    if (!refreshOk(ctx)) return false;
+    if (filterButtonSelected(ctx, r)) return true;
+    if (!rectOcrHas(ctx, r, label_text)) {
+        ctx.logf("error", "筛选按钮标签校验失败：{s}（未读到「{s}」）", .{ label, label_text });
+        return false;
+    }
+    var attempt: usize = 0;
+    while (attempt < 2) : (attempt += 1) {
+        tapRect(ctx, r, label);
+        _ = ctx.sleepMs(600);
+        if (!refreshOk(ctx)) return false;
+        if (filterButtonSelected(ctx, r)) return true;
+    }
+    ctx.logf("error", "{s} 选中态复核失败", .{label});
+    return false;
+}
+
+fn isFilterButtonPixel(r: u8, g: u8, b: u8) bool {
+    if (r >= 190 and g >= 190 and b >= 190) return true; // 灰白选中态
+    return b >= 150 and g >= 95 and @as(i32, b) - @as(i32, r) >= 85; // 蓝色未选中态
+}
+
+fn pxIsFilterButton(img: *const vision.RgbaImage, x: i32, y: i32) bool {
+    const i = (@as(usize, @intCast(y)) * img.width + @as(usize, @intCast(x))) * 4;
+    return isFilterButtonPixel(img.pix[i], img.pix[i + 1], img.pix[i + 2]);
+}
+
+/// 行内按钮色像素总数达到阈值（文字会把单行按钮色段切开，故按整行总量判带）。
+fn rowHasButtonBand(img: *const vision.RgbaImage, y: i32) bool {
+    var count: i32 = 0;
+    var x: i32 = 200;
+    while (x < 1060) : (x += 1) {
+        if (pxIsFilterButton(img, x, y)) {
+            count += 1;
+            if (count >= 150) return true;
+        }
+    }
+    return false;
+}
+
+/// 在面板滚动区域里定位「种类」小节的「从者」按钮：扫描三按钮行的按钮色带，
+/// 再对每个候选按钮做单行 OCR 确认标签是「从者」。
+fn findKindServantButton(ctx: *context.Context) ?Rect {
+    if (!refreshOk(ctx)) return null;
+    const img = ctx.frame() orelse return null;
+    var y: i32 = 110;
+    while (y < 595) {
+        if (!rowHasButtonBand(img, y)) {
+            y += 1;
+            continue;
+        }
+        const y0 = y;
+        while (y < 595 and rowHasButtonBand(img, y)) y += 1;
+        const y1 = y - 1;
+        const bh = y1 - y0 + 1;
+        if (bh < 30 or bh > 90) continue;
+        // 按列聚合找连续按钮色段（按钮内文字只占少部分高度，过半即算按钮列）。
+        const sy0 = y0 + 2;
+        const sy1 = y1 - 2;
+        var runs_x: [8][2]i32 = undefined;
+        var runs_n: usize = 0;
+        var run_start: i32 = -1;
+        var xx: i32 = 200;
+        while (xx < 1060) : (xx += 1) {
+            var hits: i32 = 0;
+            var yy = sy0;
+            while (yy <= sy1) : (yy += 1) {
+                if (pxIsFilterButton(img, xx, yy)) hits += 1;
+            }
+            const is_btn = hits * 2 >= (sy1 - sy0 + 1);
+            if (is_btn) {
+                if (run_start < 0) run_start = xx;
+            } else if (run_start >= 0) {
+                const rw = xx - run_start;
+                if (rw >= 80 and runs_n < runs_x.len) {
+                    runs_x[runs_n] = .{ run_start, rw };
+                    runs_n += 1;
+                }
+                run_start = -1;
+            }
+        }
+        if (run_start >= 0) {
+            const rw = 1060 - run_start;
+            if (rw >= 80 and runs_n < runs_x.len) {
+                runs_x[runs_n] = .{ run_start, rw };
+                runs_n += 1;
+            }
+        }
+        if (runs_n < 3) continue;
+        var ri: usize = 0;
+        while (ri < runs_n) : (ri += 1) {
+            const rx = runs_x[ri][0];
+            const rw = runs_x[ri][1];
+            if (rx < 280 or rx > 460 or rw < 150 or rw > 220) continue;
+            const rect = Rect{ .x = rx, .y = y0, .w = rw, .h = bh };
+            if (rectOcrHas(ctx, rect, "从者")) return rect;
+        }
+    }
+    return null;
+}
+
+/// 筛选面板滚到「种类」小节并勾选「从者」，排除经验值/芙芙等强化素材。
+fn selectKindServantFilter(ctx: *context.Context) bool {
+    var attempt: usize = 0;
+    while (attempt < 42 and !ctx.isCancelled()) : (attempt += 1) {
+        if (!refreshOk(ctx)) return false;
+        if (findKindServantButton(ctx)) |rect| {
+            ctx.logf("debug", "筛选面板「种类-从者」按钮定位 {d},{d} {d}x{d}（attempt={d}）", .{ rect.x, rect.y, rect.w, rect.h, attempt });
+            return ensureFilterSelected(ctx, rect, "筛选-种类从者", "从者");
+        }
+        // 小步慢拖（约 120px），让「种类」行在 3~4 帧中持续可见，避免惯性/OCR 单帧误读跳过。
+        const s = vision.toNormalized(800, 520);
+        const e = vision.toNormalized(800, 400);
+        ctx.swipe(s.x, s.y, e.x, e.y, 700) catch {};
+        _ = ctx.sleepMs(500);
+    }
+    ctx.log("error", "筛选面板未找到「种类」从者选项，停机保留现场");
     return false;
 }
 
@@ -987,26 +1211,52 @@ fn prepareList(ctx: *context.Context) bool {
         return false;
     }
     // 当前国服 UI 顶部没有旧版「全部」筛选条；统一打开筛选面板 → 回到初始设定 → 决定。
-    if (!filterPanelVisible(ctx)) {
-        tapRect(ctx, filter_toggle, "打开筛选面板");
-        _ = ctx.sleepMs(1200);
-        _ = refreshOk(ctx);
-        if (!filterPanelVisible(ctx)) {
-            _ = ctx.sleepMs(700);
-            _ = refreshOk(ctx);
-        }
-    }
-    if (!filterPanelVisible(ctx)) {
+    if (!openFilterPanel(ctx)) {
         ctx.log("error", "筛选面板未能打开，停机保留现场");
         return false;
     }
     tapRect(ctx, filter_panel_top, "筛选面板回顶");
     _ = ctx.sleepMs(500);
-    if (!tapMatch(ctx, "inventory/filter_reset", .{ .x = 0, .y = 0, .w = 1280, .h = 720 }, "回到初始设定")) return false;
+    if (!tapMatch(ctx, "inventory/filter_reset", full_screen_roi, "回到初始设定")) return false;
     _ = ctx.sleepMs(500);
-    if (!tapMatch(ctx, "inventory/filter_confirm", .{ .x = 0, .y = 0, .w = 1280, .h = 720 }, "筛选决定(重置)")) return false;
+    if (!tapMatch(ctx, "inventory/filter_confirm", full_screen_roi, "筛选决定(重置)")) return false;
     _ = ctx.sleepMs(1000);
     if (!refreshOk(ctx)) return false;
+    if (!smallIconsVisible(ctx)) {
+        ctx.log("error", "筛选后小图标布局丢失，停机保留现场");
+        return false;
+    }
+    tapRect(ctx, list_reset_btn, "列表复位顶部");
+    _ = ctx.sleepMs(1200);
+    _ = refreshOk(ctx);
+    return true;
+}
+
+/// roster-scan 专用：进入列表先重置筛选，再勾选「★5 + ★4 稀有度」+「种类=从者」，
+/// 排除经验值/芙芙等强化素材；确认后回到列表顶部。
+fn prepareRosterList(ctx: *context.Context) bool {
+    if (!smallIconsVisible(ctx)) {
+        ctx.log("error", "当前不是小图标灵基一览仓库页，停机保留现场");
+        return false;
+    }
+    if (!openFilterPanel(ctx)) {
+        ctx.log("error", "筛选面板未能打开，停机保留现场");
+        return false;
+    }
+    tapRect(ctx, filter_panel_top, "筛选面板回顶");
+    _ = ctx.sleepMs(500);
+    if (!tapMatch(ctx, "inventory/filter_reset", full_screen_roi, "回到初始设定")) return false;
+    _ = ctx.sleepMs(500);
+    if (!ensureFilterSelected(ctx, filter_rarity5_btn, "筛选★5", "5")) return false;
+    if (!ensureFilterSelected(ctx, filter_rarity4_btn, "筛选★4", "4")) return false;
+    if (!selectKindServantFilter(ctx)) return false;
+    if (!tapMatch(ctx, "inventory/filter_confirm", full_screen_roi, "筛选决定(★5+★4+从者)")) return false;
+    _ = ctx.sleepMs(1000);
+    if (!refreshOk(ctx)) return false;
+    if (filterPanelVisible(ctx)) {
+        ctx.log("error", "筛选面板未关闭，停机保留现场");
+        return false;
+    }
     if (!smallIconsVisible(ctx)) {
         ctx.log("error", "筛选后小图标布局丢失，停机保留现场");
         return false;
@@ -1353,6 +1603,894 @@ fn scanServants(ctx: *context.Context, db: *const Db, anchor: *const Anchor, opt
     }
     progress.set(progress.ptr, "已停止", pages);
     return writeOutput(ctx, path, &observed, pages, complete);
+}
+
+// ---------------------------------------------------------------- 4/5 星从者详情整理
+const RosterRecord = struct {
+    id: []const u8,
+    collection_no: i32,
+    name: []const u8,
+    class: []const u8,
+    rarity: i32,
+    matched_template: []const u8,
+    match_score: f64,
+    level: i64 = 0,
+    level_cap: i64 = 0,
+    np_level: i64 = 0,
+    skills: [3]i64 = .{ 0, 0, 0 },
+    /// 持有技能槽读到「开放条件：灵基再临突破第N阶段」（未解放读数 0 合法）。
+    skills_locked: [3]bool = .{ false, false, false },
+    append_skills: [5]i64 = .{ 0, 0, 0, 0, 0 },
+    bond_level: i64 = 0,
+};
+
+fn matchDetailTab(ctx: *context.Context) bool {
+    return ctx.match("inventory/detail_tab_ability", Rect{ .x = 480, .y = 80, .w = 800, .h = 110 }, th_template).found;
+}
+
+fn openDetailPage(ctx: *context.Context, hit: Observed) bool {
+    var attempt: usize = 0;
+    while (attempt < 2) : (attempt += 1) {
+        if (!refreshOk(ctx)) return false;
+        if (matchDetailTab(ctx)) return true;
+        if (!smallIconsVisible(ctx)) {
+            ctx.log("warn", "打开详情前不在小图标灵基一览列表，停机");
+            return false;
+        }
+        const n = vision.toNormalized(hit.cx, hit.cy);
+        ctx.logf("debug", "点击从者卡 {s} ({d},{d})", .{ hit.name, hit.cx, hit.cy });
+        ctx.tap(n.x, n.y) catch return false;
+        var tries: usize = 0;
+        while (tries < 20) : (tries += 1) {
+            _ = ctx.sleepMs(180);
+            if (!refreshOk(ctx)) return false;
+            if (matchDetailTab(ctx)) return true;
+        }
+    }
+    return false;
+}
+
+fn closeDetailToList(ctx: *context.Context) bool {
+    // 详情页左上关闭按钮无模板；Android 返回键实测稳定回到列表且保留滚动位置。
+    ctx.key(4) catch return false;
+    var tries: usize = 0;
+    while (tries < 18) : (tries += 1) {
+        _ = ctx.sleepMs(180);
+        if (!refreshOk(ctx)) return false;
+        if (smallIconsVisible(ctx)) return true;
+    }
+    return false;
+}
+
+fn readDetailLevel(ctx: *context.Context) ?[2]i64 {
+    const rois = [_]Rect{
+        .{ .x = 760, .y = 215, .w = 330, .h = 78 },
+        // 仅数字区域（排除「等级」标签，MaaFgo LEVEL_NUMBERS_ROI 思路）：减少标签干扰导致丢前导 1。
+        .{ .x = 800, .y = 215, .w = 290, .h = 78 },
+        .{ .x = 830, .y = 215, .w = 260, .h = 78 },
+    };
+    const alloc = ctx.deps.allocator;
+    var attempt: usize = 0;
+    while (attempt < 6) : (attempt += 1) {
+        if (attempt > 0) {
+            _ = ctx.sleepMs(240);
+            if (!refreshOk(ctx)) return null;
+        }
+        for (rois) |roi| {
+            const text = ctx.ocrText(roi) catch continue;
+            defer alloc.free(text);
+            const lines = [_][]const u8{text};
+            if (servant_detail.fallbackLevel(alloc, &lines)) |f| {
+                if (f[0] <= f[1]) return f;
+            }
+        }
+    }
+    return null;
+}
+
+fn readDetailBond(ctx: *context.Context) i64 {
+    const rois = [_]Rect{
+        .{ .x = 745, .y = 440, .w = 280, .h = 80 },
+        .{ .x = 745, .y = 495, .w = 280, .h = 75 },
+    };
+    for (rois) |r| {
+        const text = ctx.ocrText(r) catch continue;
+        defer ctx.deps.allocator.free(text);
+        if (servant_detail.firstFraction(text)) |f| {
+            if (f[0] >= 1 and f[0] <= 15 and f[1] >= 10 and f[1] <= 15) return f[0];
+        }
+    }
+    return 0;
+}
+
+/// 对当前帧 ROI 做 det+rec 多行 OCR，返回文本行副本（调用方负责 freeLines 释放）。
+/// scale>1 时先放大裁剪图再 OCR（小字号/特殊字体兜底辨认）。
+fn captureOcrLinesScaled(ctx: *context.Context, alloc: std.mem.Allocator, roi: Rect, scale: u32, filter: ocr_mod.AreaFilter) ?std.ArrayList([]u8) {
+    const frame = ctx.frame() orelse return null;
+    var crop = ctx.cropImage(frame, roi) catch return null;
+    defer crop.deinit(alloc);
+    var scaled: ?vision.RgbaImage = null;
+    if (scale > 1) {
+        scaled = ctx.resizeImage(&crop, crop.width * scale, crop.height * scale) catch null;
+    }
+    defer if (scaled) |*im| im.deinit(alloc);
+    const target: *const vision.RgbaImage = if (scaled) |*im| im else &crop;
+    const o = ctx.deps.ocr orelse return null;
+    const lines = o.areaFiltered(alloc, target, filter) catch return null;
+    defer {
+        for (lines) |l| alloc.free(l);
+        alloc.free(lines);
+    }
+    var out: std.ArrayList([]u8) = .empty;
+    for (lines) |l| {
+        if (l.len == 0) continue;
+        const dup = alloc.dupe(u8, l) catch continue;
+        out.append(alloc, dup) catch alloc.free(dup);
+    }
+    return out;
+}
+
+fn captureOcrLines(ctx: *context.Context, alloc: std.mem.Allocator, roi: Rect) ?std.ArrayList([]u8) {
+    return captureOcrLinesScaled(ctx, alloc, roi, 1, .{});
+}
+
+/// 抓一帧并对右侧面板做 det+rec 多行 OCR，返回本帧文本行（调用方负责释放每个字符串与列表）。
+/// 详情解析只需要标题/标签/数值短行，跳过宽描述行（w>=360 且 h<=20）以显著减少 rec 推理。
+fn capturePanelLines(ctx: *context.Context, alloc: std.mem.Allocator) ?std.ArrayList([]u8) {
+    return captureOcrLinesScaled(ctx, alloc, Rect{ .x = 530, .y = 165, .w = 690, .h = 545 }, 1, .{ .skip_wide_short = true });
+}
+
+fn freeLines(alloc: std.mem.Allocator, list: *std.ArrayList([]u8)) void {
+    for (list.items) |s| alloc.free(s);
+    list.deinit(alloc);
+}
+
+const PanelSig = [74 * 54]u8;
+
+/// 右侧面板缩略灰度签名（判断滚动是否到顶/到底，避免 OCR 文本噪声导致哈希不稳定）。
+fn panelSignature(ctx: *context.Context) ?PanelSig {
+    const img = ctx.frame() orelse return null;
+    var sig: PanelSig = undefined;
+    const W: i32 = 74;
+    const H: i32 = 54;
+    // 排除右侧滚动条列（x≈1235..1265）：滑块淡入/淡出会造成假 diff。
+    const x0: i32 = 530;
+    const y0: i32 = 165;
+    const w: i32 = 690;
+    const h: i32 = 545;
+    const iw: i32 = @intCast(img.width);
+    const ih: i32 = @intCast(img.height);
+    var j: i32 = 0;
+    while (j < H) : (j += 1) {
+        const sy = @min(@max(y0 + @divTrunc(j * h + @divTrunc(h, 2), H), 0), ih - 1);
+        var i: i32 = 0;
+        while (i < W) : (i += 1) {
+            const sx = @min(@max(x0 + @divTrunc(i * w + @divTrunc(w, 2), W), 0), iw - 1);
+            const px = img.pix[(@as(usize, @intCast(sy)) * img.width + @as(usize, @intCast(sx))) * 4 ..][0..3];
+            sig[@intCast(@as(usize, @intCast(j)) * 74 + @as(usize, @intCast(i)))] = @intCast((@as(u32, px[0]) + px[1] + px[2]) / 3);
+        }
+    }
+    return sig;
+}
+
+fn panelSigDiff(a: *const PanelSig, b: *const PanelSig) f64 {
+    var sum: u64 = 0;
+    for (a.*, b.*) |x, y| sum += @abs(@as(i32, x) - @as(i32, y));
+    return @as(f64, @floatFromInt(sum)) / @as(f64, @floatFromInt(a.len)) / 255.0;
+}
+
+/// 滑动后轮询直到右侧面板画面稳定（连续两帧签名一致），替代固定长等待。
+fn waitPanelStable(ctx: *context.Context, max_polls: usize) void {
+    var last: ?PanelSig = null;
+    var i: usize = 0;
+    while (i < max_polls and !ctx.isCancelled()) : (i += 1) {
+        _ = ctx.sleepMs(80);
+        if (!refreshOk(ctx)) return;
+        if (panelSignature(ctx)) |sig| {
+            if (last) |*prev| {
+                if (panelSigDiff(prev, &sig) <= 0.004) return;
+            }
+            last = sig;
+        }
+    }
+}
+
+fn rosterNowMs(ctx: *context.Context) i64 {
+    return @intCast(@divTrunc(std.Io.Timestamp.now(ctx.deps.io, .awake).toNanoseconds(), 1_000_000));
+}
+
+const panel_roi = Rect{ .x = 530, .y = 165, .w = 690, .h = 545 };
+
+fn scanDetailPage(ctx: *context.Context, hit: Observed, out: *RosterRecord) bool {
+    const alloc = ctx.deps.allocator;
+    const t_start = rosterNowMs(ctx);
+    if (!openDetailPage(ctx, hit)) {
+        ctx.logf("error", "未能打开从者详情 {s}（{s}），停机保留现场", .{ hit.name, hit.id });
+        return false;
+    }
+    const t_open = rosterNowMs(ctx);
+    _ = ctx.sleepMs(120);
+    if (!refreshOk(ctx)) return false;
+
+    var level_opt = readDetailLevel(ctx);
+    const bond_level = readDetailBond(ctx);
+    const t_meta = rosterNowMs(ctx);
+
+    var all_lines: std.ArrayList([]u8) = .empty;
+    defer freeLines(alloc, &all_lines);
+    var prev_panel: ?PanelSig = null;
+    var same_panel: usize = 0;
+    var step: usize = 0;
+    var ocr_ms: i64 = 0;
+    var swipe_ms: i64 = 0;
+    var wait_ms: i64 = 0;
+    var np_fallback_tried = false;
+    while (step < 24 and !ctx.isCancelled()) : (step += 1) {
+        const t_cap0 = rosterNowMs(ctx);
+        var cap = capturePanelLines(ctx, alloc) orelse {
+            ctx.log("warn", "详情页面板 OCR 失败，停止滚动（已收集文本继续解析）");
+            break;
+        };
+        ocr_ms += rosterNowMs(ctx) - t_cap0;
+        const start_len = all_lines.items.len;
+        all_lines.appendSlice(alloc, cap.items) catch {
+            freeLines(alloc, &cap);
+            ctx.log("error", "详情 OCR 行缓存分配失败");
+            return false;
+        };
+        cap.deinit(alloc);
+
+        // 所需字段全部位于宝具等级之前：读到宝具等级即结束滚动，跳过下方大段
+        // 宝具演出/指令卡/再临阶段/好友设定等无关文本。
+        var ex_now = servant_detail.extractLines(alloc, all_lines.items);
+        if (ex_now.np_level > 0) break;
+
+        // 兜底：已滚到宝具区块（能量条/宝具等级标签或其 OCR 误读）但仍未解析出 N/5 时，
+        // 对当前帧做一次 2x 放大 OCR 重试（特殊字体/标签误读时更稳），仅在异常时发生。
+        var saw_np_marker = false;
+        for (all_lines.items[start_len..]) |ln| {
+            if (std.mem.indexOf(u8, ln, "能量条") != null or
+                std.mem.indexOf(u8, ln, "最大值100") != null or
+                std.mem.indexOf(u8, ln, "最大值10") != null or
+                std.mem.indexOf(u8, ln, "宝具等级") != null or
+                std.mem.indexOf(u8, ln, "玉具寺级") != null)
+            {
+                saw_np_marker = true;
+                break;
+            }
+        }
+        if (saw_np_marker and !np_fallback_tried) {
+            np_fallback_tried = true;
+            const t_fb0 = rosterNowMs(ctx);
+            if (captureOcrLinesScaled(ctx, alloc, panel_roi, 2, .{})) |cap2_val| {
+                var cap2 = cap2_val;
+                const fb_len = all_lines.items.len;
+                all_lines.appendSlice(alloc, cap2.items) catch {};
+                cap2.deinit(alloc);
+                ex_now = servant_detail.extractLines(alloc, all_lines.items);
+                ctx.logf("debug", "roster np fallback {s}: +{d} lines np={d}", .{ out.id, all_lines.items.len - fb_len, ex_now.np_level });
+            }
+            ocr_ms += rosterNowMs(ctx) - t_fb0;
+            if (ex_now.np_level > 0) break;
+        }
+
+        if (panelSignature(ctx)) |sig| {
+            if (prev_panel) |*ps| {
+                const pdiff = panelSigDiff(ps, &sig);
+                if (pdiff <= 0.015) {
+                    same_panel += 1;
+                } else {
+                    same_panel = 0;
+                }
+                if (ctx.recogLogEnabled()) ctx.logf("debug", "roster panel {s} step={d} diff={d:.4} same={d}", .{ out.id, step, pdiff, same_panel });
+            }
+            prev_panel = sig;
+        }
+        if (same_panel >= 2) break;
+        // 滚动右侧面板（步进 480px < 视口 545px，重叠 65px 仍大于最大文本行高）；终点按住 120ms 消除惯性跳行。
+        const s = vision.toNormalized(1000, 620);
+        const e = vision.toNormalized(1000, 140);
+        const t_sw0 = rosterNowMs(ctx);
+        ctx.swipeHold(s.x, s.y, e.x, e.y, 260, 110) catch {};
+        const t_w0 = rosterNowMs(ctx);
+        // end_hold 已把抬手速度降到 0，滚动立即停住；只需等一帧渲染落定。
+        _ = ctx.sleepMs(90);
+        wait_ms += rosterNowMs(ctx) - t_w0;
+        swipe_ms += rosterNowMs(ctx) - t_sw0;
+        if (!refreshOk(ctx)) return false;
+    }
+
+    const ex = servant_detail.extractLines(alloc, all_lines.items);
+    const det_level = servant_detail.fallbackLevel(alloc, all_lines.items);
+    if (det_level) |lv| level_opt = lv;
+    if (level_opt) |lv| {
+        out.level = servant_detail.normalizeLevel(lv[0], lv[1]);
+        out.level_cap = lv[1];
+    }
+    // 记录每名从者的详情页 OCR 原始行（约 2KB/名），便于核对解析异常。
+    {
+        var jw = std.Io.Writer.Allocating.init(alloc);
+        defer jw.deinit();
+        for (all_lines.items) |ln| {
+            jw.writer.writeAll(ln) catch {};
+            jw.writer.writeAll(" | ") catch {};
+        }
+        ctx.logf("debug", "roster lines {s} steps={d}: {s}", .{ out.id, step, jw.written() });
+    }
+    ctx.logf("debug", "roster detail {s} steps={d} lines={d} detLevel={?d}/{?d}", .{
+        out.id, step, all_lines.items.len,
+        if (det_level) |v| v[0] else null, if (det_level) |v| v[1] else null,
+    });
+    out.bond_level = bond_level;
+    out.np_level = ex.np_level;
+    out.skills = ex.skills;
+    out.skills_locked = ex.skills_locked;
+    out.append_skills = ex.append_skills;
+
+    const t_before_close = rosterNowMs(ctx);
+    if (!closeDetailToList(ctx)) {
+        ctx.logf("error", "关闭从者详情返回列表失败（{s}），停机保留现场", .{out.name});
+        return false;
+    }
+    const t_end = rosterNowMs(ctx);
+    ctx.logf("debug", "roster perf {s}: total={d}ms open={d}ms meta={d}ms ocr={d}ms swipe={d}ms wait={d}ms close={d}ms steps={d}", .{
+        out.id, t_end - t_start, t_open - t_start, t_meta - t_open, ocr_ms, swipe_ms, wait_ms, t_end - t_before_close, step,
+    });
+    if (out.level == 0) ctx.logf("warn", "详情 OCR 未读出等级：{s}（{s}）", .{ out.name, out.id });
+    if (out.np_level == 0) ctx.logf("warn", "详情 OCR 未读出宝具等级：{s}（{s}）", .{ out.name, out.id });
+    ctx.logf("debug", "roster {s} {s}: Lv.{d}/{d} 宝具Lv.{d} 技能[{d},{d},{d}] 追加[{d},{d},{d},{d},{d}] 羁绊{d}", .{
+        out.name, out.id, out.level, out.level_cap, out.np_level,
+        out.skills[0], out.skills[1], out.skills[2],
+        out.append_skills[0], out.append_skills[1], out.append_skills[2], out.append_skills[3], out.append_skills[4],
+        out.bond_level,
+    });
+    return true;
+}
+
+/// 已解放的持有技能槽必须读出等级；未解放（开放条件：灵基再临突破）槽位为 0/null 合法。
+fn skillsReadable(o: *const RosterRecord) bool {
+    for (0..3) |i| {
+        if (o.skills[i] <= 0 and !o.skills_locked[i]) return false;
+    }
+    return true;
+}
+
+fn writeLockedArray(w: *std.Io.Writer, vals: [3]bool) !void {
+    try w.writeAll("[");
+    for (vals, 0..) |b, i| {
+        if (i > 0) try w.writeAll(",");
+        try w.writeAll(if (b) "true" else "false");
+    }
+    try w.writeAll("]");
+}
+
+fn writeLevelArray(w: *std.Io.Writer, vals: []const i64) !void {
+    try w.writeAll("[");
+    for (vals, 0..) |v, i| {
+        if (i > 0) try w.writeAll(",");
+        if (v > 0) try w.print("{d}", .{v}) else try w.writeAll("null");
+    }
+    try w.writeAll("]");
+}
+
+fn writeRosterFile(ctx: *context.Context, path: []const u8, records: *const std.StringHashMap(RosterRecord), pages: i64, complete: bool, early_stop: bool, kind: []const u8, log_final: bool) bool {
+    const alloc = ctx.deps.allocator;
+    const io = ctx.deps.io;
+    var entries: std.ArrayList(RosterRecord) = .empty;
+    defer entries.deinit(alloc);
+    var it = records.valueIterator();
+    while (it.next()) |v| entries.append(alloc, v.*) catch return false;
+    std.mem.sort(RosterRecord, entries.items, {}, struct {
+        fn lt(_: void, a: RosterRecord, b: RosterRecord) bool {
+            if (a.collection_no != b.collection_no) return a.collection_no < b.collection_no;
+            return std.mem.lessThan(u8, a.id, b.id);
+        }
+    }.lt);
+    var c5: usize = 0;
+    var c4: usize = 0;
+    var c_np: usize = 0;
+    var c_lv: usize = 0;
+    var c_sk: usize = 0;
+    for (entries.items) |o| {
+        if (o.rarity == 5) c5 += 1 else if (o.rarity == 4) c4 += 1;
+        if (o.np_level > 0) c_np += 1;
+        if (o.level > 0) c_lv += 1;
+        if (skillsReadable(&o)) c_sk += 1;
+    }
+
+    var aw = std.Io.Writer.Allocating.init(alloc);
+    defer aw.deinit();
+    const w = &aw.writer;
+    w.writeAll("{\n  \"schema_version\": 1,\n  \"kind\": \"") catch return false;
+    api.writeJsonStringContent(w, kind) catch return false;
+    w.writeAll("\",\n  \"source\": \"scan\",\n") catch return false;
+    const secs = std.Io.Timestamp.now(io, .real).toSeconds();
+    w.print("  \"generated_at_epoch\": {d},\n  \"scan_complete\": {s},\n  \"early_stop_on_materials\": {s},\n  \"pages\": {d},\n", .{
+        secs,
+        if (complete) "true" else "false",
+        if (early_stop) "true" else "false",
+        pages,
+    }) catch return false;
+    w.print("  \"count\": {d},\n  \"by_rarity\": {{\"5\": {d}, \"4\": {d}}},\n  \"with_level\": {d},\n  \"with_np_level\": {d},\n  \"with_skills\": {d},\n  \"notes\": \"skills/append_skills 中 null 表示未解放或未读出；skills_locked 标记持有技能槽未解放（开放条件：灵基再临突破）\",\n  \"servants\": [", .{
+        entries.items.len, c5, c4, c_lv, c_np, c_sk,
+    }) catch return false;
+    for (entries.items, 0..) |o, i| {
+        if (i > 0) w.writeAll(",") catch return false;
+        w.writeAll("\n    {\"id\":\"") catch return false;
+        api.writeJsonStringContent(w, o.id) catch return false;
+        w.print("\",\"collection_no\":{d},\"name\":\"", .{o.collection_no}) catch return false;
+        api.writeJsonStringContent(w, o.name) catch return false;
+        w.writeAll("\",\"class\":\"") catch return false;
+        api.writeJsonStringContent(w, o.class) catch return false;
+        w.print("\",\"rarity\":{d},\"level\":{d},\"level_cap\":{d},\"np_level\":{d},\"skills\":", .{ o.rarity, o.level, o.level_cap, o.np_level }) catch return false;
+        writeLevelArray(w, &o.skills) catch return false;
+        w.writeAll(",\"append_skills\":") catch return false;
+        writeLevelArray(w, &o.append_skills) catch return false;
+        w.print(",\"bond_level\":{d},\"matched_template\":\"", .{o.bond_level}) catch return false;
+        api.writeJsonStringContent(w, o.matched_template) catch return false;
+        w.print("\",\"match_score\":{d:.4},\"skills_locked\":", .{o.match_score}) catch return false;
+        writeLockedArray(w, o.skills_locked) catch return false;
+        w.writeAll("}") catch return false;
+    }
+    w.writeAll("\n  ]\n}\n") catch return false;
+    const bytes = aw.toOwnedSlice() catch return false;
+    defer alloc.free(bytes);
+
+    const tmp = std.fmt.allocPrint(alloc, "{s}.tmp", .{path}) catch return false;
+    defer alloc.free(tmp);
+    if (std.mem.lastIndexOfScalar(u8, path, '/')) |slash| {
+        const dir = path[0..slash];
+        std.Io.Dir.cwd().createDirPath(io, dir) catch {};
+    }
+    var f = std.Io.Dir.cwd().createFile(io, tmp, .{}) catch |err| {
+        ctx.logf("error", "从者详情文件写入失败 {s}: {s}", .{ path, @errorName(err) });
+        return false;
+    };
+    f.writeStreamingAll(io, bytes) catch |err| {
+        f.close(io);
+        ctx.logf("error", "从者详情文件写入失败 {s}: {s}", .{ path, @errorName(err) });
+        return false;
+    };
+    f.close(io);
+    const cwd = std.Io.Dir.cwd();
+    cwd.rename(tmp, cwd, path, io) catch |err| {
+        ctx.logf("error", "从者详情文件替换失败 {s}: {s}", .{ path, @errorName(err) });
+        return false;
+    };
+    if (log_final) {
+        ctx.logf("info", "从者详情已保存: {s}（{d} 名 4/5 星，Lv 读出 {d}，宝具等级读出 {d}，技能完整 {d}，{d} 页）", .{ path, entries.items.len, c_lv, c_np, c_sk, pages });
+        if (c_lv < entries.items.len or c_np < entries.items.len or c_sk < entries.items.len) {
+            ctx.logf("warn", "存在字段不完整记录：Lv缺 {d}，宝具缺 {d}，技能缺 {d}（检查台账 {s}.checkpoint 已清理前请重扫）", .{
+                entries.items.len - c_lv, entries.items.len - c_np, entries.items.len - c_sk, path,
+            });
+        }
+    }
+    return true;
+}
+
+fn checkpointPathAlloc(alloc: std.mem.Allocator, path: []const u8) ![]u8 {
+    return std.fmt.allocPrint(alloc, "{s}.checkpoint.json", .{path});
+}
+
+fn writeRosterCheckpoint(ctx: *context.Context, path: []const u8, records: *const std.StringHashMap(RosterRecord), pages: i64) bool {
+    const alloc = ctx.deps.allocator;
+    const ck = checkpointPathAlloc(alloc, path) catch return false;
+    defer alloc.free(ck);
+    return writeRosterFile(ctx, ck, records, pages, false, false, "servant_details_checkpoint", false);
+}
+
+fn writeRosterOutput(ctx: *context.Context, path: []const u8, records: *const std.StringHashMap(RosterRecord), pages: i64, complete: bool, early_stop: bool) bool {
+    return writeRosterFile(ctx, path, records, pages, complete, early_stop, "servant_details", true);
+}
+
+fn jsonObjStr(o: std.json.ObjectMap, key: []const u8) ?[]const u8 {
+    const v = o.get(key) orelse return null;
+    return switch (v) {
+        .string => |s| s,
+        else => null,
+    };
+}
+
+fn jsonObjInt(o: std.json.ObjectMap, key: []const u8) ?i64 {
+    const v = o.get(key) orelse return null;
+    return switch (v) {
+        .integer => |i| i,
+        .float => |f| @intFromFloat(f),
+        else => null,
+    };
+}
+
+fn jsonObjFloat(o: std.json.ObjectMap, key: []const u8) ?f64 {
+    const v = o.get(key) orelse return null;
+    return switch (v) {
+        .float => |f| f,
+        .integer => |i| @floatFromInt(i),
+        else => null,
+    };
+}
+
+fn jsonValI64(v: std.json.Value) i64 {
+    return switch (v) {
+        .integer => |i| i,
+        .float => |f| @intFromFloat(f),
+        else => 0,
+    };
+}
+
+/// 读取断点检查点并恢复已完成从者（kind 不符/文件不存在/损坏时返回 0，忽略检查点）。
+fn loadRosterCheckpoint(ctx: *context.Context, path: []const u8, records: *std.StringHashMap(RosterRecord)) usize {
+    const alloc = ctx.deps.allocator;
+    const io = ctx.deps.io;
+    const ck = checkpointPathAlloc(alloc, path) catch return 0;
+    defer alloc.free(ck);
+    const raw = std.Io.Dir.cwd().readFileAlloc(io, ck, alloc, .limited(8 << 20)) catch return 0;
+    defer alloc.free(raw);
+    var parsed = std.json.parseFromSlice(std.json.Value, alloc, raw, .{}) catch return 0;
+    defer parsed.deinit();
+    const root = switch (parsed.value) {
+        .object => |o| o,
+        else => return 0,
+    };
+    const kind = jsonObjStr(root, "kind") orelse return 0;
+    if (!std.mem.eql(u8, kind, "servant_details_checkpoint")) return 0;
+    const arr_v = root.get("servants") orelse return 0;
+    const arr = switch (arr_v) {
+        .array => |a| a,
+        else => return 0,
+    };
+    var loaded: usize = 0;
+    for (arr.items) |item| {
+        const obj = switch (item) {
+            .object => |o| o,
+            else => continue,
+        };
+        const id_s = jsonObjStr(obj, "id") orelse continue;
+        const name_s = jsonObjStr(obj, "name") orelse continue;
+        const class_s = jsonObjStr(obj, "class") orelse continue;
+        const tmpl_s = jsonObjStr(obj, "matched_template") orelse continue;
+        const collection_no = jsonObjInt(obj, "collection_no") orelse continue;
+        const rarity = jsonObjInt(obj, "rarity") orelse continue;
+        const level = jsonObjInt(obj, "level") orelse continue;
+        const level_cap = jsonObjInt(obj, "level_cap") orelse continue;
+        const np_level = jsonObjInt(obj, "np_level") orelse continue;
+        const bond_level = jsonObjInt(obj, "bond_level") orelse continue;
+        const match_score = jsonObjFloat(obj, "match_score") orelse 0;
+        var skills = [3]i64{ 0, 0, 0 };
+        if (obj.get("skills")) |sv| switch (sv) {
+            .array => |a| {
+                for (a.items, 0..) |x, i| {
+                    if (i >= skills.len) break;
+                    skills[i] = jsonValI64(x);
+                }
+            },
+            else => continue,
+        } else continue;
+        var app = [5]i64{ 0, 0, 0, 0, 0 };
+        if (obj.get("append_skills")) |av| switch (av) {
+            .array => |a| {
+                for (a.items, 0..) |x, i| {
+                    if (i >= app.len) break;
+                    app[i] = jsonValI64(x);
+                }
+            },
+            else => continue,
+        } else continue;
+        var locked = [3]bool{ false, false, false };
+        if (obj.get("skills_locked")) |lv| switch (lv) {
+            .array => |a| {
+                for (a.items, 0..) |x, i| {
+                    if (i >= locked.len) break;
+                    locked[i] = switch (x) {
+                        .bool => |b| b,
+                        else => false,
+                    };
+                }
+            },
+            else => {},
+        };
+
+        const id = alloc.dupe(u8, id_s) catch continue;
+        const name = alloc.dupe(u8, name_s) catch continue;
+        const class_name = alloc.dupe(u8, class_s) catch continue;
+        const tmpl = alloc.dupe(u8, tmpl_s) catch continue;
+        const rec = RosterRecord{
+            .id = id,
+            .collection_no = @intCast(collection_no),
+            .name = name,
+            .class = class_name,
+            .rarity = @intCast(rarity),
+            .matched_template = tmpl,
+            .match_score = match_score,
+            .level = level,
+            .level_cap = level_cap,
+            .np_level = np_level,
+            .skills = skills,
+            .skills_locked = locked,
+            .append_skills = app,
+            .bond_level = bond_level,
+        };
+        records.put(rec.id, rec) catch continue;
+        loaded += 1;
+    }
+    return loaded;
+}
+
+fn rosterRecordValid(rec: *const RosterRecord) bool {
+    return rec.level > 0 and rec.np_level > 0 and skillsReadable(rec);
+}
+
+/// 用单卡头像特征识别核对详情返回后的锚点卡片：id 一致且中心偏移 <=5px 视为列表位置未变。
+fn verifyAnchor(ctx: *context.Context, db: *const Db, anchor_obs: Observed) bool {
+    if (!refreshOk(ctx)) return false;
+    const frame = ctx.frame() orelse return false;
+    const half: i32 = @divTrunc(card_w, 2);
+    const x = anchor_obs.cx - half;
+    const oy = anchor_obs.cy - half;
+    for (feature_regions) |reg| {
+        if (finerHit(ctx, db, frame, oy, x, reg)) |hit| {
+            if (std.mem.eql(u8, hit.id, anchor_obs.id) and
+                @abs(hit.cx - anchor_obs.cx) <= 5 and @abs(hit.cy - anchor_obs.cy) <= 5) return true;
+        }
+    }
+    return false;
+}
+
+fn collectRosterTargets(alloc: std.mem.Allocator, hits: *const std.StringHashMap(Observed), records: *const std.StringHashMap(RosterRecord), targets: *std.ArrayList(Observed)) void {
+    targets.clearRetainingCapacity();
+    var it = hits.valueIterator();
+    while (it.next()) |h| {
+        if (h.rarity != 4 and h.rarity != 5) continue;
+        if (records.contains(h.id)) continue;
+        targets.append(alloc, h.*) catch {};
+    }
+    std.mem.sort(Observed, targets.items, {}, struct {
+        fn lessThan(_: void, a: Observed, b: Observed) bool {
+            if (a.cy != b.cy) return a.cy < b.cy;
+            return a.cx < b.cx;
+        }
+    }.lessThan);
+}
+
+/// 详情返回后发现锚点对不上（滚动位置/卡片身份变化）时重新识别当前视口。
+fn refreshRosterTargets(ctx: *context.Context, db: *const Db, anchor: *const Anchor, records: *const std.StringHashMap(RosterRecord), targets: *std.ArrayList(Observed)) bool {
+    const alloc = ctx.deps.allocator;
+    var tries: usize = 0;
+    while (tries < 3) : (tries += 1) {
+        if (!refreshOk(ctx)) return false;
+        const origins_opt = rowOrigins(ctx, alloc, anchor) catch null;
+        if (origins_opt) |origins| {
+            defer alloc.free(origins);
+            var hits = stableHits(ctx, db, origins, alloc, anchor) catch return false;
+            defer hits.deinit();
+            collectRosterTargets(alloc, &hits, records, targets);
+            return true;
+        }
+        _ = ctx.sleepMs(400);
+    }
+    return false;
+}
+
+/// 处理当前视口的所有待读 4/5★目标：按 (cy,cx) 行优先顺序直接使用缓存坐标点击；
+/// 每次详情返回后用锚点卡片特征核对位置，若变化则重新识别当前视口并续扫。
+fn scanVisibleRosterTargets(ctx: *context.Context, db: *const Db, anchor: *const Anchor, page_hits: *const std.StringHashMap(Observed), records: *std.StringHashMap(RosterRecord), progress: task_farm.Progress, pages: i64, path: []const u8) bool {
+    const alloc = ctx.deps.allocator;
+    var targets: std.ArrayList(Observed) = .empty;
+    defer targets.deinit(alloc);
+    collectRosterTargets(alloc, page_hits, records, &targets);
+
+    var verify_next: ?Observed = null;
+    while (!ctx.isCancelled()) {
+        if (verify_next) |a| {
+            if (!verifyAnchor(ctx, db, a)) {
+                ctx.logf("warn", "详情返回后列表位置/身份变化（锚点 {s}），重新识别当前视口", .{a.name});
+                if (!refreshRosterTargets(ctx, db, anchor, records, &targets)) return false;
+                verify_next = null;
+                if (targets.items.len == 0) break;
+                continue;
+            }
+            verify_next = null;
+            if (targets.items.len == 0) break;
+        }
+        if (targets.items.len == 0) break;
+
+        const t = targets.items[0];
+        if (ctx.isCancelled()) return false;
+        var rec = RosterRecord{
+            .id = t.id,
+            .collection_no = t.collection_no,
+            .name = t.name,
+            .class = t.class,
+            .rarity = t.rarity,
+            .matched_template = t.template,
+            .match_score = t.score,
+        };
+        if (!scanDetailPage(ctx, t, &rec)) return false;
+        if (!rosterRecordValid(&rec)) {
+            ctx.logf("warn", "详情字段不完整（{s} Lv{d} NP{d} 技能[{d},{d},{d}]），重开详情补扫一次", .{
+                rec.name, rec.level, rec.np_level, rec.skills[0], rec.skills[1], rec.skills[2],
+            });
+            var rec2 = RosterRecord{
+                .id = t.id,
+                .collection_no = t.collection_no,
+                .name = t.name,
+                .class = t.class,
+                .rarity = t.rarity,
+                .matched_template = t.template,
+                .match_score = t.score,
+            };
+            if (!scanDetailPage(ctx, t, &rec2)) return false;
+            rec = rec2;
+            if (!rosterRecordValid(&rec)) ctx.logf("warn", "重扫后仍不完整：{s}（{s}）", .{ rec.name, rec.id });
+        }
+        records.put(rec.id, rec) catch return false;
+        _ = targets.orderedRemove(0);
+        progress.set(progress.ptr, "读取从者详情", @intCast(records.count()));
+        if (!writeRosterCheckpoint(ctx, path, records, pages)) ctx.log("warn", "检查点保存失败（继续读取）");
+        verify_next = if (targets.items.len > 0) targets.items[0] else t;
+    }
+    return true;
+}
+
+fn scanRosterServants(ctx: *context.Context, db: *const Db, anchor: *const Anchor, opts: task_farm.FarmOptions, progress: task_farm.Progress) bool {
+    const alloc = ctx.deps.allocator;
+    const path = if (opts.output.len > 0) opts.output else "servant_details.json";
+    const max_pages: i64 = @max(1, opts.inventory_max_pages);
+
+    // 列表是否「等级顺序 / 降序」：真实从者（等级上限>=30）排在 1/1 强化素材之前，
+    // 连续两页零命中即可收口；否则退回逐页扫到底。
+    const sort_ok = blk: {
+        const t1 = ctx.ocrText(Rect{ .x = 1045, .y = 110, .w = 170, .h = 42 }) catch break :blk false;
+        defer alloc.free(t1);
+        const t2 = ctx.ocrText(Rect{ .x = 1195, .y = 82, .w = 80, .h = 42 }) catch break :blk false;
+        defer alloc.free(t2);
+        break :blk std.mem.indexOf(u8, t1, "等级顺序") != null and std.mem.indexOf(u8, t2, "降序") != null;
+    };
+    if (!sort_ok) ctx.log("warn", "列表排序未识别为「等级顺序/降序」，将扫描到列表底部（较慢）");
+
+    var records: std.StringHashMap(RosterRecord) = .init(alloc);
+    defer records.deinit();
+    const resumed = loadRosterCheckpoint(ctx, path, &records);
+    if (resumed > 0) ctx.logf("info", "从检查点恢复 {d} 名已完成从者", .{resumed});
+
+    var pages: i64 = 0;
+    var total_hits: usize = 0;
+    var zero_streak: usize = 0;
+    var scroll_streak: usize = 0;
+    var complete = false;
+    var early_stop = false;
+
+    ctx.logf("info", "开始整理 4/5 星从者详情：输出 {s}，最多 {d} 页", .{ path, max_pages });
+    while (pages < max_pages and !ctx.isCancelled()) {
+        if (!refreshOk(ctx)) return false;
+        if (!smallIconsVisible(ctx)) {
+            ctx.log("error", "整理从者详情：当前不在小图标灵基一览列表，停机保留现场");
+            return false;
+        }
+        const origins = rowOrigins(ctx, alloc, anchor) catch |err| {
+            ctx.logf("error", "行相位识别失败: {s}", .{@errorName(err)});
+            return false;
+        } orelse {
+            ctx.log("warn", "未识别到星级网格相位，等待画面稳定后重试");
+            _ = ctx.sleepMs(800);
+            continue;
+        };
+        defer alloc.free(origins);
+        var hits = stableHits(ctx, db, origins, alloc, anchor) catch |err| {
+            ctx.logf("error", "头像识别失败: {s}", .{@errorName(err)});
+            return false;
+        };
+        defer hits.deinit();
+        pages += 1;
+
+        if (hits.count() == 0) {
+            zero_streak += 1;
+            if (pages == 1) {
+                ctx.log("error", "列表首屏未识别到任何从者（筛选未复位或布局异常），停机保留现场");
+                return false;
+            }
+            if (sort_ok and total_hits > 0 and zero_streak >= 2) {
+                complete = true;
+                early_stop = true;
+                break;
+            }
+        } else {
+            zero_streak = 0;
+            total_hits += hits.count();
+            if (!scanVisibleRosterTargets(ctx, db, anchor, &hits, &records, progress, pages, path)) return false;
+            if (!refreshOk(ctx)) return false;
+        }
+
+        // 到底判定：直接比较滑动前后的画面签名。列表到底后滑动画面不再变化，
+        // 连续两次无变化即收口（旧实现用滚动条底部>=705，实测到底时滑块底仅≈690，
+        // 且底行仍有旧卡片命中导致永不收口）。
+        const before_sig = pageSignature(ctx, alloc) catch null;
+        const s = vision.toNormalized(1204, 560);
+        const e = vision.toNormalized(1204, 310);
+        ctx.swipe(s.x, s.y, e.x, e.y, 1000) catch {};
+        _ = ctx.sleepMs(1200);
+        // 必须 refresh 拉取滑动后的新帧；ctx.frame() 是缓存帧，不刷新会拿到滑动前画面。
+        _ = refreshOk(ctx);
+        if (before_sig) |bs| {
+            if (pageSignature(ctx, alloc) catch null) |as| {
+                if (Signature.diffMean(&bs, &as) <= 0.012) {
+                    scroll_streak += 1;
+                } else {
+                    scroll_streak = 0;
+                }
+            } else {
+                scroll_streak = 0;
+            }
+        } else {
+            scroll_streak = 0;
+        }
+        if (scroll_streak >= 2) {
+            complete = true;
+            break;
+        }
+    }
+
+    progress.set(progress.ptr, "写入从者详情", @intCast(records.count()));
+    if (!complete) ctx.log("warn", "未在页数上限内确认列表结束，输出标记为未完成");
+    if (records.count() == 0) {
+        ctx.log("error", "未识别到任何 4/5 星从者，停机保留现场");
+        return false;
+    }
+    const ok = writeRosterOutput(ctx, path, &records, pages, complete, early_stop);
+    if (ok) {
+        if (checkpointPathAlloc(alloc, path)) |ck| {
+            defer alloc.free(ck);
+            std.Io.Dir.cwd().deleteFile(ctx.deps.io, ck) catch {};
+        } else |_| {}
+    }
+    return ok;
+}
+
+pub fn runRoster(ctx: *context.Context, opts: task_farm.FarmOptions, progress: task_farm.Progress) bool {
+    const alloc = ctx.deps.allocator;
+    const servant_rows = tables.loadServantList(alloc) catch {
+        ctx.log("error", "从者图鉴表加载失败，停机");
+        return false;
+    };
+    defer alloc.free(servant_rows);
+    ctx_catalog = servant_rows;
+    defer ctx_catalog = &.{};
+    var db = initDb(ctx, servant_rows) catch |err| {
+        ctx.logf("error", "头像特征库构建失败（{s}）：请确认 -templates-fallback 指向已登记的 servant_face 模板", .{@errorName(err)});
+        return false;
+    };
+    defer db.deinit();
+
+    var detect = detect_mod.Detect.init(ctx);
+    defer detect.deinit();
+    if (!refreshOk(ctx)) return false;
+    if (filterPanelVisible(ctx)) {
+        ctx.log("info", "检测到遗留筛选面板，关闭后继续");
+        _ = tapMatch(ctx, "inventory/filter_confirm", full_screen_roi, "关闭遗留筛选面板");
+        _ = ctx.sleepMs(900);
+        if (!refreshOk(ctx)) return false;
+    }
+    if (matchDetailTab(ctx)) {
+        ctx.log("info", "检测到当前停留在从者详情页，返回列表后继续");
+        if (!closeDetailToList(ctx)) {
+            ctx.log("error", "无法从从者详情页返回列表，停机保留现场");
+            return false;
+        }
+        if (!refreshOk(ctx)) return false;
+    }
+    if (!smallIconsVisible(ctx)) {
+        if (!enterInventory(ctx, &detect)) return false;
+    }
+    var anchor = loadAnchor(ctx) catch |err| {
+        ctx.logf("error", "星级锚点加载失败: {s}", .{@errorName(err)});
+        return false;
+    };
+    defer anchor.deinit(alloc);
+    if (!prepareRosterList(ctx)) return false;
+
+    const ok = scanRosterServants(ctx, &db, &anchor, opts, progress);
+    // 收尾：留在灵基一览列表（不按 ESC 回主界面，避免弹出游戏公告影响下次续跑/重扫）。
+    progress.set(progress.ptr, "已停止", 0);
+    return ok;
 }
 
 pub fn run(ctx: *context.Context, opts: task_farm.FarmOptions, progress: task_farm.Progress) bool {

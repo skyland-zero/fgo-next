@@ -14,9 +14,9 @@ const vision = @import("../vision.zig");
 const mystic_code = @import("mystic_code.zig");
 
 pub const Config = struct {
-    /// 定向从者 id（>0 时用 servant_face/f_<id> 模板在列表内查找）。
+    /// 定向从者 id（>0 时用 servant_face_cn/f_<id> 模板在列表内查找）。
     servant_id: i32 = 0,
-    /// 指定模板相对名（如 "servant_face/f_1000100"；空=不指定）。
+    /// 指定模板相对名（如 "servant_face_cn/f_1000100"；空=不指定）。
     template: []u8 = &.{},
     /// 刷新次数上限（无好友可用时刷新，超过即失败）。
     max_refresh: u32 = 3,
@@ -581,28 +581,28 @@ const SupportCeSpec = struct {
 };
 
 const support_ce_catalog = [_]SupportCeSpec{
-    .{ .tmpl = "EquipFaces/list/f_94035200", .name = "迦勒底午茶时光", .kind = .bond_qp },
-    .{ .tmpl = "EquipFaces/list/f_94019700", .name = "迦勒底午餐时光", .kind = .bond_qp },
-    .{ .tmpl = "EquipFaces/list/f_94039900", .name = "名侦探芙尔摩斯", .kind = .bond_qp },
-    .{ .tmpl = "EquipFaces/list/f_94007800", .name = "蒙娜丽莎", .kind = .bond_qp },
-    .{ .tmpl = "EquipFaces/list/f_94036900", .name = "贝拉·丽莎", .kind = .bond_qp },
-    .{ .tmpl = "EquipFaces/list/f_94003600", .name = "旅途的开始", .kind = .bond_qp },
-    .{ .tmpl = "EquipFaces/list/f_94004800", .name = "黑之圣杯", .kind = .black_grail },
-    .{ .tmpl = "EquipFaces/list/f_94060200", .name = "幻想公主", .kind = .black_grail },
-    .{ .tmpl = "EquipFaces/list/f_94003500", .name = "天之杯", .kind = .black_grail },
-    .{ .tmpl = "EquipFaces/list/f_94003400", .name = "万华镜", .kind = .kaleid },
-    .{ .tmpl = "EquipFaces/list/f_94053200", .name = "魔道元帅", .kind = .kaleid },
-    .{ .tmpl = "EquipFaces/list/f_94002800", .name = "虚数魔术", .kind = .kaleid },
-    .{ .tmpl = "EquipFaces/list/f_94052000", .name = "虚数属性", .kind = .kaleid },
-    .{ .tmpl = "EquipFaces/list/f_94016400", .name = "黄金相扑", .kind = .np50_dmg },
-    .{ .tmpl = "EquipFaces/list/f_94020900", .name = "圣夜晚餐", .kind = .np50_dmg },
-    .{ .tmpl = "EquipFaces/list/f_94021000", .name = "魔性菩萨", .kind = .np50_dmg },
-    .{ .tmpl = "EquipFaces/list/f_94065600", .name = "舞在芙蓉", .kind = .np50_dmg },
-    .{ .tmpl = "EquipFaces/list/f_94062900", .name = "双马尾", .kind = .np50_dmg },
-    .{ .tmpl = "EquipFaces/list/f_94063600", .name = "冰雪战士", .kind = .np50_dmg },
-    .{ .tmpl = "EquipFaces/list/f_94018500", .name = "苍玉之魔法少女", .kind = .np50_dmg },
-    .{ .tmpl = "EquipFaces/list/f_94006500", .name = "2030年的碎片", .kind = .crit_star },
-    .{ .tmpl = "EquipFaces/list/f_94004000", .name = "宇宙棱镜", .kind = .crit_star },
+    .{ .tmpl = "equipfaces_cn/f_94035200", .name = "迦勒底午茶时光", .kind = .bond_qp },
+    .{ .tmpl = "equipfaces_cn/f_94019700", .name = "迦勒底午餐时光", .kind = .bond_qp },
+    .{ .tmpl = "equipfaces_cn/f_94039900", .name = "名侦探芙尔摩斯", .kind = .bond_qp },
+    .{ .tmpl = "equipfaces_cn/f_94007800", .name = "蒙娜丽莎", .kind = .bond_qp },
+    .{ .tmpl = "equipfaces_cn/f_94036900", .name = "贝拉·丽莎", .kind = .bond_qp },
+    .{ .tmpl = "equipfaces_cn/f_94003600", .name = "旅途的开始", .kind = .bond_qp },
+    .{ .tmpl = "equipfaces_cn/f_94004800", .name = "黑之圣杯", .kind = .black_grail },
+    .{ .tmpl = "equipfaces_cn/f_94060200", .name = "幻想公主", .kind = .black_grail },
+    .{ .tmpl = "equipfaces_cn/f_94003500", .name = "天之杯", .kind = .black_grail },
+    .{ .tmpl = "equipfaces_cn/f_94003400", .name = "万华镜", .kind = .kaleid },
+    .{ .tmpl = "equipfaces_cn/f_94053200", .name = "魔道元帅", .kind = .kaleid },
+    .{ .tmpl = "equipfaces_cn/f_94002800", .name = "虚数魔术", .kind = .kaleid },
+    .{ .tmpl = "equipfaces_cn/f_94052000", .name = "虚数属性", .kind = .kaleid },
+    .{ .tmpl = "equipfaces_cn/f_94016400", .name = "黄金相扑", .kind = .np50_dmg },
+    .{ .tmpl = "equipfaces_cn/f_94020900", .name = "圣夜晚餐", .kind = .np50_dmg },
+    .{ .tmpl = "equipfaces_cn/f_94021000", .name = "魔性菩萨", .kind = .np50_dmg },
+    .{ .tmpl = "equipfaces_cn/f_94065600", .name = "舞在芙蓉", .kind = .np50_dmg },
+    .{ .tmpl = "equipfaces_cn/f_94062900", .name = "双马尾", .kind = .np50_dmg },
+    .{ .tmpl = "equipfaces_cn/f_94063600", .name = "冰雪战士", .kind = .np50_dmg },
+    .{ .tmpl = "equipfaces_cn/f_94018500", .name = "苍玉之魔法少女", .kind = .np50_dmg },
+    .{ .tmpl = "equipfaces_cn/f_94006500", .name = "2030年的碎片", .kind = .crit_star },
+    .{ .tmpl = "equipfaces_cn/f_94004000", .name = "宇宙棱镜", .kind = .crit_star },
 };
 
 const ScannedCard = struct {
@@ -1170,7 +1170,7 @@ fn chooseManualServant(
 ) bool {
     const alloc = ctx.deps.allocator;
     var name_buf: [64]u8 = undefined;
-    const direct_name = std.fmt.bufPrint(&name_buf, "servant_face/f_{d}", .{servant_id}) catch "";
+    const direct_name = std.fmt.bufPrint(&name_buf, "servant_face_cn/f_{d}", .{servant_id}) catch "";
     if (direct_name.len > 0) {
         if (detect.findFriend(direct_name)) |p| return tapHit(ctx, p);
     }
@@ -1179,7 +1179,7 @@ fn chooseManualServant(
     var imgs = std.mem.splitScalar(u8, row.images_raw, ',');
     while (imgs.next()) |stem| {
         if (stem.len == 0) continue;
-        const tname = std.fmt.bufPrint(&name_buf, "servant_face/{s}", .{stem}) catch continue;
+        const tname = std.fmt.bufPrint(&name_buf, "servant_face_cn/{s}", .{stem}) catch continue;
         if (detect.findFriend(tname)) |p| return tapHit(ctx, p);
     }
 
@@ -1668,7 +1668,7 @@ test "choose 定向从者头像命中并点中心" {
         if (err == error.FileNotFound) return error.SkipZigTest;
         return err;
     };
-    paste.call(alloc, &store, &frame, "servant_face/f_1000010", 300, 300) catch |err| {
+    paste.call(alloc, &store, &frame, "servant_face_cn/f_1000010", 300, 300) catch |err| {
         if (err == error.FileNotFound) return error.SkipZigTest;
         return err;
     };
@@ -1690,7 +1690,7 @@ test "choose 定向从者头像命中并点中心" {
     const cfg = Config{ .servant_id = 1000010 };
     try std.testing.expect(choose(&ctx, &detect, &cfg, 0));
     try std.testing.expectEqual(@as(usize, 1), fake.taps.items.len);
-    var face = try store.loadImage("servant_face/f_1000010");
+    var face = try store.loadImage("servant_face_cn/f_1000010");
     defer face.deinit(alloc);
     const want_x: i32 = 300 + @as(i32, @intCast(face.width / 2));
     const want_y: i32 = 300 + @as(i32, @intCast(face.height / 2));
@@ -1700,10 +1700,10 @@ test "choose 定向从者头像命中并点中心" {
 
 test "parseConfig 解析与默认值" {
     const alloc = std.testing.allocator;
-    var cfg = try parseConfig(alloc, "{\"servant_id\":1000100,\"template\":\"servant_face/f_1000100\",\"max_refresh\":2}");
+    var cfg = try parseConfig(alloc, "{\"servant_id\":1000100,\"template\":\"servant_face_cn/f_1000100\",\"max_refresh\":2}");
     defer cfg.deinit(alloc);
     try std.testing.expectEqual(@as(i32, 1000100), cfg.servant_id);
-    try std.testing.expectEqualStrings("servant_face/f_1000100", cfg.template);
+    try std.testing.expectEqualStrings("servant_face_cn/f_1000100", cfg.template);
     try std.testing.expectEqual(@as(u32, 2), cfg.max_refresh);
     var empty = try parseConfig(alloc, "  ");
     defer empty.deinit(alloc);

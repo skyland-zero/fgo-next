@@ -8,5 +8,6 @@ logs/
 assets/cards-src/
 assets/portraits-src/
 assets/cards-missing.txt
+assets/atlas_cn_manifest.tsv
 servant_inventory.json
 servant_inventory_equips.json

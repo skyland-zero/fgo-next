@@ -60,7 +60,8 @@ const tool_defs = [_]ToolDef{
         .description = "按优先级在 ROI 内匹配多个模板，返回首个命中者（任务分支判定同款）",
         .schema = "{\"type\":\"object\",\"properties\":{\"names\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"x\":{\"type\":\"integer\",\"default\":0},\"y\":{\"type\":\"integer\",\"default\":0},\"w\":{\"type\":\"integer\",\"default\":1280},\"h\":{\"type\":\"integer\",\"default\":720},\"threshold\":{\"type\":\"number\",\"default\":0.05}},\"required\":[\"names\"]}",
     },
-    .{ .name = "ocr", .description = "识别 ROI 内文字（PP-OCRv4，未加载时报错）", .schema = "{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"integer\",\"default\":0},\"y\":{\"type\":\"integer\",\"default\":0},\"w\":{\"type\":\"integer\",\"default\":1280},\"h\":{\"type\":\"integer\",\"default\":720}}}" },
+    .{ .name = "ocr", .description = "识别 ROI 内文字（PP-OCRv4 rec 单行，ROI 需贴紧一行；未加载时报错）", .schema = "{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"integer\",\"default\":0},\"y\":{\"type\":\"integer\",\"default\":0},\"w\":{\"type\":\"integer\",\"default\":1280},\"h\":{\"type\":\"integer\",\"default\":720}}}" },
+    .{ .name = "ocr_area", .description = "OCR 检测+识别 ROI 内多行文字（PP-OCRv4 det+rec，按阅读顺序返回 lines；调试校准用）", .schema = "{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"integer\",\"default\":0},\"y\":{\"type\":\"integer\",\"default\":0},\"w\":{\"type\":\"integer\",\"default\":1280},\"h\":{\"type\":\"integer\",\"default\":720}}}" },
     .{ .name = "tap", .description = "点击屏幕坐标（1280x720 基准），用于验证识别出的落点", .schema = "{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"number\"},\"y\":{\"type\":\"number\"}},\"required\":[\"x\",\"y\"]}" },
     .{ .name = "swipe", .description = "滑动手势（1280x720 基准）", .schema = "{\"type\":\"object\",\"properties\":{\"x1\":{\"type\":\"number\"},\"y1\":{\"type\":\"number\"},\"x2\":{\"type\":\"number\"},\"y2\":{\"type\":\"number\"},\"duration_ms\":{\"type\":\"integer\",\"default\":300}},\"required\":[\"x1\",\"y1\",\"x2\",\"y2\"]}" },
     .{ .name = "key", .description = "Android 按键（默认 4=返回；3=Home，66=Enter，111=ESC）", .schema = "{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"integer\",\"default\":4}}}" },
@@ -80,7 +81,7 @@ const tool_defs = [_]ToolDef{
     .{
         .name = "identify_servant",
         .description = "从当前帧的 ROI 识别从者（只读）：归一化特征余弦相似度 + 次名 margin 判定，或缩放模板 SQDIFF；返回 id/名称/分数/次名/落点。用于校准选人与核验，不点击、不消耗材料",
-        .schema = "{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"integer\",\"default\":0},\"y\":{\"type\":\"integer\",\"default\":0},\"w\":{\"type\":\"integer\",\"default\":1280},\"h\":{\"type\":\"integer\",\"default\":720},\"method\":{\"type\":\"string\",\"enum\":[\"feature\",\"sqdiff\"],\"default\":\"feature\"},\"class\":{\"type\":\"string\",\"description\":\"可选：按职阶过滤候选（如 berserker/saber）\"},\"rarity\":{\"type\":\"integer\",\"description\":\"可选：按稀有度过滤候选\"},\"id\":{\"type\":\"string\",\"description\":\"可选：只识别指定图鉴ID（如 704000 摩根）\"},\"prefix\":{\"type\":\"string\",\"description\":\"模板前缀，默认 NarrowFigures/（完整立绘，列表卡面用）；servant_face/ 是脸部特写（战场卡用）\"},\"threshold\":{\"type\":\"number\",\"description\":\"feature 余弦阈值，默认 0.88；sqdiff 命中阈值，默认 0.22\"},\"margin\":{\"type\":\"number\",\"description\":\"feature 第一名与第二名最小差，默认 0.12\"}}}",
+        .schema = "{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"integer\",\"default\":0},\"y\":{\"type\":\"integer\",\"default\":0},\"w\":{\"type\":\"integer\",\"default\":1280},\"h\":{\"type\":\"integer\",\"default\":720},\"method\":{\"type\":\"string\",\"enum\":[\"feature\",\"sqdiff\"],\"default\":\"feature\"},\"class\":{\"type\":\"string\",\"description\":\"可选：按职阶过滤候选（如 berserker/saber）\"},\"rarity\":{\"type\":\"integer\",\"description\":\"可选：按稀有度过滤候选\"},\"id\":{\"type\":\"string\",\"description\":\"可选：只识别指定图鉴ID（如 704000 摩根）\"},\"prefix\":{\"type\":\"string\",\"description\":\"模板前缀，默认 servant_face_cn/（128/158px 列表头像格的眼部特征模板，x/y/w/h 传单个整格）；method=sqdiff 才可用 servant_card_cn/ 完整立绘\"},\"threshold\":{\"type\":\"number\",\"description\":\"feature 余弦阈值，默认 0.88；sqdiff 命中阈值，默认 0.22\"},\"margin\":{\"type\":\"number\",\"description\":\"feature 第一名与第二名最小差，默认 0.12\"}}}",
     },    .{ .name = "publish_log", .description = "向事件环写一条日志，用于给调试会话打标记", .schema = "{\"type\":\"object\",\"properties\":{\"level\":{\"type\":\"string\",\"default\":\"info\"},\"message\":{\"type\":\"string\"}},\"required\":[\"message\"]}" },
 };
 
@@ -522,9 +523,9 @@ const Server = struct {
             const sf = fgo.core_servant_face;
             const method_s = getStr(args, "method") orelse "feature";
             const use_feature = std.mem.eql(u8, method_s, "feature");
-            // 从者列表卡面对应完整立绘模板（MaaFgo NarrowFigures）；servant_face 是脸特写，
-            // 只适合战场卡牌归属识别，用在列表上会因构图不同导致分数失真。
-            const prefix = getStr(args, "prefix") orelse "NarrowFigures/";
+            // feature 路线对齐 MaaFgo formation_action：以列表头像格的眼部彩色特征识别，默认 servant_face_cn/；
+            // sqdiff 路线仍可显式传 prefix 用完整立绘/其它模板做旧式比对。
+            const prefix = getStr(args, "prefix") orelse "servant_face_cn/";
             const x = @as(i32, @intCast(getInt(args, "x", 0)));
             const y = @as(i32, @intCast(getInt(args, "y", 0)));
             const w = @as(i32, @intCast(getInt(args, "w", 1280)));
@@ -728,6 +729,30 @@ const Server = struct {
             defer ctx.deps.allocator.free(text);
             var r: Obj = .empty;
             try putString(&r, a, "text", text);
+            return self.okValue(a, .{ .object = r });
+        }
+        if (std.mem.eql(u8, name, "ocr_area")) {
+            const roi = getRect(args);
+            _ = ctx.refresh() catch return self.failEngine(a, "取帧失败");
+            const frame = ctx.frame() orelse return self.failText(a, "无帧");
+            var crop = ctx.cropImage(frame, roi) catch |err| {
+                const msg = try std.fmt.allocPrint(a, "裁剪失败: {s}", .{@errorName(err)});
+                return self.failText(a, msg);
+            };
+            defer crop.deinit(ctx.deps.allocator);
+            const ocr_impl = ctx.deps.ocr orelse return self.failText(a, "OCR 未启用");
+            const lines = ocr_impl.area(a, &crop) catch |err| {
+                const msg = try std.fmt.allocPrint(a, "OCR area 失败: {s}", .{@errorName(err)});
+                return self.failText(a, msg);
+            };
+            defer {
+                for (lines) |l| a.free(l);
+                a.free(lines);
+            }
+            var arr: Arr = .init(a);
+            for (lines) |l| try arr.append(.{ .string = try a.dupe(u8, l) });
+            var r: Obj = .empty;
+            try r.put(a, "lines", .{ .array = arr });
             return self.okValue(a, .{ .object = r });
         }
         if (std.mem.eql(u8, name, "match") or std.mem.eql(u8, name, "match_any") or std.mem.eql(u8, name, "wait_template")) {

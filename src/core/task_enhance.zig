@@ -13,6 +13,7 @@ const std = @import("std");
 const context = @import("context.zig");
 const vision = @import("../vision.zig");
 const tables = @import("../tables.zig");
+const servant_face = @import("servant_face.zig");
 const task_farm = @import("task_farm.zig");
 const task_mail = @import("task_mail.zig");
 
@@ -21,7 +22,21 @@ pub const task_ids = [_][]const u8{ "enhance", "skill-up", "append-skill" };
 
 const Rect = vision.Rect;
 const th: f64 = 0.14;
-const face_th: f64 = 0.22; // 已校准的 SQDIFF 阈值（MaaFgo CCOEFF 0.55 不做换算）
+const face_th: f64 = 0.22; // 旧整格 SQDIFF 阈值（仅 fallback/调试）
+
+// MaaFgo 眼部/面部特征区选人（密集列表 128px 格，6 列；实测 2026-12-17 MuMu 1280x720）：
+// 格原点 x=80+156*col、格尺寸 128；特征区相对格 (44,44,158,101)/158，48x38 彩色余弦，
+// 阈值 0.88 + 与次优格 margin 0.12（MaaFgo formation/bond 同参数）。
+const eye_feat_th: f32 = 0.88;
+const eye_feat_margin: f32 = 0.12;
+const dense_x0: f64 = 79.0;
+const dense_pitch_x: f64 = 156.0;
+const dense_cols: usize = 6;
+const dense_cell: f64 = 128.0;
+const dense_cell_half: i32 = 64;
+const dense_y_min: i32 = 125; // 眼睛区仍在标题栏下方可见的最小格原点 y
+const dense_y_max: i32 = 638; // 128*101/158≈81.8，保证眼睛区下沿不超出 720
+const dense_y_step: i32 = 2;
 
 const menu_roi = Rect{ .x = 1089, .y = 599, .w = 191, .h = 86 };
 const list_roi = Rect{ .x = 70, .y = 165, .w = 1160, .h = 530 };
@@ -30,6 +45,8 @@ const level_roi = Rect{ .x = 396, .y = 450, .w = 200, .h = 47 };
 const level_number_roi = Rect{ .x = 442, .y = 451, .w = 152, .h = 46 };
 const slot_roi = Rect{ .x = 394, .y = 194, .w = 80, .h = 84 };
 const result_touch_roi = Rect{ .x = 390, .y = 640, .w = 525, .h = 65 };
+/// 右下「强化」按钮区：全屏搜 upgrade_btn 会在顶部渐变/标题误命中（实测 0.099@464,61）。
+const upgrade_btn_roi = Rect{ .x = 1000, .y = 600, .w = 260, .h = 100 };
 const full = Rect{ .x = 0, .y = 0, .w = 1280, .h = 720 };
 const goto_roi = Rect{ .x = 900, .y = 280, .w = 340, .h = 120 };
 const backmenu_roi = Rect{ .x = 0, .y = 0, .w = 260, .h = 110 };
@@ -77,6 +94,16 @@ fn tapHit(ctx: *context.Context, name: []const u8, roi: Rect, label: []const u8)
     if (!h.found) return false;
     const n = vision.toNormalized(h.x, h.y);
     ctx.logf("debug", "点击 {s} ({d},{d})", .{ label, h.x, h.y });
+    ctx.tap(n.x, n.y) catch return false;
+    return true;
+}
+
+/// 严格阈值命中并直接点命中中心（避免判定与点击用两套阈值：notice_close 这类小模板会被白色字芯误吸）。
+fn tapHitStrict(ctx: *context.Context, name: []const u8, roi: Rect, threshold: f64, label: []const u8) bool {
+    const m = ctx.matchInfoQuiet(name, roi, threshold);
+    if (!m.hit.found) return false;
+    const n = vision.toNormalized(m.hit.x, m.hit.y);
+    ctx.logf("debug", "点击 {s} ({d},{d}) score={d:.3}", .{ label, m.hit.x, m.hit.y, m.score });
     ctx.tap(n.x, n.y) catch return false;
     return true;
 }
@@ -199,12 +226,6 @@ fn navigateToEnhance(ctx: *context.Context) bool {
             _ = ctx.sleepMs(800);
             continue;
         }
-        // 游戏公告弹窗（右上 X 字芯模板）：误点通知按钮时会弹出，关掉再继续导航
-        if (ctx.matchInfoQuiet("enhance/notice_close", Rect{ .x = 1180, .y = 0, .w = 100, .h = 110 }, 0.05).hit.found) {
-            _ = tapHit(ctx, "enhance/notice_close", Rect{ .x = 1180, .y = 0, .w = 100, .h = 110 }, "关闭公告弹窗");
-            _ = ctx.sleepMs(1000);
-            continue;
-        }
         // 残留素材选择页：先点左上「关闭」退回强化页（clear_all 模板命中为据）。
         if (ctx.matchInfoQuiet("enhance/clear_all", clear_all_roi, 0.30).hit.found) {
             _ = tapHit(ctx, "enhance/close_btn", Rect{ .x = 0, .y = 0, .w = 220, .h = 110 }, "关闭素材页");
@@ -252,6 +273,12 @@ fn navigateToEnhance(ctx: *context.Context) bool {
             const be = vision.toNormalized(950, 520);
             ctx.swipe(bs.x, bs.y, be.x, be.y, 800) catch {};
             _ = ctx.sleepMs(600);
+            continue;
+        }
+        // 公告弹窗（右上 X 字芯模板；必须在已知页面分支之后、且用紧阈值+命中中心点击，
+        // 否则「从者强化」标题白色字芯会被误判成 X 并在原地死循环）。
+        if (tapHitStrict(ctx, "enhance/notice_close", Rect{ .x = 1180, .y = 0, .w = 100, .h = 110 }, 0.02, "关闭公告弹窗")) {
+            _ = ctx.sleepMs(1000);
             continue;
         }
         if (tapHit(ctx, "inventory/menu", menu_roi, "打开 MENU")) {
@@ -341,11 +368,6 @@ fn navigateToSkillLike(ctx: *context.Context, mode: Mode) bool {
             _ = ctx.sleepMs(1000);
             continue;
         }
-        if (ctx.matchInfoQuiet("enhance/notice_close", Rect{ .x = 1180, .y = 0, .w = 100, .h = 110 }, 0.05).hit.found) {
-            _ = tapHit(ctx, "enhance/notice_close", Rect{ .x = 1180, .y = 0, .w = 100, .h = 110 }, "关闭公告弹窗");
-            _ = ctx.sleepMs(1000);
-            continue;
-        }
         if (onTapHint(ctx)) {
             if (!tapHit(ctx, "enhance/tap_hint", tap_hint_roi, "跳过结果演出")) {
                 tapRect(ctx, result_touch_roi, "跳过结果演出");
@@ -388,6 +410,12 @@ fn navigateToSkillLike(ctx: *context.Context, mode: Mode) bool {
                 ctx.swipe(s.x, s.y, e.x, e.y, 800) catch {};
             }
             _ = ctx.sleepMs(600);
+            continue;
+        }
+        // 公告弹窗：等已知页面分支（技能页/合成页/强化页）都判完再用紧阈值判，
+        // 避免列表页右上「从者强化」白色标题被字芯模板假命中导致反复点空白。
+        if (tapHitStrict(ctx, "enhance/notice_close", Rect{ .x = 1180, .y = 0, .w = 100, .h = 110 }, 0.02, "关闭公告弹窗")) {
+            _ = ctx.sleepMs(1000);
             continue;
         }
         if (tapHit(ctx, "inventory/menu", menu_roi, "打开 MENU")) {
@@ -511,13 +539,34 @@ fn selectServant(ctx: *context.Context, catalog: []const tables.ServantListRow, 
         var images = std.mem.splitScalar(u8, row.images_raw, ',');
         while (images.next()) |stem| {
             if (stem.len == 0 or stem_count >= stem_names.len) continue;
-            stem_names[stem_count] = std.fmt.allocPrint(ctx.deps.allocator, "servant_face/{s}", .{stem}) catch continue;
+            stem_names[stem_count] = std.fmt.allocPrint(ctx.deps.allocator, "servant_face_cn/{s}", .{stem}) catch continue;
             stem_count += 1;
         }
     }
     defer {
         for (stem_names[0..stem_count]) |nm| ctx.deps.allocator.free(nm);
     }
+    var stem_feats: [8][]f32 = .{ &.{}, &.{}, &.{}, &.{}, &.{}, &.{}, &.{}, &.{} };
+    var any_feat = false;
+    defer {
+        for (stem_feats) |f| if (f.len > 0) ctx.deps.allocator.free(f);
+    }
+    for (stem_names[0..stem_count], 0..) |nm, si| {
+        const feat = ctx.deps.allocator.alloc(f32, servant_face.color_feature_len) catch continue;
+        if (servant_face.fillTemplateEyeFeature(ctx, ctx.deps.allocator, nm, feat)) {
+            stem_feats[si] = feat;
+            any_feat = true;
+        } else {
+            ctx.deps.allocator.free(feat);
+            ctx.logf("warn", "头像模板 {s} 眼部特征加载失败，跳过", .{nm});
+        }
+    }
+    if (!any_feat) {
+        ctx.logf("error", "目标从者 {s} 无可用的眼部特征模板（servant_face_cn/{s}），停机", .{ row.name, row.images_raw });
+        return false;
+    }
+    const feat_scratch = ctx.deps.allocator.alloc(f32, servant_face.color_feature_len) catch return false;
+    defer ctx.deps.allocator.free(feat_scratch);
     const Banned = struct { stem_idx: usize, x: i32, y: i32 };
     var banned: [32]Banned = undefined;
     for (&banned) |*b| b.* = .{ .stem_idx = 9999, .x = -9999, .y = -9999 };
@@ -537,28 +586,92 @@ fn selectServant(ctx: *context.Context, catalog: []const tables.ServantListRow, 
     var round: usize = 0;
     while (round < 80 and !ctx.isCancelled()) : (round += 1) {
         if (!refreshOk(ctx)) return false;
+        const fimg = ctx.frame() orelse {
+            ctx.log("error", "取帧失败，停机保留现场");
+            return false;
+        };
         var hit_point: ?Point = null;
         var hit_stem: usize = 0;
-        var best_score: f64 = 2.0;
-        for (stem_names[0..stem_count], 0..) |name, stem_idx| {
-            for ([_]u32{ 72, 84, 96, 104, 118, 132, 158 }) |sz| {
-                // 候选生成阈值用已校准 face_th=0.22：0.14 会漏掉部分阶段脸图（如摩根三阶）；
-                // 身份核验由选中页 HP/攻击力数值指纹把关，误候选会被拒并记黑名单。
-                const info = ctx.matchResizedInfo(name, sz, sz, list_roi, face_th);
-                // 底部半露行中心不可靠（模板会错位匹配到邻格）：跳过，滑动一页后整格可见再点。
-                if (!info.hit.found or info.score >= best_score or info.hit.y > 600) continue;
-                var is_banned = false;
-                for (banned[0..banned_count]) |b| {
-                    if (b.stem_idx == stem_idx and @abs(b.x - info.hit.x) <= 20 and @abs(b.y - info.hit.y) <= 20) {
-                        is_banned = true;
-                        break;
+        var best_score: f64 = -2.0;
+        var second_score: f32 = -2.0;
+        var best_col: usize = 0;
+        var best_origin_y: i32 = 0;
+        var best_origin_x: i32 = 0;
+        // 眼部/面部特征区滑动扫描：x 固定 6 列（密集 128px 格），y 以 2px 步进覆盖视口，
+        // 不依赖列表滚动停靠位置；只用目标从者的全部灵基头像模板比对，取全局最优格。
+        {
+            var y: i32 = dense_y_min;
+            while (y <= dense_y_max) : (y += dense_y_step) {
+                for (0..dense_cols) |col| {
+                    const cx: f64 = dense_x0 + dense_pitch_x * @as(f64, @floatFromInt(col));
+                    if (!servant_face.fillCellEyeFeature(fimg, cx, @floatFromInt(y), dense_cell, dense_cell, feat_scratch)) continue;
+                    const center_x: i32 = @as(i32, @intFromFloat(cx)) + dense_cell_half;
+                    const center_y: i32 = y + dense_cell_half;
+                    var is_banned = false;
+                    for (banned[0..banned_count]) |b| {
+                        if (@abs(b.x - center_x) <= 24 and @abs(b.y - center_y) <= 24) {
+                            is_banned = true;
+                            break;
+                        }
+                    }
+                    if (is_banned) continue;
+                    var cell_best: f32 = -2.0;
+                    var cell_best_i: usize = 0;
+                    for (stem_feats[0..stem_count], 0..) |feat, si| {
+                        if (feat.len == 0) continue;
+                        var dot: f32 = 0;
+                        for (feat_scratch, feat) |a, b| dot += a * b;
+                        if (dot > cell_best) {
+                            cell_best = dot;
+                            cell_best_i = si;
+                        }
+                    }
+                    const same_cluster = (col == best_col and @abs(y - best_origin_y) <= 64);
+                    if (cell_best > best_score) {
+                        if (!same_cluster and best_score > -1.5) second_score = @floatCast(best_score);
+                        best_score = cell_best;
+                        hit_stem = cell_best_i;
+                        best_col = col;
+                        best_origin_y = y;
+                        best_origin_x = @intFromFloat(cx);
+                    } else if (cell_best > second_score and !same_cluster) {
+                        second_score = cell_best;
                     }
                 }
-                if (is_banned) continue;
-                best_score = info.score;
-                hit_point = .{ .x = info.hit.x, .y = info.hit.y };
-                hit_stem = stem_idx;
             }
+        }
+        // 粗扫(2px)后在最优格附近逐像素精化，拿到真实峰值分数与格原点。
+        if (best_score >= 0.70) {
+            var ry: i32 = @max(dense_y_min, best_origin_y - 2);
+            const ry_end: i32 = @min(dense_y_max, best_origin_y + 2);
+            while (ry <= ry_end) : (ry += 1) {
+                const cx: f64 = dense_x0 + dense_pitch_x * @as(f64, @floatFromInt(best_col));
+                if (!servant_face.fillCellEyeFeature(fimg, cx, @floatFromInt(ry), dense_cell, dense_cell, feat_scratch)) continue;
+                for (stem_feats[0..stem_count], 0..) |feat, si| {
+                    if (feat.len == 0) continue;
+                    var dot: f32 = 0;
+                    for (feat_scratch, feat) |a, b| dot += a * b;
+                    if (@as(f64, dot) > best_score) {
+                        best_score = dot;
+                        hit_stem = si;
+                        best_origin_y = ry;
+                    }
+                }
+            }
+        }
+        const margin_ok = second_score <= -1.5 or (best_score - @as(f64, second_score) >= eye_feat_margin);
+        if (best_score >= eye_feat_th and margin_ok) {
+            hit_point = .{
+                .x = best_origin_x + dense_cell_half,
+                .y = best_origin_y + dense_cell_half,
+            };
+            ctx.logf("debug", "eye-feature candidate stem={s} score={d:.3} second={d:.3} cell=({d},{d}) center=({d},{d})", .{
+                stem_names[hit_stem], best_score, second_score, best_origin_x, best_origin_y, hit_point.?.x, hit_point.?.y,
+            });
+        } else if (best_score > -1.5) {
+            ctx.logf("debug", "eye-feature miss best={d:.3} second={d:.3} col={d} cellY={d}", .{
+                best_score, second_score, best_col, best_origin_y,
+            });
         }
         if (hit_point) |c| {
             const stem = stem_names[hit_stem];
@@ -704,7 +817,9 @@ fn hasAnyText(ctx: *context.Context, roi: Rect, needles: []const []const u8) boo
 }
 
 fn materialStop(ctx: *context.Context, mode: Mode) ?StopReason {
-    if (anyHit(ctx, &.{ "enhance/no_material", "enhance/item_short" })) return .material_short;
+    // no_material = 置灰态「强化」按钮本身：限按钮区（2026-12-17 实测灰态 0.001、可用态 0.45）。
+    if (hit(ctx, "enhance/no_material", upgrade_btn_roi)) return .material_short;
+    if (hit(ctx, "enhance/item_short", Rect{ .x = 330, .y = 60, .w = 400, .h = 100 })) return .material_short;
     if (hit(ctx, "enhance/level_full", full)) return .level_full;
     if (mode == .append_skill and hit(ctx, "enhance/coin_short", full)) return .material_short;
     return null;
@@ -915,9 +1030,11 @@ fn selectMaterialsManual(ctx: *context.Context, opts: task_farm.FarmOptions) Fee
 
 /// 一次「点升级按钮 → 二次确认 → 等结果」，返回停机原因。
 fn upgradeOnce(ctx: *context.Context, mode: Mode) StopReason {
-    if (!tapHit(ctx, "enhance/upgrade_btn", full, "强化按钮") and
-        !tapHit(ctx, "enhance/upgrade_btn2", full, "强化按钮2"))
+    if (!tapHit(ctx, "enhance/upgrade_btn", upgrade_btn_roi, "强化按钮") and
+        !tapHit(ctx, "enhance/upgrade_btn2", upgrade_btn_roi, "强化按钮2"))
     {
+        // 「强化」置灰（no_material）：素材不足，属预期停点而非失败。
+        if (hit(ctx, "enhance/no_material", upgrade_btn_roi)) return .material_short;
         return .failed;
     }
     _ = ctx.sleepMs(1000);
@@ -1069,6 +1186,13 @@ fn runSkillLike(ctx: *context.Context, opts: task_farm.FarmOptions, progress: ta
             // 选中渲染未完成时点「强化」会误命中别处：等页面刷新出已选状态。
             _ = ctx.sleepMs(900);
             if (!refreshOk(ctx)) return false;
+            // 「强化」置灰（enhance/no_material，2026-12-17 实测灰态 0.001）：当前所选技能素材不足，
+            // 记下原因并转下一个技能（其它技能可能仍可继续升到素材上限）。
+            if (hit(ctx, "enhance/no_material", upgrade_btn_roi)) {
+                ctx.logf("info", "{s}{d} 所需道具不足，停在该槽（当前 Lv.{d}，目标 {d}），继续下一{s}", .{ slot_label, slot_i + 1, level, target, slot_label });
+                reason = "item_short";
+                break;
+            }
 
             if (mode == .append_skill and hit(ctx, "enhance/unlock_btn", full)) {
                 if (unlock_allowed) {
@@ -1115,8 +1239,8 @@ fn runSkillLike(ctx: *context.Context, opts: task_farm.FarmOptions, progress: ta
                     break;
                 },
                 .material_short, .level_full => {
+                    // 技能页素材不足：只停当前技能槽，继续尝试下一个技能。
                     reason = "material_stop";
-                    stop_all = true;
                     break;
                 },
                 .failed => {
@@ -1138,7 +1262,7 @@ fn runSkillLike(ctx: *context.Context, opts: task_farm.FarmOptions, progress: ta
         ctx.logf("info", "{s}{d} 小结：Lv.{d}→Lv.{d}（目标 {d}）原因={s}", .{ slot_label, slot_i + 1, s0, s1, target, reason });
     }
     progress.set(progress.ptr, "已停止", actions);
-    ctx.logf("info", "技能升级结束（操作 {d} 次）", .{actions});
+    ctx.logf("info", "技能升级结束（操作 {d} 次；原因=item_short 表示所需道具不足）", .{actions});
     return true;
 }
 
@@ -1209,8 +1333,8 @@ fn runEnhance(ctx: *context.Context, opts: task_farm.FarmOptions, progress: task
             if (!tapHit(ctx, "enhance/ascend_btn", full, "前往灵基再临")) break;
             _ = ctx.sleepMs(1500);
             if (!refreshOk(ctx)) return false;
-            if (!tapHit(ctx, "enhance/upgrade_btn", full, "再临强化") and
-                !tapHit(ctx, "enhance/upgrade_btn2", full, "再临强化2"))
+            if (!tapHit(ctx, "enhance/upgrade_btn", upgrade_btn_roi, "再临强化") and
+                !tapHit(ctx, "enhance/upgrade_btn2", upgrade_btn_roi, "再临强化2"))
             {
                 ctx.log("error", "再临页未找到「强化」按钮（素材不足？），停机保留现场");
                 return false;

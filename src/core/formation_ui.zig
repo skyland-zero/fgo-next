@@ -478,7 +478,7 @@ fn buildServantFeatures(alloc: std.mem.Allocator, ctx: *context.Context, srows: 
         var stems = std.mem.splitScalar(u8, row.images_raw, ',');
         while (stems.next()) |stem| {
             if (stem.len == 0) continue;
-            const name = std.fmt.allocPrint(alloc, "NarrowFigures/{s}", .{stem}) catch continue;
+            const name = std.fmt.allocPrint(alloc, "servant_card_cn/{s}", .{stem}) catch continue;
             defer alloc.free(name);
             _ = appendTemplateFeature(ctx, &out, name);
         }
@@ -496,7 +496,7 @@ fn buildEquipFeatures(alloc: std.mem.Allocator, ctx: *context.Context, erows: []
         var stems = std.mem.splitScalar(u8, row.images_raw, ',');
         while (stems.next()) |stem| {
             if (stem.len == 0) continue;
-            const name = std.fmt.allocPrint(alloc, "EquipFaces/team/{s}", .{stem}) catch continue;
+            const name = std.fmt.allocPrint(alloc, "equipfaces_cn/{s}", .{stem}) catch continue;
             defer alloc.free(name);
             _ = appendTemplateFeature(ctx, &out, name);
         }
@@ -558,12 +558,13 @@ fn bestFeatureMatch(
 }
 
 fn servantCardCrop(slot: Rect) Rect {
-    // MaaFgo current_bond_completion_action: 编队卡 NarrowFigures (185x184) 固定在槽位 y+64。
+    // 编队卡 ROI 沿用旧 MaaFgo 几何（185x184，槽位 y+64）；模板已换成 CN 卡面
+    // servant_card_cn（360x509 JPG），特征比对按固定尺寸抽取，ROI 待真机复核。
     return .{ .x = slot.x, .y = slot.y + 64, .w = 185, .h = 184 };
 }
 
 fn equipCardCrop(slot: Rect) Rect {
-    // MaaFgo EQUIP_TEAM_ROIS(187x120)，EquipFaces/team 模板 152x86 水平居中、顶部在槽位 y-1。
+    // EQUIP_TEAM_ROIS 仍为 187x120；模板换成 CN EquipFaces（150x68），水平居中、顶部 y-1，待真机复核。
     return .{ .x = slot.x + @divTrunc(slot.w - 152, 2), .y = slot.y - 1, .w = 152, .h = 86 };
 }
 
@@ -768,7 +769,7 @@ fn chooseServantFromList(ctx: *context.Context, images_raw: []const u8, max_swip
     var it = std.mem.splitScalar(u8, images_raw, ',');
     while (it.next()) |stem| {
         if (stem.len == 0) continue;
-        const name = std.fmt.allocPrint(alloc, "servant_face/{s}", .{stem}) catch continue;
+        const name = std.fmt.allocPrint(alloc, "servant_face_cn/{s}", .{stem}) catch continue;
         names.append(alloc, name) catch alloc.free(name);
     }
     if (names.items.len == 0) return false;
@@ -852,7 +853,7 @@ fn selectEquipForSlot(ctx: *context.Context, erows: []const tables.EquipListRow,
     };
     const stem = firstTemplateStem(row.images_raw);
     if (stem.len == 0) return false;
-    const tpl = std.fmt.allocPrint(ctx.deps.allocator, "EquipFaces/list/{s}", .{stem}) catch return false;
+    const tpl = std.fmt.allocPrint(ctx.deps.allocator, "equipfaces_cn/{s}", .{stem}) catch return false;
     defer ctx.deps.allocator.free(tpl);
     // 旧礼装已在 applyLineup 预清理阶段卸下；这里点槽进入概念礼装选择页，直接选目标礼装并点决定。
     tapRect(ctx, slot_roi, "选择礼装槽");

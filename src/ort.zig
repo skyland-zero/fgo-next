@@ -328,6 +328,7 @@ pub const OrtOcr = struct {
         .text = textFn,
         .int = intFn,
         .area = areaFn,
+        .area_filtered = areaFilteredFn,
         .text_batch = textBatchFn,
     };
 
@@ -464,10 +465,19 @@ pub const OrtOcr = struct {
         const self = selfOf(ptr);
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        return self.areaLocked(alloc, img);
+        return self.areaLocked(alloc, img, .{});
     }
 
-    fn areaLocked(self: *OrtOcr, alloc: std.mem.Allocator, img: *const vision.RgbaImage) ocr_mod.OcrError![][]const u8 {
+    fn areaFilteredFn(alloc: std.mem.Allocator, ptr: *anyopaque, img: *const vision.RgbaImage, filter: ocr_mod.AreaFilter) ocr_mod.OcrError![][]const u8 {
+        const self = selfOf(ptr);
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return self.areaLocked(alloc, img, filter);
+    }
+
+    fn areaLocked(self: *OrtOcr, alloc: std.mem.Allocator, img: *const vision.RgbaImage, filter: ocr_mod.AreaFilter) ocr_mod.OcrError![][]const u8 {
+        const dbg = env.isSet(alloc, "FGO_OCR_BOX_DEBUG");
+        const t0: i64 = if (dbg) @intCast(@divTrunc(std.Io.Timestamp.now(self.io, .awake).toNanoseconds(), 1_000_000)) else 0;
         self.ensureDetLocked();
         const det = self.det orelse return error.OcrUnavailable;
         const rec = self.rec orelse return error.OcrUnavailable;
@@ -475,7 +485,8 @@ pub const OrtOcr = struct {
 
         // det 推理 -> boxes（复制出坐标后立即释放输出值）
         try self.ensureDetBuf(3 * 960 * 960);
-        const dd = preprocessDet(img, self.det_buf);
+        const det_limit_eff: f64 = if (filter.det_max_side > 0) @floatFromInt(filter.det_max_side) else det_limit;
+        const dd = preprocessDet(img, self.det_buf, det_limit_eff);
         const det_data = self.det_buf[0 .. 3 * dd.nw * dd.nh];
         const det_shape = [_]i64{ 1, 3, @intCast(dd.nh), @intCast(dd.nw) };
         const det_out = try self.runBatch(det, det_data, &det_shape);
@@ -493,6 +504,34 @@ pub const OrtOcr = struct {
         }
 
         sortReadingOrder(boxes.items);
+
+        if (filter.skip_wide_short) {
+            var kept: usize = 0;
+            for (boxes.items) |b| {
+                var minx: f64 = b.pts[0].x;
+                var maxx: f64 = b.pts[0].x;
+                var miny: f64 = b.pts[0].y;
+                var maxy: f64 = b.pts[0].y;
+                for (b.pts[1..]) |p| {
+                    minx = @min(minx, p.x);
+                    maxx = @max(maxx, p.x);
+                    miny = @min(miny, p.y);
+                    maxy = @max(maxy, p.y);
+                }
+                const bw = maxx - minx;
+                const bh = maxy - miny;
+                // 详情面板只需要标题/标签/数值行：左侧小字（充能时间等）与右侧正文描述
+                // （小字号 h<=21 且中等宽度）跳过 rec，标题行字号更大（h>=22）保留。
+                // 宽高比决定 rec 输入宽度 W=48*w/h：长正文行 W 常达 950~1100，
+                // 跳过 W>=900 的昂贵行；标题/标签行宽度通常 W<=820，全部保留。
+                // 左侧小框全部保留（避免漏掉「技能N」标签等短行）。
+                if (minx >= 150 and bw * 48 >= 900 * bh) continue;
+                boxes.items[kept] = b;
+                kept += 1;
+            }
+            boxes.shrinkRetainingCapacity(kept);
+        }
+        const t_det_done: i64 = if (dbg) @intCast(@divTrunc(std.Io.Timestamp.now(self.io, .awake).toNanoseconds(), 1_000_000)) else 0;
 
         const n = boxes.items.len;
         const widths = alloc.alloc(usize, n) catch return error.OutOfMemory;
@@ -560,6 +599,30 @@ pub const OrtOcr = struct {
             }
         }
         alloc.free(done);
+        if (dbg) {
+            const t1: i64 = @intCast(@divTrunc(std.Io.Timestamp.now(self.io, .awake).toNanoseconds(), 1_000_000));
+            std.debug.print("[ocrtime] total={d}ms det={d}ms rec={d}ms boxes={d}\n", .{ t1 - t0, t_det_done - t0, t1 - t_det_done, n });
+        }
+        if (dbg) {
+            for (boxes.items, 0..) |b, i| {
+                var minx: f64 = b.pts[0].x;
+                var maxx: f64 = b.pts[0].x;
+                var miny: f64 = b.pts[0].y;
+                var maxy: f64 = b.pts[0].y;
+                for (b.pts[1..]) |p| {
+                    minx = @min(minx, p.x);
+                    maxx = @max(maxx, p.x);
+                    miny = @min(miny, p.y);
+                    maxy = @max(maxy, p.y);
+                }
+                const bw: i32 = @intFromFloat(maxx - minx);
+                const bh: i32 = @intFromFloat(maxy - miny);
+                std.debug.print("[ocrbox] #{d} x={d} y={d} w={d} h={d} W={d} conf={d:.2} text={s}\n", .{
+                    i, @as(i32, @intFromFloat(minx)), @as(i32, @intFromFloat(miny)), bw, bh, widths[i], b.score,
+                    if (i < results.len) results[i] else "",
+                });
+            }
+        }
         return results;
     }
 };
@@ -760,10 +823,10 @@ fn parseDigits(text: []const u8) i64 {
 
 const DetDims = struct { nw: usize, nh: usize, sx: f64, sy: f64 };
 
-fn preprocessDet(img: *const vision.RgbaImage, out: []f32) DetDims {
+fn preprocessDet(img: *const vision.RgbaImage, out: []f32, limit: f64) DetDims {
     const fw = img.width;
     const fh = img.height;
-    const scale = @min(det_limit / @max(@as(f64, @floatFromInt(fw)), @as(f64, @floatFromInt(fh))), 1.0);
+    const scale = @min(limit / @max(@as(f64, @floatFromInt(fw)), @as(f64, @floatFromInt(fh))), 1.0);
     const nw_f = @floor(@as(f64, @floatFromInt(fw)) * scale / 32.0 + 0.5) * 32.0;
     const nh_f = @floor(@as(f64, @floatFromInt(fh)) * scale / 32.0 + 0.5) * 32.0;
     const nw: usize = @intFromFloat(@max(@as(f64, 32), nw_f));
