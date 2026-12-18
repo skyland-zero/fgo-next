@@ -34,9 +34,9 @@ pub const Options = struct {
 
 /// 识别驱动推进战前/战中剧情对白（复用 detect_interlude 只读原语）。
 pub fn stepStoryDialogue(ctx: *context.Context, blocked_tries: *usize) bool {
-    if (il_mod.hasConfirmYes(ctx)) {
+    if (il_mod.findConfirmYes(ctx)) |yes| {
         blocked_tries.* = 0;
-        keys.tapCenter(ctx, il_mod.confirm_yes);
+        keys.tapCenter(ctx, .{ .x = yes.x, .y = yes.y, .w = 1, .h = 1 });
         _ = ctx.sleepMs(350);
         return true;
     }

@@ -705,8 +705,8 @@ pub fn findRestrictionClose(ctx: *const context.Context) ?context.MatchHit {
 }
 
 pub fn hasRestriction(ctx: *const context.Context) bool {
-    // 静态标题 + 按钮均走 mask 模板（先发成员不足；不再用 OCR）。
-    if (!ctx.match("battle/restriction_members", restriction, 0.10).found) return false;
+    // 静态标题 + 按钮均走 mask 模板（先发成员不足；白芯+暗描边 mask，正样本 0.000，亮底负样本 >=0.136）。
+    if (!ctx.match("battle/restriction_members", restriction, 0.08).found) return false;
     return findRestrictionClose(ctx) != null;
 }
 
@@ -832,14 +832,38 @@ pub fn hasSkip(ctx: *const context.Context) bool {
     return true;
 }
 
+pub fn findConfirmYes(ctx: *const context.Context) ?context.MatchHit {
+    const hit = ctx.match("battle/是", confirm_yes, 0.08);
+    return if (hit.found) hit else null;
+}
+
 pub fn hasConfirmYes(ctx: *const context.Context) bool {
-    return ctx.match("battle/是", confirm_yes, 0.08).found;
+    return findConfirmYes(ctx) != null;
 }
 
 /// 关卡中断确认框的「是」按钮（字芯 mask 模板；正样本 0.000，列表/动画/结算页 >=0.27）。
 /// 旧整块白胶囊模板会在胜利结算等白按钮画面误命中，故不再用整块矩形。
+pub fn findQuestAbortConfirm(ctx: *const context.Context) ?context.MatchHit {
+    const hit = ctx.match("settle/quest_abort_yes_text", .{ .x = 700, .y = 500, .w = 300, .h = 100 }, 0.10);
+    return if (hit.found) hit else null;
+}
+
 pub fn hasQuestAbortConfirm(ctx: *const context.Context) bool {
-    return ctx.match("settle/quest_abort_yes_text", .{ .x = 700, .y = 500, .w = 300, .h = 100 }, 0.10).found;
+    return findQuestAbortConfirm(ctx) != null;
+}
+
+/// 队伍确认页在场（底部「变更配置」按钮模板；编辑页无此按钮）。
+pub fn isFormationConfirmPage(ctx: *const context.Context) bool {
+    const confirm_roi = Rect{ .x = 160, .y = 640, .w = 125, .h = 75 };
+    return ctx.match("bond_fill/config_change", confirm_roi, 0.06).found;
+}
+
+/// 队伍编制（编辑）页右下「决定」按钮：确认页以「变更配置」按钮为准，避免误命中「战斗开始」。
+pub fn findFormationEditDecide(ctx: *const context.Context) ?context.MatchHit {
+    if (isFormationConfirmPage(ctx)) return null;
+    const decide_roi = Rect{ .x = 1070, .y = 620, .w = 200, .h = 95 };
+    const hit = ctx.match("bond_fill/formation_confirm", decide_roi, 0.06);
+    return if (hit.found) hit else null;
 }
 
 /// 右上「跳过」文字与箭头置灰禁用（实测可用白字 luma>200，置灰 max<=140），

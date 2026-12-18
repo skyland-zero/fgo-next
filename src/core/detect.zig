@@ -764,16 +764,20 @@ pub const Detect = struct {
         return out;
     }
 
-    /// 封印态（角色封印或技能封印图标）。
+    /// 封印态（「指令卡封印」横幅 / 「无法行动」/ 卡色封印图标）。
     pub fn isCardSealed(self: *const Detect) [5]bool {
         var out: [5]bool = @splat(false);
         for (&out, 0..) |*v, i| {
             const x = 76 + 257 * @as(i32, @intCast(i));
-            const y = 44 + 257 * @as(i32, @intCast(i));
-            v.* = self.has("charasealed", rr(x, 479, x + 149, 533), 0.3) or
-                self.has("cardsealedarts", rr(y, 492, y + 24, 528), 0.14) or
-                self.has("cardsealedquick", rr(y, 492, y + 24, 528), 0.14) or
-                self.has("cardsealedbuster", rr(y, 492, y + 24, 528), 0.14);
+            const ix = 44 + 257 * @as(i32, @intCast(i));
+            // 国服「指令卡封印」字芯+描边 mask 模板（152×42，与卡色无关）：
+            // 正样本（参考帧两张封印卡）0.000~0.010；负样本（未封印卡/受限页/菜单/战斗）≥0.159。
+            const text_seal = self.has("battle/card_sealed_text", rr(x - 6, 477, x + 158, 533), 0.10);
+            v.* = text_seal or
+                self.has("charasealed", rr(x, 479, x + 149, 533), 0.3) or
+                self.has("cardsealedarts", rr(ix, 492, ix + 24, 528), 0.14) or
+                self.has("cardsealedquick", rr(ix, 492, ix + 24, 528), 0.14) or
+                self.has("cardsealedbuster", rr(ix, 492, ix + 24, 528), 0.14);
         }
         return out;
     }

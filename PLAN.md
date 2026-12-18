@@ -587,6 +587,15 @@ data: {"kind":"frame","seq":77,"time":"…"}
   - 修复：按实机战斗菜单帧重裁字芯/描边 mask（164×44，ROI 正 0.0066；关闭菜单后 ROI 负 1.408~1.449）；`ensureBattleSettingsOptimal` 菜单等待放宽到 14×150ms，标题漏识别但命中右上关闭叉号模板时自动关闭恢复；`battle.zig` 回合开始分支先识别并关闭残留「战斗菜单」再计回合；`detect.findTopRightCross` 拆出叉号检测。
   - 验证：临时 prefix `zig build dev-mcp` 与 `zig build` exit 0；`dev/devbuild.ps1 -Target mcp` 重建并重启 watcher：02:52:52 战斗设置核对完成（关/关/开，无误触开关），02:53:42 战斗胜利（回合 2），02:53:52 正常进入下一幕间流程，不再误报「确认关卡中断弹窗」（`settle/quest_abort_yes_text` 生效）。
 
+- ✅ 受限编队自动编队/指定助战修复 + 指令卡封印识别（2026-12-18）：
+  - **受限编队（先发成员不足）**：
+    - 根因一：`handleRestrictedFormation` 在页面存在「自动编队」按钮时走旧分支，点固定坐标后 `waitFormation` 被弹窗下仍可见的通用 `battlebegin` 模板提前判定成功，随后误报「先发位仍空缺，跳过该幕间」；实机验证应点「自动编队」→「自动编成」确认弹窗 → 队伍编制页「决定」→ 回到队伍确认页（Salieri 助战已编入）。
+    - 根因二：跳过受限幕间循环在每次返回后无条件点固定 `confirm_yes`（且不在识别到中断弹窗时点击），随后 `reenterFromHome` 无日志等待触发 stall 并 panic；
+    - 修复：`handleRestrictedFormation` 统一优先模板命中「自动编队」按钮中心 → 处理 `hasAutoFormationConfirm` → 处理编制页 `bond_fill/formation_confirm`「决定」→ `isFormationConfirmPage`（`bond_fill/config_change`）复核完成；`tryRestrictedServant` 改为左侧限制面板 det+rec 多行 OCR（单行 rec 多行读空），回助战前仅在 `findQuestAbortConfirm` 命中时点其中心；跳过循环抽成 `backOutToInterludeArea`，仅识别到中断弹窗才点「是」；取消/关闭/确认/中断点击均改用模板命中中心；
+    - 模板：重裁 `battle/restriction_members.png`（228×42，白芯 luma≥190 + 暗描边邻接；正 0.000，亮底确认页负 0.1365、编制页 0.1551，旧白芯版 0.012 会误命中），`hasRestriction` thr 0.08；
+  - **指令卡封印**：新增 `battle/card_sealed_text.png`（152×42，davinci-workshop MIT CN 实拍 `battle_command_cn_seal.png` 归一化裁剪 (336,484,152,42) 「指令卡封印」白芯+暗描边 mask）；`detect.isCardSealed` 在 `rr(76+257i-6,477,76+257i+158,533)` 内先匹配该模板 thr 0.10（正 0.000/0.010，负 ≥0.159），保留旧 `charasealed`/`cardsealedarts/quick/buster` 作为补充，与卡色无关；
+  - **验证**：`zig build dev-mcp -Doptimize=Debug --prefix <temp>` 与 `zig build --prefix <temp>` 均 exit 0；`dev/devbuild.ps1 -Target mcp` 重建并重启 watcher（03:17:29），受限确认页正常进入战斗（03:18:29 战斗开始，设置核对通过）。
+
 ## 5. 编译与资源纪律
 
 - 依赖预算：除 `third_party/` 的单头文件外零外部依赖；新增任何库先过

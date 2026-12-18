@@ -159,10 +159,11 @@ AGPL-3.0）`assets/resource/cn/image/`，已登记：
 | `battle/menu_title.png`（164×44） | MuMu 国服实机截图（2026-12-18 战斗菜单帧，1280×720 归一化）紧贴标题裁剪 `(556,90,164,44)`，仅保留亮度≥100 的字芯/蓝描边 | 正：实机菜单 0.0066；负：R 帧关闭菜单后 ROI 内 1.408~1.449（旧 210×62 版把标题上方亮背景裁入 mask，暗背景战斗里误匹配「撤退」白按钮导致菜单无法确认）；`findBattleMenuClose` 标题确认 + 叉号定位，thr 0.12 |
 | `battle/setting_skill.png`、`setting_np.png`、`setting_shorten.png` | 同上（战斗菜单三行设置标签） | 正：各 0.0000；负：动画/技能页 ≥0.22；`turn.ensureBattleSettingsOptimal`，thr 0.10 |
 | `battle/toggle_on.png`（52×48） | 同上（「缩短敌人消失时间」开态圆钮） | 正：0.0000；关态 0.17；`isBattleToggleOn` 辅助，thr 0.10 |
+| `battle/card_sealed_text.png`（152×42） | fgo-davinci-workshop（MIT）CN 实拍 `battle_command_cn_seal.png` 归一化 1280×720 裁剪 `(336,484,152,42)`（「指令卡封印」白芯+暗描边 mask） | 正：封印卡 0.0000，另一张封印卡 0.010；负：未封印卡 0.307~0.471、受限确认页 ≥0.159、菜单/战斗动画 ≥0.39；`isCardSealed` 全卡色通用判定，thr 0.10 |
 | `battle/retreat_decide.png`（125×48） | MuMu 国服截图 `battle_retreat_confirm_1280.jpg`；另用 MaaFgo fixture `interlude/cn_retreat_confirmation.png`（AGPL-3.0）交叉对拍 | 正：0.0000 / 0.0170；负：动画帧 ≥0.42；`task_interlude.retreatAfterDefeat` 确认按钮，thr 0.10 |
 | `battle/retreated_title.png`（300×55） | MuMu 国服截图 `after_retreat_1280.jpg`（已从任务中撤退） | 正：0.0000；用于撤退成功页判定，thr 0.10 |
 | `popup/close_text.png`（150×62） | 同上（「关闭」深色字 mask） | 正：after_retreat 0.0000；负：好友上限/战利品/列表/弹窗 ≥0.10（常用 thr 0.15）；`findCenterClose` |
-| `battle/restriction_members.png`（290×62） | MuMu 国服截图 `watch_end_1280.jpg`（先发成员不足弹窗标题） | 正：0.0000；负：普通确认/结算/列表 ≥0.26；`hasRestriction`，thr 0.10 |
+| `battle/restriction_members.png`（228×42） | 国服实机弹窗帧（2026-12-18 受限队伍确认页，2560×1440 归一化）裁剪 `(526,76,228,42)`：白芯（luma>=190）＋暗描边（luma<=100 邻接）mask | 正：0.0000；负：无弹窗受限确认页 0.1365、队伍编制页 0.1551、菜单/战斗 ≥0.37（旧 290×62 仅白芯版在亮底确认页 0.012 误命中）；`hasRestriction`，thr 0.08 |
 | `popup/cancel_text2.png`、`confirm_text2.png`（150×60） | 同上（弹窗双按钮「取消/确定」字芯 mask） | 正：各 0.0000；负：其他帧 ≥0.23；`findRestrictionClose` 定位点击中心 |
 | `battle/fixed_badge_members.png`（175×35） | MuMu 国服截图 `after_watch_alert2_1280.jpg`（双人战「出击成员固定」徽标） | 正：双人战 0.0000；负：普通确认页 0.089、单骑 0.180、受限页 0.304；`isFixedSupportFormationPage`，thr 0.06 |
 | `battle/slot_select_text.png`（62×36） | 同上（`watch_end_1280.jpg` 背景空槽「选择」） | 正：0.0000；负：助战已选确认页 0.169、编队页 ≥1.2；`hasThirdSlotSelect`/formation_ui 空助战位兜底，thr 0.08 |
