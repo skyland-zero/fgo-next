@@ -5,9 +5,9 @@
 > 本文件只留操作手册。
 
 模板匹配/缩放/裁剪的运行时唯一实现：OpenCV 只编 **core + imgproc** 两个模块、
-静态链接进一个 shim DLL，运行时由 `src/opencv_shim.zig` 经 `LoadLibraryExW`
+静态链接进一个 shim DLL，运行时由 `src/vision/opencv_shim.zig` 经 `LoadLibraryExW`
 动态加载。DLL 缺失时识别/缩放/裁剪 fail-closed，不再回退纯 Zig 实现
-（`src/vision.zig` 只保留图像/模板数据结构与调用辅助）。
+（`src/vision/vision.zig` 只保留图像/模板数据结构与调用辅助）。
 
 ## 产物（prebuilt/）
 
@@ -43,7 +43,7 @@ pwsh -File third_party/opencv-shim/build_opencv_shim.ps1
   Python 检测宏在静态构建下会以 `find_package` 参数 "OFF" 报错
   （CMake 4.x 下触发，2026-12-13 实测）。
 
-## ABI（shim.cpp ↔ src/opencv_shim.zig）
+## ABI（shim.cpp ↔ src/vision/opencv_shim.zig）
 
 ```c
 int   ocv_abi_version();                    // 6
@@ -90,7 +90,7 @@ void  ocv_destroy(void* handle);
   最小值（2026-12-13 在官方版与裁剪版双双复现，处理方式同 MaaFramework）；
 - `ocv_resize` 是 4 通道 RGBA `INTER_CUBIC`（与 FGO-py `cv2.resize` 同口径）；
 - `ocv_crop` 是 4 通道 RGBA 矩形裁剪（调用方保证区域在界内）；
-- `src/opencv_shim.zig` 对 v2/v3/v4/v5 符号做**可选绑定**，旧 DLL 缺符号时调用方走旧 shim 入口或返回不可用（缺缩放/裁剪 API 即失败，不回到纯 Zig）。
+- `src/vision/opencv_shim.zig` 对 v2/v3/v4/v5 符号做**可选绑定**，旧 DLL 缺符号时调用方走旧 shim 入口或返回不可用（缺缩放/裁剪 API 即失败，不回到纯 Zig）。
 
 ## 构建开关
 

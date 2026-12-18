@@ -1,0 +1,4 @@
+{
+  "threshold": 0.05,
+  "description": "免费单抽按钮；与 games/fgo/core/task_daily.zig summon_threshold=0.05 同口径（付费按钮误匹配需拒绝）。"
+}

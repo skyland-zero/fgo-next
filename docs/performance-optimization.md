@@ -26,7 +26,7 @@
   - CPU 核数 = 窗口内进程树 CPU 秒差分 / 墙钟秒；内存为采样点平均/峰值。
   - 同时使用逐线程 CPU 采样（`ProcessThread.TotalProcessorTime`）定位 ORT/OpenCV/任务线程的分布。
 - **场景**：同一台 MuMu、同一账号、第三特异点 0 AP 幕间「天之理」（选助战 → 编队 → 开始任务 → 地图流程），不消耗 AP、不使用付费道具；所有运行结束后均退回幕间地图（AP 140/140 未变）。
-- **fgo-next**：`zig build -Doptimize=ReleaseFast` 产物，参数 `-templates assets/templates -ocr assets/ocr`；设备 `mumu:0`；任务 `interlude`（`max_challenges=1, skip_story=true, auto_handle_restrictions=true, battle_profile=fast`）；另开一个 Node WebSocket 客户端连接 `/ws/ui?last_seq=0`，只统计 `fgo-server.exe` 进程树（**不含测试用 Node WS 客户端**），等价于 UI 预览打开时的服务端开销。
+- **fgo-next**：`zig build -Doptimize=ReleaseFast` 产物，参数 `-templates games/fgo/templates -ocr assets/ocr`；设备 `mumu:0`；任务 `interlude`（`max_challenges=1, skip_story=true, auto_handle_restrictions=true, battle_profile=fast`）；另开一个 Node WebSocket 客户端连接 `/ws/ui?last_seq=0`，只统计 `fgo-server.exe` 进程树（**不含测试用 Node WS 客户端**），等价于 UI 预览打开时的服务端开销。
 - **MaaFgo**：`D:\Coding\MaaFgo` 现有安装，启动时其自动更新器把 v2.0.50 升到 **v2.0.52**；实例「性能对比-幕间」仅启用任务「自动幕间副本」（挑战次数 1、跳过剧情、自动处理编队限制、首个助战、不吃苹果）；关闭旧实例的自动任务；运行结束后恢复 `config/mxu-MaaFgo.json` 原备份。
   - MaaFgo 使用 `MaaFgo.exe --autostart -i "性能对比-幕间"` 启动任务，GUI 窗口（WebView2）保持打开，属于其正常产品形态。
   - MaaFgo 该场战斗打了 6 分钟以上（wave 2 第 8 回合 HP 仍有约 76 万）仍未结束，为采集数据人工停止并撤退；fgo-next 也在 104s（第 2 回合）停止采样后撤退。**因此这里的结论是资源占用对比，不是完整通关速度对比**。
@@ -111,27 +111,27 @@ MaaFgo 空闲拆分：`MaaFgo.exe` 150.9MB / 116.5MB（工作集/私有）、Web
 
 > 本轮改动在原本已有的「OCR allow_spinning=0」「默认 match workers=2」「det 懒加载」「无 UI 帧跳过 JPEG」基础上继续。
 
-1. **`src/core/context.zig` — 跨帧 ROI 像素指纹备忘录**
+1. **`src/engine/context.zig` — 跨帧 ROI 像素指纹备忘录**
    - 新增 `OcrMemoEntry`（48 项）与 `MatchMemoEntry`（128 项环形）：以小 ROI 的像素 FNV-1a 指纹 + 区域 + 模板指针为键，场景其他区域动画变化时仍能复用静态 UI ROI 的 OCR 文本或模板匹配分数/坐标。
    - `ocrText()`、`ocrTextBatch()`、`rawTemplate()` 全部接入；命中计入 `ocr_cache_hit`/`match_cache_hit`。
    - 缩放模板缓存淘汰时同步清空匹配备忘录，避免模板指针地址复用串值；临时模板（`cacheable=false`）不进入备忘录。
    - 支持指纹越界返回 null（不缓存），文本/结果所有权仍由调用方释放。
-2. **`src/core/battle.zig` — 战斗等待轮询降频 + perf 字段**
+2. **`games/fgo/core/battle.zig` — 战斗等待轮询降频 + perf 字段**
    - `unknown` 分支的 `findEnemyStatusClose`/`findSkillModalClose` 检查改为在 `unknown_ticks == 8` 及之后每 16 tick（约 1.5s）执行一次，不再每 65ms tick 做 OCR。
    - 新增 `[perf] Tn动画等/资源` 的 `skip/match(cache)/ocr(cache)` 统计字段，便于持续回归。
-3. **`src/core/detect.zig` — `findEnemyStatusClose` 先模板预检**
+3. **`games/fgo/core/detect.zig` — `findEnemyStatusClose` 先模板预检**
    - 先找右上角 `cross`/`close`（小 ROI 模板匹配），无叉号直接返回 null，不做标题 OCR；有叉号时才 OCR 确认标题。
-4. **`src/core/task_interlude.zig` — 进战等待 / 剧情跳过降频**
+4. **`games/fgo/core/task_interlude.zig` — 进战等待 / 剧情跳过降频**
    - 进战等待循环：先查 `isTurnBegin`/`areCommandCardsVisible` 与便宜的 `isFadeScreen`；fade 期间直接 sleep 350ms 跳过所有 OCR 检查；非 fade 时轻量 tick 只查开战按钮，带 OCR 的结算/助战/剧情/弹窗检查每 4 tick（约 1s）执行一次。
    - `skipDialogue`：保留每轮必要 `hasSkip` 与确认按钮识别；`isChooseFriend`/结算/离开界面检查降频（4/12 tick）；列表/地图检查改到 heavy tick。**跳过点击的 300ms/420ms 等节奏不变**。
-5. **`src/ort.zig` — rec 默认 2 线程**
+5. **`src/vision/ort.zig` — rec 默认 2 线程**
    - 新增 `FGO_OCR_THREADS` 环境变量覆盖（`0`=ORT 默认，默认值改为 `2`）。
    - 受控启动窗口同场景对比：6 线程 CPU 15.4s、剧情跳过 18.4s、进战 35.8s；2 线程 CPU **10.1s**、剧情跳过 18.6s、进战 35.6s；1 线程 CPU 9.6s 但剧情跳过 20.9s、进战 38.1s（慢约 2.5s，不采用）。
-6. **`src/core/context.zig` — OpenCV 内部线程默认 1**
+6. **`src/engine/context.zig` — OpenCV 内部线程默认 1**
    - `FGO_OCV_THREADS` 默认由 4 改为 1：实测匹配耗时/CPU 基本持平（stage3 与 stage4 对比），但少 OpenCV 线程池约 5 个线程，任务峰值线程从 26~28 降到 21~23。
-7. **`src/main.zig`、`src/mcp_main.zig`、`src/http_server.zig`、`src/sse.zig`、`src/ui_ws.zig`、`src/notify_feishu.zig`、`src/feishu_ws.zig`、`src/device_mumu.zig`**
+7. **`src/main.zig`、`src/mcp_main.zig`、`src/protocol/http_server.zig`、`src/protocol/sse.zig`、`src/protocol/ui_ws.zig`、`src/notify/notify_feishu.zig`、`src/notify/feishu_ws.zig`、`src/device/device_mumu.zig`**
    - `std.heap.page_allocator` → `std.heap.smp_allocator`，覆盖任务上下文帧/事件/日志/HTTP 连接/WS 推送/通知等全链路分配。
-8. **`src/engine.zig` — 预览帧节流 180→250ms**
+8. **`src/engine/engine.zig` — 预览帧节流 180→250ms**
    - 预览 JPEG 由约 5.5fps 降到 4fps 上限，匹配前端预览刷新；本次任务采样中 WS 推帧 326→267，换来任务线程阻塞减少与 CPU 降低。无 WS/SSE 消费者时仍完全不编码任务帧。
 
 ### 4.3 分阶段实测（fgo-next，同机 ReleaseFast + 模拟 WS）
@@ -174,7 +174,7 @@ MaaFgo 空闲拆分：`MaaFgo.exe` 150.9MB / 116.5MB（工作集/私有）、Web
 ## 6. 复现与参考
 
 - fgo-next 构建：`zig build -Doptimize=ReleaseFast`；启动样例：
-  `zig-out\bin\fgo-server.exe -addr 127.0.0.1:60750 -templates assets/templates -ocr assets/ocr`
+  `zig-out\bin\fgo-server.exe -addr 127.0.0.1:60750 -templates games/fgo/templates -ocr assets/ocr`
 - 连接设备：`POST /api/device/connect {"serial":"mumu:0"}`；WS：`ws://127.0.0.1:<port>/ws/ui?last_seq=0`；
 - 启动 0 AP 幕间：`POST /api/tasks/start {"task_id":"interlude","max_challenges":1,"skip_story":true,"auto_handle_restrictions":true,"battle_profile":"fast"}`；调试时按 `[perf]` 日志（需 WS/SSE 接收 log 事件）或 `/api/events` 观察 `抓帧/skip/match(cache)/ocr(cache)`。
 - MaaFgo 对比：同目录 `D:\Coding\MaaFgo`，自动幕间副本实例（挑战 1、跳过剧情、自动处理编队限制、首个助战、不吃苹果）；记录前备份并测后恢复 `config/mxu-MaaFgo.json`。
@@ -193,18 +193,18 @@ MaaFgo 空闲拆分：`MaaFgo.exe` 150.9MB / 116.5MB（工作集/私有）、Web
 
 | 优先级 | 问题 | 位置 | 预期收益 |
 |---|---|---|---|
-| P0 ✅ | `getEnemyNp` / `countComponents` 每个网格位置单独跨 DLL 调用一次 OpenCV（已改 ABI v4 `ocv_count_components`） | `src/core/detect.zig:1079-1176`、`src/opencv_shim.zig:238-266`、`third_party/opencv-shim/shim.cpp:98-110` | 每回合预计省几十~上百 ms |
-| P0 ✅ | `roiFingerprint` 对同一 ROI 未命中/写入各算一次整区哈希，且大 ROI 每模板重复扫（已加同帧 ROI 指纹缓存并复用 fp） | `src/core/context.zig:762-790,1291-1395,1493-1520` | 消除每帧数十~百 MB 重复内存扫描 |
-| P0 ✅ | 预览 JPEG 在任务线程同步编码（实测约 14.4ms/帧；已改异步编码线程 + 订阅门控，见 7.8） | `src/engine.zig:226-264`、`src/jpeg.zig:14-43` | 去掉每 250ms 的 14ms 卡顿与 2.7MB 临时分配 |
-| P0 ✅ | 截图帧缓冲逐帧 alloc + 整帧 flip 拷贝，旧帧释放（已加 `screenshot_into` + Context 双缓冲交换） | `src/device_mumu.zig:672-713`、`src/core/context.zig:629-680` | 消除约 40MB/s 的分配/拷贝/释放 |
-| P0 ✅ | `sleepMs` 用 20ms 小步轮询，长等待产生大量唤醒（已改条件变量，见 7.9） | `src/core/context.zig:34-45` | 降低空闲唤醒/调度抖动 |
-| P0 ✅ | 热路径 `logf("debug", ...)` 无条件分配 + JSON 化 + 事件入环（已分 UI/技术通道 + 文件轮转 + WS 订阅，见 7.10） | `src/core/context.zig:1422-1427`、`src/engine.zig:372-396` 及 `detect.zig`/`turn.zig` 调用点 | 去掉热路径无谓分配与事件广播 |
-| P1 | OCR 预处理/解码/批处理细节（`fillQuad` 标量 f64、冗余 memset、逐次小数组分配、argmax 标量） | `src/ort.zig:341-461,585-670` | OCR 预处理与解码提速 |
-| P1 | 编队 6 槽、场上 HP/NP 等 OCR 未成批调用 | `src/core/detect.zig:560-665`、`src/core/turn.zig:1525-1563` | 减少多轮 ORT 推理 |
-| P1 | 助战姓名逐行归一化分配；礼装 NCC 重复算模板统计；静态表重复解析 | `src/core/support.zig:468-560,600-647,828-948,1320-1470` | 助战扫描提速 |
-| P1 | 未知从者识别串行候选全扫 + 每候选读盘解码切模板 | `src/core/detect.zig:1235-1327` | 消除身份识别长尾 |
-| P1 | 事件环 `orderedRemove(0)` + `eventAfterLocked` 线性扫描 | `src/engine.zig:352-365,416-450` | 低开销事件分发 |
-| P1 | `TemplateStore.load` 命中缓存也加全局锁；`ResizedCache` 线性查 512 项 | `src/templates.zig:92-150`、`src/core/context.zig:458-487,1217-1238` | 减少锁与线性查找 |
+| P0 ✅ | `getEnemyNp` / `countComponents` 每个网格位置单独跨 DLL 调用一次 OpenCV（已改 ABI v4 `ocv_count_components`） | `games/fgo/core/detect.zig:1079-1176`、`src/vision/opencv_shim.zig:238-266`、`third_party/opencv-shim/shim.cpp:98-110` | 每回合预计省几十~上百 ms |
+| P0 ✅ | `roiFingerprint` 对同一 ROI 未命中/写入各算一次整区哈希，且大 ROI 每模板重复扫（已加同帧 ROI 指纹缓存并复用 fp） | `src/engine/context.zig:762-790,1291-1395,1493-1520` | 消除每帧数十~百 MB 重复内存扫描 |
+| P0 ✅ | 预览 JPEG 在任务线程同步编码（实测约 14.4ms/帧；已改异步编码线程 + 订阅门控，见 7.8） | `src/engine/engine.zig:226-264`、`src/vision/jpeg.zig:14-43` | 去掉每 250ms 的 14ms 卡顿与 2.7MB 临时分配 |
+| P0 ✅ | 截图帧缓冲逐帧 alloc + 整帧 flip 拷贝，旧帧释放（已加 `screenshot_into` + Context 双缓冲交换） | `src/device/device_mumu.zig:672-713`、`src/engine/context.zig:629-680` | 消除约 40MB/s 的分配/拷贝/释放 |
+| P0 ✅ | `sleepMs` 用 20ms 小步轮询，长等待产生大量唤醒（已改条件变量，见 7.9） | `src/engine/context.zig:34-45` | 降低空闲唤醒/调度抖动 |
+| P0 ✅ | 热路径 `logf("debug", ...)` 无条件分配 + JSON 化 + 事件入环（已分 UI/技术通道 + 文件轮转 + WS 订阅，见 7.10） | `src/engine/context.zig:1422-1427`、`src/engine/engine.zig:372-396` 及 `detect.zig`/`turn.zig` 调用点 | 去掉热路径无谓分配与事件广播 |
+| P1 | OCR 预处理/解码/批处理细节（`fillQuad` 标量 f64、冗余 memset、逐次小数组分配、argmax 标量） | `src/vision/ort.zig:341-461,585-670` | OCR 预处理与解码提速 |
+| P1 | 编队 6 槽、场上 HP/NP 等 OCR 未成批调用 | `games/fgo/core/detect.zig:560-665`、`games/fgo/core/turn.zig:1525-1563` | 减少多轮 ORT 推理 |
+| P1 | 助战姓名逐行归一化分配；礼装 NCC 重复算模板统计；静态表重复解析 | `games/fgo/core/support.zig:468-560,600-647,828-948,1320-1470` | 助战扫描提速 |
+| P1 | 未知从者识别串行候选全扫 + 每候选读盘解码切模板 | `games/fgo/core/detect.zig:1235-1327` | 消除身份识别长尾 |
+| P1 | 事件环 `orderedRemove(0)` + `eventAfterLocked` 线性扫描 | `src/engine/engine.zig:352-365,416-450` | 低开销事件分发 |
+| P1 | `TemplateStore.load` 命中缓存也加全局锁；`ResizedCache` 线性查 512 项 | `src/vision/templates.zig:92-150`、`src/engine/context.zig:458-487,1217-1238` | 减少锁与线性查找 |
 | P1 | `zig build` 默认 Debug 构建 | `build.zig:13` | 性能验证/部署避免误用 Debug |
 | P2 | 微优化若干 | 见 7.4 | 顺手清理 |
 
@@ -220,7 +220,7 @@ MaaFgo 空闲拆分：`MaaFgo.exe` 150.9MB / 116.5MB（工作集/私有）、Web
    - 建议：每帧维护 ROI→fingerprint 小缓存（帧序号 + region 为键），同帧同 region 只算一次；把算好的 fp 传给 `matchMemoPut/ocrMemoPut`；整帧 region 直接用帧序号/帧哈希；大 ROI 可抽样或在帧内只算一次；memo/帧缓存改哈希索引（`AutoHashMap` 或按 region 分组），避免 128 项线性扫和满容量静默丢缓存。批量路径如要复用跨帧 memo，也应先做每帧 region 指纹缓存。
 3. **预览 JPEG 同步编码**
    - `Context.refresh()` → `frameAdapter` → `storeTaskFrame` → `encodeJpeg`：任务线程每 250ms 阻塞约 14.4ms；每次分配 2.7MB RGB + `WriteSink` ArrayList 扩容。`frameAdapter` 节流为 `load/store` 非原子 CAS。
-   - 建议：专用预览编码线程 + 单槽 latest-wins（旧帧直接丢，不排队）；复用 RGB 缓冲；`WriteSink` 预分配（如 64KB）；可降低预览分辨率（640×360）或换更快 JPEG 编码器；`ui_ws.sendFrame` 先判 `seq == last_frame_seq` 再 `latestFrameCopy`（`src/ui_ws.zig:69-82`）。
+   - 建议：专用预览编码线程 + 单槽 latest-wins（旧帧直接丢，不排队）；复用 RGB 缓冲；`WriteSink` 预分配（如 64KB）；可降低预览分辨率（640×360）或换更快 JPEG 编码器；`ui_ws.sendFrame` 先判 `seq == last_frame_seq` 再 `latestFrameCopy`（`src/protocol/ui_ws.zig:69-82`）。
 4. **帧缓冲逐帧分配**
    - MuMu `screenshotFn` 每次 `allocator.alloc(w*h*4)` + `flipRows` 拷贝；`refresh` 替换 `frame_img` 时释放旧帧；非 1280×720 还会 raw+resized 两次分配。90ms 轮询下约 11fps × 3.69MB ≈ 40MB/s 分配/释放；与「帧缓冲复用不逐帧分配」纪律不符。
    - 建议：Context 持有可复用/双缓冲帧（尺寸同且旧帧不再被引用时直接覆写），`resizeRgba` 支持写调用方缓冲，Device 接口支持借用/交换缓冲；MuMu 侧可双输出缓冲避免每次新 `pix`。
@@ -233,12 +233,12 @@ MaaFgo 空闲拆分：`MaaFgo.exe` 150.9MB / 116.5MB（工作集/私有）、Web
 
 ### 7.3 P1 详情与建议
 
-- **OCR 预处理/解码**（`src/ort.zig`）：`fillQuad` 每像素 f64 坐标计算 + 4 次 `sampleAt`（`@floor`/`@intFromFloat`/clamp/浮点转换），建议改 f32/定点增量插值、内部无 clamp 快路径、RGB 三通道向量化；`textBatchLocked` 每次分配 5 个数组 + 每结果 `Writer.Allocating`，小批量可栈数组/复用缓冲；同宽分组下 `@memset(rec_batch_buf,0)` 会被 `fillQuad` 全写满，属多余整块写；`ctcGreedy` 每时间步对 ~6600 类标量 argmax，建议显式 `@Vector` 归约；按宽度完全相等分组会让不同宽调用方退化为单条，需评估调用方统一 ROI 宽度或允许的分组策略（先做文本一致性对拍）。
+- **OCR 预处理/解码**（`src/vision/ort.zig`）：`fillQuad` 每像素 f64 坐标计算 + 4 次 `sampleAt`（`@floor`/`@intFromFloat`/clamp/浮点转换），建议改 f32/定点增量插值、内部无 clamp 快路径、RGB 三通道向量化；`textBatchLocked` 每次分配 5 个数组 + 每结果 `Writer.Allocating`，小批量可栈数组/复用缓冲；同宽分组下 `@memset(rec_batch_buf,0)` 会被 `fillQuad` 全写满，属多余整块写；`ctcGreedy` 每时间步对 ~6600 类标量 argmax，建议显式 `@Vector` 归约；按宽度完全相等分组会让不同宽调用方退化为单条，需评估调用方统一 ROI 宽度或允许的分组策略（先做文本一致性对拍）。
 - **OCR 成批调用**：`readFormationSlots` 6 槽逐个 `ocrText`（6 次技能/宝具行 + 回退 OCR + 助战标签），各槽技能行 ROI 仅 x 偏置不同、宽度相同，可用 `ocrTextBatch` 4+2 两批推理；`ensureServantHp` / captureTurnState 的 3 个我方 HP/NP 也可按 `getEnemyHpAll` 方式合并成一次 `ocrTextBatch`；`getStage/getStageTotal/getAp` 可合并批查询。
-- **助战扫描**（`src/core/support.zig`）：`resolveRowServant` 对每张卡遍历全部 ~400+ `lrows`，每行 `normalizeName` 内部 ArrayList 逐字符 append 多次堆分配；应预计算归一化名缓存或用 `[96]u8` 栈缓冲零分配比较。`scanCardCraftEssence` 22 模板 × 25 粗位置调用 `ceStripeNcc`，每次重算模板均值/方差并两遍 f64 扫描，每卡约 550 次 NCC；建议预计算模板归一化统计、粗筛早停、f32/`@Vector` 或单次 OpenCV `matchTemplate`。`tables.loadServantList/Data/Meta` 每次 `choose()`/`cacheFormation()` 重新解析内嵌 TSV，应做 Engine/任务级缓存。
-- **未知从者识别**（`src/core/detect.zig:1235-1327`）：hint 未命中时对职阶候选逐个 `servantChunks`（首次读盘解码 PNG、`cropImage`、`makeTemplate`）并串行 `matchScoreTemplate`；候选几十个 × 多切片且会触发 ROI 指纹/memo 线性扫描，128 容量帧缓存很快溢出。建议收集候选模板走 `selectBestTemplateEarly`/匹配池批量并早停，加颜色/降采样预筛，`portrait_cache/card_cache` 提升到 Engine 级跨任务复用，尽量利用编队/助战阶段已识别 hint。
-- **事件环**（`src/engine.zig`）：超过 512 条后每次 `orderedRemove(0)` 在锁内 memmove 511 项；`eventAfterLocked` 从头线性扫到 cursor。建议改真正环形缓冲 + head 索引，按单调 event id O(1) 定位。
-- **模板/缩放缓存**（`src/templates.zig`、`src/core/context.zig`）：`TemplateStore.load` 命中缓存也全局加锁，任务期间禁 reload，可用不可变快照原子替换实现无锁读或 Context 本地模板指针缓存；`ResizedCache.find` 最多 512 项线性扫描，可改 `(base ptr,w,h)` 哈希表。
+- **助战扫描**（`games/fgo/core/support.zig`）：`resolveRowServant` 对每张卡遍历全部 ~400+ `lrows`，每行 `normalizeName` 内部 ArrayList 逐字符 append 多次堆分配；应预计算归一化名缓存或用 `[96]u8` 栈缓冲零分配比较。`scanCardCraftEssence` 22 模板 × 25 粗位置调用 `ceStripeNcc`，每次重算模板均值/方差并两遍 f64 扫描，每卡约 550 次 NCC；建议预计算模板归一化统计、粗筛早停、f32/`@Vector` 或单次 OpenCV `matchTemplate`。`tables.loadServantList/Data/Meta` 每次 `choose()`/`cacheFormation()` 重新解析内嵌 TSV，应做 Engine/任务级缓存。
+- **未知从者识别**（`games/fgo/core/detect.zig:1235-1327`）：hint 未命中时对职阶候选逐个 `servantChunks`（首次读盘解码 PNG、`cropImage`、`makeTemplate`）并串行 `matchScoreTemplate`；候选几十个 × 多切片且会触发 ROI 指纹/memo 线性扫描，128 容量帧缓存很快溢出。建议收集候选模板走 `selectBestTemplateEarly`/匹配池批量并早停，加颜色/降采样预筛，`portrait_cache/card_cache` 提升到 Engine 级跨任务复用，尽量利用编队/助战阶段已识别 hint。
+- **事件环**（`src/engine/engine.zig`）：超过 512 条后每次 `orderedRemove(0)` 在锁内 memmove 511 项；`eventAfterLocked` 从头线性扫到 cursor。建议改真正环形缓冲 + head 索引，按单调 event id O(1) 定位。
+- **模板/缩放缓存**（`src/vision/templates.zig`、`src/engine/context.zig`）：`TemplateStore.load` 命中缓存也全局加锁，任务期间禁 reload，可用不可变快照原子替换实现无锁读或 Context 本地模板指针缓存；`ResizedCache.find` 最多 512 项线性扫描，可改 `(base ptr,w,h)` 哈希表。
 - **构建模式**（`build.zig:13`）：`standardOptimizeOption` 默认 Debug；`zig build`/`zig build run` 未带 `-Doptimize=ReleaseFast` 时性能测试/部署会误用 Debug（调试分配器记录栈、安全检查放大开销）。保留文档提示，性能相关任务和基准固定 ReleaseFast。
 
 ### 7.4 P2 微优化清单
@@ -279,28 +279,28 @@ MaaFgo 空闲拆分：`MaaFgo.exe` 150.9MB / 116.5MB（工作集/私有）、Web
 
 1. **P0-1 整区匹配 + 连通域计数**
    - `third_party/opencv-shim/shim.cpp`：ABI v4 新增 `ocv_count_components(handle, tmpl, rx, ry, rw, rh, threshold, outCount)`，一次 `cv::matchTemplate` 得整区结果矩阵后统计 `isfinite(v) && v < threshold` 的 4-连通域数；`ocv_abi_version()` 3→4；`build_opencv_shim.ps1` 导出列表与 `README.md` ABI 清单同步；已重编 `prebuilt/fgo_opencv_shim.dll`（5.62MB，导出符号已确认）。
-   - `src/opencv_shim.zig`：`Api.count_components` 可选绑定（v4，旧 DLL 缺符号返回 null），`Matcher.countComponents(tmpl, region, threshold) ?usize` 做边界/模板有效性检查并调用。
-   - `src/core/detect.zig`：`countComponents` 优先调用 `m.countComponents(tmpl, region, 0.1)`，旧 DLL/越界时回退原逐点 `countComponentsSlow`；`getEnemyNp` 调用面不变，阈值/4-连通/NaN 语义与原实现一致。
+   - `src/vision/opencv_shim.zig`：`Api.count_components` 可选绑定（v4，旧 DLL 缺符号返回 null），`Matcher.countComponents(tmpl, region, threshold) ?usize` 做边界/模板有效性检查并调用。
+   - `games/fgo/core/detect.zig`：`countComponents` 优先调用 `m.countComponents(tmpl, region, 0.1)`，旧 DLL/越界时回退原逐点 `countComponentsSlow`；`getEnemyNp` 调用面不变，阈值/4-连通/NaN 语义与原实现一致。
 2. **P0-2 同帧 ROI 指纹缓存 + 复用**
-   - `src/core/context.zig`：新增 `RoiFpEntry[128]` 同帧缓存 + `frame_gen`/`pix.ptr`/`pix.len` 失效判定；`roiFpCached(img, region)` 同帧同区只算一次指纹，换帧（双缓冲交换）清空。
+   - `src/engine/context.zig`：新增 `RoiFpEntry[128]` 同帧缓存 + `frame_gen`/`pix.ptr`/`pix.len` 失效判定；`roiFpCached(img, region)` 同帧同区只算一次指纹，换帧（双缓冲交换）清空。
    - `rawTemplate` 未命中时算一次 fp 同时用于 `matchMemoFind` 与 `matchMemoPut`，不再二次整 ROI 哈希；`ocrText` 用 `roiFpCached` 并在记忆写入时复用同一 fp；`ocrTextBatch` 新增 `miss_fps` 记录每个未命中 ROI 的 fp，批推理结果回写时不再重算指纹。
 3. **P0-4 帧缓冲复用 / 双缓冲**
-   - `src/device.zig`：`VTable` 增加可选 `screenshot_into(ptr, allocator, dst)` 与 `Device.screenshotInto`（返回 false 时调用方回退拥有式 `screenshot`）；ADB/Replay/测试 FakeDevice 无需改动。
-   - `src/device_mumu.zig`：抽出 `captureBufLocked()` 复用内部采集缓冲，新增 `screenshotIntoFn`：复用调用方 `dst.pix`（仅分辨率/尺寸变化时重分配）并执行 `flipRows`；原 `screenshotFn` 保持拥有式语义（connect/preview 等调用不变）。
-   - `src/opencv_shim.zig`：新增 `resizeRgbaInto` 复用输出缓冲（尺寸变化才重分配），`resizeRgba` 委托它保持原接口语义。
-   - `src/core/context.zig`：新增 `capture_buf` / `fit_buf`；`refresh()` 经 `screenshotInto` 写入 `capture_buf`，非 1280×720 时缩放写入 `fit_buf`；新帧与旧 `frame_img` 双缓冲交换（旧帧缓冲转为下次抓帧/缩放暂存），未变化时保留候选缓冲；`deinit` 释放三份缓冲并避免重复释放。
+   - `src/device/device.zig`：`VTable` 增加可选 `screenshot_into(ptr, allocator, dst)` 与 `Device.screenshotInto`（返回 false 时调用方回退拥有式 `screenshot`）；ADB/Replay/测试 FakeDevice 无需改动。
+   - `src/device/device_mumu.zig`：抽出 `captureBufLocked()` 复用内部采集缓冲，新增 `screenshotIntoFn`：复用调用方 `dst.pix`（仅分辨率/尺寸变化时重分配）并执行 `flipRows`；原 `screenshotFn` 保持拥有式语义（connect/preview 等调用不变）。
+   - `src/vision/opencv_shim.zig`：新增 `resizeRgbaInto` 复用输出缓冲（尺寸变化才重分配），`resizeRgba` 委托它保持原接口语义。
+   - `src/engine/context.zig`：新增 `capture_buf` / `fit_buf`；`refresh()` 经 `screenshotInto` 写入 `capture_buf`，非 1280×720 时缩放写入 `fit_buf`；新帧与旧 `frame_img` 双缓冲交换（旧帧缓冲转为下次抓帧/缩放暂存），未变化时保留候选缓冲；`deinit` 释放三份缓冲并避免重复释放。
 
 **验证**：`zig build -Doptimize=ReleaseFast --prefix <临时目录>` 双目标编译通过；重编 DLL 产物已确认含 `ocv_count_components` 导出字符串；按单元测试纪律未运行 `zig build test`；未连接真机/未跑任务（需真机 A/B 验证 `getEnemyNp` 耗时、指纹缓存命中率与刷新分配情况）。
 
 ### 7.8 已落地记录（2026-12-15，P0 第 3 项 + 实时画面订阅门控 + 5 秒/帧）
 
 1. **后端订阅门控（默认不推帧）**
-   - `src/ui_ws.zig`：新增 WS 命令 `set_preview {"enabled":bool,"interval_ms":5000}`（按会话独立、幂等）；`Session.frames_enabled/last_frame_seq` 原子化；`run()` 不再建连即 `addFrameConsumer`，断线自动退订；未订阅会话在 `eventLoop` 跳过 frame 事件且不复制/发送二进制帧；`capture` 单次抓帧不受影响。
-   - `src/engine.zig`：`frame_consumers` 语义改为实时画面观看者数；`addFrameConsumer` 0→1 重置到期时间让首帧尽快出；新增 `preview_interval_ms`（默认 5000ms，可设 500~60000）、`setPreviewIntervalMs/previewIntervalMs`；`Context.refresh` 未换帧时也触发廉价回调，避免 5 秒节流错过静止前的最后一次画面变化。
-   - `src/sse.zig` + `src/http_server.zig`：SSE 默认不登记帧消费者且不转发 frame 事件，需 `/api/events?frames=1` 显式开启；独立 `preview` 任务无观看者时暂停截图/编码。
+   - `src/protocol/ui_ws.zig`：新增 WS 命令 `set_preview {"enabled":bool,"interval_ms":5000}`（按会话独立、幂等）；`Session.frames_enabled/last_frame_seq` 原子化；`run()` 不再建连即 `addFrameConsumer`，断线自动退订；未订阅会话在 `eventLoop` 跳过 frame 事件且不复制/发送二进制帧；`capture` 单次抓帧不受影响。
+   - `src/engine/engine.zig`：`frame_consumers` 语义改为实时画面观看者数；`addFrameConsumer` 0→1 重置到期时间让首帧尽快出；新增 `preview_interval_ms`（默认 5000ms，可设 500~60000）、`setPreviewIntervalMs/previewIntervalMs`；`Context.refresh` 未换帧时也触发廉价回调，避免 5 秒节流错过静止前的最后一次画面变化。
+   - `src/protocol/sse.zig` + `src/protocol/http_server.zig`：SSE 默认不登记帧消费者且不转发 frame 事件，需 `/api/events?frames=1` 显式开启；独立 `preview` 任务无观看者时暂停截图/编码。
 2. **独立 JPEG 编码线程（latest-wins）**
-   - `src/jpeg.zig`：新增可复用 `Encoder`（复用 2.7MB RGB 转换缓冲、预分配 WriteSink 并复用容量）；`encodeJpeg` 保留为一次性入口。
-   - `src/engine.zig`：新增 `preview_mutex/cond` + 编码线程 + `preview_pending/preview_spare` 双缓冲；任务线程到达预览间隔时只拷入 pending 并唤醒 worker（3.7MB memcpy 一次/5 秒），worker 在锁外编码并写回 `latest_jpeg/frame_seq` 后 `publishFrame`；无观看者/未到期时任务线程零拷贝零编码；`deinit` 调 `shutdownPreview` 唤醒并 join。
+   - `src/vision/jpeg.zig`：新增可复用 `Encoder`（复用 2.7MB RGB 转换缓冲、预分配 WriteSink 并复用容量）；`encodeJpeg` 保留为一次性入口。
+   - `src/engine/engine.zig`：新增 `preview_mutex/cond` + 编码线程 + `preview_pending/preview_spare` 双缓冲；任务线程到达预览间隔时只拷入 pending 并唤醒 worker（3.7MB memcpy 一次/5 秒），worker 在锁外编码并写回 `latest_jpeg/frame_seq` 后 `publishFrame`；无观看者/未到期时任务线程零拷贝零编码；`deinit` 调 `shutdownPreview` 唤醒并 join。
 3. **前端可见性门控与手动开关**
    - `ui/src/store.ts` + `ui/App.tsx`：新增 `livePreviewEnabled`（默认关）、`livePreviewActive`、`windowVisible`（Page Visibility `visibilitychange`）；生效条件 = 手动开启 && 窗口可见 && 任务页已渲染监控面板（窄窗仅「画面与日志」Tab）&& WS 已连接；200ms 开启防抖、关闭立即退订并 revoke Blob/清空 `frameUrl`；重连后自动重新订阅；手动手动抓帧通过 `manualCapturePending` 放行单帧。
    - `ui/src/components/MonitorPane.tsx`：原「预览任务」快捷按钮替换为「画面 开/关」实时画面开关（`live-preview-toggle-btn`，约 5 秒/帧），保留「抓帧」；占位区显示实时画面状态。旧 `preview` 任务仍可从任务列表启动，启动时自动打开实时画面开关。
@@ -310,8 +310,8 @@ MaaFgo 空闲拆分：`MaaFgo.exe` 150.9MB / 116.5MB（工作集/私有）、Web
 
 ### 7.9 已落地记录（2026-12-15，`sleepMs` 条件变量替换 20ms 轮询）
 
-- `src/core/context.zig`：`CancelToken` 新增 `mutex` / `cond`；`cancel(io)` 在锁内置位并 `broadcast` 唤醒；`reset(io)` 锁内复位；`sleepMs` 去掉 20ms 分片循环，按 `.awake` 绝对截止时间调用 `Condition.waitTimeout` 一次等满（超时/虚假唤醒循环按剩余时间续等，取消或 Io 取消返回 true）。
-- `src/engine.zig`：任务启动复位改 `task_token.reset(self.io)`，`stopTask` 取消改 `task_token.cancel(self.io)`。
+- `src/engine/context.zig`：`CancelToken` 新增 `mutex` / `cond`；`cancel(io)` 在锁内置位并 `broadcast` 唤醒；`reset(io)` 锁内复位；`sleepMs` 去掉 20ms 分片循环，按 `.awake` 绝对截止时间调用 `Condition.waitTimeout` 一次等满（超时/虚假唤醒循环按剩余时间续等，取消或 Io 取消返回 true）。
+- `src/engine/engine.zig`：任务启动复位改 `task_token.reset(self.io)`，`stopTask` 取消改 `task_token.cancel(self.io)`。
 - 调用方签名同步：`Context.cancel()`、单元测试直接调用 `token.cancel(io)`。
 
 **验证**：ReleaseFast 与 Debug 双目标 `zig build --prefix <临时目录>` 通过；按纪律未运行 `zig build test`。
@@ -319,15 +319,15 @@ MaaFgo 空闲拆分：`MaaFgo.exe` 150.9MB / 116.5MB（工作集/私有）、Web
 ### 7.10 已落地记录（2026-12-15，P0-6 日志分通道 + 文件轮转 + UI 日志订阅）
 
 1. **UI 通道 / 技术通道分离**
-   - `src/core/context.zig`：`Deps` 新增 `tech_log_fn/tech_log_ptr`；新增 `Context.techLog/techLogf`；`logf` 优先栈缓冲 `[512]u8` 格式化，超长再堆分配。
-   - `src/engine.zig`：`logAdapter` 将 `debug/trace/perf` 自动路由 `publishTechLog`（仅写日志文件）；`publishLog` 写文件 + 事件环 + UI 日志环 + 通知；`publishTechLog` 只写文件，不 JSON 化/不入环/不通知。审计迁移 77 处技术性 `info/warn/error` 调用到 `techLog/techLogf`（`turn/detect/context/navigate/support/task_*` 等），战斗胜利/选卡/助手扫描/坐标/攻略/性能统计等细节进文件，UI 仅保留进度/成功/失败/可操作警告。
+   - `src/engine/context.zig`：`Deps` 新增 `tech_log_fn/tech_log_ptr`；新增 `Context.techLog/techLogf`；`logf` 优先栈缓冲 `[512]u8` 格式化，超长再堆分配。
+   - `src/engine/engine.zig`：`logAdapter` 将 `debug/trace/perf` 自动路由 `publishTechLog`（仅写日志文件）；`publishLog` 写文件 + 事件环 + UI 日志环 + 通知；`publishTechLog` 只写文件，不 JSON 化/不入环/不通知。审计迁移 77 处技术性 `info/warn/error` 调用到 `techLog/techLogf`（`turn/detect/context/navigate/support/task_*` 等），战斗胜利/选卡/助手扫描/坐标/攻略/性能统计等细节进文件，UI 仅保留进度/成功/失败/可操作警告。
    - 预览编码失败等引擎技术警告改走 `publishTechLog`。
 2. **日志文件 sink 与轮转**
-   - `src/engine.zig`：`setLogFile` / `writeLogFile` / `rotateLogLocked`；默认单文件 10MB，按大小轮转保留 `.1`~`.3` 共 3 份；启动时文件超限先轮转；行格式 `<RFC3339> [<level>] <message>`，独立 `log_mutex`，逐行 flush。
+   - `src/engine/engine.zig`：`setLogFile` / `writeLogFile` / `rotateLogLocked`；默认单文件 10MB，按大小轮转保留 `.1`~`.3` 共 3 份；启动时文件超限先轮转；行格式 `<RFC3339> [<level>] <message>`，独立 `log_mutex`，逐行 flush。
    - `src/main.zig` 默认 `logs/fgo-server.log`（`-log-file` 可覆盖）；`src/mcp_main.zig` 默认 `logs/fgo-mcp.log`（`-log-file` 可覆盖）；测试/未设置路径时文件日志关闭。
 3. **UI 日志环与订阅协议**
-   - `src/engine.zig`：新增 `UiLogEntry` 环（容量 256，只存 UI 通道日志，带事件 id/time/level/message），`uiLogsJson(limit)` 生成补发 JSON；`appendEventLocked` 返回事件 id。
-   - `src/ui_ws.zig`：Session 新增 `logs_enabled`（默认开启）；未订阅会话跳过 `log` 事件推送；新增 `set_log {enabled,limit}` 命令，开启时 result.data 返回最新 `limit` 条（默认 200）日志，SSE/事件环只含 UI 日志。
+   - `src/engine/engine.zig`：新增 `UiLogEntry` 环（容量 256，只存 UI 通道日志，带事件 id/time/level/message），`uiLogsJson(limit)` 生成补发 JSON；`appendEventLocked` 返回事件 id。
+   - `src/protocol/ui_ws.zig`：Session 新增 `logs_enabled`（默认开启）；未订阅会话跳过 `log` 事件推送；新增 `set_log {enabled,limit}` 命令，开启时 result.data 返回最新 `limit` 条（默认 200）日志，SSE/事件环只含 UI 日志。
 4. **前端可见性门控与补发**
    - `ui/src/store.ts` + `ui/App.tsx` + `ui/src/components/MonitorPane.tsx`：新增 `logSubscriptionEnabled`（默认开）/ `logSubscriptionActive` 和日志工具栏「日志 开/关」按钮；生效条件 = 手动开关 && 窗口可见 && 任务页监控面板已渲染 && WS 已连接；隐藏/切页/关闭立即 `set_log false`（首次连接也会显式同步一次，覆盖服务端默认开启），显示/开启/重连发 `set_log true,limit=200` 拉取并按事件 id 去重合并；本地 UI 操作日志保留；在途/未订阅 log 事件忽略。`LogEntry` 增加可选 `seq`。
 
@@ -337,11 +337,11 @@ MaaFgo 空闲拆分：`MaaFgo.exe` 150.9MB / 116.5MB（工作集/私有）、Web
 
 为后续收缩识别 ROI、消除全屏匹配，`Context` 在技术日志文件里记录每次实际 OpenCV 匹配/OCR 调用（缓存命中不重复记，避免刷屏）：
 
-- **模板匹配**（`src/core/context.zig` `logMatchEvent`）：
+- **模板匹配**（`src/engine/context.zig` `logMatchEvent`）：
   `[match] op=<m|mt|me|mb|sbe|sbt|fh> fg=<frame_gen> name=<template> r=x,y,w,h ra=<area> full=<0/1> thr=<阈值> sc=<分数> hit=<0/1/2> tl=x,y ts=w,h ctr=cx,cy calc=<本次实际算的模板数> n=<候选总数> ms=<耗时ms>`
   - 单模板真正调用 OpenCV 时记一行（`op=m` 命名匹配/`mt` 模板对象/`me` 临时模板），`tl` 为命中最优左上角，`ctr` 为中心点，`ts` 为模板尺寸；
   - 多模板批量（`mb` bestMatchIndex、`sbe` selectBestEarly、`sbt` selectBestTemplateEarly、`fh` firstHit）每次查询记一行摘要，`calc` 为未命中缓存实际计算的模板数；`hit=2` 表示只取分数的临时模板；
-  - 敌方充能连通域计数（`src/core/detect.zig`）记 `[match] op=cc ... cnt=<连通域数> ms=..`。
+  - 敌方充能连通域计数（`games/fgo/core/detect.zig`）记 `[match] op=cc ... cnt=<连通域数> ms=..`。
 - **OCR**（`logOcrEvent`）：
   `[ocr] op=<single|batch> fg=.. r=x,y,w,h ra=.. full=.. src=<ocr|batch> len=.. ms=.. text="<截断到120字节且控制字符清洗>"`
   - 只记实际执行 OCR 的调用；批量 OCR 每个 ROI 一行，`ms` 为该批总耗时。
@@ -363,7 +363,7 @@ MaaFgo 空闲拆分：`MaaFgo.exe` 150.9MB / 116.5MB（工作集/私有）、Web
 
 ## 8. 2026-12-16 离线基准工具与场上 HP/NP 批 OCR
 
-- 新增 `dev/bench_perf.zig` + `build.zig` 的 `perf-bench` 步骤（产物 `fgo-perf-bench.exe`，不进正式发布包）：合成帧假设备驱动真实 `Context`/`Detect`/OpenCV shim/ORT 管线，不依赖真机。运行：`zig build -Doptimize=ReleaseFast perf-bench -- --templates assets/templates --ocr <ocr目录> [--frame <1280x720 RGBA raw>] [--reps n]`。输出 `BENCH <name> median_ms=.. mean_ms=.. min_ms=.. reps=..`（ocr_serial3/batch3 另含 `cpu_per_rep_ms`，经 GetProcessTimes 计 user+kernel）。
+- 新增 `dev/bench_perf.zig` + `build.zig` 的 `perf-bench` 步骤（产物 `fgo-perf-bench.exe`，不进正式发布包）：合成帧假设备驱动真实 `Context`/`Detect`/OpenCV shim/ORT 管线，不依赖真机。运行：`zig build -Doptimize=ReleaseFast perf-bench -- --templates games/fgo/templates --ocr <ocr目录> [--frame <1280x720 RGBA raw>] [--reps n]`。输出 `BENCH <name> median_ms=.. mean_ms=.. min_ms=.. reps=..`（ocr_serial3/batch3 另含 `cpu_per_rep_ms`，经 GetProcessTimes 计 user+kernel）。
 - 基线结论（ReleaseFast）：refresh 约 0.19ms、小 ROI 匹配（含整帧转 RGB）约 0.39ms、战斗轮询链约 1.15ms/拍，均非热点；全帧匹配约 112ms（生产轮询不走全帧）。OCR 单条约 12~13ms（宽 ROI 28ms），且 bench_ocr 拆分显示预处理 0.05~0.5ms、CTC 解码 0.16~0.8ms，耗时几乎全在 ORT 推理本身，故 fillQuad/CTC 微优化上限 <3%，本轮未做。
 - 优化：`Detect` 新增 `getFieldServantHpList`/`getFieldServantNpList`（只读 positions 里的槽位、一次批 OCR、批失败逐个回退，HP 回退 0 / NP 回退 -1 与单条版一致，解析同走 parseDigits）；`Turn` 的 `captureTurnState`/`ensureServantHp`/`chooseTacticalTarget` 改为批量读取。ROI、解析、回退、同一帧读取语义与单条版逐项对齐，任务流程/点击/等待未动。
 - 对比（同一轮、同一图、3 个 HP ROI）：串行墙钟 36.8ms / 总 CPU 65.6ms → 批处理 30.7ms（-17%）/ 53.1ms（-19%）。批处理省的是单次 Run 的线程唤醒/张量创建等固定开销，计算量不变，故墙钟与总 CPU 同降。

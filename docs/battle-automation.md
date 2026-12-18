@@ -1,6 +1,6 @@
 # 自动化战斗架构与策略逻辑说明
 
-> **2026-12-15 战斗策略 v3 更新**：新增 `src/core/battle_planner.zig`（真实宝具倍率估算/NP 回收/目标列/战续判定纯函数）、`src/core/battle_belief.zig`（施放与增伤持续回合/决策 trace）、`src/core/battlemeta.zig` + `tables/battlemeta.tsv`/`tables/mysticcode.tsv`（结构化技能/宝具/御主礼装元数据）、`src/core/mystic_code.zig`（编队页御主礼装自动识别、御主技能 CD/展开态、选项菜单探测）；`Turn` 已接入敌方目标/选项菜单安全处理、御主技能自动决策、自动 Order Change、Break 安全宝具裁剪与攻略状态日志；攻略库扩至 137 条（覆盖进阶关卡第 1～18 弹与主线 2.6/2.7 关键战，含 `avoid_buff_skills`/`status`/`source`/`notes`）。完整方案与边界见 `docs/battle-strategy-v3-plan.md`、`docs/quest-strategy-coverage.md` 与 `PLAN.md`。
+> **2026-12-15 战斗策略 v3 更新**：新增 `games/fgo/core/battle_planner.zig`（真实宝具倍率估算/NP 回收/目标列/战续判定纯函数）、`games/fgo/core/battle_belief.zig`（施放与增伤持续回合/决策 trace）、`games/fgo/core/battlemeta.zig` + `games/fgo/tables/battlemeta.tsv`/`games/fgo/tables/mysticcode.tsv`（结构化技能/宝具/御主礼装元数据）、`games/fgo/core/mystic_code.zig`（编队页御主礼装自动识别、御主技能 CD/展开态、选项菜单探测）；`Turn` 已接入敌方目标/选项菜单安全处理、御主技能自动决策、自动 Order Change、Break 安全宝具裁剪与攻略状态日志；攻略库扩至 137 条（覆盖进阶关卡第 1～18 弹与主线 2.6/2.7 关键战，含 `avoid_buff_skills`/`status`/`source`/`notes`）。完整方案与边界见 `docs/battle-strategy-v3-plan.md`、`docs/quest-strategy-coverage.md` 与 `PLAN.md`。
 
 > 本文档记录 `fgo-next` 当前自动化战斗系统的完整链路、识别口径、团队决策与选卡打分规则，方便后续排查阈值、扩展预设或继续优化。所有文件路径与常量均对应当前代码实现（2026-12-13）。
 
@@ -12,12 +12,12 @@
 
 | 层级 | 文件 | 职责 |
 |---|---|---|
-| 任务入口 | [task_farm.zig](file:///d:/Coding/fgo-next/src/core/task_farm.zig) / [task_interlude.zig](file:///d:/Coding/fgo-next/src/core/task_interlude.zig) | 解析 `strategy` / `battle_profile` / `preset` / `plan_file`，处理助战与编队开战，调用 `fightOnce()` 并负责战后结算推进（`settleBattle`） |
-| 单场状态环 | [battle.zig](file:///d:/Coding/fgo-next/src/core/battle.zig) | 轮询画面分派 `isTurnBegin`、`isSpecialDropSuspended`（送 ESC）、`isSpecialDropRainbowBox`（彩箱记日志）、`isBattleFinished` / `isBattleResult`（胜利）、`isBattleDefeated`（败北）、`findScreenAdvanceHint`（仅 `.fast` 结算推进提示） |
-| 回合策略层 | [turn.zig](file:///d:/Coding/fgo-next/src/core/turn.zig) | 实现三种策略执行器：`Turn`（Smart AI，`"auto"`/`"smart"`）、`ClassicTurn`（序列配置，`"classic"`/`"cards"`）、`PlanTurn`（`.plan` / `presets.json`），及共用加速点击辅助函数 |
-| 选卡/点位/感知/表 | [card.zig](file:///d:/Coding/fgo-next/src/core/card.zig) / [keys.zig](file:///d:/Coding/fgo-next/src/core/keys.zig) / [detect.zig](file:///d:/Coding/fgo-next/src/core/detect.zig) / [tables.zig](file:///d:/Coding/fgo-next/src/tables.zig) | 提供 `BattleProfile` 枚举、基础选卡评分 `comboScore`、1280×720 布局矩形、OpenCV/ONNX-OCR 感知接口、内嵌静态表解析（`servantdata.tsv`、`skillmeta.tsv`） |
+| 任务入口 | [task_farm.zig](file:///d:/Coding/fgo-next/games/fgo/core/task_farm.zig) / [task_interlude.zig](file:///d:/Coding/fgo-next/games/fgo/core/task_interlude.zig) | 解析 `strategy` / `battle_profile` / `preset` / `plan_file`，处理助战与编队开战，调用 `fightOnce()` 并负责战后结算推进（`settleBattle`） |
+| 单场状态环 | [battle.zig](file:///d:/Coding/fgo-next/games/fgo/core/battle.zig) | 轮询画面分派 `isTurnBegin`、`isSpecialDropSuspended`（送 ESC）、`isSpecialDropRainbowBox`（彩箱记日志）、`isBattleFinished` / `isBattleResult`（胜利）、`isBattleDefeated`（败北）、`findScreenAdvanceHint`（仅 `.fast` 结算推进提示） |
+| 回合策略层 | [turn.zig](file:///d:/Coding/fgo-next/games/fgo/core/turn.zig) | 实现三种策略执行器：`Turn`（Smart AI，`"auto"`/`"smart"`）、`ClassicTurn`（序列配置，`"classic"`/`"cards"`）、`PlanTurn`（`.plan` / `presets.json`），及共用加速点击辅助函数 |
+| 选卡/点位/感知/表 | [card.zig](file:///d:/Coding/fgo-next/games/fgo/core/card.zig) / [keys.zig](file:///d:/Coding/fgo-next/games/fgo/core/keys.zig) / [detect.zig](file:///d:/Coding/fgo-next/games/fgo/core/detect.zig) / [tables.zig](file:///d:/Coding/fgo-next/games/fgo/core/tables.zig) | 提供 `BattleProfile` 枚举、基础选卡评分 `comboScore`、1280×720 布局矩形、OpenCV/ONNX-OCR 感知接口、内嵌静态表解析（`servantdata.tsv`、`skillmeta.tsv`） |
 
-> **点击纪律（[keys.zig](file:///d:/Coding/fgo-next/src/core/keys.zig)）**：严禁脱离画面状态盲点。所有按钮/目标点击必须先由 `Detect` 确认界面状态，优先取模板匹配命中中心或 OCR 矩形中心；固定按钮（如技能位、指令卡、攻击、右上角加速）仅在对应画面已确认在场时按布局矩形中心点击。
+> **点击纪律（[keys.zig](file:///d:/Coding/fgo-next/games/fgo/core/keys.zig)）**：严禁脱离画面状态盲点。所有按钮/目标点击必须先由 `Detect` 确认界面状态，优先取模板匹配命中中心或 OCR 矩形中心；固定按钮（如技能位、指令卡、攻击、右上角加速）仅在对应画面已确认在场时按布局矩形中心点击。
 
 ---
 
@@ -27,7 +27,7 @@
 
 1. **`smart`（对应配置 `"auto"` / `"smart"`，默认）**：由 `Turn` 驱动。结合从者属性/技能标签、职阶克制、敌我 HP/NP 与波次，动态决定主 C、技能释放顺序/目标、宝具门控与选卡切换。
 2. **`classic`（`"classic"` / `"cards"`）**：由 `ClassicTurn` 驱动。按固定 `skill_info` / `hougu_info` / `master_skill` 表（`stage/turn/target/prio`）依次放技，选卡复用 `card.chooseCards` 或宝具优先级排列。
-3. **`plan`**：由 `PlanTurn` 驱动。优先读取 `-plan` 文件，否则按 [presets.json](file:///d:/Coding/fgo-next/tables/presets.json) 内置 4 套机制模板（`safe` / `burst` / `np-loop` / `charge`）；若当前回合无显式配置或 `cards` 为空，回落至 `scoreAndTapCards`。
+3. **`plan`**：由 `PlanTurn` 驱动。优先读取 `-plan` 文件，否则按 [presets.json](file:///d:/Coding/fgo-next/games/fgo/tables/presets.json) 内置 4 套机制模板（`safe` / `burst` / `np-loop` / `charge`）；若当前回合无显式配置或 `cards` 为空，回落至 `scoreAndTapCards`。
 
 ### 2.2 `fast`（默认速刷）vs `safe`（稳健高难）对照
 
@@ -37,7 +37,7 @@
 | Turn 1 职阶入场等待 | `320ms` | `500ms` |
 | Turn > 1 回合过渡等待 | `90ms` | `150ms` |
 | 技能施放 / 确认 / 选人延时 | 点击技能 `140ms` / 弹窗确认 `120ms` / 选人 `80ms` | 点击技能 `280ms` / 弹窗确认 `200ms` / 选人 `150ms` |
-| 右上角技能动画加速点击间隔 | 连点两下 [backRect()](file:///d:/Coding/fgo-next/src/core/keys.zig#L32-L35) `(1253, 46)`，间隔 `35ms` | 间隔 `60ms` |
+| 右上角技能动画加速点击间隔 | 连点两下 [backRect()](file:///d:/Coding/fgo-next/games/fgo/core/keys.zig#L32-L35) `(1253, 46)`，间隔 `35ms` | 间隔 `60ms` |
 | `waitTurnBeginFast` | 首等 `120ms`，每 `70ms` 轮询（同时检查技能二次确认窗，每 3 tick 补点右上角），恢复后稳定 `30ms` | 首等 `220ms`，每 `110ms` 轮询，恢复后稳定 `100ms` |
 | `waitCommandCards` | 点 Attack 后先等 `550ms`，每 `70ms` 检卡面可视，稳定 `30ms` | 先等 `950ms`，每 `110ms` 检卡面，稳定 `100ms` |
 | `tapSelectedOnly` | 仅点已选 1~3 张卡（卡间 `110ms`，尾等 `40ms`，**取消尾部死睡**） | 卡间 `180ms`，尾等 `90ms` |
@@ -56,7 +56,7 @@
 
 ### 3.1 关键检测与阈值
 
-- **回合开始与战斗结束（[battle.zig](file:///d:/Coding/fgo-next/src/core/battle.zig) / [detect.zig](file:///d:/Coding/fgo-next/src/core/detect.zig)）**：
+- **回合开始与战斗结束（[battle.zig](file:///d:/Coding/fgo-next/games/fgo/core/battle.zig) / [detect.zig](file:///d:/Coding/fgo-next/games/fgo/core/detect.zig)）**：
   - `isTurnBegin()`：`attack` 模板在 `(1155, 635, 1210, 682)` 阈值 `< 0.05`（实机典型 `~0.004`）。
   - `isBattleFinished()`：`dropitem` 在 `(110, 30, 264, 76)` 阈值 `< 0.05`。
   - `isBattleResult()`：OCR 读取 `(520, 30, 770, 90)` 判含 `"战斗结果"`。**在 `Battle.run()` 中通过 `poll_ticks % 12 == 0` 节流至每 ~1.1s 执行一次**，避免战斗动画期间频繁触发 ONNX OCR 拖慢吞吐或拉高 CPU。
@@ -110,7 +110,7 @@ $$\text{carry\_score}_i = \frac{\max(1000, \text{ATK}_i)}{10000} \times \text{ad
 
 ### 4.2 双源技能元数据与宝具分类口径
 
-- **元数据表（[tables.zig](file:///d:/Coding/fgo-next/src/tables.zig) / [skillmeta.tsv](file:///d:/Coding/fgo-next/tables/skillmeta.tsv)）**：由 [gen_skillmeta.ps1](file:///d:/Coding/fgo-next/dev/gen_skillmeta.ps1) 从 MaaFgo `catalog.json` 提取 `477` 行全从者技能数据（覆及图鉴 `#1..#487`），字段包含：`atk`、`np_type`、`np_color`（0=Arts, 1=Quick, 2=Buster）、`np_score` 及三技能各自的 `(cd, target_kind, tags_bitmask, charge_np)`。
+- **元数据表（[tables.zig](file:///d:/Coding/fgo-next/games/fgo/core/tables.zig) / [skillmeta.tsv](file:///d:/Coding/fgo-next/games/fgo/tables/skillmeta.tsv)）**：由 [gen_skillmeta.ps1](file:///d:/Coding/fgo-next/dev/gen_skillmeta.ps1) 从 MaaFgo `catalog.json` 提取 `477` 行全从者技能数据（覆及图鉴 `#1..#487`），字段包含：`atk`、`np_type`、`np_color`（0=Arts, 1=Quick, 2=Buster）、`np_score` 及三技能各自的 `(cd, target_kind, tags_bitmask, charge_np)`。
 - **`np_type` 语义**：与 `servantdata.tsv` 统一为 **`0 = 单体(ST)`、`1 = 光炮(AoE)`、`2 = 辅助(Support)`**（已修正旧版把 `0`/`2` 写反的 Bug）。
 - **`SkillTag` 位掩码**：
   - `atk_up (1)`、`card_up (2)`、`np_dmg (4)`、`crit_up (8)` → 合称 `offense = 0x0F`
@@ -158,12 +158,12 @@ $$\text{carry\_score}_i = \frac{\max(1000, \text{ATK}_i)}{10000} \times \text{ad
 ## 5. 资源与表资产清单一览
 
 - **从者数据表**：
-  - [tables/servantdata.tsv](file:///d:/Coding/fgo-next/tables/servantdata.tsv)：`475` 行（已剔除 NPC 空占位并补至 `#487`）。
-  - [tables/skillmeta.tsv](file:///d:/Coding/fgo-next/tables/skillmeta.tsv)：`477` 行（由 [dev/gen_skillmeta.ps1](file:///d:/Coding/fgo-next/dev/gen_skillmeta.ps1) 生成，内嵌编译进可执行文件）。
-- **模板资产（出处与许可证详见 [assets/templates/SOURCES.md](file:///d:/Coding/fgo-next/assets/templates/SOURCES.md)）**：
-  - `assets/templates/class/`、`class75/`、`class95/`、`class125/`：各 `51` 个全职阶模板（含 `10-3 / 13-3 / 14-3`）。
-  - `assets/templates/battle/{speed_1,speed_2,dialog_skill_use}.png`：来自 MIT 项目 `fgo-davinci-workshop`，按 `2/3` 缩放对齐 `1280×720`。
-  - `assets/templates/servant/`：在回退目录 `assets/templates/servant/`（425 名）基础上从 `FGO-py` 补齐 `#426+` 等 `40` 名从者（含 `#444` Ｕ－奥尔加玛丽等）`portrait.png` / `card.png`。
+  - [games/fgo/tables/servantdata.tsv](file:///d:/Coding/fgo-next/games/fgo/tables/servantdata.tsv)：`475` 行（已剔除 NPC 空占位并补至 `#487`）。
+  - [games/fgo/tables/skillmeta.tsv](file:///d:/Coding/fgo-next/games/fgo/tables/skillmeta.tsv)：`477` 行（由 [dev/gen_skillmeta.ps1](file:///d:/Coding/fgo-next/dev/gen_skillmeta.ps1) 生成，内嵌编译进可执行文件）。
+- **模板资产（出处与许可证详见 [games/fgo/templates/SOURCES.md](file:///d:/Coding/fgo-next/games/fgo/templates/SOURCES.md)）**：
+  - `games/fgo/templates/class/`、`class75/`、`class95/`、`class125/`：各 `51` 个全职阶模板（含 `10-3 / 13-3 / 14-3`）。
+  - `games/fgo/templates/battle/{speed_1,speed_2,dialog_skill_use}.png`：来自 MIT 项目 `fgo-davinci-workshop`，按 `2/3` 缩放对齐 `1280×720`。
+  - `games/fgo/templates/servant/`：在回退目录 `games/fgo/templates/servant/`（425 名）基础上从 `FGO-py` 补齐 `#426+` 等 `40` 名从者（含 `#444` Ｕ－奥尔加玛丽等）`portrait.png` / `card.png`。
 
 ---
 

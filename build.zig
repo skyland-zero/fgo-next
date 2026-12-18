@@ -16,7 +16,7 @@ pub fn build(b: *std.Build) void {
     const enable_ort = b.option(bool, "ort", "LINK ONNX Runtime (Phase 6)") orelse false;
     // -Dopencv：裁剪静态 OpenCV shim（third_party/opencv-shim/prebuilt，约 5.4 MB）。
     // 识别/缩放/裁剪运行时不回退纯 Zig，故默认安装（-Dopencv=false 仅用于无识别构建）。
-    // 该开关只决定是否把 DLL 装进安装目录（见 src/opencv_shim.zig）。
+    // 该开关只决定是否把 DLL 装进安装目录（见 src/vision/opencv_shim.zig）。
     const enable_opencv = b.option(bool, "opencv", "Install trimmed OpenCV shim DLL next to fgo-server") orelse true;
     // -Dstrip：剥离调试符号（默认 false；Debug 模式保留错误信息与栈回溯）。
     const strip = b.option(bool, "strip", "Strip debug symbols") orelse false;
@@ -53,6 +53,55 @@ pub fn build(b: *std.Build) void {
         .strip = strip,
     });
     mod.addOptions("build_options", build_options);
+    // 游戏包模块（FGO）：逻辑核心 + native 注册 + HTTP/MCP 扩展；依赖 fgo_next，Core 不反向依赖 games/。
+    const fgo_game_mod = b.addModule("fgo_game", .{
+        .root_source_file = b.path("games/fgo/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    fgo_game_mod.addImport("fgo_next", mod);
+    // 生成表 TSV（games/fgo/tables/ 在游戏包模块外，经匿名导入内嵌，见 games/fgo/core/tables.zig）。
+    fgo_game_mod.addAnonymousImport("servantdata_tsv", .{ .root_source_file = b.path("games/fgo/tables/servantdata.tsv") });
+    fgo_game_mod.addAnonymousImport("skillmeta_tsv", .{ .root_source_file = b.path("games/fgo/tables/skillmeta.tsv") });
+    fgo_game_mod.addAnonymousImport("servantlist_tsv", .{ .root_source_file = b.path("games/fgo/tables/servantlist.tsv") });
+    fgo_game_mod.addAnonymousImport("servantstats_tsv", .{ .root_source_file = b.path("games/fgo/tables/servantstats.tsv") });
+    fgo_game_mod.addAnonymousImport("equiplist_tsv", .{ .root_source_file = b.path("games/fgo/tables/equiplist.tsv") });
+    fgo_game_mod.addAnonymousImport("places_tsv", .{ .root_source_file = b.path("games/fgo/tables/places.tsv") });
+    fgo_game_mod.addAnonymousImport("builtin_presets", .{ .root_source_file = b.path("games/fgo/tables/presets.json") });
+    fgo_game_mod.addAnonymousImport("builtin_daily", .{ .root_source_file = b.path("games/fgo/tables/daily.json") });
+    fgo_game_mod.addAnonymousImport("builtin_quest_strategies", .{ .root_source_file = b.path("games/fgo/tables/quest_strategies.json") });
+    fgo_game_mod.addAnonymousImport("battlemeta_tsv", .{ .root_source_file = b.path("games/fgo/tables/battlemeta.tsv") });
+    fgo_game_mod.addAnonymousImport("mysticcode_tsv", .{ .root_source_file = b.path("games/fgo/tables/mysticcode.tsv") });
+    // vendored quickjs-ng 0.18.0（MIT，见 third_party/quickjs/SOURCE.txt）：
+    // 进程内 TS/JS 任务运行时。C 库 + bridge 编成独立 DLL（与 fgo_stb / OpenCV shim
+    // 同模式：主 exe 不引 libc，Debug 自研后端仍可 ~4s 增量编译）；运行时按需
+    // LoadLibraryExW 加载，缺失时 flow 任务 fail-closed，原生任务不受影响。
+    const quickjs_mod = b.createModule(.{
+        .target = target,
+        .optimize = .fast,
+        .strip = true,
+        .link_libc = true,
+    });
+    quickjs_mod.addIncludePath(b.path("third_party/quickjs"));
+    quickjs_mod.addCSourceFiles(.{
+        .files = &.{
+            "third_party/quickjs/dtoa.c",
+            "third_party/quickjs/libregexp.c",
+            "third_party/quickjs/libunicode.c",
+            "third_party/quickjs/quickjs.c",
+            "src/flow/quickjs_bridge.c",
+        },
+        .flags = &.{
+            "-D_GNU_SOURCE",
+        },
+    });
+    const quickjs_dll = b.addLibrary(.{
+        .name = "flow_quickjs",
+        .linkage = .dynamic,
+        .root_module = quickjs_mod,
+    });
+    const install_quickjs = b.addInstallArtifact(quickjs_dll, .{});
+    b.getInstallStep().dependOn(&install_quickjs.step);
     // vendored websocket.zig（MIT, Karl Seguin）：飞书长连接客户端，纯 Zig 零外部依赖。
     const ws_options = b.addOptions();
     ws_options.addOption(bool, "websocket_blocking", false);
@@ -63,18 +112,6 @@ pub fn build(b: *std.Build) void {
     });
     ws_mod.addOptions("build", ws_options);
     mod.addImport("websocket", ws_mod);
-    // 生成表 TSV（tables/ 在模块包外，经匿名导入内嵌，见 src/tables.zig）。
-    mod.addAnonymousImport("servantdata_tsv", .{ .root_source_file = b.path("tables/servantdata.tsv") });
-    mod.addAnonymousImport("skillmeta_tsv", .{ .root_source_file = b.path("tables/skillmeta.tsv") });
-    mod.addAnonymousImport("servantlist_tsv", .{ .root_source_file = b.path("tables/servantlist.tsv") });
-    mod.addAnonymousImport("servantstats_tsv", .{ .root_source_file = b.path("tables/servantstats.tsv") });
-    mod.addAnonymousImport("equiplist_tsv", .{ .root_source_file = b.path("tables/equiplist.tsv") });
-    mod.addAnonymousImport("places_tsv", .{ .root_source_file = b.path("tables/places.tsv") });
-    mod.addAnonymousImport("builtin_presets", .{ .root_source_file = b.path("tables/presets.json") });
-    mod.addAnonymousImport("builtin_daily", .{ .root_source_file = b.path("tables/daily.json") });
-    mod.addAnonymousImport("builtin_quest_strategies", .{ .root_source_file = b.path("tables/quest_strategies.json") });
-    mod.addAnonymousImport("battlemeta_tsv", .{ .root_source_file = b.path("tables/battlemeta.tsv") });
-    mod.addAnonymousImport("mysticcode_tsv", .{ .root_source_file = b.path("tables/mysticcode.tsv") });
 
     const use_self_hosted = (optimize == .debug and no_llvm);
     const exe = b.addExecutable(.{
@@ -88,6 +125,7 @@ pub fn build(b: *std.Build) void {
             .strip = strip,
             .imports = &.{
                 .{ .name = "fgo_next", .module = mod },
+                .{ .name = "fgo_game", .module = fgo_game_mod },
             },
         }),
     });
@@ -106,6 +144,7 @@ pub fn build(b: *std.Build) void {
             .strip = strip,
             .imports = &.{
                 .{ .name = "fgo_next", .module = mod },
+                .{ .name = "fgo_game", .module = fgo_game_mod },
             },
         }),
     });
@@ -145,6 +184,7 @@ pub fn build(b: *std.Build) void {
             .strip = strip,
             .imports = &.{
                 .{ .name = "fgo_next", .module = mod },
+                .{ .name = "fgo_game", .module = fgo_game_mod },
             },
         }),
     });
@@ -181,6 +221,7 @@ pub fn build(b: *std.Build) void {
             .strip = strip,
             .imports = &.{
                 .{ .name = "fgo_next", .module = mod },
+                .{ .name = "fgo_game", .module = fgo_game_mod },
             },
         }),
     });
@@ -195,6 +236,7 @@ pub fn build(b: *std.Build) void {
             .strip = strip,
             .imports = &.{
                 .{ .name = "fgo_next", .module = mod },
+                .{ .name = "fgo_game", .module = fgo_game_mod },
             },
         }),
     });
@@ -206,10 +248,32 @@ pub fn build(b: *std.Build) void {
     dev_mcp_step.dependOn(&mcp_dev_install.step);
     dev_server_step.dependOn(&install_stb.step);
     dev_mcp_step.dependOn(&install_stb.step);
+    dev_server_step.dependOn(&install_quickjs.step);
+    dev_mcp_step.dependOn(&install_quickjs.step);
     if (install_shim_step) |s| {
         dev_server_step.dependOn(s);
         dev_mcp_step.dependOn(s);
     }
+
+    // flow-types：从 Zig FlowContext 契约 + NativeRegistry 元数据生成 d.ts（自研后端工具，~4s）。
+    const flow_types_exe = b.addExecutable(.{
+        .name = "fgo-flow-types",
+        .use_llvm = false,
+        .use_lld = false,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("dev/gen_flow_types.zig"),
+            .target = target,
+            .optimize = .debug,
+            .imports = &.{
+                .{ .name = "fgo_next", .module = mod },
+                .{ .name = "fgo_game", .module = fgo_game_mod },
+            },
+        }),
+    });
+    const flow_types_cmd = b.addRunArtifact(flow_types_exe);
+    const flow_types_step = b.step("flow-types", "Generate games/fgo/types/fgo.d.ts from Zig contract");
+    flow_types_step.dependOn(&flow_types_cmd.step);
+    flow_types_cmd.addPassthruArgs();
 
     const run_step = b.step("run", "Run fgo-server");
     const run_cmd = b.addRunArtifact(exe);
@@ -238,24 +302,25 @@ pub fn build(b: *std.Build) void {
 
     // 只跑战斗策略相关模块的测试（不触发全量 zig build test）。
     const battle_test_mod = b.createModule(.{
-        .root_source_file = b.path("src/battle_tests.zig"),
+        .root_source_file = b.path("games/fgo/core/battle_tests.zig"),
         .target = target,
         .optimize = optimize,
         .strip = strip,
     });
+    battle_test_mod.addImport("fgo_next", mod);
     battle_test_mod.addOptions("build_options", build_options);
     battle_test_mod.addImport("websocket", ws_mod);
-    battle_test_mod.addAnonymousImport("servantdata_tsv", .{ .root_source_file = b.path("tables/servantdata.tsv") });
-    battle_test_mod.addAnonymousImport("skillmeta_tsv", .{ .root_source_file = b.path("tables/skillmeta.tsv") });
-    battle_test_mod.addAnonymousImport("servantlist_tsv", .{ .root_source_file = b.path("tables/servantlist.tsv") });
-    battle_test_mod.addAnonymousImport("servantstats_tsv", .{ .root_source_file = b.path("tables/servantstats.tsv") });
-    battle_test_mod.addAnonymousImport("equiplist_tsv", .{ .root_source_file = b.path("tables/equiplist.tsv") });
-    battle_test_mod.addAnonymousImport("places_tsv", .{ .root_source_file = b.path("tables/places.tsv") });
-    battle_test_mod.addAnonymousImport("builtin_presets", .{ .root_source_file = b.path("tables/presets.json") });
-    battle_test_mod.addAnonymousImport("builtin_daily", .{ .root_source_file = b.path("tables/daily.json") });
-    battle_test_mod.addAnonymousImport("builtin_quest_strategies", .{ .root_source_file = b.path("tables/quest_strategies.json") });
-    battle_test_mod.addAnonymousImport("battlemeta_tsv", .{ .root_source_file = b.path("tables/battlemeta.tsv") });
-    battle_test_mod.addAnonymousImport("mysticcode_tsv", .{ .root_source_file = b.path("tables/mysticcode.tsv") });
+    battle_test_mod.addAnonymousImport("servantdata_tsv", .{ .root_source_file = b.path("games/fgo/tables/servantdata.tsv") });
+    battle_test_mod.addAnonymousImport("skillmeta_tsv", .{ .root_source_file = b.path("games/fgo/tables/skillmeta.tsv") });
+    battle_test_mod.addAnonymousImport("servantlist_tsv", .{ .root_source_file = b.path("games/fgo/tables/servantlist.tsv") });
+    battle_test_mod.addAnonymousImport("servantstats_tsv", .{ .root_source_file = b.path("games/fgo/tables/servantstats.tsv") });
+    battle_test_mod.addAnonymousImport("equiplist_tsv", .{ .root_source_file = b.path("games/fgo/tables/equiplist.tsv") });
+    battle_test_mod.addAnonymousImport("places_tsv", .{ .root_source_file = b.path("games/fgo/tables/places.tsv") });
+    battle_test_mod.addAnonymousImport("builtin_presets", .{ .root_source_file = b.path("games/fgo/tables/presets.json") });
+    battle_test_mod.addAnonymousImport("builtin_daily", .{ .root_source_file = b.path("games/fgo/tables/daily.json") });
+    battle_test_mod.addAnonymousImport("builtin_quest_strategies", .{ .root_source_file = b.path("games/fgo/tables/quest_strategies.json") });
+    battle_test_mod.addAnonymousImport("battlemeta_tsv", .{ .root_source_file = b.path("games/fgo/tables/battlemeta.tsv") });
+    battle_test_mod.addAnonymousImport("mysticcode_tsv", .{ .root_source_file = b.path("games/fgo/tables/mysticcode.tsv") });
     const battle_tests = b.addTest(.{
         .root_module = battle_test_mod,
         .use_llvm = if (use_self_hosted) false else null,

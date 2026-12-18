@@ -1,0 +1,45 @@
+//! FGO 游戏逻辑模块根：供 FGO native 注册/扩展与开发工具引用。
+
+pub const battle = @import("battle.zig");
+pub const battle_belief = @import("battle_belief.zig");
+pub const battle_planner = @import("battle_planner.zig");
+pub const battlemeta = @import("battlemeta.zig");
+pub const card = @import("card.zig");
+pub const daily = @import("daily.zig");
+pub const detect = @import("detect.zig");
+pub const detect_interlude = @import("detect_interlude.zig");
+pub const equip_face = @import("equip_face.zig");
+pub const formation = @import("formation.zig");
+pub const formation_ui = @import("formation_ui.zig");
+pub const formations = @import("formations.zig");
+pub const interlude_strategy = @import("interlude_strategy.zig");
+pub const keys = @import("keys.zig");
+pub const mystic_code = @import("mystic_code.zig");
+pub const nav_atlas = @import("nav_atlas.zig");
+pub const nav_guard = @import("nav_guard.zig");
+pub const nav_route = @import("nav_route.zig");
+pub const navigate = @import("navigate.zig");
+pub const places = @import("places.zig");
+pub const plan = @import("plan.zig");
+pub const presets = @import("presets.zig");
+pub const servant_detail = @import("servant_detail.zig");
+pub const servant_face = @import("servant_face.zig");
+pub const story_observe = @import("story_observe.zig");
+pub const story_phase = @import("story_phase.zig");
+pub const support = @import("support.zig");
+pub const tables = @import("tables.zig");
+pub const task_bond_fill = @import("task_bond_fill.zig");
+pub const task_daily = @import("task_daily.zig");
+pub const task_enhance = @import("task_enhance.zig");
+pub const task_farm = @import("task_farm.zig");
+pub const task_infinity_pool = @import("task_infinity_pool.zig");
+pub const task_interlude = @import("task_interlude.zig");
+pub const task_login = @import("task_login.zig");
+pub const task_lottery = @import("task_lottery.zig");
+pub const task_mail = @import("task_mail.zig");
+pub const task_misc = @import("task_misc.zig");
+pub const task_scan = @import("task_scan.zig");
+pub const task_story = @import("task_story.zig");
+pub const turn = @import("turn.zig");
+
+pub const battle_tests = @import("battle_tests.zig");

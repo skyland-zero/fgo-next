@@ -87,7 +87,7 @@ zig-out\bin\fgo-assets.exe all                         # 以上全部
 ## 命名规则
 
 - `faces` / `equipFace`：直接用源文件名，如 `f_7040000.png`、`f_93000100.png`，和
-  `tables/servantlist.tsv` / `tables/equiplist.tsv` 的 `images` 列一致。
+  `games/fgo/tables/servantlist.tsv` / `games/fgo/tables/equiplist.tsv` 的 `images` 列一致。
 - `charaGraph`：按 `f_{从者id}{阶段序号}.jpg`（阶段 0..3 对应灵基 1..4，灵衣为 `f_{服装id}0.jpg`）。
   落盘前已等比缩到宽 360 并用 JPEG q85 编码，供编队 UI 展示；这样可以用 `servantlist.tsv` 的 id 直接定位。
 
@@ -97,7 +97,7 @@ zig-out\bin\fgo-assets.exe all                         # 以上全部
 2. 不要从 Mooncell / MaaFgo / FGO-py 或账号截图另抓一套；已有 JP 源资源仅作历史兼容。
 3. 图族混用前先确认页面分组：Atlas 的「卡面」是 `charaGraph`，「缩略图」才是 `faces`，
    仓库里的 `NarrowFigures/`（185×184）与 Atlas 的 `narrowFigure`（148×375）不是同一类图。
-4. 新增图族时在 `families` 数组加一行，并在 `assets/templates/SOURCES.md` 登记来源。
+4. 新增图族时在 `families` 数组加一行，并在 `games/fgo/templates/SOURCES.md` 登记来源。
 
 ## 版权
 

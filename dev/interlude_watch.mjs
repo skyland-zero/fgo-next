@@ -4,8 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const EXE = 'D:\\Coding\\fgo-next\\zig-out\\bin\\fgo-mcp.exe';
-const TEMPLATES = 'assets/templates';
-const FALLBACK = 'assets/templates';
+const TEMPLATES = 'games/fgo/templates';
+const FALLBACK = 'games/fgo/templates';
 const OCR = 'assets/ocr';
 const SHOTS = 'D:\\Coding\\fgo-next\\debug\\mcp_shots';
 const DEVICE = process.env.FGO_DEVICE || 'mumu:0';

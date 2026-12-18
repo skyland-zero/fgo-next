@@ -1,8 +1,8 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 const exe = 'D:\\Coding\\fgo-next\\zig-out\\bin\\fgo-mcp.exe';
-const templates = 'assets/templates';
-const templatesFallback = 'assets/templates';
+const templates = 'games/fgo/templates';
+const templatesFallback = 'games/fgo/templates';
 const ocrDir = 'assets/ocr';
 const device = '127.0.0.1:16384';
 const screenshotDir = 'D:\\Coding\\fgo-next\\debug\\mcp_shots';

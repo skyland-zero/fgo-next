@@ -781,7 +781,7 @@ async function runRealCommand(
 
 const BACKEND_EXE = "D:\\Coding\\fgo-next\\zig-out\\bin\\fgo-server.exe";
 const BACKEND_REPO_ROOT = "D:\\Coding\\fgo-next";
-const BACKEND_TEMPLATES = "D:\\Coding\\fgo-next\\assets\\templates";
+const BACKEND_TEMPLATES = "D:\\Coding\\fgo-next\\games\\fgo\\templates";
 const BACKEND_OCR = "D:\\Coding\\fgo-next\\assets\\ocr";
 
 let backendSpawnAttempted = false;

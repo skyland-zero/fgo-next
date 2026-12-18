@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 const EXE='D:\\Coding\\fgo-next\\zig-out\\bin\\fgo-mcp.exe';
 const dir='D:\\Coding\\fgo-next\\debug\\mcp_shots';
-const proc=spawn(EXE,['-templates','assets/templates','-ocr','assets/ocr','-screenshot-dir',dir,'-device','127.0.0.1:16384'],{stdio:['pipe','pipe','pipe'],windowsHide:true});
+const proc=spawn(EXE,['-templates','games/fgo/templates','-ocr','assets/ocr','-screenshot-dir',dir,'-device','127.0.0.1:16384'],{stdio:['pipe','pipe','pipe'],windowsHide:true});
 proc.stderr.on('data',()=>{});
 let buf=''; const waiters=[];
 proc.stdout.on('data',d=>{buf+=d.toString('utf8');for(;;){const i=buf.indexOf('\n');if(i<0)break;let l=buf.slice(0,i).replace(/\r$/,'');buf=buf.slice(i+1);if(!l.trim())continue;let m;try{m=JSON.parse(l)}catch{continue}if(m.id!=null){const k=waiters.findIndex(w=>w.id===m.id);if(k>=0)waiters.splice(k,1)[0].resolve(m);}}});

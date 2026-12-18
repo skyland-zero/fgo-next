@@ -11,7 +11,7 @@
 判断是否需要回顶。该启发式会误判——列表未到顶时也可能返回 true，于是整段回顶逻辑被跳过，
 直接从当前（非顶部）位置扫描。
 
-**修复（已改源码，尚未重建生效）**：`src/core/task_interlude.zig` 的 `scanEntries()`：
+**修复（已改源码，尚未重建生效）**：`games/fgo/core/task_interlude.zig` 的 `scanEntries()`：
 1. 进入总列表时不再看 `isScrollAtTop`，只要 `skip_next_reset == false` 就无条件执行回顶下滑。
 2. 循环内移除 `isScrollAtTop` 的单帧提前 break，改用「连续两次下滑后列表签名不变」
    （`il.same` / stable_top>=2）判定确已到顶；已在顶部时最多多花 2 次下滑，无副作用。
@@ -30,7 +30,7 @@
 `if (self.reentered_at == self.completed)`（0 == 0）误判为「已经重试过重进」，直接停机，
 从不真正调用 `reenterFromHome()`。
 
-**修复（已改源码，尚未重建生效）**：`src/core/task_interlude.zig` 启动分支删除
+**修复（已改源码，尚未重建生效）**：`games/fgo/core/task_interlude.zig` 启动分支删除
 `r.reentered_at = 0;`。`reentered_at` 保持 `Runner` 初值 -1，使 `backToList()` 在
 首场结算失败时可真正重试一次 `reenterFromHome(true)`；仍保留「同一完成数不重复重进」的防环语义。
 
@@ -52,7 +52,7 @@
 
 对比当时截图与模板：
 - 用户画面：`战斗结果` + 暗底白字 `请点击游戏界面`，没有箭头条/蓝色渐变。
-- `assets/templates/settle/tap_hint.png`：带左右箭头 + 亮蓝渐变条的旧版样式。
+- `games/fgo/templates/settle/tap_hint.png`：带左右箭头 + 亮蓝渐变条的旧版样式。
 
 因此 `tapTmpl(ctx, "settle/tap_hint", ROI, 0.15)` 分数 > 0.15，**命中失败，不点击**。
 而 `isSettling()` 里的 `settle/result_title`（`战斗结果` 标题）仍能命中 → 一直返回 true。
@@ -74,7 +74,7 @@ else if (saw_settle) { idle_ticks += 1; if (idle_ticks >= 22) break; }
 
 ### 修复（已改源码，待重建生效）
 
-`src/core/task_farm.zig` 的 `settleBattle()`：
+`games/fgo/core/task_farm.zig` 的 `settleBattle()`：
 1. 第 4 步 `settle/tap_hint` 模板命中失败后，加 OCR 兜底：
    在 ROI (350,580,580,120) 识别 `请点击游戏界面 / 点击游戏界面 / 点击屏幕`，命中即点 ROI 中心。
 2. `isSettling(ctx)` 为真但无任何可行动作命中时，改为 `idle_ticks += 1`，
@@ -117,8 +117,8 @@ OCR 对该编队页与随后弹出的「自动编成执行确认」弹窗**全�
 4. 点「决定」回到队伍确认页（此时按钮变「战斗开始」），任务原流程即可开战。
 
 **修复（已改源码并重建验证）**：
-- 新模板 assets/templates/settle/auto_formation_btn.png（从左下按钮截图裁剪）。
-- 新模板 assets/templates/settle/auto_formation_confirm_btn.png（从确认弹窗截图裁剪）。
+- 新模板 games/fgo/templates/settle/auto_formation_btn.png（从左下按钮截图裁剪）。
+- 新模板 games/fgo/templates/settle/auto_formation_confirm_btn.png（从确认弹窗截图裁剪）。
 - detect_interlude.zig 新增 findAutoFormationBtn() / findAutoFormationConfirmBtn()（模板命中，
   MatchHit.x/y 即按钮中心）；hasAutoFormationConfirm() 改为「模板 OR 旧 OCR」。
 - task_interlude.zig 的 handleRestrictedFormation() 在 OCR 找不到自动编队入口时，

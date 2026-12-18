@@ -1,0 +1,14 @@
+{
+  "id": "fgo",
+  "displayName": "Fate/Grand Order (CN)",
+  "apiVersion": 1,
+  "frame": {
+    "width": 1280,
+    "height": 720
+  },
+  "templates": "templates",
+  "flows": "flows",
+  "ocr": "../../assets/ocr",
+  "tables": "tables",
+  "types": "types"
+}

@@ -14,7 +14,7 @@
 //!   dev/gen_servant_templates.exe             # 默认补 478..487
 //!   dev/gen_servant_templates.exe 490 491     # 指定编号
 //!
-//! 图像来源/许可证见 assets/templates/SOURCES.md；裁剪参数由 435/450/465/477
+//! 图像来源/许可证见 games/fgo/templates/SOURCES.md；裁剪参数由 435/450/465/477
 //! 现有模板与 Kazemai 原图逐像素对拍反推。
 
 const std = @import("std");
@@ -83,7 +83,7 @@ fn encodePng(alloc: std.mem.Allocator, pix: []const u8, w: u32, h: u32) ![]u8 {
 }
 
 fn buildCatalog(alloc: std.mem.Allocator, io: std.Io, nos: []const u16) !std.AutoHashMap(u16, []const u8) {
-    const data = try std.Io.Dir.cwd().readFileAlloc(io, "tables/servantlist.tsv", alloc, .limited(1 << 20));
+    const data = try std.Io.Dir.cwd().readFileAlloc(io, "games/fgo/tables/servantlist.tsv", alloc, .limited(1 << 20));
     var map = std.AutoHashMap(u16, []const u8).init(alloc);
     var lines = std.mem.splitScalar(u8, data, '\n');
     _ = lines.next(); // 表头
@@ -143,7 +143,7 @@ pub fn main(init: std.process.Init) !void {
             std.debug.print("skip #{d}: not in servantlist.tsv\n", .{no});
             continue;
         };
-        const dir = try std.fmt.allocPrint(alloc, "assets/templates/servant/{d}", .{no});
+        const dir = try std.fmt.allocPrint(alloc, "games/fgo/templates/servant/{d}", .{no});
         const ppath = try std.fmt.allocPrint(alloc, "{s}/portrait.png", .{dir});
         const cpath = try std.fmt.allocPrint(alloc, "{s}/card.png", .{dir});
         const need_p = !fileExists(io, ppath);

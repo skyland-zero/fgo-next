@@ -1,10 +1,10 @@
 # 设备连接方案（MuMu 模拟器 + 真机）
 
 > 状态：**D1 ADB、D2 MuMu 均已实施并实机验证（2026-12-13）**，D3 真机加固待做。
-> D1 落点：`src/device_adb.zig`（枚举/截图/输入全套）、`src/engine.zig`（连接状态机）、
-> `src/http_server.zig`（devices/connect/screenshot 真路由）、`src/jpeg.zig`（stb 编码）。
-> D2 落点：`src/device_mumu.zig`（Paths/实例/版本门槛/nemu 加载与注册表/键码映射）、
-> `src/device_mumu_win.zig`（Toolhelp 进程发现）；引擎 devices 合并 MuMu 条目在前、
+> D1 落点：`src/device/device_adb.zig`（枚举/截图/输入全套）、`src/engine/engine.zig`（连接状态机）、
+> `src/protocol/http_server.zig`（devices/connect/screenshot 真路由）、`src/vision/jpeg.zig`（stb 编码）。
+> D2 落点：`src/device/device_mumu.zig`（Paths/实例/版本门槛/nemu 加载与注册表/键码映射）、
+> `src/device/device_mumu_win.zig`（Toolhelp 进程发现）；引擎 devices 合并 MuMu 条目在前、
 > connect 按 `mumu:<index>` 分发、空 serial 优先运行中 MuMu 实例。
 > 本方案在此基础上按 MaaFramework 的控制器设计补强，逐项对标见第 2 节。
 
@@ -29,13 +29,13 @@
 ## 3. 模块与接口（对应现有骨架）
 
 ```
-src/device.zig          Device 接口（ptr+vtable，已有骨架）+ 统一错误                               CallError
-src/device_adb.zig      ADB 实现：devices 枚举、RawWithGzip 截图、AdbShell 输入、启停 App
-src/device_mumu.zig     MuMu 实现：DynLib 加载 nemu、实例句柄注册表、截图/触摸/按键（含键码映射表）
-src/device_mumu_win.zig 仅 Windows：进程快照定位 MuMuNxDevice.exe 根目录（Toolhelp）
-src/device_replay.zig   已有：回放/桩设备（保持接口一致，供无设备联调）
-src/engine.zig          设备状态机：当前设备、连接/断开、warmup 帧、frame_seq
-src/http_server.zig     /api/devices、/api/device/connect 路由接真
+src/device/device.zig          Device 接口（ptr+vtable，已有骨架）+ 统一错误                               CallError
+src/device/device_adb.zig      ADB 实现：devices 枚举、RawWithGzip 截图、AdbShell 输入、启停 App
+src/device/device_mumu.zig     MuMu 实现：DynLib 加载 nemu、实例句柄注册表、截图/触摸/按键（含键码映射表）
+src/device/device_mumu_win.zig 仅 Windows：进程快照定位 MuMuNxDevice.exe 根目录（Toolhelp）
+src/device/device_replay.zig   已有：回放/桩设备（保持接口一致，供无设备联调）
+src/engine/engine.zig          设备状态机：当前设备、连接/断开、warmup 帧、frame_seq
+src/protocol/http_server.zig     /api/devices、/api/device/connect 路由接真
 ```
 
 接口语义冻结：坐标归一化 0..1；`screenshot` 返回原始分辨率 RGBA（上层 core 再 Fit 到 1280×720）；

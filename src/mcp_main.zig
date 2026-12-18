@@ -5,14 +5,17 @@
 
 const std = @import("std");
 const fgo = @import("fgo_next");
-const mcp = @import("mcp.zig");
+const fgo_game = @import("fgo_game");
+const mcp = fgo.mcp;
 
 const usage =
     "fgo-mcp - MCP (stdio) tools for fgo-next\n" ++
     "  -adb <path>                 adb executable (default adb from PATH)\n" ++
-    "  -templates <dir>            template dir (default assets/templates)\n" ++
+    "  -game <dir>                 game pack dir (game.json: templates/flows/ocr; explicit flags override)\n" ++
+    "  -templates <dir>            template dir (default games/fgo/templates or game pack)\n" ++
     "  -templates-fallback <dir>   fallback template dir (optional)\n" ++
     "  -ocr <dir>                  OCR model dir (default assets/ocr)\n" ++
+    "  -flows <dir>                TS/JS flow dir (default games/fgo/flows)\n" ++
     "  -screenshot-dir <dir>       screenshot output dir (default debug/mcp)\n" ++
     "  -device <serial>            auto-connect on startup (optional)\n" ++
     "  -log-file <file>            log file path (default logs/fgo-mcp.log)\n" ++
@@ -38,9 +41,11 @@ pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(arena);
 
     var adb_path: []const u8 = "adb";
-    var templates_dir: []const u8 = "assets/templates";
+    var templates_opt: ?[]const u8 = null;
     var templates_fallback: []const u8 = "";
-    var ocr_dir: []const u8 = "assets/ocr";
+    var ocr_opt: ?[]const u8 = null;
+    var flow_opt: ?[]const u8 = null;
+    var game_dir_opt: ?[]const u8 = null;
     var screenshot_dir: []const u8 = "debug/mcp";
     var auto_connect: []const u8 = "";
     var log_file: []const u8 = "logs/fgo-mcp.log";
@@ -54,15 +59,21 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, arg, "-adb") and i + 1 < args.len) {
             i += 1;
             adb_path = args[i];
+        } else if (std.mem.eql(u8, arg, "-game") and i + 1 < args.len) {
+            i += 1;
+            game_dir_opt = args[i];
         } else if (std.mem.eql(u8, arg, "-templates") and i + 1 < args.len) {
             i += 1;
-            templates_dir = args[i];
+            templates_opt = args[i];
         } else if (std.mem.eql(u8, arg, "-templates-fallback") and i + 1 < args.len) {
             i += 1;
             templates_fallback = args[i];
         } else if (std.mem.eql(u8, arg, "-ocr") and i + 1 < args.len) {
             i += 1;
-            ocr_dir = args[i];
+            ocr_opt = args[i];
+        } else if (std.mem.eql(u8, arg, "-flows") and i + 1 < args.len) {
+            i += 1;
+            flow_opt = args[i];
         } else if (std.mem.eql(u8, arg, "-screenshot-dir") and i + 1 < args.len) {
             i += 1;
             screenshot_dir = args[i];
@@ -78,12 +89,28 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 
+    var templates_dir: []const u8 = templates_opt orelse "games/fgo/templates";
+    var ocr_dir: []const u8 = ocr_opt orelse "assets/ocr";
+    var flow_dir: []const u8 = flow_opt orelse "games/fgo/flows";
+    if (game_dir_opt) |gd| {
+        const gp = fgo.game_pack.load(arena, io, gd) catch |err| {
+            std.debug.print("invalid game pack '{s}': {s}\n", .{ gd, @errorName(err) });
+            return err;
+        };
+        templates_dir = templates_opt orelse gp.templates;
+        flow_dir = flow_opt orelse gp.flows;
+        ocr_dir = ocr_opt orelse gp.ocr;
+        std.debug.print("[info] game pack {s} ({s}) templates={s} flows={s} ocr={s}\n", .{ gp.id, gp.display_name, templates_dir, flow_dir, ocr_dir });
+    }
+
     const alloc = std.heap.smp_allocator;
     var eng = fgo.engine.Engine.init(alloc, io, adb_path, templates_dir);
     defer eng.deinit();
     eng.setLogFile(log_file);
     eng.setTemplatesFallback(templates_fallback);
+    eng.setFlowDir(flow_dir);
     eng.initOcr(ocr_dir);
+    fgo_game.register(&eng);
 
     if (auto_connect.len > 0) {
         eng.connect(auto_connect) catch {
@@ -98,5 +125,5 @@ pub fn main(init: std.process.Init) !void {
     defer hub.deinit();
     eng.notify_hub = &hub;
 
-    try mcp.run(&eng, io, alloc, screenshot_dir, &hub);
+    try mcp.run(&eng, io, alloc, screenshot_dir, &hub, &.{fgo_game.mcp_extension});
 }

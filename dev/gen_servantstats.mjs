@@ -1,12 +1,12 @@
-// 生成 tables/servantstats.tsv：从 Atlas Academy nice 接口拉取每骑 atkGrowth/hpGrowth（每级绝对值数组），
+// 生成 games/fgo/tables/servantstats.tsv：从 Atlas Academy nice 接口拉取每骑 atkGrowth/hpGrowth（每级绝对值数组），
 // 供选人身份核验（选中页 HP/攻击力指纹）。数据源：https://api.atlasacademy.io/nice/JP/servant/{id}
 // 可重复执行：已生成文件存在则跳过整轮（删文件重跑）。
 import { readFile, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-const OUT = 'tables/servantstats.tsv';
+const OUT = 'games/fgo/tables/servantstats.tsv';
 if (existsSync(OUT)) { console.log('exists, skip'); process.exit(0); }
 const UA = { 'user-agent': 'fgo-next/dev-gen_servantstats (personal automation project)' };
-const tsv = await readFile('tables/servantlist.tsv', 'utf8');
+const tsv = await readFile('games/fgo/tables/servantlist.tsv', 'utf8');
 const ids = tsv.split(/\r?\n/).slice(1).map(l => l.split('\t')[0].trim()).filter(x => /^\d+$/.test(x));
 console.log('servants=' + ids.length);
 async function fetchNice(id, tries = 3) {

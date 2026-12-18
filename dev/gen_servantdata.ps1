@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  从 FGO-py 的 fgoMetadata servantData 生成 tables/servantdata.tsv。
+  从 FGO-py 的 fgoMetadata servantData 生成 games/fgo/tables/servantdata.tsv。
 
 .DESCRIPTION
   servantData 每行形如:  123:(class, f2, f3, f4, (np0, np1), ((t0,a0),(t1,a1),(t2,a2)))
@@ -13,7 +13,7 @@
 #>
 param(
     [string]$Metadata = 'D:\Coding\fgo-refs\FGO-py\FGO-py\fgoMetadata.py',
-    [string]$Out = 'tables\servantdata.tsv'
+    [string]$Out = 'games\fgo\tables\servantdata.tsv'
 )
 $ErrorActionPreference = 'Stop'
 

@@ -1,7 +1,7 @@
-﻿<#
+<#
 .SYNOPSIS
-  从 MaaFgo catalog.json 提取全从者战斗元数据至 tables/skillmeta.tsv，
-  并补充 tables/servantdata.tsv 缺失的图鉴编号 (478..487)。
+  从 MaaFgo catalog.json 提取全从者战斗元数据至 games/fgo/tables/skillmeta.tsv，
+  并补充 games/fgo/tables/servantdata.tsv 缺失的图鉴编号 (478..487)。
 
 .DESCRIPTION
   数据来源：MaaFgo `agent/battle_editor/data/catalog.json`（AGPL-3.0）；
@@ -9,8 +9,8 @@
 #>
 param(
     [string]$Catalog = 'D:\Coding\fgo-refs\MaaFgo\agent\battle_editor\data\catalog.json',
-    [string]$ServantDataPath = 'D:\Coding\fgo-next\tables\servantdata.tsv',
-    [string]$OutMeta = 'D:\Coding\fgo-next\tables\skillmeta.tsv'
+    [string]$ServantDataPath = 'D:\Coding\fgo-next\games\fgo\tables\servantdata.tsv',
+    [string]$OutMeta = 'D:\Coding\fgo-next\games\fgo\tables\skillmeta.tsv'
 )
 $ErrorActionPreference = 'Stop'
 
@@ -37,7 +37,7 @@ $json = Get-Content -LiteralPath $Catalog -Raw -Encoding UTF8 | ConvertFrom-Json
 
 # 从 servantlist.tsv 补足新从者的 class / rarity 兜底（部分高编号条目 catalog.combat 为空）。
 $slMeta = @{}
-$slPath = 'D:\Coding\fgo-next\tables\servantlist.tsv'
+$slPath = 'D:\Coding\fgo-next\games\fgo\tables\servantlist.tsv'
 if (Test-Path $slPath) {
     foreach ($r in (Import-Csv -Delimiter "`t" $slPath)) {
         $cno = 0

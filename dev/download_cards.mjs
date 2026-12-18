@@ -48,7 +48,7 @@ async function one(id) {
   return 'ok';
 }
 
-const tsv = await readFile(ROOT + '/tables/servantlist.tsv', 'utf8');
+const tsv = await readFile(ROOT + '/games/fgo/tables/servantlist.tsv', 'utf8');
 const ids = tsv.split(/\r?\n/).slice(1).map(l => l.split('\t')[0].trim()).filter(x => /^\d+$/.test(x));
 await mkdir(OUT, { recursive: true });
 console.log('servants=' + ids.length + ' out=' + OUT);

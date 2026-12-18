@@ -7,6 +7,7 @@
 
 const std = @import("std");
 const fgo = @import("fgo_next");
+const fgo_game = @import("fgo_game");
 const api = fgo.api;
 const engine_mod = fgo.engine;
 const http_server = fgo.http_server;
@@ -85,9 +86,11 @@ const usage =
     "fgo-server (skeleton)\n" ++
     "  -addr <host:port>   listen address (default {s})\n" ++
     "  -adb <path>         adb executable (default adb from PATH)\n" ++
-    "  -templates <dir>    template dir (default assets/templates)\n" ++
+    "  -game <dir>         game pack dir (game.json: templates/flows/ocr; explicit flags override)\n" ++
+    "  -templates <dir>    template dir (default games/fgo/templates or game pack)\n" ++
     "  -templates-fallback <dir>  fallback template dir (optional)\n" ++
     "  -ocr <dir>          OCR model dir (default assets/ocr)\n" ++
+    "  -flows <dir>        TS/JS flow dir (default games/fgo/flows)\n" ++
     "  -token <token>      require X-Fgo-Token header (or env only via flag for now)\n" ++
     "  -notify-config <file>  notification config path (default %LOCALAPPDATA%\\fgo-next\\notify.json)\n" ++
     "  -log-file <file>    log file path (default logs/fgo-server.log; 10MB rotate, 3 backups)\n" ++
@@ -114,9 +117,11 @@ pub fn main(init: std.process.Init) !void {
 
     var addr_spec: []const u8 = api.default_addr;
     var adb_path: []const u8 = "adb";
-    var templates_dir: []const u8 = "assets/templates";
+    var templates_opt: ?[]const u8 = null;
     var templates_fallback: []const u8 = "";
-    var ocr_dir: []const u8 = "assets/ocr";
+    var ocr_opt: ?[]const u8 = null;
+    var flow_opt: ?[]const u8 = null;
+    var game_dir_opt: ?[]const u8 = null;
     var token: []const u8 = "";
     var notify_config: []const u8 = "";
     var log_file: []const u8 = "logs/fgo-server.log";
@@ -133,15 +138,21 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, arg, "-adb") and i + 1 < args.len) {
             i += 1;
             adb_path = args[i];
+        } else if (std.mem.eql(u8, arg, "-game") and i + 1 < args.len) {
+            i += 1;
+            game_dir_opt = args[i];
         } else if (std.mem.eql(u8, arg, "-templates") and i + 1 < args.len) {
             i += 1;
-            templates_dir = args[i];
+            templates_opt = args[i];
         } else if (std.mem.eql(u8, arg, "-templates-fallback") and i + 1 < args.len) {
             i += 1;
             templates_fallback = args[i];
         } else if (std.mem.eql(u8, arg, "-ocr") and i + 1 < args.len) {
             i += 1;
-            ocr_dir = args[i];
+            ocr_opt = args[i];
+        } else if (std.mem.eql(u8, arg, "-flows") and i + 1 < args.len) {
+            i += 1;
+            flow_opt = args[i];
         } else if (std.mem.eql(u8, arg, "-token") and i + 1 < args.len) {
             i += 1;
             token = args[i];
@@ -155,6 +166,20 @@ pub fn main(init: std.process.Init) !void {
             std.debug.print("unknown or incomplete argument: {s}\n{s}", .{ arg, usage });
             return error.InvalidArgument;
         }
+    }
+
+    var templates_dir: []const u8 = templates_opt orelse "games/fgo/templates";
+    var ocr_dir: []const u8 = ocr_opt orelse "assets/ocr";
+    var flow_dir: []const u8 = flow_opt orelse "games/fgo/flows";
+    if (game_dir_opt) |gd| {
+        const gp = fgo.game_pack.load(arena, io, gd) catch |err| {
+            std.debug.print("invalid game pack '{s}': {s}\n", .{ gd, @errorName(err) });
+            return err;
+        };
+        templates_dir = templates_opt orelse gp.templates;
+        flow_dir = flow_opt orelse gp.flows;
+        ocr_dir = ocr_opt orelse gp.ocr;
+        std.debug.print("[info] game pack {s} ({s}) templates={s} flows={s} ocr={s}\n", .{ gp.id, gp.display_name, templates_dir, flow_dir, ocr_dir });
     }
 
     const listen_addr = try parseListenAddr(addr_spec);
@@ -189,7 +214,9 @@ pub fn main(init: std.process.Init) !void {
     var eng = engine_mod.Engine.init(page, io, adb_path, templates_dir);
     eng.setLogFile(log_file);
     eng.setTemplatesFallback(templates_fallback);
+    eng.setFlowDir(flow_dir);
     eng.initOcr(ocr_dir);
+    fgo_game.register(&eng);
 
     // 通知中枢：可插拔渠道（飞书为第一个实现），配置多类型时全部推送。
     var hub = notify_mod.Hub.init(page, io, &eng);
@@ -208,7 +235,12 @@ pub fn main(init: std.process.Init) !void {
     hub.start();
     eng.notify_hub = &hub;
 
-    const cfg = http_server.Config{ .engine = &eng, .token = token, .notify = &hub };
+    const cfg = http_server.Config{
+        .engine = &eng,
+        .token = token,
+        .notify = &hub,
+        .extensions = &.{fgo_game.http_extension},
+    };
 
     while (true) {
         const stream = server.accept(io) catch continue;

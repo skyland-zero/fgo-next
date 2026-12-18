@@ -1,5 +1,5 @@
 // 全量下载各从者各阶段/服装官方立绘到 assets/portraits-src/<stem>.png（备源）。
-// 清单来自 tables/servantlist.tsv 的 images 列；URL 来自 Atlas nice API extraAssets.charaGraph：
+// 清单来自 games/fgo/tables/servantlist.tsv 的 images 列；URL 来自 Atlas nice API extraAssets.charaGraph：
 // ascension["1".."4"]（及可能["5"]）对应阶段 0..3（及4），costume 以服装 id 为 key 对应 f_<服装id>0。
 // 已存在且为合法 PNG 则跳过；无 URL/失败进 assets/portraits-missing.txt（阶段4官方仅4档时为预期缺失，保留现有模板）。
 import { readFile, writeFile, mkdir, stat } from 'node:fs/promises';
@@ -9,7 +9,7 @@ const OUT = ROOT + '/assets/portraits-src';
 const UA = { 'user-agent': 'fgo-next/dev-download_faces (personal automation project)' };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 await mkdir(OUT, { recursive: true });
-const tsv = await readFile(ROOT + '/tables/servantlist.tsv', 'utf8');
+const tsv = await readFile(ROOT + '/games/fgo/tables/servantlist.tsv', 'utf8');
 const rows = tsv.split(/\r?\n/).slice(1).filter(Boolean).map(l => l.split('\t'));
 async function getJson(url) {
   for (let i = 0; i < 5; i++) {

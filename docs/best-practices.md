@@ -32,11 +32,11 @@
 | 层 | 职责 | MaaFgo 对应 | FGO-py 对应 | 本项目落点 |
 |---|---|---|---|---|
 | 控制器层 | 截图、点击/滑动/按键/文本、启停 App | MaaFramework Controller | `fgoAndroid`（ADB） | `src/device*.zig` |
-| 感知层 | 模板匹配、OCR、状态目录、卡面归属 | `battle/perception/` | `Detect`（Recognizer） | `src/vision.zig`、`src/ocr.zig`、`src/core/detect*.zig` |
-| 决策层 | 计划解析、规则决策、补牌策略 | `battle/core/`（decider/models/policy） | `Turn`/`ClassicTurn` | `src/core/card.zig`、`turn*.zig`、`plan.zig` |
-| 运行时层 | 回合状态机、编队会话、失败回退 | `battle/runtime/` | Kernel 主循环 | `src/core/battle.zig`、任务体 |
-| 任务层 | 登录/导航/助战/战斗/结算编排 | pipeline 任务 JSON + 自定义动作 | CLI 任务 | `src/core/task_*.zig`、`navigate/support.zig` |
-| 引擎束 | 帧缓存回写预览、事件扇出、任务线程与取消 | MaaFramework Tasker 事件 | — | `src/engine.zig`、`src/sse.zig` |
+| 感知层 | 模板匹配、OCR、状态目录、卡面归属 | `battle/perception/` | `Detect`（Recognizer） | `src/vision/vision.zig`、`src/vision/ocr.zig`、`games/fgo/core/detect*.zig` |
+| 决策层 | 计划解析、规则决策、补牌策略 | `battle/core/`（decider/models/policy） | `Turn`/`ClassicTurn` | `games/fgo/core/card.zig`、`turn*.zig`、`plan.zig` |
+| 运行时层 | 回合状态机、编队会话、失败回退 | `battle/runtime/` | Kernel 主循环 | `games/fgo/core/battle.zig`、任务体 |
+| 任务层 | 登录/导航/助战/战斗/结算编排 | pipeline 任务 JSON + 自定义动作 | CLI 任务 | `games/fgo/core/task_*.zig`、`navigate/support.zig` |
+| 引擎束 | 帧缓存回写预览、事件扇出、任务线程与取消 | MaaFramework Tasker 事件 | — | `src/engine/engine.zig`、`src/protocol/sse.zig` |
 
 三条贯穿原则：
 
@@ -62,7 +62,7 @@
 - **点击一律识别驱动（2026-12-13 用户定版，全项目硬纪律）**：禁止写死坐标点击。
   落点只能取三类识别结果：模板命中中心、已识别矩形中心（如技能按钮矩形、
   敌方 HP 条矩形、对方块列中心）、OCR 区域中心。FGO-py 的 KEYMAP 点位
-  只作矩形来源平移（`src/core/keys.zig`），且每次点击前必须有对应的识别证据
+  只作矩形来源平移（`games/fgo/core/keys.zig`），且每次点击前必须有对应的识别证据
   （回合开始/技能就绪/卡色已读/弹窗已认）；内容型选择（助战条目、选人对话框、
   编队开始）必须模板定位，定位不到即停机，不盲点。
 

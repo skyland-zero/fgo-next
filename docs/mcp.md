@@ -16,7 +16,7 @@
 ```powershell
 zig build                       # 同时产出 zig-out/bin/fgo-mcp.exe 与 fgo-server.exe
 zig-out\bin\fgo-mcp.exe `
-  -templates assets/templates `
+  -templates games/fgo/templates `
   `
   -ocr assets/ocr `
   -device 127.0.0.1:16384       # 可选：启动即连接设备
@@ -27,7 +27,7 @@ zig-out\bin\fgo-mcp.exe `
 | 参数 | 默认 | 说明 |
 |---|---|---|
 | `-adb <path>` | `adb` | adb 可执行文件 |
-| `-templates <dir>` | `assets/templates` | 模板主目录 |
+| `-templates <dir>` | `games/fgo/templates` | 模板主目录 |
 | `-templates-fallback <dir>` | 空 | 模板回退目录 |
 | `-ocr <dir>` | `assets/ocr` | OCR 模型目录 |
 | `-screenshot-dir <dir>` | `debug/mcp` | 截图落盘目录 |
@@ -49,7 +49,7 @@ OpenCode（`opencode.json`）：
     "fgo": {
       "type": "local",
       "command": ["D:\\Coding\\fgo-next\\zig-out\\bin\\fgo-mcp.exe",
-                  "-templates", "assets/templates",
+                  "-templates", "games/fgo/templates",
                   
                   "-ocr", "assets/ocr"],
       "enabled": true
@@ -59,7 +59,7 @@ OpenCode（`opencode.json`）：
 ```
 
 其它 MCP 客户端（Cursor / Claude Desktop 等）格式相同：command 指向 `fgo-mcp.exe`，
-参数按上面传；工作目录设为仓库根，`assets/templates` 等相对路径才有效。仓库内也放了
+参数按上面传；工作目录设为仓库根，`games/fgo/templates` 等相对路径才有效。仓库内也放了
 一份可直接复制的 `dev/mcp-config.json`。
 
 ## 工具清单
@@ -162,4 +162,4 @@ OpenCode（`opencode.json`）：
 
 - 点击仍需识别驱动：`tap` 只是调试验证工具，任务代码里禁止写死坐标。
 - 有偿石（每日 1 石）只能显式传 `paid_story: true`，默认关闭。
-- 模板来源/许可证见 `assets/templates/README.md`；参考项目只读。
+- 模板来源/许可证见 `games/fgo/templates/README.md`；参考项目只读。

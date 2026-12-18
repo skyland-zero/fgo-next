@@ -18,7 +18,7 @@
 //!   dev/fgo-assets.exe all          [--limit N] [--force]
 //!
 //! 只下载、不改动已有资源目录；输出目录为 servant_face_cn / servant_card_cn / equipfaces_cn。
-//! 来源与许可证登记见 assets/templates/SOURCES.md，图族说明见 docs/atlas-assets.md。
+//! 来源与许可证登记见 games/fgo/templates/SOURCES.md，图族说明见 docs/atlas-assets.md。
 
 const std = @import("std");
 
@@ -34,10 +34,10 @@ const Family = struct {
 };
 
 const families = [_]Family{
-    .{ .key = "faces", .cmd = "servant-face", .dir = "assets/templates/servant_face_cn", .kind = "servant" },
-    .{ .key = "charaGraph", .cmd = "servant-card", .dir = "assets/templates/servant_card_cn", .kind = "servant" },
-    .{ .key = "equipFace", .cmd = "equip-face", .dir = "assets/templates/equipfaces_cn", .kind = "equip" },
-    .{ .key = "commands", .cmd = "servant-command", .dir = "assets/templates/servant_command_cn", .kind = "servant" },
+    .{ .key = "faces", .cmd = "servant-face", .dir = "games/fgo/templates/servant_face_cn", .kind = "servant" },
+    .{ .key = "charaGraph", .cmd = "servant-card", .dir = "games/fgo/templates/servant_card_cn", .kind = "servant" },
+    .{ .key = "equipFace", .cmd = "equip-face", .dir = "games/fgo/templates/equipfaces_cn", .kind = "equip" },
+    .{ .key = "commands", .cmd = "servant-command", .dir = "games/fgo/templates/servant_command_cn", .kind = "servant" },
 };
 
 const Row = struct {
@@ -228,7 +228,7 @@ fn downloadMysticCodes(alloc: std.mem.Allocator, io: std.Io, force: bool) !void 
     defer parsed.deinit();
     if (parsed.value != .array) return error.BadExport;
 
-    const dir = "assets/templates/mystic_codes_cn";
+    const dir = "games/fgo/templates/mystic_codes_cn";
     try std.Io.Dir.cwd().createDirPath(io, dir);
     var ok: usize = 0;
     var skip: usize = 0;
@@ -308,7 +308,7 @@ fn cropStack(alloc: std.mem.Allocator, imgs: []const Image, crop: Crop) ![]u8 {
 
 /// 从 CN Faces / Commands 生成战斗识别切片（FGO-py readSplit 同款几何）。
 fn genServantSlices(alloc: std.mem.Allocator, io: std.Io, force: bool) !void {
-    const data = try std.Io.Dir.cwd().readFileAlloc(io, "tables/servantlist.tsv", alloc, .limited(1 << 20));
+    const data = try std.Io.Dir.cwd().readFileAlloc(io, "games/fgo/tables/servantlist.tsv", alloc, .limited(1 << 20));
     var lines = std.mem.splitScalar(u8, data, '\n');
     _ = lines.next();
     var ok: usize = 0;
@@ -320,7 +320,7 @@ fn genServantSlices(alloc: std.mem.Allocator, io: std.Io, force: bool) !void {
         var cols = std.mem.splitScalar(u8, line, '\t');
         const id = cols.next() orelse continue;
         const no = cols.next() orelse continue;
-        const dir = try alloc.print("assets/templates/servant/{s}", .{no});
+        const dir = try alloc.print("games/fgo/templates/servant/{s}", .{no});
         const portrait_path = try alloc.print("{s}/portrait.png", .{dir});
         const card_path = try alloc.print("{s}/card.png", .{dir});
         if (!force and fileExists(io, portrait_path) and fileExists(io, card_path)) {
@@ -331,8 +331,8 @@ fn genServantSlices(alloc: std.mem.Allocator, io: std.Io, force: bool) !void {
         var card_imgs: [3]Image = undefined;
         var ready = true;
         for (0..3) |stage| {
-            const face_path = try alloc.print("assets/templates/servant_face_cn/f_{s}{d}.png", .{ id, stage });
-            const command_path = try alloc.print("assets/templates/servant_command_cn/f_{s}{d}.png", .{ id, stage });
+            const face_path = try alloc.print("games/fgo/templates/servant_face_cn/f_{s}{d}.png", .{ id, stage });
+            const command_path = try alloc.print("games/fgo/templates/servant_command_cn/f_{s}{d}.png", .{ id, stage });
             portrait_imgs[stage] = loadImageFile(alloc, io, face_path) catch {
                 ready = false;
                 break;
@@ -370,7 +370,7 @@ fn genServantSlices(alloc: std.mem.Allocator, io: std.Io, force: bool) !void {
     std.debug.print("[gen-servant-slices] ok={d} skip={d} fail={d}\n", .{ ok, skip, fail });
 }
 fn compactCard(alloc: std.mem.Allocator, io: std.Io) !void {
-    const dir_path = "assets/templates/servant_card_cn";
+    const dir_path = "games/fgo/templates/servant_card_cn";
     var dir = try std.Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true });
     defer dir.close(io);
     var it = dir.iterate();

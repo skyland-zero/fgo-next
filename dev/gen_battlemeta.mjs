@@ -6,10 +6,10 @@
 //   - MaaFgo agent/custom/mystic_code_data.json（AGPL-3.0）
 //
 // 产出（UTF-8 TSV，首行表头）：
-//   - tables/battlemeta.tsv   每行一个从者（按 collectionNo 升序，collectionNo<=0 跳过）
-//   - tables/mysticcode.tsv   每行一个御主礼装（按 id 升序，28 套）
+//   - games/fgo/tables/battlemeta.tsv   每行一个从者（按 collectionNo 升序，collectionNo<=0 跳过）
+//   - games/fgo/tables/mysticcode.tsv   每行一个御主礼装（按 id 升序，28 套）
 //
-// 技能 tags 位映射（u32，十进制输出，与 src/core/battlemeta.zig SkillBits 完全一致）：
+// 技能 tags 位映射（u32，十进制输出，与 games/fgo/core/battlemeta.zig SkillBits 完全一致）：
 //   bit0   1       atk_up             upAtk / 对敌 downDefence / 特攻(upDamage 等)
 //   bit1   2       card_up            upCommandall / upCommandatk / 对敌 downDefencecommandall
 //   bit2   4       np_dmg             upNpdamage

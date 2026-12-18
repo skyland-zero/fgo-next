@@ -22,11 +22,11 @@ pwsh -NoProfile -File dev/devbuild.ps1 -Target release  # ReleaseFast 全量（�
 ## 运行参数
 
 ```powershell
-zig-out\bin\fgo-mcp.exe -templates assets/templates -ocr assets/ocr
-zig-out\bin\fgo-server.exe -templates assets/templates -ocr assets/ocr
+zig-out\bin\fgo-mcp.exe -templates games/fgo/templates -ocr assets/ocr
+zig-out\bin\fgo-server.exe -templates games/fgo/templates -ocr assets/ocr
 ```
 
-- MCP 客户端工作目录设为仓库根，`assets/templates`、`assets/ocr`、`.agents/skills`、`docs/` 等相对路径才可发现。
+- MCP 客户端工作目录设为仓库根，`games/fgo/templates`、`assets/ocr`、`.agents/skills`、`docs/` 等相对路径才可发现。
 - MuMu 常见连接 serial 为 `mumu:0` 或 `127.0.0.1:16384`；优先 `list_devices` 看实际设备。
 - `fgo-mcp` 与 `fgo-server` 各自持有 Engine，不能同时操作同一设备；调试只留一个。
 

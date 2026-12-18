@@ -1,6 +1,6 @@
 # 从者头像识别现状（2026-12-17）
 
-> 结论（用户定版 2026-12-17）：**不强行统一**。适用眼部特征的位置就用 `src/core/servant_face.zig`，
+> 结论（用户定版 2026-12-17）：**不强行统一**。适用眼部特征的位置就用 `games/fgo/core/servant_face.zig`，
 > 构图/尺度不同的识别点保留各自已校准实现；新接入前先确认格子几何并单独校准。
 
 ## 1. `servant_face.zig` 眼部特征（当前实现）
@@ -26,20 +26,20 @@
 
 | 位置 | 用途 | 说明 |
 |---|---|---|
-| `src/core/task_enhance.zig` → `selectServant` | `enhance` / `skill-up` / `append-skill` 三任务选人 | 密集列表 6 列眼部特征滑扫（y 步进 2 后逐像素精化）+ 黑名单；选中后用选中页 HP/ATK 数值指纹（或强化页等级+数值）复核；技能页用 12193+12440 等配对通过 |
-| `src/mcp.zig` → `identify_servant`（`method=feature` 默认） | 只读调试/校准 | 默认 prefix `servant_face_cn/`；`x/y/w/h` 须传**单个完整头像格** ROI；返回 best/second 余弦、margin、accepted |
-| `src/core/servant_face.zig` → `matchTemplates` | 旧 SQDIFF 模板路线 | 仅 `identify_servant method=sqdiff` 调试用，任务路径不再使用 |
+| `games/fgo/core/task_enhance.zig` → `selectServant` | `enhance` / `skill-up` / `append-skill` 三任务选人 | 密集列表 6 列眼部特征滑扫（y 步进 2 后逐像素精化）+ 黑名单；选中后用选中页 HP/ATK 数值指纹（或强化页等级+数值）复核；技能页用 12193+12440 等配对通过 |
+| `src/protocol/mcp.zig` → `identify_servant`（`method=feature` 默认） | 只读调试/校准 | 默认 prefix `servant_face_cn/`；`x/y/w/h` 须传**单个完整头像格** ROI；返回 best/second 余弦、margin、accepted |
+| `games/fgo/core/servant_face.zig` → `matchTemplates` | 旧 SQDIFF 模板路线 | 仅 `identify_servant method=sqdiff` 调试用，任务路径不再使用 |
 
 ## 3. 未接入（各自实现）的位置
 
 | 位置 | 当前做法 | 不套用的原因 / 备注 |
 |---|---|---|
-| `src/core/formation_ui.zig` 编队卡读取/校验（`buildServantFeatures` / `bestFeatureMatch` / `importFromGame` / `applyLineup`） | 自有 `regionFeature`：整卡 48×48 **灰度**缩略减均值+L2，模板 `servant_card_cn/`，阈值 0.78、margin 0.10 | 输入是 185×184 编队卡面的完整立绘/礼装卡，不是 128/158 列表头像格 |
-| `src/core/formation_ui.zig` 写入编队选人（`chooseServantFromList` / `selectServantForSlot`） | `matchResizedInfo` 96×96 / 158×158 SQDIFF，模板 `servant_face_cn/` | 同样走列表头像格，后续若需可改接眼部特征（当前未改） |
-| `src/core/task_bond_fill.zig` → `chooseCandidate` | `matchResized` 96×96 / 158×158 SQDIFF（`face_th=0.20`），模板 `servant_face_cn/` | 同上；另有库存白名单前置约束 |
-| `src/core/support.zig` → `chooseManualServant` | `detect.findFriend` 全屏 SQDIFF（阈值 0.04）匹配 `servant_face_cn/f_<id>` 或 stem | 助战列表条目构图/尺寸与从者选择列表不同 |
-| `src/core/task_scan.zig` 构建从者库（`inventory-scan`） | 自有特征库：多区域 48×38 彩色 + 12×12 粗筛，模板统一 118×118，区域 `(33,33)-(118,76)` / `(33,33)-(118,64)`，阈值 0.50、margin 0.06 | 6 列 123px 卡片 + 小图标网格，与强化选人 128px 格及眼部带不同；且需覆盖全部 476 骑图鉴 |
-| `src/core/detect.zig` 战斗内场上从者识别（`servantChunks` 等） | `servant/<id>/portrait.png` 按 63px 行切、`card.png` 按 47px 行切做 SQDIFF（FGO-py `readSplit` 路线） | 战斗卡牌/头像分块构图，尺度完全不同 |
+| `games/fgo/core/formation_ui.zig` 编队卡读取/校验（`buildServantFeatures` / `bestFeatureMatch` / `importFromGame` / `applyLineup`） | 自有 `regionFeature`：整卡 48×48 **灰度**缩略减均值+L2，模板 `servant_card_cn/`，阈值 0.78、margin 0.10 | 输入是 185×184 编队卡面的完整立绘/礼装卡，不是 128/158 列表头像格 |
+| `games/fgo/core/formation_ui.zig` 写入编队选人（`chooseServantFromList` / `selectServantForSlot`） | `matchResizedInfo` 96×96 / 158×158 SQDIFF，模板 `servant_face_cn/` | 同样走列表头像格，后续若需可改接眼部特征（当前未改） |
+| `games/fgo/core/task_bond_fill.zig` → `chooseCandidate` | `matchResized` 96×96 / 158×158 SQDIFF（`face_th=0.20`），模板 `servant_face_cn/` | 同上；另有库存白名单前置约束 |
+| `games/fgo/core/support.zig` → `chooseManualServant` | `detect.findFriend` 全屏 SQDIFF（阈值 0.04）匹配 `servant_face_cn/f_<id>` 或 stem | 助战列表条目构图/尺寸与从者选择列表不同 |
+| `games/fgo/core/task_scan.zig` 构建从者库（`inventory-scan`） | 自有特征库：多区域 48×38 彩色 + 12×12 粗筛，模板统一 118×118，区域 `(33,33)-(118,76)` / `(33,33)-(118,64)`，阈值 0.50、margin 0.06 | 6 列 123px 卡片 + 小图标网格，与强化选人 128px 格及眼部带不同；且需覆盖全部 476 骑图鉴 |
+| `games/fgo/core/detect.zig` 战斗内场上从者识别（`servantChunks` 等） | `servant/<id>/portrait.png` 按 63px 行切、`card.png` 按 47px 行切做 SQDIFF（FGO-py `readSplit` 路线） | 战斗卡牌/头像分块构图，尺度完全不同 |
 
 ## 4. 调试/新增接入流程
 

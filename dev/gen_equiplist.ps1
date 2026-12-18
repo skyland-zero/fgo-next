@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  从 MaaFgo 的 equip_list.json 生成 tables/equiplist.tsv（概念礼装图鉴/头像表）。
+  从 MaaFgo 的 equip_list.json 生成 games/fgo/tables/equiplist.tsv（概念礼装图鉴/头像表）。
 
 .DESCRIPTION
   「构建从者库」的礼装部分用这张表把 EquipFaces/list 头像模板映射到
@@ -13,7 +13,7 @@
 #>
 param(
     [string]$Catalog = 'D:\Coding\fgo-refs\MaaFgo\agent\custom\equip_list.json',
-    [string]$Out = 'tables\equiplist.tsv'
+    [string]$Out = 'games\fgo\tables\equiplist.tsv'
 )
 $ErrorActionPreference = 'Stop'
 

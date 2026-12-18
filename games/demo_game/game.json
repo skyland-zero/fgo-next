@@ -1,0 +1,9 @@
+{
+  "id": "demo_game",
+  "displayName": "Demo Game",
+  "apiVersion": 1,
+  "frame": { "width": 1280, "height": 720 },
+  "templates": "templates",
+  "flows": "flows",
+  "types": "types"
+}

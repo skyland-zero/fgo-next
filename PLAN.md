@@ -26,8 +26,10 @@ src/device*.zig             Device 接口 + ADB/MuMu/Replay 实现（骨架桩�
 src/vision.zig              RgbaImage/Rect/Template + 匹配占位（Phase 2 真实现）
 src/templates.zig           模板商店占位（Phase 2 懒加载+热重载）
 src/ocr.zig src/ort.zig     OCR 接口+空实现；ORT 绑定 Phase 6
-src/core/                   任务层（，Phase 3-4）
-tables/                     生成表 TSV（Phase 3 起生成）
+games/fgo/core/             FGO 逻辑层（Phase 3b-2b 从 src/core/ 迁入；Phase 3-4）
+games/fgo/native/           FGO native 任务/流程操作/HTTP 与 MCP 扩展
+games/fgo/templates/        FGO 模板图（Phase 3a 从 assets/templates 迁入）
+games/fgo/tables/           生成表 TSV（Phase 3a 从 tables/ 迁入）
 third_party/                vendored 的 stb/miniz/ORT 头文件（见其 README）
 ui/                         NSH 应用（nsh init --template ts 生成后改造）
 dev/smoke.ps1               一条龙冒烟
@@ -627,6 +629,69 @@ data: {"kind":"frame","seq":77,"time":"…"}
   - **列表分类 / 扫描**：接受「任务进行」前缀（容忍 OCR 把「度」读成「庭」）；完成判定只看标题带以下（避免标题「终将完成的故事」误判已通关）；结算后仍回列表顶部重扫。实机已连续完成「樱迷」「鬼灯之朱夏」「夜访名家」「题材与○○的问题」「维护善行」及单骑 `watcherfromfar(near)side-` 等，多进度幕间可连续推进。
   - **其他**：OpenCV shim `ocv_set_threads` 加载时先设单线程；编制限制弹窗点击命中中心且最多 2 次；受限编队自动编队 / 剧情强制选项跳过 / 旧帧修复。
   - **未做 / 剩余**：`梦之终结` 3/4 四血条 Boss 战败北已记录跳过，待补强策略重试；其余幕间与 ReleaseFast 构建待继续（用户暂停 watcher 以提交本轮全部更改）。
+
+- ✅ 进程内 QuickJS 任务流程层（Phase 0 + Phase 1 主体 + Phase 2 起步，2026-12-18）：
+  - **嵌入方式**：vendored quickjs-ng 0.18.0（MIT，commit `97251ae`，`third_party/quickjs/`，来源/许可证登记在 `third_party/README.md`）；C 引擎 + `src/flow/quickjs_bridge.c` 编成独立 `flow_quickjs.dll`（约 1.16 MB），由 `src/flow/quickjs_lib.zig` 按 `fgo_stb.dll` 同款 `LoadLibraryExW` 动态加载。原因：主 exe 当前 Debug 自研后端 + 自研链接器不引 libc，QuickJS 直接静态链 libc 会触发 COFF `NAME_EXPORTAS` TODO 并破坏 ~4s 增量构建；DLL 在进程内运行，DLL 缺失/ABI 不匹配时 flow fail-closed，原生任务不受影响。
+  - **FlowRuntime**：`src/flow/{vm,bindings,runner,manifest,registry,native_registry}.zig`；每任务独立 `JSRuntime/JSContext`，内存/栈上限、`JS_SetInterruptHandler` 取消/超时中断；`FlowContext` 提供 `refresh/match/matchAny/waitFor/sleep/tapHit/cancelled/fail/log/runNative`；点击只能传 match 命中 token（一次性，JS 不能伪造坐标）；`match` 对模板缺失/无阈值/白名单不允许全部 fail-closed。
+  - **Manifest / capability / 热重载**：`games/fgo/flows/<id>/flow.json`（templates 前缀白名单、native_tasks 白名单、memory_mb/stack_kb/max_run_ms/checkpoint_bytes；未知 capability 键拒绝）；`FlowRegistry` 扫描校验后原子替换，失败保留旧版本；运行中任务持有源码+manifest 快照，新任务生效；MCP 新增 `list_flows`/`reload_flows`，`start_task` 支持 `flow:<id>`，`-flows <dir>` 可覆盖目录（默认 `games/fgo/flows`）。未实现 checkpoint/resume 迁移、TSX Hook 反向调用、类型自动生成（仍手工 `games/fgo/types/fgo.d.ts`）。
+  - **模板阈值**：`TemplateStore.metaThreshold` 支持 `<name>.meta.json` 的 threshold（(0,1] 校验、缓存、reload 清空）；flow 阈值优先级为显式参数 > meta > fail-closed；新增 `assets/templates/summon/free_1.meta.json`（0.05，同 task_daily 口径）。`Engine.reloadTemplates` 运行中只挂起请求，`finishTask` 在任务边界执行，避免模板指针失效。
+  - **TS 打包**：`dev/build_flows.ts`（Bun.build 单文件 CJS + 包装导出 `run(ctx)`，并注入 fail/matchAny/waitFor 辅助）；`games/fgo/flows/spike_demo/{flow.ts,flow.json,flow.js}`。
+  - **混合模式起步**：`src/flow/native_registry.zig` + `games/fgo/native/module.zig`（server/mcp 启动时注册 `fgo.login`、`fgo.daily-fp`）；`ctx.runNative` 需 manifest 白名单 + 已注册，否则明确报错。目录物理迁移（src 领域分组、assets/templates→games/fgo、tables 迁移）与第二游戏包 `demo_game` 尚未开始。
+  - **验证**：`zig build dev-mcp -Doptimize=Debug --prefix <temp>`、`zig build dev-server -Doptimize=Debug --prefix <temp>` exit 0；增量改 Zig 约 3.7s（DLL 仅首次编译）。临时 fgo-mcp（127.0.0.1:16384）实测：流程执行/日志/run_id；超时 200ms 中止；内存上限 OOM 报错；取消含死循环；错误堆栈消息完整；阈值白名单、模板白名单、native 白名单拒绝；无效命中 token 拒绝；`waitFor` 超时返回 null；`reload_flows` 前仍跑旧脚本、reload 后新任务跑 v2、坏 manifest reload 保留旧版本；仓库 `flow:spike_demo` 用 meta 阈值执行成功；`bun dev/build_flows.ts` 打包成功。未跑单元测试。
+- ✅ Flow 热重载迁移 / 类型生成 / 第二游戏包（续，2026-12-18）：
+  - **checkpoint 迁移**：`ctx.checkpoint(state)` 经 `quickjs_bridge.c` JSON 序列化（`checkpoint_bytes` 上限校验）并回调 Zig；注册表代际有新版本且流程仍存在时中止旧 VM，`Engine.flowLoop` 取最新快照新建 VM，调用新版本 `resume(ctx, state)` 恢复；无 `resume` 或 resume 报错按失败保留日志；循环迁移上限 16 次；同代 checkpoint 仅校验继续；`dev/build_flows.ts` 打包器同时导出全局 `run`/`resume` 支持 TS 默认导出。QuickJS bridge ABI 升至 2。
+  - **类型生成**：`src/flow/types_gen.zig` + `dev/gen_flow_types.zig` + `zig build flow-types` 从 Zig FlowContext 契约与 `games/fgo/native/module.zig` 的 `task_meta` 生成 `games/fgo/types/fgo.d.ts`（含 `NativeTaskId` 与 `nativeTasks`），不再手改。
+  - **第二游戏包**：新增 `games/demo_game/`（`game.json`、独立 `templates/demo/marker.png` + meta、TSX-only `flows/demo_flow`、types）；用 `-templates games/demo_game/templates -flows games/demo_game/flows` 实机验证 `flow:demo_flow` 成功，不改任何 Zig；`game.json` 尚只作元数据，host `-game` 统一加载留 Phase 3。
+  - **验证**：`zig build flow-types` 生成 d.ts；`zig build dev-mcp -Doptimize=Debug --prefix <temp>` exit 0；`bun dev/build_flows.ts`（默认与 demo_game 目录）成功。临时 fgo-mcp 实测：同代 checkpoint 继续并完成；运行中 v1 sleep 后 checkpoint 时 reload v2，日志显示迁移并 `resume` 收到 `{step:1,n:41}`、v2 完成；新版本缺 resume 时 run failed 报 "flow script must define function resume(ctx, state)"；超大 checkpoint 与循环引用状态报错；demo_game 流程 succeeded。未跑单元测试。
+- ✅ 参考 zig-quickjs-ng 完善 FlowRuntime（2026-12-18）：
+  - 克隆 `D:\Coding\fgo-refs\zig-quickjs-ng`（MIT，commit `eb1d44c`）只读参考，不引入依赖、不替换 `flow_quickjs.dll` + C bridge。
+  - **async / Promise job queue**：`quickjs_bridge.c` 调用 `run`/`resume` 后抽干 `JS_IsJobPending`/`JS_ExecutePendingJob`，支持 `async` flow 中 `await` 续体与 `.then`；返回 Promise rejected 转任务失败并保留错误栈，Promise 永远 pending 报 `flow async entry did not settle`；job 执行期间检查取消与超时。此前 async flow 在首个 await 后静默停止的问题已修复。
+  - **reload 语法校验**：flow.js 在 `FlowRegistry.reload` 阶段以 `JS_EVAL_FLAG_COMPILE_ONLY` 编译校验（不执行顶层代码），语法错误在 reload 时失败并保留旧版本；QuickJS bridge ABI 升到 3。
+  - **验证**：`zig build dev-mcp -Doptimize=Debug --prefix <temp>` exit 0；临时 fgo-mcp 实测 async flow 依次输出 a1/a2/a3 并成功；async 抛出在 await 后转 failed 并带消息+栈；pending Promise 失败；坏语法 reload 返回 `flow.js 语法错误: SyntaxError: expecting ';'`，旧版本流程继续可运行。未跑单元测试。
+
+- ✅ `-game` 游戏包目录解析 + native 参数（2026-12-18）：
+  - 新增 `src/game_pack.zig`：解析 `game.json`（id/displayName/apiVersion/templates/flows/ocr/tables），相对路径按 game 目录解析；`ocr` 省略默认共享 `assets/ocr`；非法/缺失字段 fail-closed。
+  - `main.zig`/`mcp_main.zig` 新增 `-game <dir>`；显式 `-templates/-flows/-ocr` 仍可覆盖 game pack；无 `-game` 时保持旧默认（assets/templates、games/fgo/flows、assets/ocr）。新增 `games/fgo/game.json`（当前指向已有 assets/templates、tables、flows）与 demo_game 的 `-game games/demo_game` 启动路径。
+  - `fgo.login` 解析可选 argsJson `{pkg,timeout_ms}`（类型/范围校验，非法 JSON/类型报错 fail-closed）；其余 native 任务保持默认参数。
+  - **验证**：`zig build dev-mcp -Doptimize=Debug --prefix <temp>`、`zig build dev-server -Doptimize=Debug --prefix <temp>` exit 0；临时 fgo-mcp 仅传 `-game games/demo_game`（不再传 -templates/-flows/-ocr）成功列出 `demo_flow` 并执行 succeeded；stderr 输出 game pack demo_game 路径解析日志。未跑单元测试。
+
+- ✅ 原生循环反向 TSX Hook + 通用命名清理（2026-12-18）：
+  - **hook 通道**：`ctx.invokeFlowHook(hook_name, argsJson, outBuf)` → FlowRunner 适配同一 QuickJS VM 的 `globalThis.__flowHooks[name](ctx, state)`，结果 JSON 写回 Zig；结果区分 ok/not_present/failed（原生循环据此不误伤未定义 hook 的流程，hook 失败则 fail-closed）。
+  - **战斗挂钩**：`battle.run` 每回合开始前触发 `onTurn`，参数 `{turn,max_turns,strategy,profile}`；返回 `{stop?,strategy?,profile?,max_turns?}` 可中止/切换策略/切换档位/调整上限，未知字段或非法类型拒绝并中止战斗（`aborted=true`）；新增 native 操作 `fgo.battle-once`（从当前战斗界面打一场，解析 `{strategy,max_turns,profile,skip_story}`）。
+  - **打包器与类型**：`dev/build_flows.ts` 自动收集 `flow.hooks` 或命名导出 hook（如 `export function onTurn`）；`types_gen.zig` 生成 `TurnHookState/TurnHookDecision/FlowHooks` 与 `FlowModule.hooks`。
+  - **安全/鲁棒性**：修复 `JS_ParseJSON` 必须 NUL 结尾导致 hook/resume state 解析越界（C bridge 复制并补 0）；hook 支持 async 并正确取 fulfilled Promise 结果（不再 stringify Promise 成 `{}`）；hook 禁止重入与 checkpoint；hook 抛错/未 settle/超缓冲 fail-closed。
+  - **命名去 FGO 化（通用层）**：`src/flow` 通用桥改为 `FLOW_BRIDGE_EXPORT` / `flow_bridge_*` / `FlowBridgeHost` / `FlowBridgeVm`，DLL 改为 `flow_quickjs.dll`，环境变量 `FLOW_QUICKJS_DLL`；游戏相关仍在 `games/fgo/`。
+  - **验证**：`zig build flow-types`、`zig build dev-mcp/dev-server -Doptimize=Debug --prefix <temp>` exit 0；临时 fgo-mcp 实测（临时注册 probe native 调用 `invokeFlowHook`，验证后已移除并重建）：async hook 两次返回 `{"turn":N,"strategy":"smart"}` 且流程 succeeded、命名导出 hook succeeded、无 hook 走 not_present、hook 抛错与 hook 内重入 runNative 均 failed 并记录原因；回归 async/reload 语法校验、demo_game `-game`、checkpoint 迁移测试全部通过。未跑单元测试。
+
+- ✅ Phase 3a 资源物理迁移（2026-12-18）：
+  - 目录移动：`assets/templates` → `games/fgo/templates`（16661 文件），`tables/` → `games/fgo/tables/`（12 文件）；删除旧的顶层目录。
+  - 游戏包自包含：`games/fgo/game.json` 改为相对同包路径 `templates` / `tables` / `flows` / `types`（OCR 仍共享 `assets/ocr`）。
+  - 路径统一：`build.zig` 匿名表导入、`src/main.zig`/`src/mcp_main.zig` 默认模板目录、`src/mcp.zig` 资源路径、`interlude_strategy` 攻略库默认/探测路径（新增 templates 同级 `tables/` 探测并保留迁移前兼容路径）、`ui/src/store.ts` spawn 路径、`dev/` 生成/探针脚本、`.agents` skills、`README.md`/`assets.README.md`/docs 全部更新；`ui` 任务表单标签同步。
+  - **验证**：`zig build dev-mcp/dev-server -Doptimize=Debug --prefix <temp>` exit 0；临时 fgo-mcp 实测：`-game games/fgo` 可直接加载 `games/fgo/templates`、`list_flows` 含 `spike_demo`、`reload_templates` 16658 文件、`reload_strategies` 139 条、`flow:spike_demo` succeeded；无 `-game` 默认参数同样成功；`-game games/demo_game` 的 `demo_flow` 仍 succeeded。未跑单元测试。
+  - 剩余：Phase 3b src 领域分组与 FGO 专用源码抽离（`src/core/*` 等），以及发布/打包脚本中的路径校对。
+
+- ✅ Phase 3b-1 src 领域分组（2026-12-18）：
+  - 新建并迁移：`src/protocol/`（api/http_server/sse/ui_ws/mcp）、`src/engine/`（engine.zig/game_pack.zig）、`src/device/`（device/device_adb/device_mumu/device_mumu_win/device_replay）、`src/vision/`（vision/templates/ocr/ort/ort_c_api/stb/jpeg/png/opencv_shim）、`src/notify/`（notify/notify_feishu/feishu_ws）。
+  - FGO 任务支撑文件归入任务层：`src/tables.zig`/`src/formations.zig`/`src/battle_tests.zig` → `src/core/`；`src/root.zig` 继续作为模块聚合根，`src/main.zig`/`src/mcp_main.zig`/`src/env.zig` 保留根入口。
+  - 批量重写 49 个 Zig 文件的 `@import` 路径（169 处）及 `build.zig` 测试根路径；更新 docs/README/AGENTS/third_party 中的源码路径引用。
+  - **验证**：`zig build dev-mcp/dev-server -Doptimize=Debug --prefix <temp>` exit 0；`zig build flow-types` 通过；临时 fgo-mcp 回归（`-game games/fgo`、默认参数、`-game games/demo_game`）：模板/攻略重载、`spike_demo` 与 `demo_flow` 均 succeeded。未跑单元测试。
+  - 剩余：Phase 3b-2 用 native 任务注册表解耦 `engine.zig` 对 `src/core/*` 的直接 import，再把 FGO 专用源码迁入 `games/fgo/`（并处理 Zig 模块边界/匿名表导入）。
+
+- ✅ Phase 3b-2a 引擎任务解耦 + FGO 任务 runner 迁入游戏包（2026-12-18）：
+  - `src/core/context.zig` → `src/engine/context.zig`（通用 Context/CancelToken/TeamProfile/Perf；root 导出 `context`），flow/engine/core 引用同步更新。
+  - 新增 `src/engine/task_registry.zig`：TaskEntry（api.TaskDef + phase + run 回调）、任务列表 JSON、攻略重载回调；Engine 不再 import 任何 `src/core/*`，内置 preview 任务，新增 `startTaskJson(task_id, interval_ms, opts_json)`，任务选项由引擎持有原始 JSON 到任务结束。
+  - FGO 专属功能迁出引擎：`games/fgo/native/tasks.zig` 注册所有 FGO 任务 runner、统一解析 opts JSON 为 `FarmOptions`、保留各任务循环与错误日志；`task_defs.zig`（原 `src/core/tasks.zig`）迁入游戏包；`module.zig` 启动注册任务/native 流程操作/策略重载回调。
+  - 协议层去除 FarmOptions 解析：`http_server` 直接传请求 body、`mcp`/`ui_ws` 序列化 args JSON 后调用 `startTaskJson`；Engine.reloadStrategies 走游戏注册 loader。
+  - **验证**：`zig build dev-mcp/dev-server -Doptimize=Debug --prefix <temp>` exit 0；`zig build flow-types` 通过；临时 fgo-mcp 实测 `list_tasks` 含 preview/farm（16084 字节）、`reload_strategies` 139 条、`screenshot` 任务经新 JSON 选项路径 succeeded、`flow:spike_demo` succeeded；临时 fgo-server HTTP `/api/tasks/start`(`screenshot`) 返回 ok、正常结束且 `/api/tasks` 含 farm。未跑单元测试。
+  - 剩余（3b-2b）：`http_server` 编队 API、MCP FGO 调试工具、`root.zig` core re-export 拆成游戏扩展后，把 `src/core/` 其余 FGO 逻辑迁入 `games/fgo/` 独立模块。
+
+- ✅ Phase 3b-2b Core 抽离 + 协议扩展 + 独立游戏模块（2026-12-18）：
+  - 新增通用协议扩展：`src/protocol/http_extension.zig`（Route/RouteContext/Request/ResponseWriter/Extension + 通用 405/二进制响应）与 `src/protocol/mcp_extension.zig`（ToolDef/ToolContext/Tool/Extension + 共享参数/结果构造）；`http_server.Config.extensions` 与 `mcp.run(..., extensions)` 接收游戏包扩展，`mcp.zig` 仅剩通用工具与协议骨架。
+  - FGO 扩展迁入游戏包：`games/fgo/native/http_routes.zig`（编队 GET/POST、从者/礼装目录、目录图像）；`games/fgo/native/mcp_tools.zig`（get_formations/set_formation/strategy_match/mystic_code_probe/master_skill_probe/enemy_target_probe/identify_servant/probe_feature/identify_equip 共 9 个工具）；`src/protocol/api.zig` 移除 FGO 路由常量。
+  - 源码物理迁移：`src/core/` 全部 43 个文件 → `games/fgo/core/`，内部对通用模块的引用改为 `@import("fgo_next")`；`games/fgo/core/root.zig` 导出全部模块；`games/fgo/root.zig` 为 `fgo_game` 模块根，导出 core/native/register/getTaskMeta/http_extension/mcp_extension。
+  - 构建与入口：`build.zig` 将模块名 `fgo_native` 改为 `fgo_game`、匿名表导入迁到游戏模块、`battle_tests` 根改到 `games/fgo/core/battle_tests.zig` 并添加 `fgo_next` 依赖；`main.zig`/`mcp_main.zig` 注册 `fgo_game` 并注入协议扩展；`dev/bench_perf.zig`/`dev/gen_flow_types.zig` 改用 `fgo_game`；`src/root.zig` 仅导出通用模块；`engine.flow_dir` 去除 FGO 默认值由入口注入。
+  - 文档/路径：`AGENTS.md`、`docs/architecture.md`、`docs/flows.md`、`games/fgo/core/README.md`、本文件与相关 UI/dev 注释同步更新。
+  - **验证**：`zig build dev-mcp dev-server -Doptimize=Debug --prefix <temp>` exit 0；`zig build flow-types` 生成 d.ts（3 native tasks）；临时 fgo-mcp 回归：`list_tasks` 含 farm/preview（16084 字节）、`reload_strategies` 139 条、`screenshot` 与 `flow:spike_demo` succeeded；扩展工具列表 39 项含 9 个 FGO 工具，`get_formations`/`set_formation` 非法槽位/`strategy_match`/`未知工具` 分派正常；临时 fgo-server HTTP 回归：`/api/formations` 200、PUT 405、非法 POST 400、`/api/catalog/{servants,equips,image}` 200 与缺失 404、未知路径 404、`/api/tasks` 含 farm。未跑单元测试。
 
 ## 5. 编译与资源纪律
 

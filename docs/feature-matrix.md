@@ -1,7 +1,7 @@
 # 功能矩阵：MaaFgo / BBChannel / 本项目骨架对照
 
-> 状态：**骨架已定版（2026-12-13）**。全部任务条目已注册（`src/core/tasks.zig`）、
-> core 模块落点已建占位（`src/core/task_*.zig` 等）、引擎可分发启动（桩告警后收尾）。
+> 状态：**骨架已定版（2026-12-13）**。全部任务条目已注册（`games/fgo/native/task_defs.zig`）、
+> core 模块落点已建占位（`games/fgo/core/task_*.zig` 等）、引擎可分发启动（桩告警后收尾）。
 > 各任务实现按 PLAN.md 阶段推进，移植时以本表为对照索引。
 >
 > 来源：MaaFgo `assets/tasks/*.json`（35 个任务文件）、BBChannel 公开功能说明。
@@ -15,7 +15,7 @@ MaaFgo 按用途分四组：基础流程 / 战斗相关 / 日常行为 / 其他�
 | 登录 | 基础 | `login` | task_login.zig | 已实现 |
 | 关闭游戏 | 基础 | `close-game` | task_login.zig | 仅 ADB 通道可强停 |
 | 地图导航 | 基础 | `map-nav` | navigate.zig + nav_route/nav_atlas/places | 第二步接真：chapter/quest 数据驱动（entrance 模板 + atlas 相机 + places.tsv），有界滚动/停驻重试/fail-closed；Mictlan/Ordael 已接 FGO-py 固定点 |
-| 构建个人从者礼装库 | 基础 | `inventory-scan` | task_scan.zig（已落地 2026-12-13） | MaaFgo 8 列小图标/星级相位/头像特征矩阵/滚动条到底；从者 + 礼装（四五星/仅羁绊），完整模板 CCOEFF 复核；图鉴表 `tables/servantlist.tsv` + `tables/equiplist.tsv` |
+| 构建个人从者礼装库 | 基础 | `inventory-scan` | task_scan.zig（已落地 2026-12-13） | MaaFgo 8 列小图标/星级相位/头像特征矩阵/滚动条到底；从者 + 礼装（四五星/仅羁绊），完整模板 CCOEFF 复核；图鉴表 `games/fgo/tables/servantlist.tsv` + `games/fgo/tables/equiplist.tsv` |
 | 启动bbc / 关闭bbc | 基础 | — | 非目标 | BBC 为闭源运行时，不集成；由原生战斗替代 |
 | 日常战斗 | 战斗 | `farm` | task_farm.zig | 入口预设之一（quest=日常本） |
 | 直接战斗 | 战斗 | `farm` | task_farm.zig | quest 留空=当前界面直接开始，已有此语义 |

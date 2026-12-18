@@ -3,7 +3,7 @@
 > 日期：2026-12-15
 > 状态：已按方案实施（2026-12-15）；实施证据与未完成风险见 PLAN.md「战斗策略 v3 / 关卡攻略 2.0」进度条目
 > 目标：参考 MaaFgo / FGO-py / fgo-davinci-workshop / ok-script 思路，在自动决策、执行完整性、关卡攻略覆盖、可靠性和性能上做到优于 MaaFgo 的国服 FGO 自动战斗。
-> 前置阅读：`docs/battle-automation.md`、`docs/best-practices.md`、`tables/README.md`、`AGENTS.md`。
+> 前置阅读：`docs/battle-automation.md`、`docs/best-practices.md`、`games/fgo/tables/README.md`、`AGENTS.md`。
 
 ## 0. 已确认的决策
 
@@ -12,7 +12,7 @@
 3. **真实设备验证**：允许在 MuMu 上刷 **0 AP 幕间物语战斗** 做 A/B 与回归，不消耗 AP、不使用付费道具。
 4. **Order Change**：纳入本方案，由 Smart AI 根据换人礼装和前后排价值自动决策。
 5. **保护现有工作**：工作区已有未提交改动（`battle.zig`、`detect.zig`、`detect_interlude.zig`、`task_farm.zig`、`task_interlude.zig`、`turn.zig` 及 `dev/*`、`docs/interlude-known-issues.md`）必须保留，并在其基础上增量修改。
-6. **契约**：`src/api.zig` 与 `ui/src/types.ts` 只允许追加字段/类型，改名或语义变更必须同步双侧。
+6. **契约**：`src/protocol/api.zig` 与 `ui/src/types.ts` 只允许追加字段/类型，改名或语义变更必须同步双侧。
 
 ## 1. 现状与差距
 
@@ -21,7 +21,7 @@
 - 三种战斗策略：`smart`（默认，`Turn`）、`classic`（`ClassicTurn`）、`plan`（`PlanTurn` + `presets.json`）。
 - `Turn` 已具备：动态主 C 评选、职阶克制、技能标签优先级、同回合防重复施放、1T/3T Buff 留手、终波残血直砍、光炮/单体宝具门控与简单伤害模拟、多怪切目标、Brave/Mighty Chain 评分、无限战续启发式、特殊关卡攻略 `BattleDirective`。
 - 识别层已完成帧缓存、有界并发、模板预处理、批 OCR、`perf` 计数。
-- 攻略库 `tables/quest_strategies.json`：76 条规则（主线 30 / 幕间 34 / 进阶 9 / 灵基解放 2 / 强化 1），支持热更新与内嵌兜底。
+- 攻略库 `games/fgo/tables/quest_strategies.json`：76 条规则（主线 30 / 幕间 34 / 进阶 9 / 灵基解放 2 / 强化 1），支持热更新与内嵌兜底。
 
 ### 1.2 必须修复的正确性问题
 
@@ -82,9 +82,9 @@ fgo-next 的超越路线：
 
 建议新增模块（可按实施情况合并）：
 
-- `src/core/battle_belief.zig`：信念状态、阶段覆盖重置、决策 trace。
-- `src/core/battle_planner.zig`：估算模型、技能/宝具/选卡评分与排序。
-- `src/core/mystic_code.zig`：御主礼装数据访问、识别结果缓存与策略判断。
+- `games/fgo/core/battle_belief.zig`：信念状态、阶段覆盖重置、决策 trace。
+- `games/fgo/core/battle_planner.zig`：估算模型、技能/宝具/选卡评分与排序。
+- `games/fgo/core/mystic_code.zig`：御主礼装数据访问、识别结果缓存与策略判断。
 - 现有 `detect.zig` / `turn.zig` / `interlude_strategy.zig` / `support.zig` 扩展接线。
 
 ## 4. 分阶段实施
@@ -113,7 +113,7 @@ fgo-next 的超越路线：
    - 日志打印命中规则名、命中 key 来源（list/map title）、未命中原因。
    - MCP 增加只读工具（如 `strategy_match`）：输入标题返回命中规则与字段；`reload_strategies` 保留并输出校验结果。
 
-**涉及文件**：`src/core/turn.zig`、`src/core/detect.zig`、`src/core/interlude_strategy.zig`、`src/mcp.zig`、`src/engine.zig`（按需）。
+**涉及文件**：`games/fgo/core/turn.zig`、`games/fgo/core/detect.zig`、`games/fgo/core/interlude_strategy.zig`、`src/protocol/mcp.zig`、`src/engine/engine.zig`（按需）。
 
 **验收**
 
@@ -129,15 +129,15 @@ fgo-next 的超越路线：
 **任务**
 
 1. **扩展元数据生成**
-   - 数据源：MaaFgo `agent/battle_editor/data/catalog.json`（AGPL-3.0，已在 `tables/README.md` 来源说明中登记，只取数据不拷代码）。
+   - 数据源：MaaFgo `agent/battle_editor/data/catalog.json`（AGPL-3.0，已在 `games/fgo/tables/README.md` 来源说明中登记，只取数据不拷代码）。
    - 扩展 `dev/gen_skillmeta.ps1` 或新增 `dev/gen_battlemeta.ps1`，产出：
      - 技能：效果类型列表（攻/防/充能/解弱/无敌贯通/生存/控制/产星等）、数值、持续回合、目标范围、冷却、选项菜单定义；
      - 宝具：类型、颜色、各宝具等级倍率、OC 效果标签；
      - 战斗公式/职阶相性必要常量；
      - 御主礼装 28 套及 3 技能效果（含 `orderChange` 标识）。
-   - 保持现有 TSV 列兼容；新增表或追加列，更新 `src/tables.zig` 解析并加生成校验（行数、关键字段、空值统计）。
+   - 保持现有 TSV 列兼容；新增表或追加列，更新 `games/fgo/core/tables.zig` 解析并加生成校验（行数、关键字段、空值统计）。
 2. **御主礼装自动识别**
-   - 模板来源：MaaFgo `assets/resource/cn/image/MysticCodes/masterequip*.png`（男女/外观变体，53 个文件含界面标记；AGPL-3.0）。引入时登记到 `assets/templates/SOURCES.md`，使用本项目 `TemplateStore` / OpenCV shim 匹配，不拷贝其 Python 逻辑。
+   - 模板来源：MaaFgo `assets/resource/cn/image/MysticCodes/masterequip*.png`（男女/外观变体，53 个文件含界面标记；AGPL-3.0）。引入时登记到 `games/fgo/templates/SOURCES.md`，使用本项目 `TemplateStore` / OpenCV shim 匹配，不拷贝其 Python 逻辑。
    - 在编队确认页（`support.cacheFormation` 所在流程）识别左下礼装图标：多候选尺寸、稳定二次确认、阈值判定；结果缓存到 `TeamProfile.mystic_code_id`。
    - 识别失败：禁用御主技能并记录日志，不影响战斗其他部分；可选配置覆盖保留。
 3. **战斗内御主技能可用性识别**
@@ -216,7 +216,7 @@ fgo-next 的超越路线：
 
 - 补齐恢复路径：选敌/选项菜单卡住、弹窗遮挡、未进入选卡、结算异常；
 - 用 `perf` 验证决策开销与识别耗时无明显回退（新增加决策耗时计数可选）；
-- 更新 `docs/battle-automation.md`、`tables/README.md`、`PLAN.md`、`assets/templates/SOURCES.md`；
+- 更新 `docs/battle-automation.md`、`games/fgo/tables/README.md`、`PLAN.md`、`games/fgo/templates/SOURCES.md`；
 - 记录实机验证证据（含 0 AP 幕间测试关卡名与结果）。
 
 ## 5. 测试与验证方案

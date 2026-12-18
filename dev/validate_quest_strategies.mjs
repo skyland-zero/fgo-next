@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// 校验 tables/quest_strategies.json（关卡攻略策略库）。
+// 校验 games/fgo/tables/quest_strategies.json（关卡攻略策略库）。
 // 用法: node dev/validate_quest_strategies.mjs [路径|-]
-// 默认读取仓库根目录下 tables/quest_strategies.json；传 "-" 从 stdin 读取。
+// 默认读取仓库根目录下 games/fgo/tables/quest_strategies.json；传 "-" 从 stdin 读取。
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -56,7 +56,7 @@ function readInput() {
     const text = fs.readFileSync(0, "utf8");
     return { text, label: "<stdin>" };
   }
-  let file = arg || "tables/quest_strategies.json";
+  let file = arg || "games/fgo/tables/quest_strategies.json";
   if (!arg && !fs.existsSync(file)) {
     const fallback = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "tables", "quest_strategies.json");
     if (fs.existsSync(fallback)) file = fallback;
@@ -67,8 +67,8 @@ function readInput() {
 function main() {
   const errors = [];
   const warnings = [];
-  const knownServantIds = loadTableIds("tables/servantlist.tsv");
-  const knownEquipIds = loadTableIds("tables/equiplist.tsv");
+  const knownServantIds = loadTableIds("games/fgo/tables/servantlist.tsv");
+  const knownEquipIds = loadTableIds("games/fgo/tables/equiplist.tsv");
   const { text, label } = readInput();
 
   let cfg;
@@ -210,9 +210,9 @@ function main() {
             } else if (id.length > 24 || !/^[0-9]+$/.test(id)) {
               errors.push(`${fw} ${field}[${k}] 必须是 1..24 位纯数字 ID，当前为 ${JSON.stringify(id)}`);
             } else if (field === "servants" && knownServantIds && !knownServantIds.has(id)) {
-              errors.push(`${fw} servants[${k}] 从者 ID ${id} 不在 tables/servantlist.tsv`);
+              errors.push(`${fw} servants[${k}] 从者 ID ${id} 不在 games/fgo/tables/servantlist.tsv`);
             } else if (field === "equips" && knownEquipIds && !knownEquipIds.has(id)) {
-              errors.push(`${fw} equips[${k}] 礼装 ID ${id} 不在 tables/equiplist.tsv`);
+              errors.push(`${fw} equips[${k}] 礼装 ID ${id} 不在 games/fgo/tables/equiplist.tsv`);
             }
           });
         }

@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 const EXE='D:\\Coding\\fgo-next\\zig-out\\bin\\fgo-mcp.exe';
 const args=[...process.argv.slice(2)];
 const tap = args.length>=2 ? {x:Number(args[0]),y:Number(args[1])} : null;
-const proc=spawn(EXE,['-templates','assets/templates','-ocr','assets/ocr','-screenshot-dir','D:\\Coding\\fgo-next\\debug\\mcp_shots','-device','127.0.0.1:16384'],{stdio:['pipe','pipe','pipe'],windowsHide:true});
+const proc=spawn(EXE,['-templates','games/fgo/templates','-ocr','assets/ocr','-screenshot-dir','D:\\Coding\\fgo-next\\debug\\mcp_shots','-device','127.0.0.1:16384'],{stdio:['pipe','pipe','pipe'],windowsHide:true});
 proc.stderr.on('data',()=>{});
 let buf='';const w=[];
 proc.stdout.on('data',d=>{buf+=d.toString('utf8');for(;;){const i=buf.indexOf('\n');if(i<0)break;let l=buf.slice(0,i).replace(/\r$/,'');buf=buf.slice(i+1);if(!l.trim())continue;let m;try{m=JSON.parse(l)}catch{continue}if(m.id!=null){const k=w.findIndex(x=>x.id===m.id);if(k>=0)w.splice(k,1)[0].resolve(m);}}});

@@ -5,7 +5,7 @@
       "type": "local",
       "command": [
         "D:\\Coding\\fgo-next\\zig-out\\bin\\fgo-mcp.exe",
-        "-templates", "assets/templates",
+        "-templates", "games/fgo/templates",
         "-ocr", "assets/ocr"
       ],
       "enabled": true

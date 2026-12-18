@@ -1,7 +1,7 @@
 import type { DeviceInfo, TaskDef } from "./types";
 
 export interface MockTaskMeta extends TaskDef {
-  /** 是否已在 Zig 引擎（src/engine.zig）接真分发。 */
+  /** 是否已在 Zig 引擎（src/engine/engine.zig）接真分发。 */
   implemented: boolean;
   /** 任务所属阶段标签（与 tasks.zig 一致）。 */
   phase: string;
@@ -116,7 +116,7 @@ export const MOCK_DEVICES: DeviceInfo[] = [
   },
 ];
 
-/** 逐字镜像 src/core/tasks.zig 的 23 项任务注册表。 */
+/** 逐字镜像 games/fgo/native/task_defs.zig 的 23 项任务注册表。 */
 export const MOCK_TASKS: MockTaskMeta[] = [
   // ------------------------------------------------------------ 基础流程
   {
@@ -349,7 +349,7 @@ export const MOCK_TASKS: MockTaskMeta[] = [
       },
       {
         key: "config",
-        label: "攻略库JSON(空=热加载 tables/quest_strategies.json)",
+        label: "攻略库JSON(空=热加载 games/fgo/tables/quest_strategies.json)",
         type: "text",
       },
       {
@@ -432,7 +432,7 @@ export const MOCK_TASKS: MockTaskMeta[] = [
       },
       {
         key: "config",
-        label: "攻略库JSON(空=热加载 tables/quest_strategies.json)",
+        label: "攻略库JSON(空=热加载 games/fgo/tables/quest_strategies.json)",
         type: "text",
       },
       {
@@ -539,7 +539,7 @@ export const MOCK_TASKS: MockTaskMeta[] = [
       },
       {
         key: "config",
-        label: "攻略库JSON(空=热加载 tables/quest_strategies.json)",
+        label: "攻略库JSON(空=热加载 games/fgo/tables/quest_strategies.json)",
         type: "text",
       },
       {

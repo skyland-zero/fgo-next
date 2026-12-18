@@ -13,7 +13,7 @@
 | 决策点 | 结论 |
 |---|---|
 | 实现范围 | **直接做完整自动版**（MaaFgo `auto_interlude` 风格），不先做「手动选关 + farm 包装」的过渡版 |
-| 模板来源 | **引入 MaaFgo 模板**，并按 `assets/templates/README.md` 先例逐条登记 AGPL-3.0 来源 |
+| 模板来源 | **引入 MaaFgo 模板**，并按 `games/fgo/templates/README.md` 先例逐条登记 AGPL-3.0 来源 |
 | 纯剧情条目 | **跳过剧情并计入完成次数**（与 MaaFgo 一致） |
 | 区服 | 首版**国服优先**（用 MaaFgo `cn` 覆盖资源）；日服后续按 `TemplateStore` 区服覆盖机制补 |
 | 纪律红线 | 点击必须识别驱动（模板命中中心 / 识别矩形派生点），禁止写死目标关卡坐标；阈值/常量逐字平移，不顺手优化；调试走 `fgo-mcp`，不手敲 `screencap`；单元测试仅在用户明确要求时运行 |
@@ -181,7 +181,7 @@
 
 ### 1.3 当前 fgo-next 工程现状
 
-#### 任务注册（`src/core/tasks.zig`，共 23 条）
+#### 任务注册（`games/fgo/native/task_defs.zig`，共 23 条）
 
 `preview`、`login`、`map-nav`、`inventory-scan`、`close-game`、`farm`、`story-push`、`interlude`、`free-quest`、`mail`、`infinity-pool`、`lottery`、`fp`、`daily`、`daily-fp`、`daily-story`、`daily-permanent`、`talisman`、`enhance`、`skill-up`、`append-skill`、`screenshot`、`bond-fill`。
 
@@ -195,27 +195,27 @@ story 相关（`:114-149`）：
 
 #### 桩与分发
 
-- `src/core/task_story.zig`（24 行）：`task_ids = {"story-push","interlude","free-quest"}`，`run(cancel: *const CancelToken) error{NotImplemented}!void`。**签名收 `CancelToken` 而非 `*Context`**，实际任务用 `*Context`
-- `src/core/navigate.zig`（22 行）：`task_id="map-nav"`，同样 `NotImplemented`
-- `src/engine.zig`：分发分支只有 `preview` / `farm` / `daily` / `login` / `daily-*` / `screenshot` / `close-game`；`interlude`/`story-push`/`free-quest`/`map-nav` 全落 `stubLoop`（`:728-729`、`:879-886`）只告警收尾
-- `src/http_server.zig`（`:281-359`）：`POST /api/task/start` 硬编码取字符串字段 `quest/strategy/support/support_template/skills/plan/preset/output/pkg/config/steps/paid`，数字字段组装 `FarmOptions`；**没有按 `TaskDef.options` 动态解析**，`max_challenges`/`max_battles`/`chapter` 完全没被读取
+- `games/fgo/core/task_story.zig`（24 行）：`task_ids = {"story-push","interlude","free-quest"}`，`run(cancel: *const CancelToken) error{NotImplemented}!void`。**签名收 `CancelToken` 而非 `*Context`**，实际任务用 `*Context`
+- `games/fgo/core/navigate.zig`（22 行）：`task_id="map-nav"`，同样 `NotImplemented`
+- `src/engine/engine.zig`：分发分支只有 `preview` / `farm` / `daily` / `login` / `daily-*` / `screenshot` / `close-game`；`interlude`/`story-push`/`free-quest`/`map-nav` 全落 `stubLoop`（`:728-729`、`:879-886`）只告警收尾
+- `src/protocol/http_server.zig`（`:281-359`）：`POST /api/task/start` 硬编码取字符串字段 `quest/strategy/support/support_template/skills/plan/preset/output/pkg/config/steps/paid`，数字字段组装 `FarmOptions`；**没有按 `TaskDef.options` 动态解析**，`max_challenges`/`max_battles`/`chapter` 完全没被读取
 
 #### 可复用 API
 
-- `src/core/context.zig`（L78-257）：`frame/refresh/tap/swipe/key/text/launchApp/stopApp/match/matchAny/ocrInt/ocrText/templateNames/templateImage/log/isCancelled/sleepMs/waitUntil`。`ocrText(r) CtxError![]u8` 是 **rec-only 裁剪识别**（`:229-234`），由调用方释放；`ctx.match` 默认阈值 0.05、缺失模板只告警不命中
-- `src/ocr.zig`：`Ocr` 接口 `text`（rec-only 裁剪）/`int`/`area`（det+rec 全帧，返回多行文本但**无 bbox**）；`Context` 未暴露 `area`。逐行 OCR 用 `ocrText(行 ROI)` 即可，不必新增接口
-- `src/core/detect.zig`（40k）：`isMainInterface/isNetworkError/isBattleFormation/isApEmpty/isBattleContinue/isBattleFinished/isAddFriend/isSpecialDropSuspended/isChooseFriend/getStage/getStageTotal/find` 等；**没有**地图/幕间列表专用判定
-- `src/core/battle.zig`：`Battle.init(ctx, mode, cfg, opts)` / `setPlan` / `run() Result`
-- `src/core/task_farm.zig`（`:126-317`）：`run(ctx, FarmOptions, Progress)`。`FarmOptions`（`:22-47`）含 `times/max_turn/settle_ms/quest/team/strategy/support_json/support_template/skills_json/plan_file/preset/apples/apple_kind/auto_formation/output/pkg/config/steps/paid_story/battle_times/timeout_ms`。主循环：主界面/连战/编队页 → 吃苹果 → `support_mod.choose` → `waitFormation` → `battlebegin` 模板命中中心点击 → `Battle.run()` → 结算连点空格 10 次。`quest` 与 `auto_formation` 只告警未接线（`:179-180`）
-- `src/core/task_daily.zig`（691 行，已接真）：`openSummonPage/cycleTo/confirmAndWait/returnToMain/mainVisible/waitMain` 状态机范式（`:84-287`）；`runBattleStep`（`:420-429`）是「直接调 farm」最小样例；`:505-691` 有 `ScriptedDevice` + `pastePixels` 合成帧单测范式
-- `src/core/keys.zig`（`:1-26`）：只提供识别矩形 + `tapCenter/around`，禁止按名点位点击
-- `src/templates.zig`：`TemplateStore.load/loadImage/names`，区服子目录优先 → 主目录 → fallback 区服 → fallback；缓存指针 reload 后失效
-- `src/core/daily.zig`：`Step/Config/parse/loadBuiltin/loadFile` 数据驱动清单范式，可做幕间从者清单（本次不需要）
+- `src/engine/context.zig`（L78-257）：`frame/refresh/tap/swipe/key/text/launchApp/stopApp/match/matchAny/ocrInt/ocrText/templateNames/templateImage/log/isCancelled/sleepMs/waitUntil`。`ocrText(r) CtxError![]u8` 是 **rec-only 裁剪识别**（`:229-234`），由调用方释放；`ctx.match` 默认阈值 0.05、缺失模板只告警不命中
+- `src/vision/ocr.zig`：`Ocr` 接口 `text`（rec-only 裁剪）/`int`/`area`（det+rec 全帧，返回多行文本但**无 bbox**）；`Context` 未暴露 `area`。逐行 OCR 用 `ocrText(行 ROI)` 即可，不必新增接口
+- `games/fgo/core/detect.zig`（40k）：`isMainInterface/isNetworkError/isBattleFormation/isApEmpty/isBattleContinue/isBattleFinished/isAddFriend/isSpecialDropSuspended/isChooseFriend/getStage/getStageTotal/find` 等；**没有**地图/幕间列表专用判定
+- `games/fgo/core/battle.zig`：`Battle.init(ctx, mode, cfg, opts)` / `setPlan` / `run() Result`
+- `games/fgo/core/task_farm.zig`（`:126-317`）：`run(ctx, FarmOptions, Progress)`。`FarmOptions`（`:22-47`）含 `times/max_turn/settle_ms/quest/team/strategy/support_json/support_template/skills_json/plan_file/preset/apples/apple_kind/auto_formation/output/pkg/config/steps/paid_story/battle_times/timeout_ms`。主循环：主界面/连战/编队页 → 吃苹果 → `support_mod.choose` → `waitFormation` → `battlebegin` 模板命中中心点击 → `Battle.run()` → 结算连点空格 10 次。`quest` 与 `auto_formation` 只告警未接线（`:179-180`）
+- `games/fgo/core/task_daily.zig`（691 行，已接真）：`openSummonPage/cycleTo/confirmAndWait/returnToMain/mainVisible/waitMain` 状态机范式（`:84-287`）；`runBattleStep`（`:420-429`）是「直接调 farm」最小样例；`:505-691` 有 `ScriptedDevice` + `pastePixels` 合成帧单测范式
+- `games/fgo/core/keys.zig`（`:1-26`）：只提供识别矩形 + `tapCenter/around`，禁止按名点位点击
+- `src/vision/templates.zig`：`TemplateStore.load/loadImage/names`，区服子目录优先 → 主目录 → fallback 区服 → fallback；缓存指针 reload 后失效
+- `games/fgo/core/daily.zig`：`Step/Config/parse/loadBuiltin/loadFile` 数据驱动清单范式，可做幕间从者清单（本次不需要）
 
 #### 资产与表
 
-- `assets/templates/`：只有 `README.md` 和 `summon/`（16 个 PNG，已登记 MaaFgo AGPL 来源）；根目录无 PNG，其余靠 `-templates-fallback assets/templates`
-- `tables/`：`servantdata.tsv`、`presets.json`、`daily.json`、`README.md`（规划 `places.tsv` 但**未生成**）
+- `games/fgo/templates/`：只有 `README.md` 和 `summon/`（16 个 PNG，已登记 MaaFgo AGPL 来源）；根目录无 PNG，其余靠 `-templates-fallback games/fgo/templates`
+- `games/fgo/tables/`：`servantdata.tsv`、`presets.json`、`daily.json`、`README.md`（规划 `places.tsv` 但**未生成**）
 
 #### 编码约定
 
@@ -229,17 +229,17 @@ story 相关（`:114-149`）：
 
 | 文件 | 动作 | 职责 |
 |---|---|---|
-| `src/core/task_interlude.zig` | **新增** | 主状态机 + `InterludeOptions` + `run(ctx, opts, progress) bool` |
-| `src/core/detect_interlude.zig` | **新增** | 界面判定 + 棕色行候选（HSV/亮度）+ 行 OCR 分类 + `same_list` 签名 + 稳定判定 |
-| `src/core/task_farm.zig` | 改 | 抽出公有 `fightOnce(ctx, mode, cfg, plan, opts, progress)` 与 `eatApple(ctx, *i64, kind)`；farm 自身行为不变 |
-| `src/core/support.zig` | 改（可选） | 「刷新 N 次无目标 → 首个可用助战」兜底（对应 MaaFgo `fallback_after_refresh`） |
-| `src/core/task_story.zig` | 保留 | `interlude` 转交新模块，`story-push`/`free-quest` 仍是桩 |
-| `src/core/tasks.zig` | 改 | 补全 `interlude` 的 options 声明 |
-| `src/http_server.zig` | 改 | 字符串字段名单加 `max_challenges`/`skip_story`/`auto_handle_restrictions`；数字/布尔组装 |
-| `src/engine.zig` | 改 | 新增 `interludeLoop` 线程分支，字符串按 `replaceOwned` 持有 |
-| `src/core/keys.zig` | 可能改 | 迦门/幕间相关识别矩形（点击仍取识别中心/矩形派生点） |
-| `assets/templates/chaldea_gate/` | 新增 | 迦门页签、CN 幕间页签（预裁）、返回按钮；`free_quest/clear.png`、`后退按钮.png`、跳过剧情按钮 |
-| `assets/templates/README.md` | 改 | 逐条登记上述模板的 MaaFgo 来源 + AGPL-3.0 |
+| `games/fgo/core/task_interlude.zig` | **新增** | 主状态机 + `InterludeOptions` + `run(ctx, opts, progress) bool` |
+| `games/fgo/core/detect_interlude.zig` | **新增** | 界面判定 + 棕色行候选（HSV/亮度）+ 行 OCR 分类 + `same_list` 签名 + 稳定判定 |
+| `games/fgo/core/task_farm.zig` | 改 | 抽出公有 `fightOnce(ctx, mode, cfg, plan, opts, progress)` 与 `eatApple(ctx, *i64, kind)`；farm 自身行为不变 |
+| `games/fgo/core/support.zig` | 改（可选） | 「刷新 N 次无目标 → 首个可用助战」兜底（对应 MaaFgo `fallback_after_refresh`） |
+| `games/fgo/core/task_story.zig` | 保留 | `interlude` 转交新模块，`story-push`/`free-quest` 仍是桩 |
+| `games/fgo/native/task_defs.zig` | 改 | 补全 `interlude` 的 options 声明 |
+| `src/protocol/http_server.zig` | 改 | 字符串字段名单加 `max_challenges`/`skip_story`/`auto_handle_restrictions`；数字/布尔组装 |
+| `src/engine/engine.zig` | 改 | 新增 `interludeLoop` 线程分支，字符串按 `replaceOwned` 持有 |
+| `games/fgo/core/keys.zig` | 可能改 | 迦门/幕间相关识别矩形（点击仍取识别中心/矩形派生点） |
+| `games/fgo/templates/chaldea_gate/` | 新增 | 迦门页签、CN 幕间页签（预裁）、返回按钮；`free_quest/clear.png`、`后退按钮.png`、跳过剧情按钮 |
+| `games/fgo/templates/README.md` | 改 | 逐条登记上述模板的 MaaFgo 来源 + AGPL-3.0 |
 | `api.zig` / `ui/src/types.ts` | 预计不改 | 选项是 `/api/tasks` 动态 JSON，请求体通用解析；若实际需要改则两处同步并互相对拍 |
 
 **不做**：通用 `places.tsv` / `navigate`（幕间走页签，不走章节地图；留给后续 free-quest 导航）。
@@ -377,7 +377,7 @@ if ocrText((360,55,620,110)) 含 "先发成员不足":
 
 ### 2.4 选项与接线（只加法，不改 DTO 语义）
 
-`src/core/tasks.zig` 中 `interlude` 选项：
+`games/fgo/native/task_defs.zig` 中 `interlude` 选项：
 
 | key | 类型 | 默认 | 说明 |
 |---|---|---|---|
@@ -393,7 +393,7 @@ if ocrText((360,55,620,110)) 含 "先发成员不足":
 
 ### 2.5 模板资产与许可证
 
-从 MaaFgo 搬入（逐条在 `assets/templates/README.md` 登记「文件名 / 上游路径 / AGPL-3.0」）：
+从 MaaFgo 搬入（逐条在 `games/fgo/templates/README.md` 登记「文件名 / 上游路径 / AGPL-3.0」）：
 
 - `chaldea_gate/主界面页签-迦勒底之门.png`（base `image/`）
 - `chaldea_gate/幕间物语-cn.png`（cn `image/chaldea_gate/幕间物语.png`，预裁 `[776,210,200,68]`）
@@ -402,7 +402,7 @@ if ocrText((360,55,620,110)) 含 "先发成员不足":
 - `主线限制-打开自动编队` 相关模板（base pipeline 引用）
 - 可选：`幕间物语_红.png`（旧式徽章入口，本次主链不用，除非做兼容）
 
-查找顺序走 `TemplateStore`：区服子目录优先 → 主目录 → fallback 区服 → fallback（`-templates-fallback assets/templates`）。
+查找顺序走 `TemplateStore`：区服子目录优先 → 主目录 → fallback 区服 → fallback（`-templates-fallback games/fgo/templates`）。
 
 ### 2.6 验证方案
 
@@ -452,7 +452,7 @@ if ocrText((360,55,620,110)) 含 "先发成员不足":
 - 代码实施在**单独 worktree** 做；当前工作树只维护本文档，不改代码
 - 真机验证需 MuMu/设备可用且 `fgo-mcp` 可连接（当前仅 MuMu 在连）
 - 运行单元测试需用户明确指定（默认只 `zig build`）
-- **当前工作树有未提交改动（非本次任务产生）**：`src/core/detect.zig`、`src/opencv_shim.zig`（涉及 shim 匹配/fail-closed，且在我核对期间内容仍在变化）。worktree 实施前务必以最新基线为准，勿覆盖或重复这些改动
+- **当前工作树有未提交改动（非本次任务产生）**：`games/fgo/core/detect.zig`、`src/vision/opencv_shim.zig`（涉及 shim 匹配/fail-closed，且在我核对期间内容仍在变化）。worktree 实施前务必以最新基线为准，勿覆盖或重复这些改动
 
 ---
 
@@ -462,7 +462,7 @@ if ocrText((360,55,620,110)) 含 "先发成员不足":
 
 MaaFgo 模板文件已逐一确认存在并读取尺寸，可直接导入（**尚未导入工作树**，留待 worktree 实施）：
 
-| 目标文件（相对 `assets/templates/`） | 上游源文件 | 实测尺寸 | 用途 / 阈值 |
+| 目标文件（相对 `games/fgo/templates/`） | 上游源文件 | 实测尺寸 | 用途 / 阈值 |
 |---|---|---|---|
 | `chaldea_gate/主界面页签-迦勒底之门.png` | `MaaFgo/assets/resource/cn/image/chaldea_gate/主界面页签-迦勒底之门.png` | 210×45 | 主界面迦门页签；base 版 211×49，CN 版优先；thr 0.8，ROI `(620,90,615,620)` |
 | `chaldea_gate/幕间物语.png` | `MaaFgo/assets/resource/cn/image/chaldea_gate/幕间物语.png` | **200×68** | 已等同源 pipeline 的 crop `[776,210,200,68]`，**无需运行时裁剪**；thr 0.85，ROI `(650,95,585,605)` |
@@ -470,7 +470,7 @@ MaaFgo 模板文件已逐一确认存在并读取尺寸，可直接导入（**�
 | `battle/是.png` | `MaaFgo/assets/resource/cn/image/battle/是.png` | — | 跳过剧情确认弹窗；thr 0.8，ROI `(756,535,144,49)` |
 | `free_quest/clear.png` | `MaaFgo/assets/resource/base/image/free_quest/clear.png` | 116×23 | 地图行完成角标；ROI `(624, y+100, 200, 75)` |
 
-导入时必须在 `assets/templates/README.md` 按上表逐条登记（AGPL-3.0 红线，格式沿用现有 `summon/` 表）。
+导入时必须在 `games/fgo/templates/README.md` 按上表逐条登记（AGPL-3.0 红线，格式沿用现有 `summon/` 表）。
 
 ### 4.2 剧情跳过（复用 MaaFgo `跳过剧情.json`，无需新按钮模板）
 
@@ -489,7 +489,7 @@ MaaFgo 模板文件已逐一确认存在并读取尺寸，可直接导入（**�
 
 ### 4.4 代码落点细化（供 worktree 实施照做）
 
-#### `src/core/detect_interlude.zig`（新增，纯识别，不抓屏）
+#### `games/fgo/core/detect_interlude.zig`（新增，纯识别，不抓屏）
 
 - 常量 ROI（全部 `vision.Rect{x,y,w,h}`，1280×720）：
   - `gate_tab = (620,90,615,620)`、`gate_title = (940,0,340,90)`
@@ -507,7 +507,7 @@ MaaFgo 模板文件已逐一确认存在并读取尺寸，可直接导入（**�
 - 分类规则（逐字平移 MaaFgo `:193`）：`accepted = (interlude && ap) if map_mode else (stage || (ap && (interlude || progress)))`；`ap0` 算证据；锁定文本（CN「后开放/未开放/未解锁/未开启」，负向排除「済/中」）；完成角标 `clear/クリア済み/完成`；绿 Free 行在地图模式拒绝且不算 uncertain；整屏 0 行且无空态证据 → 强制 uncertain。
 - 点击点：`row.x + min(326, row.w-5)`、`row.y + min(74, row.h-5)`（源 `[950,y+74]` 即 x624+326，**识别矩形派生**，非写死坐标）。
 
-#### `src/core/task_interlude.zig`（新增，状态机）
+#### `games/fgo/core/task_interlude.zig`（新增，状态机）
 
 - `pub fn run(ctx: *context.Context, opts: task_farm.FarmOptions, progress: task_farm.Progress) bool`
 - 直接使用 `FarmOptions` 新增字段（见下），不另建 Options 结构
@@ -516,13 +516,13 @@ MaaFgo 模板文件已逐一确认存在并读取尺寸，可直接导入（**�
 - 助战复用 `support_mod.choose(ctx, &detect, &cfg, opts.settle_ms)`；配置用 `support_mod.parseConfig` + `opts.support_template`
 - 翻页 swipe 用 `vision.toNormalized` 从列表 ROI 中心派生端点，不写死字面坐标
 
-#### `src/core/task_farm.zig`（最小改动）
+#### `games/fgo/core/task_farm.zig`（最小改动）
 
 - `fn eatApple` → `pub fn eatApple`（行为不变）
 - 抽出 `pub fn fightOnce(ctx, mode, cfg, plan, max_turn, progress) FightResult`，内容 = 现有 `:283-291` 的 `Battle.init/setPlan/run/deinit` + `exceeded` 判定；原 `run` 改为调用它，保持农场行为逐字不变
 - `FarmOptions` **附加**字段（只加不改）：`max_challenges:i64=10`、`skip_story:bool=true`、`auto_handle_restrictions:bool=true`
 
-#### `src/http_server.zig`（选项解析）
+#### `src/protocol/http_server.zig`（选项解析）
 
 - 在 `farm_opts` 构造处追加：
   - `.max_challenges = optInt(alloc, body, "max_challenges", 10)`
@@ -530,20 +530,20 @@ MaaFgo 模板文件已逐一确认存在并读取尺寸，可直接导入（**�
   - `.auto_handle_restrictions = optInt(alloc, body, "auto_handle_restrictions", 1) != 0`
 - 均为通用字段，farm 等任务忽略即可；无需新增字符串字段
 
-#### `src/engine.zig`（分发）
+#### `src/engine/engine.zig`（分发）
 
 - 字符串持有块（`:684-691`）的条件由 `farm` 扩展为 `farm or interlude`，让幕间复用 `farm_quest/farm_skills/farm_support/farm_support_template/farm_plan/farm_preset` 槽位（同时只有一个任务运行，安全）
 - 线程分发的 `farm` 分支后追加 `interlude` → `std.Thread.spawn(.{}, interludeLoop, .{ self, farm_opts })`
 - 新增 `fn interludeLoop(self, opts)`，仿 `farmLoop`：`createContext` → `task_interlude.run(&ctx, opts, .{.ptr=self,.set=farmProgressSet})` → `finishTask(self, "自动幕间副本")`
 
-#### `src/core/tasks.zig`（任务声明）
+#### `games/fgo/native/task_defs.zig`（任务声明）
 
 - `interlude` 的 `.options` 在 `max_challenges` 之外追加 `skip_story`（bool，默认 `true`）、`auto_handle_restrictions`（bool，默认 `true`），并补 `strategy`/`preset`/`support` 复用说明；`.description` 去掉「骨架」字样
 - 任务计数口径不动（实际 23 条，测试仍 `>= 20`）
 
 ### 4.5 实施 checklist（worktree 内按顺序打勾）
 
-- [x] 导入 4.1 的 5 个模板 + `assets/templates/README.md` 登记 AGPL 来源（2026-12-13，worktree `dev`）
+- [x] 导入 4.1 的 5 个模板 + `games/fgo/templates/README.md` 登记 AGPL 来源（2026-12-13，worktree `dev`）
 - [x] `detect_interlude.zig`：ROI 常量、`hasText`、`rowCandidates`、`classify`、`signature/same`、界面判定 + 单测（单测已写，按纪律未运行）
 - [x] `task_farm.zig`：`eatApple` 公有化、抽 `fightOnce`/`readPlanFile`、`FarmOptions` 加三字段，`zig build` 验证 farm 行为未变
 - [x] `task_interlude.zig`：状态机全链路（含剧情计次、fail-closed、防重进）

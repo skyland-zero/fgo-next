@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  从 MaaFgo 的 servant_list.json 生成 tables/servantlist.tsv（从者图鉴/头像表）。
+  从 MaaFgo 的 servant_list.json 生成 games/fgo/tables/servantlist.tsv（从者图鉴/头像表）。
 
 .DESCRIPTION
   「构建从者库」任务用这张表把识别到的 servant_face 头像模板映射到
@@ -15,7 +15,7 @@
 #>
 param(
     [string]$Catalog = 'D:\Coding\fgo-refs\MaaFgo\agent\custom\servant_list.json',
-    [string]$Out = 'tables\servantlist.tsv'
+    [string]$Out = 'games\fgo\tables\servantlist.tsv'
 )
 $ErrorActionPreference = 'Stop'
 

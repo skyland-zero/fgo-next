@@ -9,8 +9,8 @@
 import json, subprocess, sys, time, os, threading, argparse
 
 EXE = r'D:\Coding\fgo-next\zig-out\bin\fgo-mcp.exe'
-TEMPLATES = 'assets/templates'
-FALLBACK = 'assets/templates'
+TEMPLATES = 'games/fgo/templates'
+FALLBACK = 'games/fgo/templates'
 OCR = 'assets/ocr'
 SHOTS = r'D:\Coding\fgo-next\debug\mcp_shots'
 DEVICE = os.environ.get('FGO_DEVICE', 'mumu:0')

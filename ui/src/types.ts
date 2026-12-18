@@ -1,4 +1,4 @@
-// 前后端契约的 TS 镜像：与 Zig 端 src/api.zig 一一对应，
+// 前后端契约的 TS 镜像：与 Zig 端 src/protocol/api.zig 一一对应，
 // 改一处必须改两处。字段名统一 snake_case。
 
 export interface VersionInfo {
@@ -53,7 +53,7 @@ export interface TaskDef {
 }
 
 /** SSE 事件的 data 负荷（kind 未知时 UI 忽略）。 */
-/** 编队卡位（与 src/formations.zig 镜像；助战位 servant_id/equip_id 为空）。 */
+/** 编队卡位（与 games/fgo/core/formations.zig 镜像；助战位 servant_id/equip_id 为空）。 */
 export interface FormationSlot {
   servant_id: string;
   equip_id: string;
@@ -115,7 +115,7 @@ export interface EquipCatalogItem {
   owned: boolean;
 }
 
-/** 通知渠道配置（与 src/api.zig 镜像；Secret 在 GET 时置空，has_* 表示已保存）。 */
+/** 通知渠道配置（与 src/protocol/api.zig 镜像；Secret 在 GET 时置空，has_* 表示已保存）。 */
 export interface NotifyChannelConfig {
   id: string;
   kind: string;

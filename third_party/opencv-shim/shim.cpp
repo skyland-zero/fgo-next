@@ -4,7 +4,7 @@
 // IPP/OpenCL/FFMPEG，CPU 分发只留 AVX2，静态 CRT，动态链接进本 DLL）。
 // 本文件随项目源码编译，产物 DLL 约 5.4 MB（官方全量 opencv_world 为 79.5 MB）。
 //
-// ABI（Zig 侧 src/opencv_shim.zig，extern "C" 固定约定）：
+// ABI（Zig 侧 src/vision/opencv_shim.zig，extern "C" 固定约定）：
 //   void* ocv_create(const unsigned char* rgba, int w, int h, int threads)
 //       内部 cvtColor RGBA->RGB 并持有；threads=0 用 OpenCV 默认线程数
 //   int ocv_update(void* handle, const unsigned char* rgba, int w, int h)

@@ -1,0 +1,5 @@
+quickjs-ng (https://github.com/quickjs-ng/quickjs)
+commit: 97251ae4bbd07c4670a98fe4fca5966b64b18088
+version: 0.18.0
+license: MIT (see LICENSE)
+vendored: 2026-12-18, only engine library sources (CLI/libc tools omitted)

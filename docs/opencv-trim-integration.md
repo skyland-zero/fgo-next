@@ -4,7 +4,7 @@
 > 落地，默认构建（`-Dopencv=true`）随 exe 分发，是模板匹配/缩放/裁剪的唯一运行时实现；
 > DLL 缺失时 fail-closed（已移除纯 Zig 匹配实现与回退路径）。
 > 落点：`third_party/opencv-shim/`（shim.cpp、构建脚本、预编译产物）、
-> `src/opencv_shim.zig`（动态加载与 `Matcher`）、`build.zig` 的 `-Dopencv` 开关。
+> `src/vision/opencv_shim.zig`（动态加载与 `Matcher`）、`build.zig` 的 `-Dopencv` 开关。
 > 本文档是本方案的完整记录（背景基准、选型、构建配置、体积/性能数据、踩坑、验证），
 > 操作细节见 `third_party/opencv-shim/README.md`，日常引用以本文为准。
 
@@ -100,7 +100,7 @@ third_party/opencv-shim/
     fgo_opencv_shim.dll     5,684,736 字节（5.42 MiB）
     fgo_opencv_shim.lib     导入库（动态加载路线下链接期不需要，留作备用）
     LICENSE-OpenCV.txt      Apache-2.0，分发须保留
-src/opencv_shim.zig         动态加载 + Matcher（ABI v3 模板预处理 / v4 整区连通域）
+src/vision/opencv_shim.zig         动态加载 + Matcher（ABI v3 模板预处理 / v4 整区连通域）
 build.zig                   -Dopencv 开关：装 DLL 进 zig-out/bin + build_options.opencv
 ```
 
@@ -184,7 +184,7 @@ build.zig                   -Dopencv 开关：装 DLL 进 zig-out/bin + build_op
 不需要 `OPENCV_DIR` 等任何环境变量，用户机不需要装 OpenCV 或 VS 运行时。
 
 **新增 OpenCV 功能时**（如 resize/找色/连通域）：在 `shim.cpp` 扩 ABI、
-同步 `src/opencv_shim.zig` 的 Fn 类型与测试，重新跑构建脚本并复测
+同步 `src/vision/opencv_shim.zig` 的 Fn 类型与测试，重新跑构建脚本并复测
 DLL 体积增量与基准（预期仍为个位数 MB 区间，超 15 MB 须重新论证）。
 
 **版本升级时**：改脚本的 `$Version` 与链接行中的库文件名版本段

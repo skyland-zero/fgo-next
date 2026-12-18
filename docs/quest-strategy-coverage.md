@@ -1,7 +1,7 @@
 # 关卡攻略覆盖清单（Quest Strategy Coverage）
 
 > 更新：2026-12-15  
-> 数据：`tables/quest_strategies.json`（version 1）  
+> 数据：`games/fgo/tables/quest_strategies.json`（version 1）  
 > 校验：`node dev/validate_quest_strategies.mjs`
 
 ## 1. 总览

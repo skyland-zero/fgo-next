@@ -1,5 +1,5 @@
 // 编队（Formation）确认页：1..9 用户编队可编辑，10 为智能编队保留只读。
-// 数据契约见 src/types.ts / src/formations.zig；所有编辑先写本地草稿，点击「保存编队」才落盘。
+// 数据契约见 src/types.ts / games/fgo/core/formations.zig；所有编辑先写本地草稿，点击「保存编队」才落盘。
 
 import { computed, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";

@@ -18,6 +18,7 @@
 | `../fgo-refs/MaaFramework` | github.com/MaaXYZ/MaaFramework | LGPL-3.0 | Pipeline 低代码协议与识别接口设计参考。本项目**不链接、不依赖**它，Zig 自实现，仅借鉴协议思想 |
 | `../fgo-refs/BBChannel` | github.com/xiaoruanmm/FGOautomation-BBchannel- | 闭源，仅 README | 功能行为参考（操作序列 JSON、多页面、高级选卡条件、搓丸子/友情池/无限池/邮箱整理）。 |
 | `../fgo-refs/fgo-davinci-workshop` | github.com/leonzhou19940810/fgo-davinci-workshop | MIT（继承上游 Mash 的 MIT） | 国服增强工作流参考：`cn_chapter_clear`（0 AP 14 章 178 关首通连清、已清章节跳过、首通台账）、`cn_nav` 立体地图切层寻路、羁绊/种火/日常/活动 `cn_*` 状态机；Rust 编排 + Python CV 识别的分层方式。只参考流程，不引入 Tauri/Python 运行时 |
+| `../fgo-refs/zig-quickjs-ng` | github.com/mitchellh/zig-quickjs-ng | MIT | QuickJS-ng 的 Zig 绑定/Build 封装参考（不引入依赖、不替换我们自己的 `flow_quickjs.dll` + C bridge）：Value 生命周期约定、Promise/job queue 抽干、compile-only 校验、cfunc/class 封装。其 Zig 0.14 构建 API 与旧 quickjs-ng commit 与当前 0.17.1 不兼容，仅作实现参考 |
 
 纪律：
 
@@ -33,22 +34,20 @@
 ## 目录地图
 
 ```
-src/main.zig          入口：参数解析、顺延监听（60715→60724）、每连接一线程
-src/mcp.zig           stdio MCP 服务端（调试工具：识别/OCR/截图/点击/任务启停/编队配置）
-src/mcp_main.zig      fgo-mcp 入口（复用 Engine，不占 HTTP 端口；见 docs/mcp.md）
-src/api.zig           DTO + 路由常量（与 ui/src/types.ts 镜像，改一处改两处）
-src/http_server.zig   命令面路由（version/status/devices/tasks 已通，其余 501）
-src/sse.zig           事件面（骨架：首帧 status + 5s 心跳；Phase 1 做环形缓冲+补发）
-src/engine.zig        状态快照与任务线程占位
-src/device*.zig       Device 接口 + ADB/MuMu/Replay
-src/vision.zig        RgbaImage/Rect/Template 数据结构与模板构造（匹配/缩放/裁剪走 OpenCV shim）
-src/templates.zig     模板商店（Phase 2 懒加载 + /api/admin/reload 热重载）
-src/ocr.zig ort.zig   OCR 接口 + 空实现；ORT 绑定 Phase 6（-Dort=true）
-src/core/             任务层（对照表见 src/core/README.md）
-tables/               生成表 TSV（Phase 3 起生成，细节见 tables/README.md）
-third_party/          vendored 单头文件（清单见其 README，Phase 0 落文件）
-ui/                   NSH 应用：App.tsx + src/api.ts（fetch + SSE 订阅）+ src/types.ts
-dev/smoke.ps1         一条龙冒烟
+src/main.zig              入口：参数解析、顺延监听（60715→60724）、每连接一线程
+src/mcp_main.zig          fgo-mcp 入口（复用 Engine，不占 HTTP 端口；见 docs/mcp.md）
+src/root.zig              模块根：聚合导出各领域模块（供 main/mcp_main/dev 使用）
+src/protocol/             api.zig（DTO/路由常量）、http_server.zig、http_extension.zig、sse.zig、ui_ws.zig、mcp.zig、mcp_extension.zig
+src/engine/               engine.zig、context.zig（通用 Context/CancelToken）、task_registry.zig（任务注册/分发/攻略回调）、game_pack.zig
+src/device/               device.zig + device_adb / device_mumu / device_mumu_win / device_replay
+src/vision/               vision.zig、templates.zig、ocr.zig、ort.zig、ort_c_api.zig、stb.zig、jpeg.zig、png.zig、opencv_shim.zig
+src/notify/               notify.zig、notify_feishu.zig、feishu_ws.zig
+src/flow/                 QuickJS 流程运行时：vm、runner、registry、manifest、native_registry、quickjs_bridge.c
+games/fgo/                游戏包根 root.zig：core/（FGO 逻辑：detect/turn/battle/task_*/tables/formations/battle_tests）、native/（module、tasks runner/选项解析、task_defs 元数据、http_routes、mcp_tools）、templates/、tables/、flows/、types/
+games/demo_game/          第二游戏包（TSX-only 示例）
+third_party/              vendored 单头文件与 quickjs（清单见其 README）
+ui/                       NSH 应用：App.tsx + src/api.ts（fetch + SSE 订阅）+ src/types.ts
+dev/smoke.ps1             一条龙冒烟
 ```
 
 ## 开发调试：优先用 MCP
@@ -71,7 +70,7 @@ dev/smoke.ps1         一条龙冒烟
 ```powershell
 zig build                                   # 构建 fgo-server.exe 与 fgo-mcp.exe（工具链 zig 0.17.1）
 zig build test -Doptimize=ReleaseFast       # 单测（仅在用户明确指定时运行）
-zig build run -- -addr 127.0.0.1:60715 -templates assets/templates -ocr assets/ocr
+zig build run -- -addr 127.0.0.1:60715 -templates games/fgo/templates -ocr assets/ocr
 pwsh -File dev/smoke.ps1                    # 开发实例(60716)冒烟：version/status/tasks/SSE
 ```
 
@@ -109,7 +108,7 @@ nsh run .                                   # 开发运行（热更新）
 - 事件面 SSE：`GET /api/events`，`id` = 事件序号（环形缓冲 512），
   断线带 `Last-Event-ID` 补发；`frame` 事件带 `seq`，截图走 `GET /api/screenshot`
   拉取并按 seq 去重、~4fps 节流、Blob URL 及时 revoke。
-- DTO 只许**附加**新字段/新类型，不许改名改语义；`src/api.zig` 与 `ui/src/types.ts`
+- DTO 只许**附加**新字段/新类型，不许改名改语义；`src/protocol/api.zig` 与 `ui/src/types.ts`
   必须同步修改并互相对拍。
 
 ## Zig 0.16 踩坑清单（已验证，别重蹈）
@@ -179,18 +178,18 @@ nsh run .                                   # 开发运行（热更新）
 - ✅ D2 MuMu 高速通道（2026-12-13）：nemu FFI（自声明 kernel32 加载，std.DynLib 在 Windows 不可用）+ 键码映射 + 版本门槛，实机验证通过。
 - ✅ Phase 2 preview 闭环（2026-12-13）：任务启停接真 + 捕获线程 + SSE 事件枢纽（补发/心跳）+ 模板 reload 计数，实机验证通过。
 - ✅ 功能骨架（2026-12-13）：任务注册表 22 条 + core 占位模块 + 引擎注册表分发，对照见 `docs/feature-matrix.md`。
-- ✅ 模板匹配（2026-12-13，2026-12-17 清理）：裁剪 OpenCV shim 为生产唯一实现（默认 `-Dopencv=true` 随 exe 安装，缺失 fail-closed，见 `third_party/opencv-shim/README.md`）；`src/vision.zig` 只保留图像/模板数据结构与调用辅助，纯 Zig 模板匹配实现与基准已移除。
-- ✅ OCR 集成（2026-12-13，Phase 6 提前）：`src/ort.zig` 动态加载 onnxruntime.dll 1.17.x + PP-OCRv4 fp32 det/rec 全管线（rec 默认线程/det 4 线程，基准见 `dev/bench_ocr.zig`）；engine `initOcr` 接线 `-ocr`，缺失降级 NullOcr。Context 的 OCRInt/OCRText 随 Phase 3 core 移植接入。
+- ✅ 模板匹配（2026-12-13，2026-12-17 清理）：裁剪 OpenCV shim 为生产唯一实现（默认 `-Dopencv=true` 随 exe 安装，缺失 fail-closed，见 `third_party/opencv-shim/README.md`）；`src/vision/vision.zig` 只保留图像/模板数据结构与调用辅助，纯 Zig 模板匹配实现与基准已移除。
+- ✅ OCR 集成（2026-12-13，Phase 6 提前）：`src/vision/ort.zig` 动态加载 onnxruntime.dll 1.17.x + PP-OCRv4 fp32 det/rec 全管线（rec 默认线程/det 4 线程，基准见 `dev/bench_ocr.zig`）；engine `initOcr` 接线 `-ocr`，缺失降级 NullOcr。Context 的 OCRInt/OCRText 随 Phase 3 core 移植接入。
 - ✅ Phase 3 切片 1 地基（2026-12-13）：`TemplateStore.load/loadImage/names`（stb_image 解码、alpha mask、区服覆盖、稳定指针缓存）+ `vision.fit/resize`（1280×720 Catmull-Rom）+ 完整 `core.Context`（Refresh/Match/MatchAny/OCR/WaitUntil 等，语义按 FGO-py Detect 与 MaaContext 能力面）+ engine `createContext` 接线（共享取消令牌、日志与帧回调）。单测 81/82。
 - ✅ Phase 3 切片 2 card（2026-12-13）：`core/card.zig` 移植 FGO-py `ClassicTurn.selectCard` 无宝具打分（60 排列全枚举、卡色/相性/暴击/封印/同组连锁/首卡加成逐字对拍），`Turn.evaluate` 带状态评分与 MaaFgo 补牌分层留 turn 切片。单测 87/88。
-- ✅ Phase 3 切片 3+4 核心链路（2026-12-13）：`core/detect.zig` 全量感知（FGO-py 判定/卡牌/敌方/身份/死亡监视+识别驱动点击矩形）、`core/turn.zig`（ClassicTurn+Turn 状态分派与评分）、`core/battle.zig` 单场状态环、`core/task_farm.zig` 刷本主循环并接真 `startTaskOpts`（HTTP farm 选项解析）；`tables/servantdata.tsv` 生成与内嵌解析。单测全绿、ReleaseFast+smoke 通过。
-- ✅ plan 执行 + 打法预设库（2026-12-13）：`core/plan.zig` 解析、`turn.PlanTurn` 执行、battle `.plan` 策略、farm 文件/预设接线；`tables/presets.json` 内置四类机制模板（safe/burst/np-loop/charge）。
+- ✅ Phase 3 切片 3+4 核心链路（2026-12-13）：`core/detect.zig` 全量感知（FGO-py 判定/卡牌/敌方/身份/死亡监视+识别驱动点击矩形）、`core/turn.zig`（ClassicTurn+Turn 状态分派与评分）、`core/battle.zig` 单场状态环、`core/task_farm.zig` 刷本主循环并接真 `startTaskOpts`（HTTP farm 选项解析）；`games/fgo/tables/servantdata.tsv` 生成与内嵌解析。单测全绿、ReleaseFast+smoke 通过。
+- ✅ plan 执行 + 打法预设库（2026-12-13）：`core/plan.zig` 解析、`turn.PlanTurn` 执行、battle `.plan` 策略、farm 文件/预设接线；`games/fgo/tables/presets.json` 内置四类机制模板（safe/burst/np-loop/charge）。
 - ✅ Phase 4 起手（2026-12-13）：截图任务（PNG 落盘）与关闭游戏接真；`core/support.zig` 助战筛选第一版（定向从者/模板定位/旗标兜底，farm 已接入）。
 - ✅ 自动幕间副本（2026-12-13）：`core/detect_interlude.zig` + `core/task_interlude.zig` 全链落地（逐行识别/地图/纯剧情/限制编队/战斗复用 farm），模板取自 MaaFgo 并登记 AGPL；真机校准待 MuMu 空闲。
 - ✅ 整理礼物盒（2026-12-13）：`core/task_mail.zig` 落地（MaaFgo 筛选/领取/满盒判定 + FGO-py 逐行徽标；`max_stack` 保持本项目「≤ 即领取」语义），模板取自 MaaFgo/FGO-py 并登记 AGPL；真机校准待 MuMu 空闲。
 - ✅ 搓丸子/无限池连抽（2026-12-13）：`core/task_lottery.zig` 落地（MaaFgo `无限池.json` 识别 + FGO-py `lottery()` 连续 5 轮无变化停机），模板取自 MaaFgo 并登记 AGPL；真机校准待 MuMu 空闲。
 - ✅ 无限池完整版（2026-12-13）：`core/task_infinity_pool.zig` 落地（自动进池/抽空重置/多箱循环，连抽复用 `task_lottery.drawLoop`），模板取自 MaaFgo 并登记 AGPL；真机校准待 MuMu 空闲。
-- ✅ 构建从者库（2026-12-13）：`core/task_scan.zig` 完整落地从者 + 礼装（MaaFgo 8 列小图标/星级锚行相位/头像特征矩阵/礼装完整模板 CCOEFF 复核/滚动条到底判定），图鉴表 `tables/servantlist.tsv`、`tables/equiplist.tsv` 由 `dev/gen_*.ps1` 生成；礼装可选全部四五星或仅羁绊，真机校准待 MuMu 空闲。
+- ✅ 构建从者库（2026-12-13）：`core/task_scan.zig` 完整落地从者 + 礼装（MaaFgo 8 列小图标/星级锚行相位/头像特征矩阵/礼装完整模板 CCOEFF 复核/滚动条到底判定），图鉴表 `games/fgo/tables/servantlist.tsv`、`games/fgo/tables/equiplist.tsv` 由 `dev/gen_*.ps1` 生成；礼装可选全部四五星或仅羁绊，真机校准待 MuMu 空闲。
 - ✅ 强化类三任务（2026-12-13）：`core/task_enhance.zig` 落地 `enhance`（导航 + 头像定位 + 自动填充狗粮/突破循环）、`skill-up`（3 技能）、`append-skill`（5 追加技能 + 解放分支）；MaaFgo 硬编码点击改为模板命中中心/等级 ROI 派生点，素材不足/满级/全部完成停机；真机校准待 MuMu 空闲。
 - ✅ 自动补齐礼装（2026-12-13）：`core/task_bond_fill.zig` 落地当前编队版最小闭环（编队确认页起步、只填空位、`replace_existing` 时卸下重配礼装、本地库存白名单 + 羁绊礼装优先、COST 复核后提交；不做 NarrowFigures 全量识别与联合束搜索）；礼装模板 `EquipFaces/list` 已入库，真机校准待 MuMu 空闲。
 - ✅ 地图导航数据驱动（2026-12-13）：`places.zig`（内嵌 places.tsv）+ `nav_route.zig`（有界滚动/平移预算/停驻重试）+ `nav_atlas.zig`（atlas 反查相机）+ `navigate.zig`（entrance 模板逐级下钻 → 地图地点 → 关卡行 → 助战）；空目标保留旧 `quest_node_mark` 路径；Mictlan/Ordael 按 FGO-py 固定点序列接入（用户决定固定点可用）。真机阈值待校准。

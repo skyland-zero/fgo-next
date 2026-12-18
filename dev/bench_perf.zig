@@ -22,12 +22,13 @@
 
 const std = @import("std");
 const root = @import("fgo_next");
+const fgo_game = @import("fgo_game");
 
 const vision = root.vision;
 const device = root.device;
 const templates_mod = root.templates;
-const context = root.core_context;
-const detect_mod = root.core_detect;
+const context = root.context;
+const detect_mod = fgo_game.core.detect;
 const ort_mod = root.ort;
 const ocr_mod = root.ocr;
 const jpeg_mod = root.jpeg;
@@ -188,7 +189,7 @@ fn plant(io: std.Io, store: *templates_mod.TemplateStore, alloc: std.mem.Allocat
 }
 
 const Args = struct {
-    templates: []const u8 = "assets/templates",
+    templates: []const u8 = "games/fgo/templates",
     fallback: []const u8 = "",
     ocr: []const u8 = "assets/ocr",
     frame: ?[]const u8 = null,

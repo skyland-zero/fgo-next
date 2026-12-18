@@ -108,9 +108,9 @@ byte 9..end  = JPEG 字节
 
 ### 3.1 HTTP Upgrade
 
-文件：`src/http_server.zig`
+文件：`src/protocol/http_server.zig`
 
-- 新增 `api.ui_ws_route = "/ws/ui"`（`src/api.zig`）；
+- 新增 `api.ui_ws_route = "/ws/ui"`（`src/protocol/api.zig`）；
 - `handleConnection` 在 token 校验后、普通路由前处理 Upgrade：
   - `req.upgradeRequested()` 必须是 `.websocket`；
   - 校验 path 与 `Sec-WebSocket-Version`；
@@ -122,7 +122,7 @@ byte 9..end  = JPEG 字节
 
 ### 3.2 UI WebSocket 会话
 
-新增文件：`src/ui_ws.zig`
+新增文件：`src/protocol/ui_ws.zig`
 
 - `run(engine, notify, ws, last_seq)`：
   - 发送 `hello`、`snapshot`；
@@ -143,11 +143,11 @@ byte 9..end  = JPEG 字节
 
 ### 3.3 事件总线
 
-文件：`src/engine.zig`
+文件：`src/engine/engine.zig`
 
 - 新增 `event_cond: std.Io.Condition`；`appendEventLocked` 追加后 `signal`；
 - 新增 `waitEventAfter(cursor, alloc, timeout_ms) !?EventCopy`：持锁等待事件，超时返回 null；事件到达立即返回；
-- SSE `src/sse.zig` 改用 `waitEventAfter`，去掉 200ms 轮询；
+- SSE `src/protocol/sse.zig` 改用 `waitEventAfter`，去掉 200ms 轮询；
 - 新增 `latestFrameCopy(&seq) ?[]u8`：复制最新 JPEG（任务运行时直接缓存，不重复截图）；
 - 保留现有事件环 512 条与 `Last-Event-ID` 语义。
 
