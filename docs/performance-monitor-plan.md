@@ -26,12 +26,12 @@
 
 ## 2. 现状与可复用基础
 
-- **耗时计数已有**：`src/engine/context.zig` 的 `PerfCounters` 已统计 `refresh_count/refresh_ns`、`ocr_count/ocr_ns`，以及 match/batch/tap/cache 等字段。`Context.takePerf()` / `Engine.takePerf()` 目前以 `swap(0)` 清零方式供战斗 `[perf]` 日志与 MCP `perf` 工具使用，**本功能不能复用其清零语义**，否则会抢走战斗日志统计。
+- **耗时计数已有**：`framework/engine/context.zig` 的 `PerfCounters` 已统计 `refresh_count/refresh_ns`、`ocr_count/ocr_ns`，以及 match/batch/tap/cache 等字段。`Context.takePerf()` / `Engine.takePerf()` 目前以 `swap(0)` 清零方式供战斗 `[perf]` 日志与 MCP `perf` 工具使用，**本功能不能复用其清零语义**，否则会抢走战斗日志统计。
 - **进程 CPU 取值**：`dev/bench_perf.zig` 已有 Windows `GetProcessTimes` + `GetCurrentProcess` 写法，可取 user+kernel CPU 时间（100ns 单位），搬入运行时即可。
 - **进程内存**：Windows `K32GetProcessMemoryInfo`（kernel32 导出，免额外链接 psapi）可取 `WorkingSetSize`；与 `docs/performance-optimization.md` 的口径一致。
 - **UI 绘图能力**：NSH `Canvas` 已在 `ui/src/components/HomeOverview.tsx`、`TaskSidebar.tsx` 使用；`draw` 会随读到的 signal 变化和尺寸变化自动重绘，可直接画折线，不需要图表库。
 - **页面骨架**：`ui/App.tsx` 按 `activePage` 切换页面；`ui/src/components/TaskSidebar.tsx` 有一级导航按钮（首页/编队）模板；`ui/src/store.ts` 管理 real/mock 状态与 WS 命令。
-- **WS 命令通道**：`src/protocol/ui_ws.zig` 的命令分发（status/tasks/set_preview/set_log/capture/probe_ap）可新增 `perf` 命令；消息走`write_mutex`，输出建议控制在较小体积。
+- **WS 命令通道**：`framework/protocol/ui_ws.zig` 的命令分发（status/tasks/set_preview/set_log/capture/probe_ap）可新增 `perf` 命令；消息走`write_mutex`，输出建议控制在较小体积。
 
 ## 3. 指标口径
 
@@ -53,7 +53,7 @@
 
 ## 4. 后端设计
 
-### 4.1 累计计数（`src/engine/context.zig`）
+### 4.1 累计计数（`framework/engine/context.zig`）
 
 保留现有 `PerfCounters` 的 `take()` 清零语义与战斗/MCP 行为不变，新增仅供监控读取的累计原子计数（只增不减，任务启动时随 `engine.perf_counters = .{}` 一起清零）：
 
@@ -64,7 +64,7 @@
 
 通过 `Context` 只读累计值（非破坏性读取），或提供 `PerfCounters.readMonitorTotals()` 供 Engine 采样线程调用。
 
-### 4.2 PerfMonitor（建议新文件 `src/engine/perf_monitor.zig`）
+### 4.2 PerfMonitor（建议新文件 `framework/engine/perf_monitor.zig`）
 
 ```text
 PerfSample {
@@ -111,7 +111,7 @@ PerfStats {
 
 ## 5. 前后端契约
 
-遵循 AGENTS 纪律：DTO 只附加不改名改语义；`src/protocol/api.zig` 与 `ui/src/types.ts` 同步镜像。
+遵循 AGENTS 纪律：DTO 只附加不改名改语义；`framework/protocol/api.zig` 与 `ui/src/types.ts` 同步镜像。
 
 ### 5.1 DTO
 
@@ -144,7 +144,7 @@ export interface PerfSnapshot {
 }
 ```
 
-Zig 侧在 `src/protocol/api.zig` 定义镜像 DTO（或在 Engine 中直接序列化，保持字段一致），字段名 snake_case。
+Zig 侧在 `framework/protocol/api.zig` 定义镜像 DTO（或在 Engine 中直接序列化，保持字段一致），字段名 snake_case。
 
 ### 5.2 WebSocket 命令 `perf`
 
@@ -221,12 +221,12 @@ Zig 侧在 `src/protocol/api.zig` 定义镜像 DTO（或在 Engine 中直接序�
 
 | 文件 | 改动 |
 |---|---|
-| `src/engine/context.zig` | `PerfCounters` 增加 `mon_refresh_*` / `mon_ocr_*` 累计原子计数；`refresh()` 两分支与 `recordOcr()` 累加；只读访问器 |
-| `src/engine/perf_monitor.zig`（新） | `PerfSample`/`PerfStats`、环形缓冲、累计统计、采样线程、Windows CPU/内存读取与降级 |
-| `src/engine/engine.zig` | 持有 `PerfMonitor`；`startTaskOpts` 重置并启动采样；`finishTask` 停止并保留；`perfSnapshotJson(since, alloc)` 序列化；类型 define/映射 |
-| `src/protocol/api.zig` | 追加 Perf DTO（如需与 TS 镜像） |
-| `src/protocol/ui_ws.zig` | 新增 `perf` 命令分发（since/limit 参数、响应 JSON） |
-| `src/protocol/http_server.zig`（可选） | `GET /api/perf`（REST fallback） |
+| `framework/engine/context.zig` | `PerfCounters` 增加 `mon_refresh_*` / `mon_ocr_*` 累计原子计数；`refresh()` 两分支与 `recordOcr()` 累加；只读访问器 |
+| `framework/engine/perf_monitor.zig`（新） | `PerfSample`/`PerfStats`、环形缓冲、累计统计、采样线程、Windows CPU/内存读取与降级 |
+| `framework/engine/engine.zig` | 持有 `PerfMonitor`；`startTaskOpts` 重置并启动采样；`finishTask` 停止并保留；`perfSnapshotJson(since, alloc)` 序列化；类型 define/映射 |
+| `framework/protocol/api.zig` | 追加 Perf DTO（如需与 TS 镜像） |
+| `framework/protocol/ui_ws.zig` | 新增 `perf` 命令分发（since/limit 参数、响应 JSON） |
+| `framework/protocol/http_server.zig`（可选） | `GET /api/perf`（REST fallback） |
 | `ui/src/types.ts` | 镜像 `PerfSample/PerfStats/PerfSnapshot` |
 | `ui/src/store.ts` | `NavPage` 加 `perf`；perf signal、轮询/门控/重连重同步、mock 生成 |
 | `ui/src/components/PerfPage.tsx`（新） | 监控页面、4 张卡片、空态/状态文案、Sparkline |

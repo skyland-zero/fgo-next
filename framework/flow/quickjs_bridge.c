@@ -1,4 +1,4 @@
-// QuickJS C ABI bridge for src/flow/vm.zig.
+// QuickJS C ABI bridge for framework/flow/vm.zig.
 // Keeps all QuickJS types/JSValue ownership rules in C; Zig talks scalar types only.
 
 #include "quickjs.h"

@@ -27,7 +27,7 @@
 | 位置 | 用途 | 说明 |
 |---|---|---|
 | `games/fgo/core/task_enhance.zig` → `selectServant` | `enhance` / `skill-up` / `append-skill` 三任务选人 | 密集列表 6 列眼部特征滑扫（y 步进 2 后逐像素精化）+ 黑名单；选中后用选中页 HP/ATK 数值指纹（或强化页等级+数值）复核；技能页用 12193+12440 等配对通过 |
-| `src/protocol/mcp.zig` → `identify_servant`（`method=feature` 默认） | 只读调试/校准 | 默认 prefix `servant_face_cn/`；`x/y/w/h` 须传**单个完整头像格** ROI；返回 best/second 余弦、margin、accepted |
+| `framework/protocol/mcp.zig` → `identify_servant`（`method=feature` 默认） | 只读调试/校准 | 默认 prefix `servant_face_cn/`；`x/y/w/h` 须传**单个完整头像格** ROI；返回 best/second 余弦、margin、accepted |
 | `games/fgo/core/servant_face.zig` → `matchTemplates` | 旧 SQDIFF 模板路线 | 仅 `identify_servant method=sqdiff` 调试用，任务路径不再使用 |
 
 ## 3. 未接入（各自实现）的位置

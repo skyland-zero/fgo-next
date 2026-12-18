@@ -16,7 +16,7 @@ pub fn build(b: *std.Build) void {
     const enable_ort = b.option(bool, "ort", "LINK ONNX Runtime (Phase 6)") orelse false;
     // -Dopencv：裁剪静态 OpenCV shim（third_party/opencv-shim/prebuilt，约 5.4 MB）。
     // 识别/缩放/裁剪运行时不回退纯 Zig，故默认安装（-Dopencv=false 仅用于无识别构建）。
-    // 该开关只决定是否把 DLL 装进安装目录（见 src/vision/opencv_shim.zig）。
+    // 该开关只决定是否把 DLL 装进安装目录（见 framework/vision/opencv_shim.zig）。
     const enable_opencv = b.option(bool, "opencv", "Install trimmed OpenCV shim DLL next to fgo-server") orelse true;
     // -Dstrip：剥离调试符号（默认 false；Debug 模式保留错误信息与栈回溯）。
     const strip = b.option(bool, "strip", "Strip debug symbols") orelse false;
@@ -47,7 +47,7 @@ pub fn build(b: *std.Build) void {
     b.getInstallStep().dependOn(&install_stb.step);
 
     const mod = b.addModule("fgo_next", .{
-        .root_source_file = b.path("src/root.zig"),
+        .root_source_file = b.path("framework/root.zig"),
         .target = target,
         .optimize = optimize,
         .strip = strip,
@@ -89,7 +89,7 @@ pub fn build(b: *std.Build) void {
             "third_party/quickjs/libregexp.c",
             "third_party/quickjs/libunicode.c",
             "third_party/quickjs/quickjs.c",
-            "src/flow/quickjs_bridge.c",
+            "framework/flow/quickjs_bridge.c",
         },
         .flags = &.{
             "-D_GNU_SOURCE",
@@ -119,7 +119,7 @@ pub fn build(b: *std.Build) void {
         .use_llvm = if (use_self_hosted) false else null,
         .use_lld = if (use_self_hosted) false else null,
         .root_module = b.createModule(.{
-            .root_source_file = b.path("src/main.zig"),
+            .root_source_file = b.path("framework/main.zig"),
             .target = target,
             .optimize = optimize,
             .strip = strip,
@@ -138,7 +138,7 @@ pub fn build(b: *std.Build) void {
         .use_llvm = if (use_self_hosted) false else null,
         .use_lld = if (use_self_hosted) false else null,
         .root_module = b.createModule(.{
-            .root_source_file = b.path("src/mcp_main.zig"),
+            .root_source_file = b.path("framework/mcp_main.zig"),
             .target = target,
             .optimize = optimize,
             .strip = strip,
@@ -215,7 +215,7 @@ pub fn build(b: *std.Build) void {
         .use_llvm = dev_use_llvm,
         .use_lld = dev_use_lld,
         .root_module = b.createModule(.{
-            .root_source_file = b.path("src/main.zig"),
+            .root_source_file = b.path("framework/main.zig"),
             .target = target,
             .optimize = optimize,
             .strip = strip,
@@ -230,7 +230,7 @@ pub fn build(b: *std.Build) void {
         .use_llvm = dev_use_llvm,
         .use_lld = dev_use_lld,
         .root_module = b.createModule(.{
-            .root_source_file = b.path("src/mcp_main.zig"),
+            .root_source_file = b.path("framework/mcp_main.zig"),
             .target = target,
             .optimize = optimize,
             .strip = strip,

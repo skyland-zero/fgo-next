@@ -1,9 +1,9 @@
 # 飞书通知 / 实时机器人
 
-`src/notify/notify.zig` 是可插拔通知中枢：每种 `kind` 通过 `Hub.registerBuilder(kind, BuildFn)` 注册，
+`framework/notify/notify.zig` 是可插拔通知中枢：每种 `kind` 通过 `Hub.registerBuilder(kind, BuildFn)` 注册，
 渠道实例实现 `ChannelVTable`，Hub 只按配置里的 `kind` 分发、路由与持久化。
 配置多个渠道（含不同类型）时，**所有 enabled 渠道都会收到同一条通知**；任一渠道失败只记录
-`last_error`，不影响其它渠道。飞书是第一个实现（`src/notify/notify_feishu.zig`），后续可加钉钉、
+`last_error`，不影响其它渠道。飞书是第一个实现（`framework/notify/notify_feishu.zig`），后续可加钉钉、
 Telegram 等，只需实现同一张虚函数表并在 builder 里按 `kind` 构造。
 
 ## 两种接入形态
@@ -107,9 +107,9 @@ Secret 只落后端文件、不入 git；`GET /api/notify/config` 返回时置�
 
 ## 代码结构
 
-- `src/notify/notify.zig`：Hub + ChannelVTable + 队列 + 配置持久化
-- `src/notify/notify_feishu.zig`：飞书渠道（App/Webhook 出站、设备码流程、builder）
-- `src/notify/feishu_ws.zig`：长连接（bootstrap → WebSocket → pbbp2 protobuf 帧 → 命令）
+- `framework/notify/notify.zig`：Hub + ChannelVTable + 队列 + 配置持久化
+- `framework/notify/notify_feishu.zig`：飞书渠道（App/Webhook 出站、设备码流程、builder）
+- `framework/notify/feishu_ws.zig`：长连接（bootstrap → WebSocket → pbbp2 protobuf 帧 → 命令）
 - `third_party/websocket/`：vendored `karlseguin/websocket.zig`（MIT，已为 Zig 0.17.1 打 `netRead` 补丁）
 - `ui/src/components/NotifySettings.tsx`：设置页；`ui/src/lib/qrcode.js`：MIT QR 生成器
 

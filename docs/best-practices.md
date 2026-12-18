@@ -31,12 +31,12 @@
 
 | 层 | 职责 | MaaFgo 对应 | FGO-py 对应 | 本项目落点 |
 |---|---|---|---|---|
-| 控制器层 | 截图、点击/滑动/按键/文本、启停 App | MaaFramework Controller | `fgoAndroid`（ADB） | `src/device*.zig` |
-| 感知层 | 模板匹配、OCR、状态目录、卡面归属 | `battle/perception/` | `Detect`（Recognizer） | `src/vision/vision.zig`、`src/vision/ocr.zig`、`games/fgo/core/detect*.zig` |
+| 控制器层 | 截图、点击/滑动/按键/文本、启停 App | MaaFramework Controller | `fgoAndroid`（ADB） | `framework/device*.zig` |
+| 感知层 | 模板匹配、OCR、状态目录、卡面归属 | `battle/perception/` | `Detect`（Recognizer） | `framework/vision/vision.zig`、`framework/vision/ocr.zig`、`games/fgo/core/detect*.zig` |
 | 决策层 | 计划解析、规则决策、补牌策略 | `battle/core/`（decider/models/policy） | `Turn`/`ClassicTurn` | `games/fgo/core/card.zig`、`turn*.zig`、`plan.zig` |
 | 运行时层 | 回合状态机、编队会话、失败回退 | `battle/runtime/` | Kernel 主循环 | `games/fgo/core/battle.zig`、任务体 |
 | 任务层 | 登录/导航/助战/战斗/结算编排 | pipeline 任务 JSON + 自定义动作 | CLI 任务 | `games/fgo/core/task_*.zig`、`navigate/support.zig` |
-| 引擎束 | 帧缓存回写预览、事件扇出、任务线程与取消 | MaaFramework Tasker 事件 | — | `src/engine/engine.zig`、`src/protocol/sse.zig` |
+| 引擎束 | 帧缓存回写预览、事件扇出、任务线程与取消 | MaaFramework Tasker 事件 | — | `framework/engine/engine.zig`、`framework/protocol/sse.zig` |
 
 三条贯穿原则：
 

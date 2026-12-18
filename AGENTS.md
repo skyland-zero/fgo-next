@@ -5,7 +5,7 @@
 
 ## 项目概览
 
-- **定位**：FGO 国服自动化。Zig 后端 `fgo-server`（`src/`）+ NSH TSX 前端（`ui/`）。
+- **定位**：FGO 国服自动化。Zig 后端 `fgo-server`（`framework/`）+ NSH TSX 前端（`ui/`）。
 - **现状**：骨架已完成并验证（2026-12-13），识别与任务逻辑尚未移植。
   进度以 `PLAN.md` 第 4 节「进度记录」为准，每完成一步追加一条（日期 + 证据 + 未做项）。
 
@@ -34,15 +34,15 @@
 ## 目录地图
 
 ```
-src/main.zig              入口：参数解析、顺延监听（60715→60724）、每连接一线程
-src/mcp_main.zig          fgo-mcp 入口（复用 Engine，不占 HTTP 端口；见 docs/mcp.md）
-src/root.zig              模块根：聚合导出各领域模块（供 main/mcp_main/dev 使用）
-src/protocol/             api.zig（DTO/路由常量）、http_server.zig、http_extension.zig、sse.zig、ui_ws.zig、mcp.zig、mcp_extension.zig
-src/engine/               engine.zig、context.zig（通用 Context/CancelToken）、task_registry.zig（任务注册/分发/攻略回调）、game_pack.zig
-src/device/               device.zig + device_adb / device_mumu / device_mumu_win / device_replay
-src/vision/               vision.zig、templates.zig、ocr.zig、ort.zig、ort_c_api.zig、stb.zig、jpeg.zig、png.zig、opencv_shim.zig
-src/notify/               notify.zig、notify_feishu.zig、feishu_ws.zig
-src/flow/                 QuickJS 流程运行时：vm、runner、registry、manifest、native_registry、quickjs_bridge.c
+framework/main.zig              入口：参数解析、顺延监听（60715→60724）、每连接一线程
+framework/mcp_main.zig          fgo-mcp 入口（复用 Engine，不占 HTTP 端口；见 docs/mcp.md）
+framework/root.zig              模块根：聚合导出各领域模块（供 main/mcp_main/dev 使用）
+framework/protocol/             api.zig（DTO/路由常量）、http_server.zig、http_extension.zig、sse.zig、ui_ws.zig、mcp.zig、mcp_extension.zig
+framework/engine/               engine.zig、context.zig（通用 Context/CancelToken）、task_registry.zig（任务注册/分发/攻略回调）、game_pack.zig
+framework/device/               device.zig + device_adb / device_mumu / device_mumu_win / device_replay
+framework/vision/               vision.zig、templates.zig、ocr.zig、ort.zig、ort_c_api.zig、stb.zig、jpeg.zig、png.zig、opencv_shim.zig
+framework/notify/               notify.zig、notify_feishu.zig、feishu_ws.zig
+framework/flow/                 QuickJS 流程运行时：vm、runner、registry、manifest、native_registry、quickjs_bridge.c
 games/fgo/                游戏包根 root.zig：core/（FGO 逻辑：detect/turn/battle/task_*/tables/formations/battle_tests）、native/（module、tasks runner/选项解析、task_defs 元数据、http_routes、mcp_tools）、templates/、tables/、flows/、types/
 games/demo_game/          第二游戏包（TSX-only 示例）
 third_party/              vendored 单头文件与 quickjs（清单见其 README）
@@ -108,7 +108,7 @@ nsh run .                                   # 开发运行（热更新）
 - 事件面 SSE：`GET /api/events`，`id` = 事件序号（环形缓冲 512），
   断线带 `Last-Event-ID` 补发；`frame` 事件带 `seq`，截图走 `GET /api/screenshot`
   拉取并按 seq 去重、~4fps 节流、Blob URL 及时 revoke。
-- DTO 只许**附加**新字段/新类型，不许改名改语义；`src/protocol/api.zig` 与 `ui/src/types.ts`
+- DTO 只许**附加**新字段/新类型，不许改名改语义；`framework/protocol/api.zig` 与 `ui/src/types.ts`
   必须同步修改并互相对拍。
 
 ## Zig 0.16 踩坑清单（已验证，别重蹈）
@@ -178,8 +178,8 @@ nsh run .                                   # 开发运行（热更新）
 - ✅ D2 MuMu 高速通道（2026-12-13）：nemu FFI（自声明 kernel32 加载，std.DynLib 在 Windows 不可用）+ 键码映射 + 版本门槛，实机验证通过。
 - ✅ Phase 2 preview 闭环（2026-12-13）：任务启停接真 + 捕获线程 + SSE 事件枢纽（补发/心跳）+ 模板 reload 计数，实机验证通过。
 - ✅ 功能骨架（2026-12-13）：任务注册表 22 条 + core 占位模块 + 引擎注册表分发，对照见 `docs/feature-matrix.md`。
-- ✅ 模板匹配（2026-12-13，2026-12-17 清理）：裁剪 OpenCV shim 为生产唯一实现（默认 `-Dopencv=true` 随 exe 安装，缺失 fail-closed，见 `third_party/opencv-shim/README.md`）；`src/vision/vision.zig` 只保留图像/模板数据结构与调用辅助，纯 Zig 模板匹配实现与基准已移除。
-- ✅ OCR 集成（2026-12-13，Phase 6 提前）：`src/vision/ort.zig` 动态加载 onnxruntime.dll 1.17.x + PP-OCRv4 fp32 det/rec 全管线（rec 默认线程/det 4 线程，基准见 `dev/bench_ocr.zig`）；engine `initOcr` 接线 `-ocr`，缺失降级 NullOcr。Context 的 OCRInt/OCRText 随 Phase 3 core 移植接入。
+- ✅ 模板匹配（2026-12-13，2026-12-17 清理）：裁剪 OpenCV shim 为生产唯一实现（默认 `-Dopencv=true` 随 exe 安装，缺失 fail-closed，见 `third_party/opencv-shim/README.md`）；`framework/vision/vision.zig` 只保留图像/模板数据结构与调用辅助，纯 Zig 模板匹配实现与基准已移除。
+- ✅ OCR 集成（2026-12-13，Phase 6 提前）：`framework/vision/ort.zig` 动态加载 onnxruntime.dll 1.17.x + PP-OCRv4 fp32 det/rec 全管线（rec 默认线程/det 4 线程，基准见 `dev/bench_ocr.zig`）；engine `initOcr` 接线 `-ocr`，缺失降级 NullOcr。Context 的 OCRInt/OCRText 随 Phase 3 core 移植接入。
 - ✅ Phase 3 切片 1 地基（2026-12-13）：`TemplateStore.load/loadImage/names`（stb_image 解码、alpha mask、区服覆盖、稳定指针缓存）+ `vision.fit/resize`（1280×720 Catmull-Rom）+ 完整 `core.Context`（Refresh/Match/MatchAny/OCR/WaitUntil 等，语义按 FGO-py Detect 与 MaaContext 能力面）+ engine `createContext` 接线（共享取消令牌、日志与帧回调）。单测 81/82。
 - ✅ Phase 3 切片 2 card（2026-12-13）：`core/card.zig` 移植 FGO-py `ClassicTurn.selectCard` 无宝具打分（60 排列全枚举、卡色/相性/暴击/封印/同组连锁/首卡加成逐字对拍），`Turn.evaluate` 带状态评分与 MaaFgo 补牌分层留 turn 切片。单测 87/88。
 - ✅ Phase 3 切片 3+4 核心链路（2026-12-13）：`core/detect.zig` 全量感知（FGO-py 判定/卡牌/敌方/身份/死亡监视+识别驱动点击矩形）、`core/turn.zig`（ClassicTurn+Turn 状态分派与评分）、`core/battle.zig` 单场状态环、`core/task_farm.zig` 刷本主循环并接真 `startTaskOpts`（HTTP farm 选项解析）；`games/fgo/tables/servantdata.tsv` 生成与内嵌解析。单测全绿、ReleaseFast+smoke 通过。

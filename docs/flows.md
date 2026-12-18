@@ -3,7 +3,7 @@
 ## 概览
 
 - 任务流程用 TS 写：`games/<game>/flows/<id>/flow.ts`，开发期用 Bun 打包成同目录 `flow.js`。
-- 运行时由 `flow_quickjs.dll`（quickjs-ng 0.18.0 引擎 + `src/flow/quickjs_bridge.c`）在进程内执行，每个任务运行独立 `JSRuntime/JSContext`，任务线程独占。
+- 运行时由 `flow_quickjs.dll`（quickjs-ng 0.18.0 引擎 + `framework/flow/quickjs_bridge.c`）在进程内执行，每个任务运行独立 `JSRuntime/JSContext`，任务线程独占。
 - DLL 与 `fgo_stb.dll` / OpenCV shim 同模式：主 exe 不链接 libc，Debug 自研后端仍可约 4s 增量编译；DLL 缺失或 ABI 不匹配时 flow 任务 fail-closed，原生任务不受影响。
 - 识别（模板匹配/OCR/OCR 模型/卡牌打分）全部留在 Zig；TS 只做流程分支与策略，且只能通过粗粒度 `FlowContext` 调 Core。
 
@@ -117,7 +117,7 @@ export default {
 
 ## Native 任务注册（混合模式）
 
-- 通用注册表：`src/flow/native_registry.zig`（id/title/description/run）。
+- 通用注册表：`framework/flow/native_registry.zig`（id/title/description/run）。
 - 游戏模块根：`games/fgo/root.zig`（即构建模块 `fgo_game`），在 server/mcp 启动时调用 `fgo_game.register(&eng)` 注册；同时导出 `http_extension`/`mcp_extension` 注入通用协议层。`games/fgo/native/module.zig` 负责 native 操作与任务注册。
 - flow 通过 `ctx.runNative("fgo.login")` 调用；必须同时出现在 `flow.json capabilities.native_tasks` 白名单，否则报 `native task/op not allowed by flow capabilities`；白名单有但未注册报 `native task failed`（日志含 "native 任务不可用"）。
 ### 原生循环反向调用 TSX Hook
@@ -133,7 +133,7 @@ export default {
 zig build flow-types
 ```
 
-`dev/gen_flow_types.zig` 从 `src/flow/types_gen.zig` 的 FlowContext 契约 + `fgo_game.getTaskMeta()`（`games/fgo/native/module.zig` 的 `task_meta`）生成 `games/fgo/types/fgo.d.ts`（含 `NativeTaskId` 联合与 `nativeTasks` 元数据），不要手改。
+`dev/gen_flow_types.zig` 从 `framework/flow/types_gen.zig` 的 FlowContext 契约 + `fgo_game.getTaskMeta()`（`games/fgo/native/module.zig` 的 `task_meta`）生成 `games/fgo/types/fgo.d.ts`（含 `NativeTaskId` 联合与 `nativeTasks` 元数据），不要手改。
 
 ## 第二游戏包
 

@@ -1,6 +1,6 @@
 //! 图像基础数据与归一化工具。
 //!
-//! 模板匹配、缩放、裁剪的运行时实现全部走 OpenCV shim（src/vision/opencv_shim.zig，
+//! 模板匹配、缩放、裁剪的运行时实现全部走 OpenCV shim（framework/vision/opencv_shim.zig，
 //! 缺失时 fail-closed），本文件只保留 RgbaImage/Rect/Template 数据结构、
 //! 模板构造与释放、坐标换算，以及供单测使用的缩放参考实现。
 

@@ -8,7 +8,7 @@
 
 const std = @import("std");
 
-// 经 build.zig 的匿名导入引入（games/fgo/tables/ 在 src/ 包外）。
+// 经 build.zig 的匿名导入引入（games/fgo/tables/ 在 framework/ 包外）。
 const servantdata_tsv = @embedFile("servantdata_tsv");
 const skillmeta_tsv = @embedFile("skillmeta_tsv");
 const servantlist_tsv = @embedFile("servantlist_tsv");

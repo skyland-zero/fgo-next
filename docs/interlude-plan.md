@@ -197,19 +197,19 @@ story 相关（`:114-149`）：
 
 - `games/fgo/core/task_story.zig`（24 行）：`task_ids = {"story-push","interlude","free-quest"}`，`run(cancel: *const CancelToken) error{NotImplemented}!void`。**签名收 `CancelToken` 而非 `*Context`**，实际任务用 `*Context`
 - `games/fgo/core/navigate.zig`（22 行）：`task_id="map-nav"`，同样 `NotImplemented`
-- `src/engine/engine.zig`：分发分支只有 `preview` / `farm` / `daily` / `login` / `daily-*` / `screenshot` / `close-game`；`interlude`/`story-push`/`free-quest`/`map-nav` 全落 `stubLoop`（`:728-729`、`:879-886`）只告警收尾
-- `src/protocol/http_server.zig`（`:281-359`）：`POST /api/task/start` 硬编码取字符串字段 `quest/strategy/support/support_template/skills/plan/preset/output/pkg/config/steps/paid`，数字字段组装 `FarmOptions`；**没有按 `TaskDef.options` 动态解析**，`max_challenges`/`max_battles`/`chapter` 完全没被读取
+- `framework/engine/engine.zig`：分发分支只有 `preview` / `farm` / `daily` / `login` / `daily-*` / `screenshot` / `close-game`；`interlude`/`story-push`/`free-quest`/`map-nav` 全落 `stubLoop`（`:728-729`、`:879-886`）只告警收尾
+- `framework/protocol/http_server.zig`（`:281-359`）：`POST /api/task/start` 硬编码取字符串字段 `quest/strategy/support/support_template/skills/plan/preset/output/pkg/config/steps/paid`，数字字段组装 `FarmOptions`；**没有按 `TaskDef.options` 动态解析**，`max_challenges`/`max_battles`/`chapter` 完全没被读取
 
 #### 可复用 API
 
-- `src/engine/context.zig`（L78-257）：`frame/refresh/tap/swipe/key/text/launchApp/stopApp/match/matchAny/ocrInt/ocrText/templateNames/templateImage/log/isCancelled/sleepMs/waitUntil`。`ocrText(r) CtxError![]u8` 是 **rec-only 裁剪识别**（`:229-234`），由调用方释放；`ctx.match` 默认阈值 0.05、缺失模板只告警不命中
-- `src/vision/ocr.zig`：`Ocr` 接口 `text`（rec-only 裁剪）/`int`/`area`（det+rec 全帧，返回多行文本但**无 bbox**）；`Context` 未暴露 `area`。逐行 OCR 用 `ocrText(行 ROI)` 即可，不必新增接口
+- `framework/engine/context.zig`（L78-257）：`frame/refresh/tap/swipe/key/text/launchApp/stopApp/match/matchAny/ocrInt/ocrText/templateNames/templateImage/log/isCancelled/sleepMs/waitUntil`。`ocrText(r) CtxError![]u8` 是 **rec-only 裁剪识别**（`:229-234`），由调用方释放；`ctx.match` 默认阈值 0.05、缺失模板只告警不命中
+- `framework/vision/ocr.zig`：`Ocr` 接口 `text`（rec-only 裁剪）/`int`/`area`（det+rec 全帧，返回多行文本但**无 bbox**）；`Context` 未暴露 `area`。逐行 OCR 用 `ocrText(行 ROI)` 即可，不必新增接口
 - `games/fgo/core/detect.zig`（40k）：`isMainInterface/isNetworkError/isBattleFormation/isApEmpty/isBattleContinue/isBattleFinished/isAddFriend/isSpecialDropSuspended/isChooseFriend/getStage/getStageTotal/find` 等；**没有**地图/幕间列表专用判定
 - `games/fgo/core/battle.zig`：`Battle.init(ctx, mode, cfg, opts)` / `setPlan` / `run() Result`
 - `games/fgo/core/task_farm.zig`（`:126-317`）：`run(ctx, FarmOptions, Progress)`。`FarmOptions`（`:22-47`）含 `times/max_turn/settle_ms/quest/team/strategy/support_json/support_template/skills_json/plan_file/preset/apples/apple_kind/auto_formation/output/pkg/config/steps/paid_story/battle_times/timeout_ms`。主循环：主界面/连战/编队页 → 吃苹果 → `support_mod.choose` → `waitFormation` → `battlebegin` 模板命中中心点击 → `Battle.run()` → 结算连点空格 10 次。`quest` 与 `auto_formation` 只告警未接线（`:179-180`）
 - `games/fgo/core/task_daily.zig`（691 行，已接真）：`openSummonPage/cycleTo/confirmAndWait/returnToMain/mainVisible/waitMain` 状态机范式（`:84-287`）；`runBattleStep`（`:420-429`）是「直接调 farm」最小样例；`:505-691` 有 `ScriptedDevice` + `pastePixels` 合成帧单测范式
 - `games/fgo/core/keys.zig`（`:1-26`）：只提供识别矩形 + `tapCenter/around`，禁止按名点位点击
-- `src/vision/templates.zig`：`TemplateStore.load/loadImage/names`，区服子目录优先 → 主目录 → fallback 区服 → fallback；缓存指针 reload 后失效
+- `framework/vision/templates.zig`：`TemplateStore.load/loadImage/names`，区服子目录优先 → 主目录 → fallback 区服 → fallback；缓存指针 reload 后失效
 - `games/fgo/core/daily.zig`：`Step/Config/parse/loadBuiltin/loadFile` 数据驱动清单范式，可做幕间从者清单（本次不需要）
 
 #### 资产与表
@@ -235,8 +235,8 @@ story 相关（`:114-149`）：
 | `games/fgo/core/support.zig` | 改（可选） | 「刷新 N 次无目标 → 首个可用助战」兜底（对应 MaaFgo `fallback_after_refresh`） |
 | `games/fgo/core/task_story.zig` | 保留 | `interlude` 转交新模块，`story-push`/`free-quest` 仍是桩 |
 | `games/fgo/native/task_defs.zig` | 改 | 补全 `interlude` 的 options 声明 |
-| `src/protocol/http_server.zig` | 改 | 字符串字段名单加 `max_challenges`/`skip_story`/`auto_handle_restrictions`；数字/布尔组装 |
-| `src/engine/engine.zig` | 改 | 新增 `interludeLoop` 线程分支，字符串按 `replaceOwned` 持有 |
+| `framework/protocol/http_server.zig` | 改 | 字符串字段名单加 `max_challenges`/`skip_story`/`auto_handle_restrictions`；数字/布尔组装 |
+| `framework/engine/engine.zig` | 改 | 新增 `interludeLoop` 线程分支，字符串按 `replaceOwned` 持有 |
 | `games/fgo/core/keys.zig` | 可能改 | 迦门/幕间相关识别矩形（点击仍取识别中心/矩形派生点） |
 | `games/fgo/templates/chaldea_gate/` | 新增 | 迦门页签、CN 幕间页签（预裁）、返回按钮；`free_quest/clear.png`、`后退按钮.png`、跳过剧情按钮 |
 | `games/fgo/templates/README.md` | 改 | 逐条登记上述模板的 MaaFgo 来源 + AGPL-3.0 |
@@ -452,7 +452,7 @@ if ocrText((360,55,620,110)) 含 "先发成员不足":
 - 代码实施在**单独 worktree** 做；当前工作树只维护本文档，不改代码
 - 真机验证需 MuMu/设备可用且 `fgo-mcp` 可连接（当前仅 MuMu 在连）
 - 运行单元测试需用户明确指定（默认只 `zig build`）
-- **当前工作树有未提交改动（非本次任务产生）**：`games/fgo/core/detect.zig`、`src/vision/opencv_shim.zig`（涉及 shim 匹配/fail-closed，且在我核对期间内容仍在变化）。worktree 实施前务必以最新基线为准，勿覆盖或重复这些改动
+- **当前工作树有未提交改动（非本次任务产生）**：`games/fgo/core/detect.zig`、`framework/vision/opencv_shim.zig`（涉及 shim 匹配/fail-closed，且在我核对期间内容仍在变化）。worktree 实施前务必以最新基线为准，勿覆盖或重复这些改动
 
 ---
 
@@ -522,7 +522,7 @@ MaaFgo 模板文件已逐一确认存在并读取尺寸，可直接导入（**�
 - 抽出 `pub fn fightOnce(ctx, mode, cfg, plan, max_turn, progress) FightResult`，内容 = 现有 `:283-291` 的 `Battle.init/setPlan/run/deinit` + `exceeded` 判定；原 `run` 改为调用它，保持农场行为逐字不变
 - `FarmOptions` **附加**字段（只加不改）：`max_challenges:i64=10`、`skip_story:bool=true`、`auto_handle_restrictions:bool=true`
 
-#### `src/protocol/http_server.zig`（选项解析）
+#### `framework/protocol/http_server.zig`（选项解析）
 
 - 在 `farm_opts` 构造处追加：
   - `.max_challenges = optInt(alloc, body, "max_challenges", 10)`
@@ -530,7 +530,7 @@ MaaFgo 模板文件已逐一确认存在并读取尺寸，可直接导入（**�
   - `.auto_handle_restrictions = optInt(alloc, body, "auto_handle_restrictions", 1) != 0`
 - 均为通用字段，farm 等任务忽略即可；无需新增字符串字段
 
-#### `src/engine/engine.zig`（分发）
+#### `framework/engine/engine.zig`（分发）
 
 - 字符串持有块（`:684-691`）的条件由 `farm` 扩展为 `farm or interlude`，让幕间复用 `farm_quest/farm_skills/farm_support/farm_support_template/farm_plan/farm_preset` 槽位（同时只有一个任务运行，安全）
 - 线程分发的 `farm` 分支后追加 `interlude` → `std.Thread.spawn(.{}, interludeLoop, .{ self, farm_opts })`

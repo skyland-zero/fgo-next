@@ -10,7 +10,7 @@ FGO 国服自动化：**Zig 后端**（`fgo-server`）+ **NSH TSX 前端**。
 
 ```
 ┌────────────────────────────┐   命令面 HTTP REST    ┌────────────────────────────┐
-│ NSH TSX UI（ui/）           │ ───────────────────► │ Zig fgo-server（src/）      │
+│ NSH TSX UI（ui/）           │ ───────────────────► │ Zig fgo-server（framework/） │
 │  process.spawn 拉起后端      │   事件面 SSE 长连接   │  engine / core / vision /   │
 │  fetch + 流式解析            │ ◄────────────────── │  device / ocr               │
 └────────────────────────────┘   截图 HTTP 拉取       └──────────────┬─────────────┘
@@ -53,7 +53,7 @@ pwsh -File dev/smoke.ps1   # 构建 → 起开发实例(60716) → 打 /api/vers
 
 ## 通信协议摘要（全文见 PLAN.md）
 
-- 命令面：HTTP REST，（`src/protocol/api.zig` ↔ `ui/src/types.ts` 镜像）：
+- 命令面：HTTP REST，（`framework/protocol/api.zig` ↔ `ui/src/types.ts` 镜像）：
   `GET /api/status`、`/api/version`、`/api/devices`、`/api/tasks`、
   `POST /api/device/connect`、`/api/tasks/start`、`/api/tasks/stop`、
   `GET /api/screenshot`、`POST /api/admin/reload`。

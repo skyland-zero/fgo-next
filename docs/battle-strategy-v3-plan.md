@@ -12,7 +12,7 @@
 3. **真实设备验证**：允许在 MuMu 上刷 **0 AP 幕间物语战斗** 做 A/B 与回归，不消耗 AP、不使用付费道具。
 4. **Order Change**：纳入本方案，由 Smart AI 根据换人礼装和前后排价值自动决策。
 5. **保护现有工作**：工作区已有未提交改动（`battle.zig`、`detect.zig`、`detect_interlude.zig`、`task_farm.zig`、`task_interlude.zig`、`turn.zig` 及 `dev/*`、`docs/interlude-known-issues.md`）必须保留，并在其基础上增量修改。
-6. **契约**：`src/protocol/api.zig` 与 `ui/src/types.ts` 只允许追加字段/类型，改名或语义变更必须同步双侧。
+6. **契约**：`framework/protocol/api.zig` 与 `ui/src/types.ts` 只允许追加字段/类型，改名或语义变更必须同步双侧。
 
 ## 1. 现状与差距
 
@@ -113,7 +113,7 @@ fgo-next 的超越路线：
    - 日志打印命中规则名、命中 key 来源（list/map title）、未命中原因。
    - MCP 增加只读工具（如 `strategy_match`）：输入标题返回命中规则与字段；`reload_strategies` 保留并输出校验结果。
 
-**涉及文件**：`games/fgo/core/turn.zig`、`games/fgo/core/detect.zig`、`games/fgo/core/interlude_strategy.zig`、`src/protocol/mcp.zig`、`src/engine/engine.zig`（按需）。
+**涉及文件**：`games/fgo/core/turn.zig`、`games/fgo/core/detect.zig`、`games/fgo/core/interlude_strategy.zig`、`framework/protocol/mcp.zig`、`framework/engine/engine.zig`（按需）。
 
 **验收**
 

@@ -1,7 +1,7 @@
 import type { DeviceInfo, TaskDef } from "./types";
 
 export interface MockTaskMeta extends TaskDef {
-  /** 是否已在 Zig 引擎（src/engine/engine.zig）接真分发。 */
+  /** 是否已在 Zig 引擎（framework/engine/engine.zig）接真分发。 */
   implemented: boolean;
   /** 任务所属阶段标签（与 tasks.zig 一致）。 */
   phase: string;

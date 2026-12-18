@@ -1,15 +1,15 @@
 # games/fgo/core 模块对照
 
 FGO 游戏逻辑层：**语义与常量来源以 FGO-py / MaaFgo / MaaFramework 为准**（2026-12-13 来源纠正）。
-通用运行时（Context/Device/Vision/OCR/Flow）在 `src/`，由 `fgo_next` 模块导出；本目录经 `@import("fgo_next")` 使用。
+通用运行时（Context/Device/Vision/OCR/Flow）在 `framework/`，由 `fgo_next` 模块导出；本目录经 `@import("fgo_next")` 使用。
 
 | 模块 | 本项目文件 | 阶段 |
 |---|---|---|
-| 上下文与识别 | 通用 `src/engine/context.zig`（✅ 完整 Context：Refresh/Match/OCR/WaitUntil 等，2026-12-13） | 3 |
+| 上下文与识别 | 通用 `framework/engine/context.zig`（✅ 完整 Context：Refresh/Match/OCR/WaitUntil 等，2026-12-13） | 3 |
 | 键位与矩形表 | keys.zig（✅ 识别矩形表：点击一律走识别矩形/命中中心，2026-12-13） | 3 |
 | 打法序列 | plan.zig（✅ JSON 解析）+ turn.zig PlanTurn（✅ 执行：技能/宝具/选卡） | 3 |
 | 预设库 | presets.zig + `../tables/presets.json`（✅ 机制模板库，2026-12-13） | 3 |
-| 模板与图像 | 通用 `src/vision/templates.zig`（✅ load/loadImage/names，区服覆盖+alpha mask）+ `src/vision/vision.zig` fit/resize | 3 |
+| 模板与图像 | 通用 `framework/vision/templates.zig`（✅ load/loadImage/names，区服覆盖+alpha mask）+ `framework/vision/vision.zig` fit/resize | 3 |
 | 选卡打分 | card.zig（✅ FGO-py ClassicTurn.selectCard 打分移植，2026-12-13；Turn.evaluate 与 MaaFgo 补牌分层待 turn 切片） | 3 |
 | 感知 | detect.zig（✅ 全量感知）+ detect_skill/servant/material/map/home/daily.zig | 3 |
 | 回合策略 | turn.zig（✅ ClassicTurn+Turn+PlanTurn，2026-12-13；smart 融合在 Turn）/ smart_turn.zig（未单列） | 3 |
