@@ -140,10 +140,6 @@ fn summonPageVisible(ctx: *context.Context) bool {
     if (ctx.match("fpsummon", r_summon_title, 0.1).found) return true;
     if (ctx.match("storysummon", r_story_badge, 0.1).found) return true;
     if (findAny(ctx, &.{ "summon/free_fp10", "summon/free_1", "summon/paid_1" }, r_summon_buttons, summon_threshold) != null) return true;
-    if (ctx.ocrText(r_summon_title)) |text| {
-        defer ctx.deps.allocator.free(text);
-        if (std.mem.indexOf(u8, text, "召唤") != null) return true;
-    } else |_| {}
     return false;
 }
 
@@ -215,12 +211,7 @@ fn openSummonPage(ctx: *context.Context) bool {
             if (entry == null) entry = findAny(ctx, &.{"summon/entry"}, r_summon_entry_wide, 0.08);
             if (entry == null) _ = ctx.sleepMs(350);
         }
-        if (entry == null and menu_attempt == 0) {
-            if (ctx.ocrText(.{ .x = 0, .y = 470, .w = 1280, .h = 250 })) |text| {
-                defer ctx.deps.allocator.free(text);
-                if (std.mem.indexOf(u8, text, "召唤") != null) break; // 抽屉已开，问题在模板，别点关
-            } else |_| {}
-        }
+
     }
     if (entry) |p| {
         ctx.techLogf("info", "识别到召唤入口 ({d},{d})，进入召唤页", .{ p.x, p.y });

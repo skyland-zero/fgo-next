@@ -200,11 +200,10 @@ fn onAscendPage(ctx: *context.Context) bool {
     return ctx.matchInfoQuiet("enhance/back_menu_btn", backmenu_roi, 0.05).hit.found;
 }
 
-/// 结果页「请点击游戏界面」判据：发光文字在渐变+扫光动画背景上，整图模板必飘、OCR 也常漏读；
-/// 用字芯 mask 模板（enhance/tap_hint：仅保留白色字芯、背景全透明不参与匹配）限底部中央 ROI，OCR 兜底。
+/// 结果页「请点击游戏界面」判据：强化结果页字芯模板 + 通用结算提示字芯模板，无 OCR。
 fn onTapHint(ctx: *context.Context) bool {
     if (ctx.matchInfoQuiet("enhance/tap_hint", tap_hint_roi, 0.05).hit.found) return true;
-    return hasAnyText(ctx, result_touch_roi, &.{ "请点击", "タッチ", "タップ" });
+    return ctx.match("settle/tap_hint_core", result_touch_roi, 0.10).found;
 }
 
 /// 从主界面导航到从者强化界面（MaaFgo `强化从者-导航到强化界面`）。
@@ -472,33 +471,12 @@ fn selectServant(ctx: *context.Context, catalog: []const tables.ServantListRow, 
                     opened = tapHit(ctx, "enhance/servant_select_plus", panel_roi, "打开从者选择列表");
                 }
             }
-            // 兜底（慢）：OCR 面板「点击选择」/ 已选人页「重新选择从者」证据驱动。
-            if (!opened) {
-                const ocr_panel_roi = Rect{ .x = 10, .y = 100, .w = 360, .h = 600 };
-                if (ctx.ocrText(ocr_panel_roi)) |t| {
-                    defer ctx.deps.allocator.free(t);
-                    if (std.mem.indexOf(u8, t, "点击选择") != null) {
-                        tapRect(ctx, ocr_panel_roi, "打开从者选择列表");
-                        opened = true;
-                    }
-                } else |_| {}
-            }
-            // 已选人页：点「重新选择从者」按钮（模板优先，OCR 仅兜底）。
+            // 已选人页：点「重新选择从者」按钮（模板唯一证据，未命中不猜）。
             if (!opened) {
                 const reselect_roi = Rect{ .x = 170, .y = 8, .w = 170, .h = 80 };
                 if (hit(ctx, "enhance/reselect_btn", reselect_roi)) {
                     opened = tapHit(ctx, "enhance/reselect_btn", reselect_roi, "重新选择从者");
                 }
-            }
-            if (!opened) {
-                const reselect_roi = Rect{ .x = 170, .y = 8, .w = 170, .h = 80 };
-                if (ctx.ocrText(reselect_roi)) |t2| {
-                    defer ctx.deps.allocator.free(t2);
-                    if (std.mem.indexOf(u8, t2, "重新选择") != null) {
-                        tapRect(ctx, reselect_roi, "重新选择从者");
-                        opened = true;
-                    }
-                } else |_| {}
             }
             if (!opened) {
                 ctx.log("error", "未能打开从者选择列表（「+」模板/从者强化条均未命中，停机保留现场）");
@@ -805,15 +783,6 @@ fn skipResult(ctx: *context.Context) void {
         // 结果动画/结果页无「请点击」文字时也每轮轻点结果区推进（动画可跳过、结果页点任意处继续）。
         tapRect(ctx, result_touch_roi, "跳过结果演出");
     }
-}
-
-fn hasAnyText(ctx: *context.Context, roi: Rect, needles: []const []const u8) bool {
-    const text = ctx.ocrText(roi) catch return false;
-    defer ctx.deps.allocator.free(text);
-    for (needles) |n| {
-        if (std.mem.indexOf(u8, text, n) != null) return true;
-    }
-    return false;
 }
 
 fn materialStop(ctx: *context.Context, mode: Mode) ?StopReason {

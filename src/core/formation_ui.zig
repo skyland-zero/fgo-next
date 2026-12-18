@@ -100,15 +100,6 @@ fn tapHitThRetry(ctx: *context.Context, name: []const u8, roi: Rect, label: []co
     return false;
 }
 
-fn hasText(ctx: *context.Context, roi: Rect, needles: []const []const u8) bool {
-    const text = ctx.ocrText(roi) catch return false;
-    defer ctx.deps.allocator.free(text);
-    for (needles) |n| {
-        if (std.mem.indexOf(u8, text, n) != null) return true;
-    }
-    return false;
-}
-
 /// 灰度标准差 + 通道差 -> 空槽判定（与 task_bond_fill 相同阈值）。
 fn slotEmpty(ctx: *context.Context, roi: Rect, std_max: u8, delta_max: u8) bool {
     const img = ctx.frame() orelse return false;
@@ -729,9 +720,11 @@ fn detectSupportSlotOnPage(ctx: *context.Context) ?usize {
         }
     }
     if (best_idx != null and best_score <= 0.05) return best_idx;
-    // OCR 兜底：单行 rec 只取卡片中部区域（空助战位在此显示「支援」，真机已复核）
+    // 空助战位文字模板（队伍编制页显示「支援」，部分确认页显示「选择」），不再用 OCR。
     for (servant_slots, 0..) |slot, i| {
-        if (hasText(ctx, .{ .x = slot.x, .y = slot.y + 110, .w = slot.w, .h = 70 }, &.{ "助战", "支援" })) return i;
+        const roi = Rect{ .x = slot.x, .y = slot.y + 110, .w = slot.w, .h = 70 };
+        if (ctx.match("formation/support_slot_text", roi, 0.10).found or
+            ctx.match("battle/slot_select_text", roi, 0.08).found) return i;
     }
     return null;
 }

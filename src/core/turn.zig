@@ -144,8 +144,8 @@ fn tapPoint(ctx: *context.Context, pt: detect_mod.HitPoint) void {
 
 const BattleMenuRule = struct {
     name: []const u8,
+    label_tmpl: []const u8,
     label_roi: vision.Rect,
-    keywords: []const []const u8,
     btn_roi: vision.Rect,
     want_on: bool,
 };
@@ -153,22 +153,22 @@ const BattleMenuRule = struct {
 const battle_menu_rules = [_]BattleMenuRule{
     .{
         .name = "技能使用确认",
-        .label_roi = .{ .x = 670, .y = 355, .w = 200, .h = 55 },
-        .keywords = &.{ "技能", "使用", "确认" },
+        .label_tmpl = "battle/setting_skill",
+        .label_roi = .{ .x = 650, .y = 340, .w = 240, .h = 80 },
         .btn_roi = .{ .x = 875, .y = 360, .w = 46, .h = 40 },
         .want_on = false,
     },
     .{
         .name = "宝具动画匀速",
-        .label_roi = .{ .x = 925, .y = 355, .w = 175, .h = 55 },
-        .keywords = &.{ "宝具", "动画", "匀速" },
+        .label_tmpl = "battle/setting_np",
+        .label_roi = .{ .x = 900, .y = 340, .w = 220, .h = 80 },
         .btn_roi = .{ .x = 1105, .y = 360, .w = 46, .h = 40 },
         .want_on = false,
     },
     .{
         .name = "缩短敌人消失时间",
-        .label_roi = .{ .x = 640, .y = 420, .w = 230, .h = 55 },
-        .keywords = &.{ "缩短", "敌人", "消失" },
+        .label_tmpl = "battle/setting_shorten",
+        .label_roi = .{ .x = 620, .y = 405, .w = 270, .h = 80 },
         .btn_roi = .{ .x = 875, .y = 425, .w = 46, .h = 40 },
         .want_on = true,
     },
@@ -207,9 +207,8 @@ fn ensureBattleSettingsOptimal(ctx: *context.Context, detect: *detect_mod.Detect
     var changed = false;
     var verified_any = false;
     for (battle_menu_rules) |rule| {
-        const lbl = ctx.ocrText(rule.label_roi) catch "";
-        defer if (lbl.len > 0) ctx.deps.allocator.free(lbl);
-        if (!containsAny(lbl, rule.keywords)) continue;
+        // 标签字芯 mask 模板（正样本 0.000，动画/技能页 >=0.22），不再用 OCR。
+        if (!ctx.match(rule.label_tmpl, rule.label_roi, 0.10).found) continue;
         verified_any = true;
         const cur_on = detect.isBattleToggleOn(rule.btn_roi);
         if (cur_on != rule.want_on) {

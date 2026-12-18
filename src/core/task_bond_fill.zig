@@ -90,15 +90,6 @@ fn tapHitTh(ctx: *context.Context, name: []const u8, roi: Rect, label: []const u
     return true;
 }
 
-fn hasText(ctx: *context.Context, roi: Rect, needles: []const []const u8) bool {
-    const text = ctx.ocrText(roi) catch return false;
-    defer ctx.deps.allocator.free(text);
-    for (needles) |n| {
-        if (std.mem.indexOf(u8, text, n) != null) return true;
-    }
-    return false;
-}
-
 const Point = struct { x: i32, y: i32 };
 
 fn matchResized(ctx: *context.Context, name: []const u8, w: u32, h: u32, roi: Rect, threshold: f64) ?Point {
@@ -218,16 +209,14 @@ fn ensureListReady(ctx: *context.Context, category_needed: bool) bool {
     if (!ctx.ensureFinestList()) return false;
     if (!refreshOk(ctx)) return false;
     const all_ready = ctx.match("inventory/filter_all", filter_all_roi, th).found or
-        ctx.match("inventory/filter_all_inventory", filter_all_roi, th).found or
-        hasText(ctx, filter_all_roi, &.{ "ALL", "all", "全部" });
+        ctx.match("inventory/filter_all_inventory", filter_all_roi, th).found;
     if (!all_ready) {
         for (0..5) |_| {
             tapRect(ctx, activity_chip, "移除活动筛选");
             _ = ctx.sleepMs(800);
             if (!refreshOk(ctx)) return false;
             const now_all = ctx.match("inventory/filter_all", filter_all_roi, th).found or
-                ctx.match("inventory/filter_all_inventory", filter_all_roi, th).found or
-                hasText(ctx, filter_all_roi, &.{ "ALL", "all", "全部" });
+                ctx.match("inventory/filter_all_inventory", filter_all_roi, th).found;
             if (now_all) break;
         }
     }

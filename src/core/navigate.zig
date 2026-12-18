@@ -70,24 +70,21 @@ fn onMain(ctx: *const context.Context) bool {
         !ctx.match("summon/back", r_back, 0.05).found;
 }
 
-/// 助战选择：模板命中 + 右上角「助战」OCR 二次确认，避免章节地图误判。
+/// 助战选择：右上角「助战选择」字芯模板（正样本 0.002，其余页面 >=0.071，取 0.05）。
 fn atSupport(ctx: *const context.Context) bool {
-    if (!ctx.match("choosefriend", r_friend, 0.1).found) return false;
-    const text = ctx.ocrText(.{ .x = 950, .y = 0, .w = 330, .h = 100 }) catch return false;
-    defer ctx.deps.allocator.free(text);
-    return std.mem.indexOf(u8, text, "助战") != null;
+    return ctx.match("support/header_select", .{ .x = 900, .y = 0, .w = 380, .h = 95 }, 0.05).found;
 }
 
 /// 胜利结算态（模板识别）：交回 farm 的 settleBattle 统一推进。
 fn atSettle(ctx: *const context.Context) bool {
-    const items = [_]struct { name: []const u8, roi: vision.Rect }{
-        .{ .name = "settle/result_title", .roi = .{ .x = 400, .y = 0, .w = 480, .h = 120 } },
-        .{ .name = "settle/tap_hint", .roi = .{ .x = 350, .y = 580, .w = 580, .h = 120 } },
-        .{ .name = "settle/loot_title", .roi = .{ .x = 0, .y = 20, .w = 900, .h = 100 } },
-        .{ .name = "settle/continue_title", .roi = .{ .x = 200, .y = 60, .w = 900, .h = 120 } },
+    const items = [_]struct { name: []const u8, roi: vision.Rect, th: f64 }{
+        .{ .name = "settle/result_title_text", .roi = .{ .x = 500, .y = 20, .w = 300, .h = 100 }, .th = 0.10 },
+        .{ .name = "settle/tap_hint_core", .roi = .{ .x = 350, .y = 580, .w = 580, .h = 120 }, .th = 0.10 },
+        .{ .name = "settle/loot_title", .roi = .{ .x = 0, .y = 20, .w = 900, .h = 100 }, .th = 0.15 },
+        .{ .name = "settle/continue_title", .roi = .{ .x = 200, .y = 60, .w = 900, .h = 120 }, .th = 0.15 },
     };
     for (items) |it| {
-        if (ctx.match(it.name, it.roi, 0.15).found) return true;
+        if (ctx.match(it.name, it.roi, it.th).found) return true;
     }
     return false;
 }

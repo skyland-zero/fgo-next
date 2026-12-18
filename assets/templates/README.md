@@ -62,6 +62,12 @@ AGPL-3.0）`assets/resource/cn/image/`，已登记：
 | `giftbox/三星狗粮图标.png`、`四星狗粮图标.png`、`五星狗粮图标.png` | MaaFgo `base/image/整理礼物盒/<同名>.png` | 按星级定位左列狗粮行 |
 | `mail/1.png`–`mail/6.png`、`mail/unused/7.png`–`9.png` | FGO-py `fgoImage/mail/<同名>.png` | 堆叠数 ×N 徽标兜底（`findMail` ROI `(73,166,920,720)`） |
 
+**文字模板规范（2026-12-18 用户定版）**：静态 UI 文本（标题/按钮/弹窗文案/标签/提示）
+一律做带 alpha mask 的模板——PNG 只保留字芯（或字芯+深色描边）不透明，其余全透明
+（`TemplateStore.load` 以 alpha>127 作 mask，SQDIFF_NORMED 忽略透明区）；禁止整块矩形
+截图直接匹配文字。多外观（扫光/渐变/不同文案变体）用多个同 ROI 模板，不靠放宽阈值。
+新增文字模板须登记来源截图/裁剪与正负样本分数后再删除对应 OCR。
+
 注意：MaaFgo pipeline 的阈值是 CCOEFF_NORMED（**越高越像**，0.65~0.9）；
 本工程 `ctx.match` 是 SQDIFF_NORMED（**越低越像**），移植时阈值换算为 0.05~0.15，
 不能照抄数值（见 `src/core/task_mail.zig` 注释）。
@@ -139,3 +145,37 @@ AGPL-3.0）`assets/resource/cn/image/`，已登记：
 | `menu_cn.png` | 主界面右下「菜单」按钮（163×63） | MuMu 国服实机截图裁剪 | 自采，无第三方来源；旧 `menu` 模板与国服 UI 分数 1.36，主界面判定改用本模板 |
 
 > 直接拷贝的第三方资源仅用于本项目内部识别比对，来源与许可证如上；参考克隆保持只读。
+
+
+## 文字 mask 模板（2026-12-18 静态 OCR 替换）
+
+以下模板均按「文字模板规范」生成：仅保留字芯/描边或深色文字像素为不透明，其余全透明；
+匹配阈值均为 SQDIFF_NORMED（越低越像），并已做正/负样本对拍后才替换对应 OCR。
+
+| 文件 | 来源/裁剪 | 正样本 / 负样本对拍（score）与用途 |
+|---|---|---|
+| `support/header_select.png`（220×58） | fgo-davinci-workshop（MIT）`support_extra_class_filter_closed_cn.png` 归一化 1280×720 裁剪 | 正：该页 0.0000、实机 `back_int1.jpg` 0.0024；负：幕间列表 0.0816、编制/队伍编制页 0.071~0.079、战斗帧 ≥0.81；`isChooseFriend`/导航 atSupport，thr 0.05 |
+| `support/back_text.png`（130×48） | 同上，左上「返回」深色字 mask | 正：0.0084 / 实机 0.0135；负：地图/关闭/编队页 ≥0.20，`findBack`，thr 0.10 |
+| `battle/menu_title.png`（210×62） | MuMu 国服实机截图 `battle_menu_1280.jpg` | 正：0.0000；负：战斗动画/技能页 ≥0.25；`findBattleMenuClose`，thr 0.12 |
+| `battle/setting_skill.png`、`setting_np.png`、`setting_shorten.png` | 同上（战斗菜单三行设置标签） | 正：各 0.0000；负：动画/技能页 ≥0.22；`turn.ensureBattleSettingsOptimal`，thr 0.10 |
+| `battle/toggle_on.png`（52×48） | 同上（「缩短敌人消失时间」开态圆钮） | 正：0.0000；关态 0.17；`isBattleToggleOn` 辅助，thr 0.10 |
+| `battle/retreat_decide.png`（125×48） | MuMu 国服截图 `battle_retreat_confirm_1280.jpg`；另用 MaaFgo fixture `interlude/cn_retreat_confirmation.png`（AGPL-3.0）交叉对拍 | 正：0.0000 / 0.0170；负：动画帧 ≥0.42；`task_interlude.retreatAfterDefeat` 确认按钮，thr 0.10 |
+| `battle/retreated_title.png`（300×55） | MuMu 国服截图 `after_retreat_1280.jpg`（已从任务中撤退） | 正：0.0000；用于撤退成功页判定，thr 0.10 |
+| `popup/close_text.png`（150×62） | 同上（「关闭」深色字 mask） | 正：after_retreat 0.0000；负：好友上限/战利品/列表/弹窗 ≥0.10（常用 thr 0.15）；`findCenterClose` |
+| `battle/restriction_members.png`（290×62） | MuMu 国服截图 `watch_end_1280.jpg`（先发成员不足弹窗标题） | 正：0.0000；负：普通确认/结算/列表 ≥0.26；`hasRestriction`，thr 0.10 |
+| `popup/cancel_text2.png`、`confirm_text2.png`（150×60） | 同上（弹窗双按钮「取消/确定」字芯 mask） | 正：各 0.0000；负：其他帧 ≥0.23；`findRestrictionClose` 定位点击中心 |
+| `battle/fixed_badge_members.png`（175×35） | MuMu 国服截图 `after_watch_alert2_1280.jpg`（双人战「出击成员固定」徽标） | 正：双人战 0.0000；负：普通确认页 0.089、单骑 0.180、受限页 0.304；`isFixedSupportFormationPage`，thr 0.06 |
+| `battle/slot_select_text.png`（62×36） | 同上（`watch_end_1280.jpg` 背景空槽「选择」） | 正：0.0000；负：助战已选确认页 0.169、编队页 ≥1.2；`hasThirdSlotSelect`/formation_ui 空助战位兜底，thr 0.08 |
+| `battle/loading_text.png`（105×42） | MuMu 国服截图 `tabfailed_now_1280.jpg`（右下「加载中..」） | 正：0.0000；负：战斗动画 ≥0.78；`isLoading`，thr 0.10 |
+| `formation/support_slot_text.png`（100×45） | MuMu 国服截图 `interlude_test4_end_1280.jpg`（空助战位「支援」） | 正：0.0000；负：助战已选确认页 0.178、编队/受限页 ≥0.76；`hasThirdSlotSelect`/formation_ui，thr 0.10 |
+| `battle/skill_use_title.png`（190×52） | fgo-davinci-workshop（MIT）`battle_skill_use_dialog_cn_confirm.png` | 正：0.0064；负：战斗动画 0.147；`checkSkillConfirmDialog` 标题确认，thr 0.10 |
+| `popup/friend_end_text.png`（247×55） | MaaFgo（AGPL-3.0）`cn/image/好友结束.png` 深色「结束」字 mask | 正：合成好友按钮 0.0000；负：同弹窗右侧 0.797、好友上限页（无匹配）极大值；`findFriendRequestDecline`/`isSettling`/`settleBattle`，thr 0.10 |
+| `popup/exit_text.png`（116×49） | MaaFgo（AGPL-3.0）`cn/image/退出.png` 深色「退出」字 mask | 仅用于 `findCenterClose` 的兜底（正样本未在实机遇到，负样本 ≥0.70）；thr 0.10 |
+| `popup/manage_room_text.png`（104×42） | MuMu 官方地图截图 `shot_main2.png`（2560×1440 归一化 1280×720，左上「管理室」深蓝字） | 正：0.0000；负：关闭/编队/列表页 ≥0.73、动画帧 0.18；`findManageRoom`，thr 0.10 |
+| `settle/result_title_text.png`（270×60） | fgo-davinci-workshop（MIT）`battle_result_bond_level_up_cn.jpg`（「战斗结果」白蓝字芯+深蓝描边） | 正：dv_bond 0.0054、dv_exp 0.0061；负：幕间列表 0.163、报酬/战利品/动画页 ≥0.21；`isBattleResult`/`isSettling`/`navigate.atSettle`，thr 0.10 |
+| `settle/quest_done_title.png`、`reward_got_title.png` | MaaFgo fixture（AGPL-3.0）`main_story/cn_quest_complete_reward.png`（任务完成/获得报酬） | 正：0.0000；负：动画帧 ≥0.19、列表 0.067（`hasTapHint` 另要求非列表/无返回）；thr 0.10 |
+| `settle/bond_level_up_title.png`、`level_up_title.png` | fgo-davinci-workshop（MIT）`battle_result_bond_level_up_cn.jpg` / `battle_result_exp_level_up_cn.png` | 正：0.0000 / 0.0671；负：动画帧 ≥0.72 / ≥0.25、列表 ≥0.21；`settleBattle`，thr 0.10 |
+| `settle/tap_hint_core.png`（295×48） | 国服战斗结果/牵绊/报酬正样本字芯 mask（dv_bond/dv_exp/quest_reward 与 MaaFgo cn_quest_complete_reward 同源对拍） | 正：0.0000 / 0.0303 / 0.0140；负：动画帧 ≥0.2267、战利品/技能页 ≥0.45；`hasTapHintBottom`/settleBattle/findScreenAdvanceHint，thr 0.10 |
+| `settle/next_step_text.png`（230×80）、`next_step_text2.png`（122×62） | fgo-davinci-workshop（MIT）战利品结算截图（右下「下一步」） | 正：dv_loot 0.0000 / 0.0447；负：动画帧 ≥0.281/0.255；`settleBattle`，thr 0.10 |
+| `settle/quest_abort_yes_text.png`（270×70） | 由既有 `settle/quest_abort_yes.png` 深色「是」字生成的 mask | 正：合成按钮帧 0.0000；负：战利品/列表/动画/弹窗帧 ≥0.266；`hasQuestAbortConfirm`，thr 0.10（替代整块白胶囊模板，避免胜利结算白按钮误命中） |
+| `tutorial_advance_text.png`（250×52） | MaaFgo fixture（AGPL-3.0）`main_story/cn_battle_tutorial_forward.png`（「前进」字芯 mask） | 正：0.0128（完整按钮模板 tutorial_advance 0.0005）；负：战斗动画 ≥0.66；`findTutorialAdvance`，thr 0.10 |

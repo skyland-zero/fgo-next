@@ -302,31 +302,15 @@ const Runner = struct {
                 self.sleep(280);
                 continue;
             }
-            if (il.hasAnyText(self.ctx, il.popup_close, &.{ "关闭", "返回", "继续", "退出" })) {
+            if (il.findCenterClose(self.ctx)) |close_hit| {
                 fade_waits = 0;
-                keys.tapCenter(self.ctx, il.popup_close);
+                keys.tapCenter(self.ctx, .{ .x = close_hit.x, .y = close_hit.y, .w = 1, .h = 1 });
                 self.sleep(260);
                 continue;
             }
-            if (il.hasAnyText(self.ctx, il.center_close, &.{ "关闭", "返回", "继续", "退出" })) {
+            if (il.findFriendRequestDecline(self.ctx)) |decline_hit| {
                 fade_waits = 0;
-                keys.tapCenter(self.ctx, il.center_close);
-                self.sleep(260);
-                continue;
-            }
-            if (il.hasAnyText(self.ctx, il.popup_left_close, &.{ "关闭", "返回", "取消", "不确认" })) {
-                fade_waits = 0;
-                keys.tapCenter(self.ctx, il.popup_left_close);
-                self.sleep(260);
-                continue;
-            }
-            if ((il.hasAnyText(self.ctx, il.friend_req_title, &.{ "好友", "申请" }) or
-                il.hasText(self.ctx, il.friend_req_accept, "申请好友")) and
-                (self.ctx.match("addfriend", il.friend_req_decline, 0.08).found or
-                    il.hasAnyText(self.ctx, il.friend_req_decline, &.{ "结束", "结" })))
-            {
-                fade_waits = 0;
-                keys.tapCenter(self.ctx, il.friend_req_decline);
+                keys.tapCenter(self.ctx, .{ .x = decline_hit.x, .y = decline_hit.y, .w = 1, .h = 1 });
                 self.sleep(260);
                 continue;
             }
@@ -612,7 +596,11 @@ const Runner = struct {
             return false;
         }
         ctx.log("warn", "先发成员不足，尝试自动编队");
-        keys.tapCenter(ctx, il.popup_close);
+        if (il.findRestrictionClose(ctx)) |rh| {
+            keys.tapCenter(ctx, .{ .x = rh.x, .y = rh.y, .w = 1, .h = 1 });
+        } else {
+            keys.tapCenter(ctx, il.popup_close);
+        }
         self.sleep(500);
         if (!self.refresh()) return false;
         if (!il.hasAutoFormation(ctx)) {
@@ -722,14 +710,10 @@ const Runner = struct {
 
     fn retreatAfterDefeat(self: *Runner) bool {
         const ctx = self.ctx;
-        const prompt_title_roi = vision.Rect{ .x = 440, .y = 260, .w = 400, .h = 50 };
-        const confirm_search_roi = vision.Rect{ .x = 700, .y = 300, .w = 450, .h = 120 };
-        const confirm_ocr_roi = vision.Rect{ .x = 730, .y = 315, .w = 360, .h = 80 };
-        const retreated_title_roi = vision.Rect{ .x = 420, .y = 240, .w = 440, .h = 80 };
-        const close_search_roi = vision.Rect{ .x = 450, .y = 500, .w = 380, .h = 120 };
-        const close_ocr_roi = vision.Rect{ .x = 520, .y = 525, .w = 240, .h = 70 };
+        const decide_roi = vision.Rect{ .x = 700, .y = 300, .w = 420, .h = 130 };
+        const retreated_title_roi = vision.Rect{ .x = 420, .y = 80, .w = 450, .h = 100 };
 
-        // 1. 败北画面点击撤退区触发「是否要撤退？」弹窗，后续按钮全部走模板/OCR定位。
+        // 1. 败北画面点击撤退区触发「是否要撤退？」弹窗；按钮与标题全部走字芯 mask 模板。
         keys.tapCenter(ctx, keys.defeatedRects()[0]);
         self.sleep(450);
 
@@ -737,19 +721,12 @@ const Runner = struct {
         var confirmed = false;
         while (confirm_tries < 16 and !ctx.isCancelled()) : (confirm_tries += 1) {
             if (!self.refresh()) return false;
-            if (il.hasText(ctx, prompt_title_roi, "撤退") or il.hasText(ctx, confirm_ocr_roi, "决定")) {
-                const hit = ctx.match("enhance/confirm_btn", confirm_search_roi, 0.22);
-                if (hit.found) {
-                    const n = vision.toNormalized(hit.x, hit.y);
-                    ctx.tap(n.x, n.y) catch return false;
-                    confirmed = true;
-                    break;
-                }
-                if (il.hasText(ctx, confirm_ocr_roi, "决定")) {
-                    keys.tapCenter(ctx, confirm_ocr_roi);
-                    confirmed = true;
-                    break;
-                }
+            const decide = ctx.match("battle/retreat_decide", decide_roi, 0.10);
+            if (decide.found) {
+                const n = vision.toNormalized(decide.x, decide.y);
+                ctx.tap(n.x, n.y) catch return false;
+                confirmed = true;
+                break;
             }
             if (confirm_tries == 4 and self.detect.isBattleDefeated()) {
                 keys.tapCenter(ctx, keys.defeatedRects()[0]);
@@ -765,16 +742,10 @@ const Runner = struct {
         var close_tries: usize = 0;
         while (close_tries < 20 and !ctx.isCancelled()) : (close_tries += 1) {
             if (!self.refresh()) return false;
-            if (il.hasText(ctx, retreated_title_roi, "撤退") or il.hasText(ctx, close_ocr_roi, "关闭")) {
-                const chit = ctx.match("enhance/close_btn", close_search_roi, 0.08);
-                if (chit.found) {
-                    const n = vision.toNormalized(chit.x, chit.y);
-                    ctx.tap(n.x, n.y) catch return false;
-                    self.sleep(900);
-                    return true;
-                }
-                if (il.hasText(ctx, close_ocr_roi, "关闭")) {
-                    keys.tapCenter(ctx, close_ocr_roi);
+            const retired = ctx.match("battle/retreated_title", retreated_title_roi, 0.10).found;
+            if (retired) {
+                if (il.findCenterClose(ctx)) |chit| {
+                    keys.tapCenter(ctx, .{ .x = chit.x, .y = chit.y, .w = 1, .h = 1 });
                     self.sleep(900);
                     return true;
                 }
@@ -969,12 +940,6 @@ const Runner = struct {
                             self.sleep(600);
                             continue;
                         }
-                        if (il.hasAnyText(ctx, il.popup_close, &.{ "退出", "关闭", "返回" })) {
-                            ctx.log("warn", "检测到提示弹窗（退出/关闭/返回），点击关闭后继续");
-                            keys.tapCenter(ctx, il.popup_close);
-                            self.sleep(600);
-                            continue;
-                        }
                         if (il.isLoading(ctx)) {
                             self.sleep(350);
                             if (expired(ctx, enter_timeout_ms, enter_start)) break;
@@ -1115,31 +1080,9 @@ const Runner = struct {
                     self.sleep(260);
                     continue;
                 }
-                if (il.hasAnyText(ctx, il.popup_close, &.{ "关闭", "返回", "继续", "退出" })) {
+                if (il.findFriendRequestDecline(ctx)) |decline_hit| {
                     idle = 0;
-                    keys.tapCenter(ctx, il.popup_close);
-                    self.sleep(320);
-                    continue;
-                }
-                if (il.hasAnyText(ctx, il.center_close, &.{ "关闭", "返回", "继续", "退出" })) {
-                    idle = 0;
-                    keys.tapCenter(ctx, il.center_close);
-                    self.sleep(320);
-                    continue;
-                }
-                if (il.hasAnyText(ctx, il.popup_left_close, &.{ "关闭", "返回", "取消", "不确认" })) {
-                    idle = 0;
-                    keys.tapCenter(ctx, il.popup_left_close);
-                    self.sleep(320);
-                    continue;
-                }
-                if ((il.hasAnyText(ctx, il.friend_req_title, &.{ "好友", "申请" }) or
-                    il.hasText(ctx, il.friend_req_accept, "申请好友")) and
-                    (ctx.match("addfriend", il.friend_req_decline, 0.08).found or
-                        il.hasAnyText(ctx, il.friend_req_decline, &.{ "结束", "结" })))
-                {
-                    idle = 0;
-                    keys.tapCenter(ctx, il.friend_req_decline);
+                    keys.tapCenter(ctx, .{ .x = decline_hit.x, .y = decline_hit.y, .w = 1, .h = 1 });
                     self.sleep(320);
                     continue;
                 }
@@ -1247,11 +1190,13 @@ const Runner = struct {
             }
             const b = il.findBack(ctx);
             if (!b.found and il.hasGateTab(ctx)) break;
-            if (!b.found and il.hasText(ctx, il.terminal_btn, "管理室")) {
-                unknown_ticks = 0;
-                keys.tapCenter(ctx, il.terminal_btn);
-                self.sleep(800);
-                continue;
+            if (!b.found) {
+                if (il.findManageRoom(ctx)) |room_hit| {
+                    unknown_ticks = 0;
+                    keys.tapCenter(ctx, .{ .x = room_hit.x, .y = room_hit.y, .w = 1, .h = 1 });
+                    self.sleep(800);
+                    continue;
+                }
             }
             if (!b.found and self.detect.isMainInterface()) break;
             if (!b.found) {
@@ -1485,7 +1430,7 @@ pub fn run(ctx: *context.Context, opts_in: task_farm.FarmOptions, progress: task
         // 只在确认落到首页/子页面（迦勒底之门标签、后退按钮、管理室或主界面）时提前退出，
         // 避免在进场黑屏/「BATTLE START」非纯黑动画帧提前打断而误走 reenterFromHome。
         if (il.hasGateTab(ctx) or il.findBack(ctx).found or
-            il.hasText(ctx, il.terminal_btn, "管理室") or r.detect.isMainInterface()) break;
+            il.findManageRoom(ctx) != null or r.detect.isMainInterface()) break;
         r.sleep(350);
     }
     var selected_at_start = false;

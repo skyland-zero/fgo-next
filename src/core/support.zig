@@ -1321,12 +1321,10 @@ fn peekFormationOnce(
         ctx.techLogf("info", "当前编队推荐「{s}」，返回助战列表精准择优", .{needLabel(ctx.team_cache.need)});
     }
 
-    const b = ctx.match("后退按钮", il_mod.back, 0.14);
+    const b = il_mod.findBack(ctx);
     if (b.found) {
         const n = vision.toNormalized(b.x, b.y);
         ctx.tap(n.x, n.y) catch return .settled_on_formation;
-    } else if (il_mod.hasAnyText(ctx, il_mod.back, &.{ "返回", "关闭", "后退" })) {
-        keys.tapCenter(ctx, .{ .x = 12, .y = 14, .w = 152, .h = 58 });
     } else {
         return .settled_on_formation;
     }

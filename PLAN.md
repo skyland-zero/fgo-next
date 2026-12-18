@@ -574,6 +574,14 @@ data: {"kind":"frame","seq":77,"time":"…"}
   - **无栏号特殊编队页兜底**：再遇「仅限先发」页 OCR 偶发读空导致漏判受限、进入 `applyLineup` 后 `switchTabVerified` 因顶部无 1..9 栏号而报 TabSwitchFailed；`isFixedSupportFormationPage` 增补标题关键字「仅限先发」与结构兜底（`battlebegin` 在场且 `teamindex` 栏号模板在 (452,34,376,28) 不命中；离线对拍：仅限先发页 config=0.017/begin=0.0055/teamindex=0.147 miss，受限确认页 config=0.017/begin=0.0055/teamindex=0.153 miss，正常确认页 config=0.017/begin=0.0055/teamindex=0.0135 hit），命中后直接跳过编队写入开战。
   - **OCR arena 回收优化**（`src/ort.zig`）：PP-OCRv4 rec 默认 BFC arena 按历史峰值保留（实测真实幕间列表 `rowText` 4×335×36 批识别即把 ORT 私有内存 41→92MB）；给会话创建 `OrtRunOptions` 并配置 `memory.enable_memory_arena_shrinkage="cpu:0"`，`runBatch` 传入该 RunOptions，`releaseSession` 释放；API 缺失/配置失败仅告警不阻断 OCR。真实场景对照（真实战斗帧+项目 ROI）：默认稳态 93.5MB/2298ms，shrink 稳态 42–49MB/2311ms，`DisableCpuMemArena` 37.7MB/3660ms(+59%)，仅关 mem pattern 无收益(93.1MB/2312ms)，关 arena+mem pattern 34.6MB/5536ms。
 
+- ✅ 静态 UI OCR → 字芯/描边 mask 模板（2026-12-18，用户定版规范落地第一批）：
+  - **规范**：AGENTS.md 新增「识别纪律（2026-12-18 用户定版）」；docs/best-practices.md 4.1~4.3 与反模式更新；assets/templates/README.md 新增文字模板 mask 规范及 31 张新模板来源/裁剪/正负样本分数/阈值登记表。
+  - **共享/幕间链路替换**：detect.zig（战斗菜单标题/开关、技能确认标题、战斗结果、助战选择、宝具封印、结算推进提示、编队助战位）；turn.zig（战斗菜单三行设置标签模板）；task_farm.zig（结算好友结束/请点击游戏界面/牵绊·等级提升/下一步/isSettling）；task_interlude.zig（撤退确认与撤退完成、通用关闭/退出/取消、好友结束、管理室、受限弹窗关闭中心）；detect_interlude.zig（教学前进、先发成员不足与双按钮关闭、固定编队徽标/结构兜底、编制限制弹窗、空助战位、助战标题、返回、跳过排除、点击提示/标题、加载中、列表/剧情外无静态 OCR）；support.zig（返回按钮模板）；formation_ui.zig（空助战位模板）；navigate.zig（atSupport 模板）；battle.zig（动画跳过提示走 hasSkip）。
+  - **其他任务静态点**：task_bond_fill（筛选 ALL）、task_enhance（onTapHint 字芯模板、移除已选人页重新选择 OCR 兜底）、task_daily（召唤页判定/入口抽屉纯模板）、task_mail（礼物盒界面/筛选面板/领取确认按钮）。
+  - **对拍摘要**：新模板正样本 score 多为 0.000~0.03（最大 0.067）；负样本最小分：support/header_select 列表页 0.0816（实机正样本 0.0024，thr 0.05）、settle/result_title_text 列表页 0.1627（正 0.0054/0.0061，thr 0.10）、settle/tap_hint_core 动画帧 0.2267（正 0.000~0.030，thr 0.10）、battle/setting_* 动画页 0.221（正 0.000，thr 0.10）、popup/friend_end_text 合成正 0.0000/负 0.797（thr 0.10）、settle/quest_abort_yes_text 合成正 0.0000/负 ≥0.266（替换旧整块白胶囊避免胜利结算误命中）。
+  - **验证**：按单测纪律未跑 `zig build test`；`zig build dev-mcp -Doptimize=Debug --prefix <temp>` 与 `zig build --prefix <temp>` 均 exit 0；`dev/devbuild.ps1 -Target mcp` 重建并重启 `dev/watch_supervisor.mjs`，实机连续完成战斗（02:32:56、02:36:27、02:40:03 胜利）与下一关编队比对/开战，无停机无告警。
+  - **待补（无实拍正样本，暂留 fail-closed OCR）**：detect.findEnemyStatusClose 标题、detect.checkSkillConfirmDialog「无法行动」徽标、detect_interlude.hasInventoryFull、support.findGuestNpcCard「客将」；以及 mail/lottery/scan/story_observe/nav_guard 中少量静态标签 OCR，待补录实拍样本后按同样流程替换。
+
 ## 5. 编译与资源纪律
 
 - 依赖预算：除 `third_party/` 的单头文件外零外部依赖；新增任何库先过

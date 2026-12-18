@@ -115,12 +115,6 @@ pub const FarmOptions = struct {
     bond_fill_max_fills: i64 = 5,
 };
 
-fn hasOcr(ctx: *const context.Context, roi: vision.Rect, needle: []const u8) bool {
-    const txt = ctx.ocrText(roi) catch return false;
-    defer ctx.deps.allocator.free(txt);
-    return std.mem.indexOf(u8, txt, needle) != null;
-}
-
 fn tapTmpl(ctx: *context.Context, name: []const u8, roi: vision.Rect, threshold: f64) bool {
     const hit = ctx.match(name, roi, threshold);
     if (!hit.found) return false;
@@ -130,21 +124,16 @@ fn tapTmpl(ctx: *context.Context, name: []const u8, roi: vision.Rect, threshold:
 
 /// 是否处于胜利结算流程（模板识别，供主循环与导航共同判定）。
 pub fn isSettling(ctx: *const context.Context) bool {
-    const items = [_]struct { name: []const u8, roi: vision.Rect }{
-        .{ .name = "settle/result_title", .roi = .{ .x = 400, .y = 0, .w = 480, .h = 120 } },
-        .{ .name = "settle/tap_hint", .roi = .{ .x = 350, .y = 580, .w = 580, .h = 120 } },
-        .{ .name = "settle/loot_title", .roi = .{ .x = 0, .y = 20, .w = 900, .h = 100 } },
-        .{ .name = "settle/continue_title", .roi = .{ .x = 200, .y = 60, .w = 900, .h = 120 } },
+    const items = [_]struct { name: []const u8, roi: vision.Rect, th: f64 }{
+        .{ .name = "settle/result_title_text", .roi = .{ .x = 500, .y = 20, .w = 300, .h = 100 }, .th = 0.10 },
+        .{ .name = "settle/tap_hint_core", .roi = .{ .x = 350, .y = 580, .w = 580, .h = 120 }, .th = 0.10 },
+        .{ .name = "settle/loot_title", .roi = .{ .x = 0, .y = 20, .w = 900, .h = 100 }, .th = 0.15 },
+        .{ .name = "settle/continue_title", .roi = .{ .x = 200, .y = 60, .w = 900, .h = 120 }, .th = 0.15 },
     };
     for (items) |it| {
-        if (ctx.match(it.name, it.roi, 0.15).found) return true;
+        if (ctx.match(it.name, it.roi, it.th).found) return true;
     }
-    if (ctx.match("addfriend", .{ .x = 160, .y = 570, .w = 345, .h = 95 }, 0.08).found and
-        (hasOcr(ctx, .{ .x = 340, .y = 190, .w = 600, .h = 75 }, "好友") or
-            hasOcr(ctx, .{ .x = 775, .y = 570, .w = 345, .h = 95 }, "申请好友")))
-    {
-        return true;
-    }
+    if (ctx.match("popup/friend_end_text", .{ .x = 160, .y = 570, .w = 345, .h = 95 }, 0.10).found) return true;
     return false;
 }
 
@@ -170,23 +159,15 @@ pub fn settleBattle(ctx: *context.Context) void {
                 continue;
             }
         }
-        // 2) 战后「是否向提供支援的玩家发送好友申请？」→ 先用 <0.5ms addfriend 模板初筛，再 OCR 确认后点左侧「结束」。
+        // 2) 战后好友申请弹窗 → 左下「结束」字芯模板命中即点，拒绝发好友申请。
         const friend_btn = vision.Rect{ .x = 160, .y = 570, .w = 345, .h = 95 };
-        const add_hit = ctx.match("addfriend", friend_btn, 0.12);
-        if (add_hit.found or ticks % 8 == 7) {
-            if (hasOcr(ctx, .{ .x = 340, .y = 190, .w = 600, .h = 75 }, "好友") or
-                hasOcr(ctx, .{ .x = 775, .y = 570, .w = 345, .h = 95 }, "申请好友"))
-            {
-                saw_settle = true;
-                idle_ticks = 0;
-                if (add_hit.found) {
-                    keys.tapCenter(ctx, .{ .x = add_hit.x, .y = add_hit.y, .w = 1, .h = 1 });
-                } else {
-                    keys.tapCenter(ctx, friend_btn);
-                }
-                _ = ctx.sleepMs(160);
-                continue;
-            }
+        const end_hit = ctx.match("popup/friend_end_text", friend_btn, 0.10);
+        if (end_hit.found) {
+            saw_settle = true;
+            idle_ticks = 0;
+            keys.tapCenter(ctx, .{ .x = end_hit.x, .y = end_hit.y, .w = 1, .h = 1 });
+            _ = ctx.sleepMs(160);
+            continue;
         }
         // 3) 战利品详情弹窗 → 点弹窗「关闭」。
         if (tapTmpl(ctx, "settle/dialog_close", .{ .x = 450, .y = 500, .w = 400, .h = 150 }, 0.15)) {
@@ -195,20 +176,18 @@ pub fn settleBattle(ctx: *context.Context) void {
             _ = ctx.sleepMs(130);
             continue;
         }
-        // 4) 「请点击游戏界面」→ 点提示中心推进。
-        //    模板只覆盖带蓝色箭头条的旧版样式；国服部分结算页是纯文字（暗底白字），
-        //    模板分数 > 0.15 不匹配。必须 OCR 兜底，否则 isSettling 一直为真、
-        //    idle_ticks 被反复清零，空转满 80 轮（实测每关多耗约 40s）。
+        // 4) 「请点击游戏界面」字芯 mask 模板（正样本 <=0.03，动画帧 >=0.22）→ 点提示中心推进。
         const tap_roi = vision.Rect{ .x = 350, .y = 580, .w = 580, .h = 120 };
-        if (tapTmpl(ctx, "settle/tap_hint", tap_roi, 0.15)) {
+        if (tapTmpl(ctx, "settle/tap_hint_core", tap_roi, 0.10)) {
             saw_settle = true;
             idle_ticks = 0;
             _ = ctx.sleepMs(120);
             continue;
         }
-        if (hasOcr(ctx, tap_roi, "请点击游戏界面") or
-            hasOcr(ctx, tap_roi, "点击游戏界面") or
-            hasOcr(ctx, tap_roi, "点击屏幕"))
+        // 4b) 「牵绊等级提升 / 等级提升」：金色横幅标题字芯 mask 模板（立绘遮挡底部提示时兜底）。
+        const up_roi = vision.Rect{ .x = 470, .y = 50, .w = 570, .h = 160 };
+        if (ctx.match("settle/bond_level_up_title", up_roi, 0.10).found or
+            ctx.match("settle/level_up_title", up_roi, 0.10).found)
         {
             saw_settle = true;
             idle_ticks = 0;
@@ -216,29 +195,15 @@ pub fn settleBattle(ctx: *context.Context) void {
             _ = ctx.sleepMs(120);
             continue;
         }
-        // 4b) 「牵绊等级提升」：大立绘+经验条压住底部提示，OCR 读不到「请点击游戏界面」，
-        //     而旧箭头模板也不匹配；改用金色横幅标题兜底，点提示中心推进，避免空转 30 轮。
-        if (hasOcr(ctx, .{ .x = 540, .y = 95, .w = 600, .h = 120 }, "牵绊等级提升") or
-            hasOcr(ctx, .{ .x = 120, .y = 45, .w = 1040, .h = 140 }, "牵绊等级提升"))
-        {
-            saw_settle = true;
-            idle_ticks = 0;
-            keys.tapCenter(ctx, tap_roi);
-            _ = ctx.sleepMs(120);
-            continue;
-        }
-        // 5) 「获得的战利品」→ 点右下「下一步」。
-        //    实测 next_step 模板左上含暗色边框（动态图 score~0.143 紧贴 0.15），放宽至 0.18 并附 OCR 兜底。
+        // 5) 「获得的战利品」→ 点右下「下一步」（字芯 mask 模板；正样本 0.000，动画帧 >=0.28）。
         if (ctx.match("settle/loot_title", .{ .x = 0, .y = 20, .w = 900, .h = 100 }, 0.15).found) {
             saw_settle = true;
             idle_ticks = 0;
             const next_roi = vision.Rect{ .x = 950, .y = 580, .w = 300, .h = 120 };
-            if (tapTmpl(ctx, "settle/next_step", next_roi, 0.18)) {
-                _ = ctx.sleepMs(140);
-                continue;
-            }
-            if (hasOcr(ctx, .{ .x = 980, .y = 600, .w = 260, .h = 90 }, "下一步")) {
-                keys.tapCenter(ctx, .{ .x = 980, .y = 600, .w = 260, .h = 90 });
+            if (tapTmpl(ctx, "settle/next_step_text", next_roi, 0.10) or
+                tapTmpl(ctx, "settle/next_step_text2", next_roi, 0.10) or
+                tapTmpl(ctx, "settle/next_step", next_roi, 0.18))
+            {
                 _ = ctx.sleepMs(140);
                 continue;
             }
@@ -546,14 +511,8 @@ pub fn run(ctx: *context.Context, opts_in: FarmOptions, progress: Progress) void
                 settleBattle(ctx);
                 continue;
             }
-            // 导航已把界面带到助战选择时直接接管（不再回主界面点开始任务）。
-            // choosefriend 模板在章节地图会误命中，必须用右上角标题 OCR 二次确认。
-            var at_support = false;
-            if (detect.isChooseFriend()) {
-                const title = ctx.ocrText(.{ .x = 950, .y = 0, .w = 330, .h = 100 }) catch "";
-                defer if (title.len > 0) ctx.deps.allocator.free(title);
-                at_support = std.mem.indexOf(u8, title, "助战") != null;
-            }
+            // 导航已把界面带到助战选择时直接接管（isChooseFriend 已用「助战选择」标题模板确认）。
+            const at_support = detect.isChooseFriend();
             if (at_support) {
                 if (opts.times > 0 and battles_done >= opts.times) {
                     ctx.log("info", "刷本完成（次数达成）");

@@ -146,12 +146,6 @@ pub fn tapPoint(r: Rect) struct { x: i32, y: i32 } {
 
 // ---- OCR 小工具（ocrText 是 rec-only 裁剪识别，返回文本由调用方释放） ----
 
-pub fn hasText(ctx: *const context.Context, roi: Rect, needle: []const u8) bool {
-    const text = ctx.ocrText(roi) catch return false;
-    defer ctx.deps.allocator.free(text);
-    return std.mem.indexOf(u8, text, needle) != null;
-}
-
 pub fn hasAnyText(ctx: *const context.Context, roi: Rect, needles: []const []const u8) bool {
     const text = ctx.ocrText(roi) catch return false;
     defer ctx.deps.allocator.free(text);
@@ -608,24 +602,34 @@ pub fn hasGateTab(ctx: *const context.Context) bool {
     return ctx.match("chaldea_gate/主界面页签-迦勒底之门", gate_tab, 0.08).found;
 }
 
-/// 识别左上角「后退/关闭」按钮，拒掉主界面「通知」（实测通知误匹配约 0.077，真关闭约 0.005）。
+/// 识别左上角「后退/关闭」按钮（静态 UI 全走模板）：后退按钮模板（关闭页）→
+/// 助战页「返回」文字模板 → 详情页「关闭」胶囊模板；阈值拒绝主界面「通知」误匹配（约 0.077）。
 pub fn findBack(ctx: *const context.Context) context.MatchHit {
-    var hit = ctx.match("后退按钮", back, 0.04);
-    if (!hit.found) {
-        // 礼装/从者详情页左上是「关闭」而非「返回」，后退模板不匹配；
-        // OCR 读到「关闭」时按该 ROI 中心派生点击点（识别驱动，不写死全屏坐标）。
-        const close_roi = Rect{ .x = 0, .y = 0, .w = 110, .h = 80 };
-        if (hasText(ctx, close_roi, "关闭")) {
-            return .{ .found = true, .x = @divTrunc(close_roi.w, 2), .y = @divTrunc(close_roi.h, 2) };
-        }
-        return hit;
-    }
-    if (hasText(ctx, back, "通知")) hit.found = false;
+    const hit = ctx.match("后退按钮", back, 0.04);
+    if (hit.found) return hit;
+    const ret = ctx.match("support/back_text", back, 0.10);
+    if (ret.found) return ret;
+    const det = ctx.match("enhance/detail_close", back, 0.08);
+    if (det.found) return det;
     return hit;
 }
 
 pub fn hasBack(ctx: *const context.Context) bool {
     return findBack(ctx).found;
+}
+
+/// 战后好友申请弹窗左下「结束」按钮（字芯 mask 模板；ROI 仅在好友弹窗左下）。
+pub fn findFriendRequestDecline(ctx: *const context.Context) ?context.MatchHit {
+    const hit = ctx.match("popup/friend_end_text", friend_req_decline, 0.10);
+    if (hit.found) return hit;
+    return null;
+}
+
+/// 地图/主界面左上角「管理室」按钮（字芯 mask 模板：正样本 0.000，其余页面 >=0.18）。
+pub fn findManageRoom(ctx: *const context.Context) ?context.MatchHit {
+    const hit = ctx.match("popup/manage_room_text", terminal_btn, 0.10);
+    if (hit.found) return hit;
+    return null;
 }
 
 /// 活动/公告类弹窗的右上角关闭叉号（cross 模板命中中心，1280×720 坐标）。
@@ -639,26 +643,28 @@ pub fn findTopRightClose(ctx: *const context.Context) ?context.MatchHit {
     return hit;
 }
 
-/// 通用居中「关闭/退出」胶囊按钮（活动弹窗/支援角色不存在等提示）：模板命中中心，未命中不点。
+/// 通用弹窗「关闭/退出/取消」按钮（活动弹窗/支援角色不存在/提示等）：模板命中中心，未命中不点。
 pub fn findCenterClose(ctx: *const context.Context) ?context.MatchHit {
     const hit = ctx.match("enhance/close_btn", center_close_btn, 0.08);
     if (hit.found) return hit;
     const hit2 = ctx.match("settle/continue_close", center_close_btn, 0.08);
     if (hit2.found) return hit2;
+    const wide = Rect{ .x = 290, .y = 480, .w = 700, .h = 200 };
+    const hit3 = ctx.match("popup/close_text", wide, 0.15);
+    if (hit3.found) return hit3;
+    const hit4 = ctx.match("popup/exit_text", wide, 0.10);
+    if (hit4.found) return hit4;
+    const hit5 = ctx.match("popup/cancel_text2", wide, 0.10);
+    if (hit5.found) return hit5;
     return null;
 }
 
-/// 教学/说明遮罩右下角「前进」按钮：实拍模板优先，OCR 文字兜底（按钮区域中心）。
+/// 教学/说明遮罩右下角「前进」按钮：实拍按钮模板 + 字芯 mask 模板（无 OCR）。
 pub fn findTutorialAdvance(ctx: *const context.Context) ?context.MatchHit {
     const hit = ctx.match("tutorial_advance", tutorial_advance_roi, 0.08);
     if (hit.found) return hit;
-    if (hasAnyText(ctx, tutorial_advance_roi, &.{ "前进", "下一步", "知道了" })) {
-        return .{
-            .found = true,
-            .x = tutorial_advance_roi.x + @divTrunc(tutorial_advance_roi.w, 2),
-            .y = tutorial_advance_roi.y + @divTrunc(tutorial_advance_roi.h, 2),
-        };
-    }
+    const txt = ctx.match("tutorial_advance_text", tutorial_advance_roi, 0.10);
+    if (txt.found) return txt;
     return null;
 }
 
@@ -681,23 +687,36 @@ pub fn isOnMap(ctx: *const context.Context, detect: *const detect_mod.Detect) bo
     return hasReturnToList(ctx);
 }
 
+/// 「先发成员不足」等队伍限制弹窗的关闭/取消按钮命中（实拍字芯 mask 模板）。
+/// 双按钮变体点左侧「取消」；单按钮变体点居中「关闭」。未命中时不点击。
+pub fn findRestrictionClose(ctx: *const context.Context) ?context.MatchHit {
+    const btn_row = Rect{ .x = 290, .y = 540, .w = 700, .h = 110 };
+    const cancel = ctx.match("popup/cancel_text2", btn_row, 0.10);
+    if (cancel.found) return cancel;
+    const c1 = ctx.match("popup/close_text", center_close_btn, 0.15);
+    if (c1.found) return c1;
+    const c2 = ctx.match("enhance/close_btn", center_close_btn, 0.08);
+    if (c2.found) return c2;
+    const c3 = ctx.match("settle/continue_close", center_close_btn, 0.08);
+    if (c3.found) return c3;
+    const confirm = ctx.match("popup/confirm_text2", btn_row, 0.10);
+    if (confirm.found) return confirm;
+    return null;
+}
+
 pub fn hasRestriction(ctx: *const context.Context) bool {
-    // 两种队伍限制弹窗：先发成员不足 / 编成条件（如需要编入 2 骑从者）。
-    if (!hasText(ctx, restriction, "先发成员不足") and !hasText(ctx, restriction, "编成条件")) return false;
-    // 标题 OCR 为强证据；关闭按钮同时支持 OCR 与白色胶囊模板（实拍 OCR 偶尔读空）。
-    return hasText(ctx, popup_close, "关闭") or
-        ctx.match("enhance/close_btn", center_close_btn, 0.08).found;
+    // 静态标题 + 按钮均走 mask 模板（先发成员不足；不再用 OCR）。
+    if (!ctx.match("battle/restriction_members", restriction, 0.10).found) return false;
+    return findRestrictionClose(ctx) != null;
 }
 
 /// 无编队栏的固定编队确认页（如「双人战」固定 NPC 助战）：
 /// OCR 标题/卡片徽标有明确文字证据，或结构上「战斗开始」在场而正常蓝色「变更配置」按钮不可用。
 /// 这类关卡没有可写入的编队栏，必须跳过编队写入并沿用当前 NPC 编队直接开战。
 pub fn isFixedSupportFormationPage(ctx: *const context.Context) bool {
-    const title_roi = Rect{ .x = 520, .y = 12, .w = 250, .h = 65 };
-    // 实机「双人战/仅限先发」等标题 OCR（偶发带前导箭头）、卡位徽标「出击成员固定」。
-    if (hasAnyText(ctx, title_roi, &.{ "双人战", "单骑出击", "固定编队", "固定成员", "仅限先发" })) return true;
+    // 实机卡位「出击成员固定」徽标模板（透明 mask；双人战 0.000，普通确认页 >=0.089）。
     const fixed_roi = Rect{ .x = 40, .y = 325, .w = 420, .h = 45 };
-    if (hasText(ctx, fixed_roi, "出击成员固定")) return true;
+    if (ctx.match("battle/fixed_badge_members", fixed_roi, 0.06).found) return true;
     // 无编队栏特殊页（双人战/仅限先发/受限队伍确认）没有 1..9 栏号页签：
     // 正常确认页 teamindex 命中约 0.013，特殊页 miss 0.14~0.15。OCR 偶发读空时，
     // 用「战斗开始在场但栏号模板缺失」兜底，避免误入 switchTabVerified 报 TabSwitchFailed。
@@ -719,33 +738,31 @@ pub fn hasRestrictedFormationBanner(ctx: *const context.Context) bool {
     if (ctx.match("bond_fill/编成限制", title_roi, 0.08).found) return true;
     const badge_roi = Rect{ .x = 40, .y = 310, .w = 200, .h = 80 };
     if (ctx.match("bond_fill/编队限制", badge_roi, 0.08).found) return true;
-    if (hasAnyText(ctx, title_roi, &.{ "单骑出击", "编制限制", "编成限制", "编队限制" })) return true;
-    if (hasAnyText(ctx, badge_roi, &.{ "编队限制", "编成限制", "编制限制" })) return true;
     return isFixedSupportFormationPage(ctx);
 }
 
-/// 队伍确认页「编制限制」弹窗：标题 + 窄 ROI 的「关闭」（宽 ROI 会把「关闭」压成单字「关」）。
+/// 队伍确认页「编制限制」弹窗：标题模板 + 关闭按钮模板（均不用 OCR）。
 pub fn hasFormationRestrictionPopup(ctx: *const context.Context) bool {
-    return hasText(ctx, restriction_title, "编制限制") and hasText(ctx, restriction_close, "关闭");
+    const close_roi = Rect{ .x = 500, .y = 530, .w = 290, .h = 140 };
+    const close_ok = ctx.match("popup/close_text", close_roi, 0.15).found or
+        ctx.match("enhance/close_btn", close_roi, 0.08).found or
+        ctx.match("settle/continue_close", close_roi, 0.08).found;
+    return ctx.match("bond_fill/编成限制", restriction_title, 0.10).found and close_ok;
 }
 
-/// 「自动编成执行确认」：标题 + 右侧「自动编成」按钮双证据。
+/// 「自动编成执行确认」：右侧「自动编成」按钮模板（静态 UI 不用 OCR 兜底）。
 pub fn hasAutoFormationConfirm(ctx: *const context.Context) bool {
-    // 弹窗标题/按钮 OCR 实测为空，模板命中是主证据；OCR 仅作旧版兜底。
-    return findAutoFormationConfirmBtn(ctx).hit.found or
-        (hasText(ctx, auto_formation_title, "自动编成执行确认") and
-            hasText(ctx, auto_formation_button, "自动编成"));
+    return findAutoFormationConfirmBtn(ctx).hit.found;
 }
 
 pub fn hasThirdSlotSelect(ctx: *const context.Context) bool {
-    return hasText(ctx, third_slot, "选择");
+    // 空助战位在队伍编制页显示「支援」，部分确认页显示「选择」；均为字芯 mask 模板。
+    return ctx.match("formation/support_slot_text", third_slot, 0.10).found or
+        ctx.match("battle/slot_select_text", third_slot, 0.08).found;
 }
 
 pub fn hasAutoFormation(ctx: *const context.Context) bool {
-    const text = textOf(ctx, auto_formation) orelse return false;
-    defer ctx.deps.allocator.free(text);
-    const t = std.mem.trim(u8, text, " \t\r\n");
-    return std.mem.eql(u8, t, "自") or containsAny(t, &.{ "自动编队", "自动编成", "自動編成" });
+    return findAutoFormationBtn(ctx).hit.found;
 }
 
 /// 队伍确认页左下「自动编队」按钮的搜索区（OCR 对该页失效，只能用模板）。
@@ -767,7 +784,8 @@ pub fn findAutoFormationConfirmBtn(ctx: *const context.Context) context.MatchInf
 }
 
 pub fn hasSupportHeader(ctx: *const context.Context) bool {
-    return hasText(ctx, title_wide, "助战");
+    // 负样本（编制/队伍编制页）最低约 0.071，正样本 0.000；取 0.05。
+    return ctx.match("support/header_select", title_wide, 0.05).found;
 }
 
 fn hasSkipContrast(img: *const vision.RgbaImage, cx: i32, cy: i32) bool {
@@ -800,9 +818,7 @@ fn hasSkipContrast(img: *const vision.RgbaImage, cx: i32, cy: i32) bool {
 }
 
 pub fn hasSkip(ctx: *const context.Context) bool {
-    // 白字「跳过」OCR 在国服剧情页不稳定（实测只出 "BI"），
-    // 先尝试 OCR，再走蒙版模板；模板命中时排除纯白过场屏、有「后退」按钮或非剧情右上角标题的界面。
-    if (hasAnyText(ctx, skip, &.{ "跳过", "SKIP" })) return true;
+    // 静态「跳过」按钮：仅用字芯 mask 模板（battle/跳过文字）+ 对比度门控；不再用 OCR。
     // 活动/公告类弹窗（如「终章开幕」）右上角的白 X 关闭按钮会被「跳过文字」模板以
     // 0.13 误命中（实测）；帮助弹窗关闭叉号模板精确命中（该弹窗 0.004）时不是剧情页。
     if (ctx.match("lottery/draw100_help_close_cn", top_close, 0.08).found) return false;
@@ -811,36 +827,8 @@ pub fn hasSkip(ctx: *const context.Context) bool {
     const img = ctx.frame() orelse return false;
     if (!hasSkipContrast(img, hit.x, hit.y)) return false;
     if (hasBack(ctx)) return false;
-    const non_story = [_][]const u8{
-        "交换",
-        "Shop",
-        "道具",
-        "助战",
-        "选择",
-        "编队",
-        "编制",
-        "队伍",
-        "确认",
-        "出击",
-        "迦勒底",
-        "幕间",
-        "特异点",
-        "冬木",
-        "菜单",
-        "结果",
-        "返回",
-        "关闭",
-        "召唤",
-        "强化",
-        "活动",
-        "商店",
-        "礼物",
-        "第",
-        "亚种",
-        "A.D.",
-    };
-    if (hasAnyText(ctx, skip_search, &non_story)) return false;
-    if (hasAnyText(ctx, title_wide, &non_story)) return false;
+    // 非剧情页（列表/地图/助战选择）由模板排除，避免误把静态标题页当剧情页。
+    if (isInterludeList(ctx) or isGatePage(ctx) or ctx.match("support/header_select", title_wide, 0.05).found) return false;
     return true;
 }
 
@@ -848,9 +836,10 @@ pub fn hasConfirmYes(ctx: *const context.Context) bool {
     return ctx.match("battle/是", confirm_yes, 0.08).found;
 }
 
-/// 关卡中断确认框的「是」按钮（OCR 对该弹窗识别为空，必须用模板）。
+/// 关卡中断确认框的「是」按钮（字芯 mask 模板；正样本 0.000，列表/动画/结算页 >=0.27）。
+/// 旧整块白胶囊模板会在胜利结算等白按钮画面误命中，故不再用整块矩形。
 pub fn hasQuestAbortConfirm(ctx: *const context.Context) bool {
-    return ctx.match("settle/quest_abort_yes", .{ .x = 700, .y = 500, .w = 300, .h = 100 }, 0.08).found;
+    return ctx.match("settle/quest_abort_yes_text", .{ .x = 700, .y = 500, .w = 300, .h = 100 }, 0.10).found;
 }
 
 /// 右上「跳过」文字与箭头置灰禁用（实测可用白字 luma>200，置灰 max<=140），
@@ -969,24 +958,24 @@ pub fn hasInventoryFull(ctx: *const context.Context) bool {
     return hasAnyText(ctx, inventory_full_roi, &.{ "概念礼装数已超上限", "从者数已超上限", "无法执行任务出击", "否则无法执行任务" });
 }
 
-/// 奖励/强化/解锁全屏横幅底部「请点击游戏界面」（模板 + 底部收紧 OCR）。
-/// 拆分出来供战斗动画帧低频探测（只查底部提示，不做 3 个标题 OCR）。
+/// 奖励/强化/解锁全屏横幅底部「请点击游戏界面」：字芯 mask 模板，不再用 OCR。
+/// 拆分出来供战斗动画帧低频探测（只查底部提示，不做标题模板）。
 pub fn hasTapHintBottom(ctx: *const context.Context) bool {
-    if (ctx.match("settle/tap_hint", tap_hint, 0.10).found) return true;
-    const needles = [_][]const u8{ "请点击游戏界面", "点击游戏界面", "点击屏幕", "点击继续" };
-    if (hasAnyText(ctx, tap_hint_low, &needles)) return true;
-    if (hasAnyText(ctx, tap_hint, &needles)) return true;
-    return false;
+    return ctx.match("settle/tap_hint_core", tap_hint, 0.10).found;
 }
 
-/// 奖励/强化/解锁全屏横幅「请点击游戏界面」（模板 + 收紧 OCR + 标题/副标题双证据）。
-/// 标题/副标题 OCR 只在静止帧或常规等待循环中走全量路径（战斗动画帧用 hasTapHintBottom）。
+/// 奖励/强化/解锁全屏横幅「请点击游戏界面」（底部提示 + 标题字芯模板，双证据，无 OCR）。
+/// 标题模板只在静止帧或常规等待循环中走全量路径（战斗动画帧用 hasTapHintBottom）。
 pub fn hasTapHint(ctx: *const context.Context) bool {
     if (hasTapHintBottom(ctx)) return true;
-    return (hasAnyText(ctx, reward_title, &.{ "获得报酬", "任务完成", "从者强化", "宝具强化", "技能强化", "牵绊等级提升", "羁绊等级提升", "牵绊等级提", "羁绊等级提", "从者的资料已更新", "从者币" }) or
-        hasAnyText(ctx, power_up_title, &.{ "宝具获得强化", "技能获得强化", "宝具强化", "技能强化", "从者强化", "牵绊等级提升", "羁绊等级提升", "牵绊等级提", "羁绊等级提" }) or
-        hasAnyText(ctx, power_up_subtitle, &.{ "POWER UP", "RANK UP" })) and
-        !isInterludeList(ctx) and !hasBack(ctx);
+    const left_roi = Rect{ .x = 150, .y = 40, .w = 450, .h = 150 };
+    const right_roi = Rect{ .x = 680, .y = 40, .w = 470, .h = 150 };
+    const center_roi = Rect{ .x = 470, .y = 50, .w = 570, .h = 160 };
+    const title_hit = ctx.match("settle/quest_done_title", left_roi, 0.10).found or
+        ctx.match("settle/reward_got_title", right_roi, 0.10).found or
+        ctx.match("settle/bond_level_up_title", center_roi, 0.10).found or
+        ctx.match("settle/level_up_title", center_roi, 0.10).found;
+    return title_hit and !isInterludeList(ctx) and !hasBack(ctx);
 }
 
 /// 黑/白过场过渡帧（确认跳过后短暂淡入淡出）。
@@ -996,9 +985,9 @@ pub fn isFadeScreen(ctx: *const context.Context) bool {
     return mean < 14.0 or mean > 246.0;
 }
 
-/// 过场右下角「加载中..」（断网/助战失效退出回主界面过场期间需等读条完毕再点请点击游戏界面）。
+/// 过场右下角「加载中..」（静态提示字芯模板，不再用 OCR）。
 pub fn isLoading(ctx: *const context.Context) bool {
-    return hasAnyText(ctx, .{ .x = 890, .y = 635, .w = 240, .h = 65 }, &.{ "加载中", "LOADING" });
+    return ctx.match("battle/loading_text", .{ .x = 850, .y = 620, .w = 350, .h = 100 }, 0.10).found;
 }
 
 // ---- 列表位移签名（same_list：标题色带 y 坐标 + 灰度均值双证据） ----

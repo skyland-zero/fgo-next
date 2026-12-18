@@ -282,9 +282,7 @@ pub const Battle = struct {
                         }
                     }
                     if (self.opts.skip_story and unknown_ticks >= 14 and unknown_ticks % 6 == 0) {
-                        const story_cue = il_mod.hasConfirmYes(ctx) or
-                            il_mod.hasText(ctx, il_mod.skip_search, "跳") or
-                            il_mod.hasText(ctx, il_mod.skip_search, "过");
+                        const story_cue = il_mod.hasConfirmYes(ctx) or il_mod.hasSkip(ctx);
                         if (story_cue and stepStoryDialogue(ctx, &story_blocked_tries)) {
                             unknown_ticks = 0;
                             continue;

@@ -286,8 +286,7 @@ const Runner = struct {
     }
 
     fn inGiftbox(self: *Runner) bool {
-        if (self.ctx.match("giftbox/礼物盒界面标志", giftbox_mark, th_button).found) return true;
-        return self.ocrHas(.{ .x = 1080, .y = 5, .w = 190, .h = 90 }, "礼物盒");
+        return self.ctx.match("giftbox/礼物盒界面标志", giftbox_mark, th_button).found;
     }
 
     fn navigateGiftbox(self: *Runner) bool {
@@ -332,8 +331,7 @@ const Runner = struct {
     }
 
     fn filterPanelOpen(self: *Runner) bool {
-        return self.ocrHas(filter_title_roi, "筛选设定") or
-            self.ctx.match("giftbox/筛选面板决定按钮", vision.default_rect, th_button).found;
+        return self.ctx.match("giftbox/筛选面板决定按钮", vision.default_rect, th_button).found;
     }
 
     fn setStar(self: *Runner, idx: usize, want: bool) bool {
@@ -527,11 +525,7 @@ const Runner = struct {
     }
 
     fn confirmDialog(self: *Runner) bool {
-        if (!self.ocrHas(confirm_title_roi, "确认领取") and
-            !self.ocrHas(confirm_title_roi, "確認領取") and
-            !self.ocrHas(confirm_title_roi, "受け取り確認")) return false;
-        return self.ctx.match("giftbox/领取确认按钮", receive_ok_roi, th_button).found or
-            self.ocrHas(receive_ok_roi, "领取");
+        return self.ctx.match("giftbox/领取确认按钮", receive_ok_roi, th_button).found;
     }
 
     /// 点击领取后的弹窗处理：断网重连 / 持有上限 / 确认领取。

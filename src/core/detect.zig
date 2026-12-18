@@ -233,19 +233,13 @@ pub const Detect = struct {
 
     pub fn findBattleMenuClose(self: *const Detect) ?HitPoint {
         const xp = self.find("cross", rr(1120, 70, 1240, 170), 0.08) orelse return null;
-        const title = self.ctx.ocrText(rr(510, 100, 770, 175)) catch return null;
-        defer self.ctx.deps.allocator.free(title);
-        if (std.mem.indexOf(u8, title, "战斗") != null or
-            std.mem.indexOf(u8, title, "菜单") != null or
-            std.mem.indexOf(u8, title, "桑单") != null or
-            std.mem.indexOf(u8, title, "Battle") != null)
-        {
-            return xp;
-        }
+        // 标题字芯模板（battle/menu_title）：正样本 0.000，战斗动画/技能弹窗 >=0.25。
+        if (self.has("battle/menu_title", rr(480, 50, 820, 190), 0.12)) return xp;
         return null;
     }
 
-    /// 判定「战斗菜单」内开关圆钮是否为「开」：蓝底高饱和高亮态（实测开=68% 蓝像素，关=0%）或 OCR 含「开」。
+    /// 判定「战斗菜单」内开关圆钮是否为「开」：蓝底高饱和高亮态（实测开=68% 蓝像素，关=0%）
+    /// 或开关模板 toggle_on（正样本 0.000，关态 >=0.17）。不再用 OCR。
     pub fn isBattleToggleOn(self: *const Detect, btn_rect: Rect) bool {
         const img = self.frame() orelse return false;
         const x0: i32 = @max(0, btn_rect.x);
@@ -268,9 +262,8 @@ pub const Detect = struct {
             }
         }
         if (samples > 0 and blue_hits * 8 >= samples) return true;
-        const txt = self.ctx.ocrText(btn_rect) catch "";
-        defer if (txt.len > 0) self.ctx.deps.allocator.free(txt);
-        return std.mem.indexOf(u8, txt, "开") != null;
+        const padded = Rect{ .x = btn_rect.x - 8, .y = btn_rect.y - 8, .w = btn_rect.w + 16, .h = btn_rect.h + 16 };
+        return self.ctx.match("battle/toggle_on", padded, 0.10).found;
     }
 
     pub const SkillConfirmState = enum { none, confirm, already_used };
@@ -281,16 +274,14 @@ pub const Detect = struct {
         cannot_act: bool = false,
     };
 
-    /// 检测国服「技能使用」二次确认弹窗（模板优先，缺失时由 cross + 标题 OCR 兜底；禁用态同时判「无法行动」）。
+    /// 检测国服「技能使用」二次确认弹窗（模板：对话框模板 / 标题字芯模板；禁用态同时判「无法行动」）。
     pub fn checkSkillConfirmDialog(self: *const Detect) SkillConfirmResult {
         const cross_pt = self.find("cross", rr(1040, 130, 1160, 230), 0.08);
         var dlg_pt = self.find("battle/dialog_skill_use", rr(515, 138, 740, 222), 0.14);
         if (dlg_pt == null and cross_pt != null) {
-            const title = self.ctx.ocrText(rr(535, 155, 745, 205)) catch "";
-            defer if (title.len > 0) self.ctx.deps.allocator.free(title);
-            if (std.mem.indexOf(u8, title, "技能使用") != null or std.mem.indexOf(u8, title, "使用技能") != null) {
-                dlg_pt = .{ .x = 640, .y = 178 };
-            }
+            // 标题字芯模板 battle/skill_use_title：正样本 0.006，动画/技能页 >=0.14。
+            const title_hit = self.ctx.match("battle/skill_use_title", rr(515, 138, 740, 222), 0.10);
+            if (title_hit.found) dlg_pt = .{ .x = title_hit.x, .y = title_hit.y };
         }
         const dlg = dlg_pt orelse return .{};
         // 「决定」按钮底色：亮白启用态 > 180，灰暗禁用态（「无法行动」等）<= 180。
@@ -319,9 +310,9 @@ pub const Detect = struct {
         };
     }
 
-    /// 通用结算推进提示识别（仅在「点击屏幕继续」等底部横幅真正出现时触发，绝不误触角落 HUD）。
+    /// 通用结算推进提示识别（「请点击游戏界面」字芯模板；正样本 <=0.03，动画帧 >=0.22）。
     pub fn findScreenAdvanceHint(self: *const Detect) ?HitPoint {
-        if (self.find("settle/tap_hint", rr(350, 580, 930, 700), 0.08)) |p| return p;
+        if (self.find("settle/tap_hint_core", rr(350, 580, 930, 700), 0.10)) |p| return p;
         return null;
     }
 
@@ -376,12 +367,9 @@ pub const Detect = struct {
         return self.hasDefault("dropitem", rr(110, 30, 264, 76));
     }
 
-    /// 国服「战斗结果」结算页（实测 dropitem 角标不在此页，需 OCR 双通道确认）。
+    /// 国服「战斗结果」结算页（标题字芯+描边模板；正样本 0.006，列表/动画页 >=0.16）。
     pub fn isBattleResult(self: *const Detect) bool {
-        const ctx = self.ctx;
-        const t = ctx.ocrText(rr(520, 30, 770, 90)) catch return false;
-        defer ctx.deps.allocator.free(t);
-        return std.mem.indexOf(u8, t, "战斗结果") != null;
+        return self.ctx.match("settle/result_title_text", rr(500, 20, 800, 120), 0.10).found;
     }
     pub fn isBattleDefeated(self: *const Detect) bool {
         return self.hasDefault("defeated", rr(603, 100, 690, 176));
@@ -429,12 +417,10 @@ pub const Detect = struct {
         return self.meanBrightness(rr(111, 571, 162, 610)) < 100;
     }
     pub fn isChooseFriend(self: *const Detect) bool {
-        if (self.hasDefault("choosefriend", rr(1189, 190, 1210, 243)) or
-            self.hasDefault("choosefriendex", rr(1189, 190, 1210, 243))) return true;
         if (self.isBattleFormation()) return false;
-        const txt = self.ctx.ocrText(rr(960, 0, 1275, 95)) catch return false;
-        defer self.ctx.deps.allocator.free(txt);
-        return std.mem.indexOf(u8, txt, "助战") != null;
+        // 助战选择标题字芯+描边模板（实机正样本 0.002，章节地图/编制页 >=0.071，取 0.05）。
+        // 旧 choosefriend 小图标在章节地图会误命中，故不再单独作证据。
+        return self.ctx.match("support/header_select", rr(900, 0, 1280, 95), 0.05).found;
     }
     /// pos=前排位 0..2。
     pub fn isServantFriend(self: *const Detect, pos: usize) bool {
@@ -474,7 +460,7 @@ pub const Detect = struct {
     };
 
     fn isSupportPill(self: *const Detect, img: *const vision.RgbaImage, x_base: i32) bool {
-        // 先判白色标签底占比（零 OCR 成本），命中再尝试 OCR 确认「助战」。
+        // 先判白色标签底占比（零 OCR 成本），再用「+ 助战」字芯 mask 模板确认（正样本 0.010，非助战卡 >=0.069）。
         const box = rr(105 + x_base, 204, 195 + x_base, 232);
         var white: usize = 0;
         var total: usize = 0;
@@ -491,11 +477,7 @@ pub const Detect = struct {
             }
         }
         if (total == 0 or white * 100 < total * 32) return false;
-        const text = self.ctx.ocrText(rr(105 + x_base, 200, 200 + x_base, 236)) catch {
-            return white * 100 >= total * 45;
-        };
-        defer self.ctx.deps.allocator.free(text);
-        if (std.mem.indexOf(u8, text, "助战") != null or std.mem.indexOf(u8, text, "助") != null) return true;
+        if (self.ctx.match("bond_fill/support_mark", rr(100 + x_base, 178, 210 + x_base, 214), 0.05).found) return true;
         return white * 100 >= total * 48;
     }
 
@@ -836,13 +818,8 @@ pub const Detect = struct {
             if (self.meanBrightness(rr(bx, 679, bx + 12, 684)) <= 55) continue;
             const x = 313 + 231 * @as(i32, @intCast(i));
             const roi = rr(x, 172, x + 202, 258);
-            var sealed = self.has("hougusealed", roi, 0.52) or
+            const sealed = self.has("hougusealed", roi, 0.52) or
                 self.has("charasealed", roi, 0.52);
-            if (!sealed) {
-                const txt = self.ctx.ocrText(roi) catch "";
-                defer if (txt.len > 0) self.ctx.deps.allocator.free(txt);
-                if (std.mem.indexOf(u8, txt, "封印") != null) sealed = true;
-            }
             v.* = !sealed;
         }
         return out;
