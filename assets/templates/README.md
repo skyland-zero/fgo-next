@@ -156,7 +156,7 @@ AGPL-3.0）`assets/resource/cn/image/`，已登记：
 |---|---|---|
 | `support/header_select.png`（220×58） | fgo-davinci-workshop（MIT）`support_extra_class_filter_closed_cn.png` 归一化 1280×720 裁剪 | 正：该页 0.0000、实机 `back_int1.jpg` 0.0024；负：幕间列表 0.0816、编制/队伍编制页 0.071~0.079、战斗帧 ≥0.81；`isChooseFriend`/导航 atSupport，thr 0.05 |
 | `support/back_text.png`（130×48） | 同上，左上「返回」深色字 mask | 正：0.0084 / 实机 0.0135；负：地图/关闭/编队页 ≥0.20，`findBack`，thr 0.10 |
-| `battle/menu_title.png`（210×62） | MuMu 国服实机截图 `battle_menu_1280.jpg` | 正：0.0000；负：战斗动画/技能页 ≥0.25；`findBattleMenuClose`，thr 0.12 |
+| `battle/menu_title.png`（164×44） | MuMu 国服实机截图（2026-12-18 战斗菜单帧，1280×720 归一化）紧贴标题裁剪 `(556,90,164,44)`，仅保留亮度≥100 的字芯/蓝描边 | 正：实机菜单 0.0066；负：R 帧关闭菜单后 ROI 内 1.408~1.449（旧 210×62 版把标题上方亮背景裁入 mask，暗背景战斗里误匹配「撤退」白按钮导致菜单无法确认）；`findBattleMenuClose` 标题确认 + 叉号定位，thr 0.12 |
 | `battle/setting_skill.png`、`setting_np.png`、`setting_shorten.png` | 同上（战斗菜单三行设置标签） | 正：各 0.0000；负：动画/技能页 ≥0.22；`turn.ensureBattleSettingsOptimal`，thr 0.10 |
 | `battle/toggle_on.png`（52×48） | 同上（「缩短敌人消失时间」开态圆钮） | 正：0.0000；关态 0.17；`isBattleToggleOn` 辅助，thr 0.10 |
 | `battle/retreat_decide.png`（125×48） | MuMu 国服截图 `battle_retreat_confirm_1280.jpg`；另用 MaaFgo fixture `interlude/cn_retreat_confirmation.png`（AGPL-3.0）交叉对拍 | 正：0.0000 / 0.0170；负：动画帧 ≥0.42；`task_interlude.retreatAfterDefeat` 确认按钮，thr 0.10 |

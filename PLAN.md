@@ -582,6 +582,11 @@ data: {"kind":"frame","seq":77,"time":"…"}
   - **验证**：按单测纪律未跑 `zig build test`；`zig build dev-mcp -Doptimize=Debug --prefix <temp>` 与 `zig build --prefix <temp>` 均 exit 0；`dev/devbuild.ps1 -Target mcp` 重建并重启 `dev/watch_supervisor.mjs`，实机连续完成战斗（02:32:56、02:36:27、02:40:03 胜利）与下一关编队比对/开战，无停机无告警。
   - **待补（无实拍正样本，暂留 fail-closed OCR）**：detect.findEnemyStatusClose 标题、detect.checkSkillConfirmDialog「无法行动」徽标、detect_interlude.hasInventoryFull、support.findGuestNpcCard「客将」；以及 mail/lottery/scan/story_observe/nav_guard 中少量静态标签 OCR，待补录实拍样本后按同样流程替换。
 
+- ✅ 战斗菜单标题 mask 修复与防卡死加固（2026-12-18）：
+  - 根因：旧 `battle/menu_title.png`（210×62）把标题上方亮背景裁入 mask（opaque 前 8 行全宽灰白），暗背景战斗中在标题位完全失配（ROI 0.427），却在「撤退」白按钮上误命中（0.035），导致 `ensureBattleSettingsOptimal` 确认不了菜单并残留菜单遮罩，底层「攻击」按钮仍可见使战斗循环把回合数空转（一次重启后 6s/回合涨到 30+）。
+  - 修复：按实机战斗菜单帧重裁字芯/描边 mask（164×44，ROI 正 0.0066；关闭菜单后 ROI 负 1.408~1.449）；`ensureBattleSettingsOptimal` 菜单等待放宽到 14×150ms，标题漏识别但命中右上关闭叉号模板时自动关闭恢复；`battle.zig` 回合开始分支先识别并关闭残留「战斗菜单」再计回合；`detect.findTopRightCross` 拆出叉号检测。
+  - 验证：临时 prefix `zig build dev-mcp` 与 `zig build` exit 0；`dev/devbuild.ps1 -Target mcp` 重建并重启 watcher：02:52:52 战斗设置核对完成（关/关/开，无误触开关），02:53:42 战斗胜利（回合 2），02:53:52 正常进入下一幕间流程，不再误报「确认关卡中断弹窗」（`settle/quest_abort_yes_text` 生效）。
+
 ## 5. 编译与资源纪律
 
 - 依赖预算：除 `third_party/` 的单头文件外零外部依赖；新增任何库先过

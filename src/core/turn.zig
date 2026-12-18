@@ -188,17 +188,31 @@ fn ensureBattleSettingsOptimal(ctx: *context.Context, detect: *detect_mod.Detect
     tapPoint(ctx, menu_btn);
     _ = ctx.sleepMs(240);
     var close_pt: ?detect_mod.HitPoint = null;
+    // 模板匹配很快；给足菜单开启动画时间（旧 OCR 路径每轮耗时长掩盖了 780ms 上限）。
     var tries: usize = 0;
-    while (tries < 6 and !ctx.isCancelled()) : (tries += 1) {
+    while (tries < 14 and !ctx.isCancelled()) : (tries += 1) {
         refreshOrLog(ctx);
         if (detect.findBattleMenuClose()) |xp| {
             close_pt = xp;
             break;
         }
-        _ = ctx.sleepMs(90);
+        _ = ctx.sleepMs(150);
     }
     const xp = close_pt orelse {
-        ctx.log("warn", "未能确认打开「战斗菜单」，跳过本次战斗设置调整");
+        // 未确认标题时不盲点设置项；若只是标题漏识别，用关闭叉号模板把菜单收掉，避免菜单残留挡住选卡。
+        if (detect.findTopRightCross()) |cross_pt| {
+            ctx.log("warn", "未能确认「战斗菜单」标题，但检测到关闭叉号，尝试关闭菜单");
+            tapPoint(ctx, cross_pt);
+            var ct: usize = 0;
+            while (ct < 8 and !ctx.isCancelled()) : (ct += 1) {
+                _ = ctx.sleepMs(120);
+                refreshOrLog(ctx);
+                if (detect.findTopRightCross() == null) break;
+                if (ct == 2) tapPoint(ctx, cross_pt);
+            }
+        } else {
+            ctx.log("warn", "未能确认打开「战斗菜单」，跳过本次战斗设置调整");
+        }
         ctx.team_cache.battle_settings_ok = true;
         ctx.updateTeamProfile(ctx.team_cache);
         return;
@@ -223,16 +237,18 @@ fn ensureBattleSettingsOptimal(ctx: *context.Context, detect: *detect_mod.Detect
     }
     if (verified_any) {
         ctx.log("info", "战斗设置核对完成（技能使用确认=关, 宝具动画匀速=关, 缩短敌人消失时间=开）");
+    } else {
+        ctx.log("warn", "战斗菜单已打开但三行设置标签模板均未命中（保留原设置）");
     }
 
     tapPoint(ctx, xp);
     _ = ctx.sleepMs(160);
     var close_tries: usize = 0;
-    while (close_tries < 6 and !ctx.isCancelled()) : (close_tries += 1) {
+    while (close_tries < 10 and !ctx.isCancelled()) : (close_tries += 1) {
         refreshOrLog(ctx);
         if (detect.findBattleMenuClose() == null and detect.isTurnBegin()) break;
         if (close_tries == 2) tapPoint(ctx, xp);
-        _ = ctx.sleepMs(90);
+        _ = ctx.sleepMs(120);
     }
     ctx.team_cache.battle_settings_ok = true;
     ctx.updateTeamProfile(ctx.team_cache);

@@ -231,9 +231,14 @@ pub const Detect = struct {
         return xp;
     }
 
+    /// 右上角关闭叉号（仅叉号模板，不校验标题；供菜单漏识别时的安全关闭恢复路径）。
+    pub fn findTopRightCross(self: *const Detect) ?HitPoint {
+        return self.find("cross", rr(1120, 70, 1240, 170), 0.08);
+    }
+
     pub fn findBattleMenuClose(self: *const Detect) ?HitPoint {
-        const xp = self.find("cross", rr(1120, 70, 1240, 170), 0.08) orelse return null;
-        // 标题字芯模板（battle/menu_title）：正样本 0.000，战斗动画/技能弹窗 >=0.25。
+        const xp = self.findTopRightCross() orelse return null;
+        // 标题字芯模板（battle/menu_title）：正样本（实机）0.007，菜单 ROI 内战斗/选卡负样本 >1.4。
         if (self.has("battle/menu_title", rr(480, 50, 820, 190), 0.12)) return xp;
         return null;
     }

@@ -147,6 +147,14 @@ pub const Battle = struct {
                 continue;
             };
             if (self.detect.isTurnBegin()) {
+                // 战斗菜单/弹窗遮罩未关闭时底层「攻击」按钮仍可见，会被误判为回合开始而空转回合数。
+                if (self.detect.findBattleMenuClose()) |xp| {
+                    ctx.log("warn", "战斗中检测到「战斗菜单」未关闭，先关闭菜单");
+                    const n = vision.toNormalized(xp.x, xp.y);
+                    ctx.tap(n.x, n.y) catch {};
+                    _ = ctx.sleepMs(240);
+                    continue;
+                }
                 if (result.turns > 0) {
                     const p = ctx.takePerf();
                     total_refresh += p.refresh_count;
