@@ -44,6 +44,8 @@ const SessionImpl = struct {
     sess: *c.OrtSession,
     in_name: [*:0]const u8,
     out_name: [*:0]const u8,
+    /// 每次 Run 后回收未使用的 CPU arena chunk（动态宽度 OCR 的 arena 按历史峰值保留内存）。
+    run_options: ?*c.OrtRunOptions = null,
 };
 
 pub const OrtOcr = struct {
@@ -204,6 +206,34 @@ pub const OrtOcr = struct {
                 }
             }
         }
+        // OCR 输入宽度随文本行宽度/批大小变化（rowText 4×335×36 即可把默认 BFC arena 从 ~40MB 推到 ~92MB），
+        // 且 arena 默认不归还系统。用 ORT 1.17 RunOption 在每次 Run 后回收未用 chunk：真实幕间场景
+        // OCR 内存 93MB→42~49MB，总耗时基本不变（实测 2311ms vs 2298ms）。失败仅告警、不阻断 OCR。
+        var run_options: ?*c.OrtRunOptions = null;
+        if (self.api.CreateRunOptions) |create_ro| {
+            if (self.api.ReleaseRunOptions != null) {
+                self.check(create_ro(&run_options)) catch {
+                    std.debug.print("[warn] ocr ort: CreateRunOptions 失败，跳过 arena shrinkage\n", .{});
+                    run_options = null;
+                };
+            }
+        }
+        if (run_options) |ro| {
+            if (self.api.AddRunConfigEntry) |add_cfg| {
+                if (add_cfg(ro, "memory.enable_memory_arena_shrinkage", "cpu:0")) |st| {
+                    std.debug.print("[warn] ocr ort: arena shrinkage 配置失败: {s}\n", .{self.api.GetErrorMessage.?(st)});
+                    self.api.ReleaseStatus.?(st);
+                    self.api.ReleaseRunOptions.?(ro);
+                    run_options = null;
+                }
+            } else {
+                self.api.ReleaseRunOptions.?(ro);
+                run_options = null;
+            }
+        }
+        errdefer if (run_options) |ro| {
+            if (self.api.ReleaseRunOptions) |rel| rel(ro);
+        };
         if (intra_threads > 0) {
             self.check(self.api.SetIntraOpNumThreads.?(opts.?, intra_threads)) catch return error.OrtUnavailable;
             self.check(self.api.SetInterOpNumThreads.?(opts.?, 1)) catch return error.OrtUnavailable;
@@ -224,6 +254,7 @@ pub const OrtOcr = struct {
             .sess = sess.?,
             .in_name = @ptrCast(in_name),
             .out_name = @ptrCast(out_name),
+            .run_options = run_options,
         };
         return impl;
     }
@@ -263,6 +294,9 @@ pub const OrtOcr = struct {
     fn releaseSession(self: *OrtOcr, s: *SessionImpl) void {
         _ = self.api.AllocatorFree.?(self.ort_alloc, @constCast(s.in_name));
         _ = self.api.AllocatorFree.?(self.ort_alloc, @constCast(s.out_name));
+        if (s.run_options) |ro| {
+            if (self.api.ReleaseRunOptions) |rel| rel(ro);
+        }
         self.api.ReleaseSession.?(s.sess);
         self.allocator.destroy(s);
     }
@@ -275,7 +309,7 @@ pub const OrtOcr = struct {
         const out_names = [_][*:0]const u8{sess.out_name};
         const inputs = [_]*c.OrtValue{in_val.?};
         var out: ?*c.OrtValue = null;
-        try self.check(self.api.Run.?(sess.sess, null, &in_names, &inputs, 1, &out_names, 1, &out));
+        try self.check(self.api.Run.?(sess.sess, sess.run_options, &in_names, &inputs, 1, &out_names, 1, &out));
         return out.?;
     }
 
@@ -619,7 +653,7 @@ pub const OrtOcr = struct {
                 const bw: i32 = @intFromFloat(maxx - minx);
                 const bh: i32 = @intFromFloat(maxy - miny);
                 std.debug.print("[ocrbox] #{d} x={d} y={d} w={d} h={d} W={d} conf={d:.2} text={s}\n", .{
-                    i, @as(i32, @intFromFloat(minx)), @as(i32, @intFromFloat(miny)), bw, bh, widths[i], b.score,
+                    i,                                       @as(i32, @intFromFloat(minx)), @as(i32, @intFromFloat(miny)), bw, bh, widths[i], b.score,
                     if (i < results.len) results[i] else "",
                 });
             }
@@ -1109,10 +1143,10 @@ test "ctc 贪心解码折叠与置信度" {
     const testing = std.testing;
     // classes: 0=blank 1='a' 2='b'；序列 a a blank b -> "ab"
     const probs = [_]f32{
-        0.1, 0.8, 0.1,
-        0.2, 0.7, 0.1,
+        0.1, 0.8,  0.1,
+        0.2, 0.7,  0.1,
         0.9, 0.05, 0.05,
-        0.1, 0.1, 0.8,
+        0.1, 0.1,  0.8,
     };
     const dict = [_][]const u8{ "a", "b" };
     var aw = std.Io.Writer.Allocating.init(testing.allocator);

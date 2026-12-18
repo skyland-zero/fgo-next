@@ -572,6 +572,7 @@ data: {"kind":"frame","seq":77,"time":"…"}
   - **验证备注**：按单测纪律未跑 `zig build test`；`dev/devbuild.ps1 -Target mcp` 通过；已重启 `dev/watch_supervisor.mjs` 持续自动刷幕间。
   - **固定助战/无栏编队确认页**（`detect_interlude.isFixedSupportFormationPage`）：连续刷幕间途中遇到「双人战」（仅 2 名固定 NPC 助战、`变更配置` 为灰色不可用，OCR 标题「→双人战」、徽标「出击成员固定」）导致 `applyLineup` 报 NotAtFormationPage 停机；新增识别：标题/徽标 OCR 文字证据 + 结构兜底（`battlebegin` 命中且 `bond_fill/config_change` 在 0.15 宽松阈值下也不命中；离线对拍双人战页 config=0.383/begin=0.0055，正常确认页 config=0.017/begin=0.0055，编辑页 begin≥0.27），`hasRestrictedFormationBanner` 命中后跳过编队写入直接开战；同页型「仅限先发/限定3骑出击」也命中并跳过写入，实机连续 3 场均胜利后恢复普通编队比对与战斗。
   - **无栏号特殊编队页兜底**：再遇「仅限先发」页 OCR 偶发读空导致漏判受限、进入 `applyLineup` 后 `switchTabVerified` 因顶部无 1..9 栏号而报 TabSwitchFailed；`isFixedSupportFormationPage` 增补标题关键字「仅限先发」与结构兜底（`battlebegin` 在场且 `teamindex` 栏号模板在 (452,34,376,28) 不命中；离线对拍：仅限先发页 config=0.017/begin=0.0055/teamindex=0.147 miss，受限确认页 config=0.017/begin=0.0055/teamindex=0.153 miss，正常确认页 config=0.017/begin=0.0055/teamindex=0.0135 hit），命中后直接跳过编队写入开战。
+  - **OCR arena 回收优化**（`src/ort.zig`）：PP-OCRv4 rec 默认 BFC arena 按历史峰值保留（实测真实幕间列表 `rowText` 4×335×36 批识别即把 ORT 私有内存 41→92MB）；给会话创建 `OrtRunOptions` 并配置 `memory.enable_memory_arena_shrinkage="cpu:0"`，`runBatch` 传入该 RunOptions，`releaseSession` 释放；API 缺失/配置失败仅告警不阻断 OCR。真实场景对照（真实战斗帧+项目 ROI）：默认稳态 93.5MB/2298ms，shrink 稳态 42–49MB/2311ms，`DisableCpuMemArena` 37.7MB/3660ms(+59%)，仅关 mem pattern 无收益(93.1MB/2312ms)，关 arena+mem pattern 34.6MB/5536ms。
 
 ## 5. 编译与资源纪律
 
