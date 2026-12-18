@@ -694,14 +694,19 @@ pub fn hasRestriction(ctx: *const context.Context) bool {
 /// 这类关卡没有可写入的编队栏，必须跳过编队写入并沿用当前 NPC 编队直接开战。
 pub fn isFixedSupportFormationPage(ctx: *const context.Context) bool {
     const title_roi = Rect{ .x = 520, .y = 12, .w = 250, .h = 65 };
-    // 实机「双人战」标题 OCR 为「→双人战」、卡位徽标为「出击成员固定」；OCR 偶发读空时由结构证据兜底。
-    if (hasAnyText(ctx, title_roi, &.{ "双人战", "单骑出击", "固定编队", "固定成员" })) return true;
+    // 实机「双人战/仅限先发」等标题 OCR（偶发带前导箭头）、卡位徽标「出击成员固定」。
+    if (hasAnyText(ctx, title_roi, &.{ "双人战", "单骑出击", "固定编队", "固定成员", "仅限先发" })) return true;
     const fixed_roi = Rect{ .x = 40, .y = 325, .w = 420, .h = 45 };
     if (hasText(ctx, fixed_roi, "出击成员固定")) return true;
+    // 无编队栏特殊页（双人战/仅限先发/受限队伍确认）没有 1..9 栏号页签：
+    // 正常确认页 teamindex 命中约 0.013，特殊页 miss 0.14~0.15。OCR 偶发读空时，
+    // 用「战斗开始在场但栏号模板缺失」兜底，避免误入 switchTabVerified 报 TabSwitchFailed。
     const start_roi = Rect{ .x = 1070, .y = 632, .w = 200, .h = 78 };
+    if (!ctx.match("battlebegin", start_roi, 0.06).found) return false;
+    const tab_roi = Rect{ .x = 452, .y = 34, .w = 376, .h = 28 };
+    if (!ctx.match("teamindex", tab_roi, 0.05).found) return true;
     const confirm_roi = Rect{ .x = 160, .y = 640, .w = 125, .h = 75 };
-    return ctx.match("battlebegin", start_roi, 0.06).found and
-        !ctx.match("bond_fill/config_change", confirm_roi, 0.15).found;
+    return !ctx.match("bond_fill/config_change", confirm_roi, 0.15).found;
 }
 
 /// 受限关卡的在编队/队伍确认页标记（如「单骑出击」标题、卡位上的「编队限制」徽标、
