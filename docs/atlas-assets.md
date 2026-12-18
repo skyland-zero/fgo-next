@@ -35,21 +35,21 @@ Atlas 的数据由游戏文件提取，区服选 `CN`（国服），避免混用
 
 ## 抓取工具
 
-`dev/fgo_assets.zig`，可执行文件 `fgo-assets.exe`：
+`dev/game_assets.zig`，可执行文件 `automation-assets.exe`：
 
 ```powershell
 pwsh -NoProfile -File dev/devbuild.ps1 -Target assets   # 增量编译（Debug）
 
-zig-out\bin\fgo-assets.exe manifest                    # 生成 URL 清单（不提交）
-zig-out\bin\fgo-assets.exe servant-face                # 抓 Faces → servant_face_cn/
-zig-out\bin\fgo-assets.exe servant-card                # 抓 CharaGraph → servant_card_cn/（下载即转 JPG）
-zig-out\bin\fgo-assets.exe compact-card                # 把已下载的卡面 PNG 批量转 JPG 并删原图
-zig-out\bin\fgo-assets.exe equip-face                  # 抓 EquipFaces → equipfaces_cn/
-zig-out\bin\fgo-assets.exe mystic-code                  # 抓御主礼装图标 → mystic_codes_cn/
-zig-out\bin\fgo-assets.exe servant-command              # 抓指令卡图 → servant_command_cn/
-zig-out\bin\fgo-assets.exe gen-servant-slices --force    # 从 CN Faces+Commands 生成 servant/<No>/ 切片
-zig-out\bin\fgo-assets.exe patch-missing               # 只补 games/fgo/assets/atlas_fallback.tsv 里的缺失项
-zig-out\bin\fgo-assets.exe all                         # 以上全部
+zig-out\bin\automation-assets.exe manifest                    # 生成 URL 清单（不提交）
+zig-out\bin\automation-assets.exe servant-face                # 抓 Faces → servant_face_cn/
+zig-out\bin\automation-assets.exe servant-card                # 抓 CharaGraph → servant_card_cn/（下载即转 JPG）
+zig-out\bin\automation-assets.exe compact-card                # 把已下载的卡面 PNG 批量转 JPG 并删原图
+zig-out\bin\automation-assets.exe equip-face                  # 抓 EquipFaces → equipfaces_cn/
+zig-out\bin\automation-assets.exe mystic-code                  # 抓御主礼装图标 → mystic_codes_cn/
+zig-out\bin\automation-assets.exe servant-command              # 抓指令卡图 → servant_command_cn/
+zig-out\bin\automation-assets.exe gen-servant-slices --force    # 从 CN Faces+Commands 生成 servant/<No>/ 切片
+zig-out\bin\automation-assets.exe patch-missing               # 只补 games/fgo/assets/atlas_fallback.tsv 里的缺失项
+zig-out\bin\automation-assets.exe all                         # 以上全部
 ```
 
 可选参数：`--limit N`（只抓前 N 个 from者，按 id 计）、`--force`（覆盖已有文件）、`--out DIR`。
@@ -70,7 +70,7 @@ zig-out\bin\fgo-assets.exe all                         # 以上全部
 | `servant_face/` | `servant_face_cn/` | 列表/助战/选人的脸像匹配 |
 | `EquipFaces/list/`、`EquipFaces/team/` | `equipfaces_cn/` | 概念礼装匹配 |
 | `NarrowFigures/` | `servant_card_cn/` | 编队页特征识别（卡面 JPG 360px/q85） |
-| `servant/<No>/portrait.png`、`card.png` | 同名，由 `fgo-assets.exe gen-servant-slices` 从 CN Faces+Commands 重新生成（475 个从者） | 战斗卡牌归属 |
+| `servant/<No>/portrait.png`、`card.png` | 同名，由 `automation-assets.exe gen-servant-slices` 从 CN Faces+Commands 重新生成（475 个从者） | 战斗卡牌归属 |
 
 旧目录保留作历史兼容，但自动化不再引用。编队卡 ROI 与礼装 ROI 沿用旧几何，
 模板尺寸已变，需要在真机上复核阈值/偏移。
@@ -93,7 +93,7 @@ zig-out\bin\fgo-assets.exe all                         # 以上全部
 
 ## 新增任务的规矩
 
-1. 先在本文件确认需要的图族是否已下载；没有就用 `fgo-assets.exe manifest` + 对应命令补。
+1. 先在本文件确认需要的图族是否已下载；没有就用 `automation-assets.exe manifest` + 对应命令补。
 2. 不要从 Mooncell / MaaFgo / FGO-py 或账号截图另抓一套；已有 JP 源资源仅作历史兼容。
 3. 图族混用前先确认页面分组：Atlas 的「卡面」是 `charaGraph`，「缩略图」才是 `faces`，
    仓库里的 `NarrowFigures/`（185×184）与 Atlas 的 `narrowFigure`（148×375）不是同一类图。

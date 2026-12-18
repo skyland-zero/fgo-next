@@ -1,4 +1,4 @@
-// fgo_opencv_shim: Zig -> OpenCV 模板匹配 extern "C" 边界。
+// automation_opencv_shim: Zig -> OpenCV 模板匹配 extern "C" 边界。
 //
 // 由 build_opencv_shim.ps1 构建（OpenCV 5.1.0 只链 core+imgproc，去掉
 // IPP/OpenCL/FFMPEG，CPU 分发只留 AVX2，静态 CRT，动态链接进本 DLL）。

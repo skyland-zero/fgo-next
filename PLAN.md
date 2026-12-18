@@ -1,10 +1,10 @@
-# fgo-next 实施方案（定版）
+# automation 实施方案（定版）
 
 ## 1. 定版决策
 
 | 项 | 决定 | 理由 |
 |---|---|---|
-| 后端语言 | Zig（单可执行文件 `fgo-server`） | 编译快（惰性编译、零依赖）；性能 C 级；无 GC、资源低 |
+| 后端语言 | Zig（单可执行文件 `automation-server`） | 编译快（惰性编译、零依赖）；性能 C 级；无 GC、资源低 |
 | 前端 | NSH TSX（`ui/`，nsh CLI 0.9.0） | 原生渲染，TSX 热更新零编译；不用 Electron |
 | 通信 | HTTP 命令面 + SSE 事件面 + HTTP 截图拉取 |  DTO/路由；SSE 补发语义与长轮询游标一致但连接更干净 |
 | 默认端口 | 60715（开发 60716） | 含生日 0715。60715 在 Windows 临时端口段内，启动做 60715→60724 顺延兜底 |
@@ -16,23 +16,27 @@
 ## 2. 目录（骨架现状）
 
 ```
-build.zig / build.zig.zon   构建：模块、-Dort 开关、test 步
-framework/main.zig              入口：参数/顺延监听/每连接一线程
-framework/protocol/api.zig      DTO + 路由常量（与 ui/src/types.ts 镜像）
-framework/protocol/http_server.zig  命令面路由（骨架：真实响应 version/status/devices/tasks）
-framework/protocol/sse.zig      事件面（骨架：首帧 status + 心跳；Phase 1 做环形缓冲+补发）
-framework/engine/engine.zig     状态机 + 帧缓存（骨架：仅状态字段）
-framework/device/               Device 接口 + ADB/MuMu/Replay 实现（骨架桩）
-framework/vision/vision.zig     RgbaImage/Rect/Template + 匹配占位（Phase 2 真实现）
-framework/vision/templates.zig  模板商店占位（Phase 2 懒加载+热重载）
-framework/vision/ocr.zig framework/vision/ort.zig  OCR 接口+空实现；ORT 绑定 Phase 6
-games/fgo/core/                 FGO 逻辑层（Phase 3b-2b 迁入；Phase 3-4）
-games/fgo/native/               FGO native 任务/流程操作/HTTP 与 MCP 扩展
-games/fgo/templates/            FGO 模板图（Phase 3a 迁入）
-games/fgo/tables/               生成表 TSV（Phase 3a 迁入）
-third_party/                vendored 的 stb/miniz/ORT 头文件（见其 README）
-ui/                         NSH 应用（nsh init --template ts 生成后改造）
-dev/smoke.ps1               一条龙冒烟
+build.zig / build.zig.zon   构建：模块、-Dort 开关、test 步、dev-mcp/dev-server、flow-types
+games/fgo/host/server_main.zig  automation-server 入口（参数/顺延监听/每连接一线程）
+games/fgo/host/mcp_main.zig     automation-mcp 入口（stdio MCP，复用 Engine）
+framework/protocol/api.zig      DTO + 路由常量（协议 v2，与 ui/src/types.ts 镜像）
+framework/protocol/http_server.zig  命令面路由（真实响应 version/game/status/devices/tasks 等）
+framework/protocol/sse.zig      事件面（环形缓冲 + Last-Event-ID 补发 + 心跳）
+framework/extension/            能力/事件/状态/生命周期/LogObserver 注册表与 GameHost
+framework/host.zig              host 通用辅助（game pack 解析、应用、shrinkStdIoStack）
+framework/app_paths.zig         数据目录 %LOCALAPPDATA%\automation + legacy 目录迁移
+framework/engine/engine.zig     通用状态机/扩展注册表/事件/帧缓存/策略重载
+framework/engine/context.zig    通用 Context/CancelToken + user_data
+framework/device/               Device 接口 + ADB/MuMu/Replay 实现
+framework/vision/               vision/templates/ocr/ort/stb/opencv_shim/jpeg/png
+games/fgo/core/                 FGO 逻辑层 + team.zig（编队画像上下文扩展）
+games/fgo/native/               FGO native 任务/运行态/HTTP 与 MCP 扩展
+games/fgo/templates/            FGO 模板图
+games/fgo/tables/               生成表 TSV
+games/fgo/flows/ games/fgo/types/  TS 流程与类型片段（flow_ext.d.ts）
+third_party/                    vendored 的 stb/quickjs/ORT 头文件（见其 README）
+ui/                             NSH 应用（协议 v2 前端）
+dev/smoke.ps1                   一条龙冒烟
 ```
 
 ## 3. 通信协议
@@ -41,8 +45,9 @@ dev/smoke.ps1               一条龙冒烟
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/status` | 状态快照（兼启动探针） |
-| GET | `/api/version` | `{"impl":"zig","protocol":1,"version":"0.1.0"}` 握手 |
+| GET | `/api/status` | 状态快照（核心字段 + `game:{id,state}`，兼启动探针） |
+| GET | `/api/version` | `{"impl":"zig","protocol":2,"version":"0.1.0"}` 握手 |
+| GET | `/api/game` | 游戏包元数据 `{id,displayName,capabilities,events}` |
 | GET | `/api/devices` | 设备列表 |
 | POST | `/api/device/connect` | `{"serial":""}` |
 | GET | `/api/tasks` | 任务定义（UI 动态表单数据源） |
@@ -75,7 +80,7 @@ data: {"kind":"frame","seq":77,"time":"…"}
 ### 3.3 生命周期
 
 1. UI 先探 `/api/status`：通 → attach 手动启动的后端（关 UI 续跑保留）；
-2. 不通且开关开 → `process.spawn` 拉起同目录 `fgo-server.exe`，传 `-addr/-templates/-ocr` 绝对路径；绑定被占时后端顺延端口并在 stdout 打印 `[info] fgo-server listening host:port`，UI 解析对齐；
+2. 不通且开关开 → `process.spawn` 拉起 `automation-server.exe`（默认仓库 `zig-out/bin` 路径，可用 `AUTOMATION_BACKEND_EXE/AUTOMATION_REPO_ROOT/AUTOMATION_GAME_DIR` 覆盖），传 `-addr/-game`；绑定被占时后端顺延端口并在 stdout 打印 `[info] automation-server listening host:port`，UI 解析对齐；
 3. spawn 模式 UI 退出连带杀后端。`process.execute` 精确路径授权问题在 Phase 0 验证，退路：不声明 capabilities 或手动启动模式。
 
 ## 4. 阶段与验收闸
@@ -89,13 +94,13 @@ data: {"kind":"frame","seq":77,"time":"…"}
 | 4 日常任务 | mail/daily/navigate/support/material | 对应单测移植全绿 |
 | 5 MuMu 通道 | FFI 9 函数 + 进程路径定位（平移） | 真机 MuMu 截图+点击 |
 | 6 OCR | rec-only（ORT）→ det 全帧后处理 |  |
-| 7 切换打包 | 组装 `dist/`（NSH app + fgo-server.exe + onnxruntime.dll + assets） | 双通道真机 farm 全程验收 |
+| 7 切换打包 | 组装 `dist/`（NSH app + automation-server.exe + onnxruntime.dll + assets） | 双通道真机 farm 全程验收 |
 
 ### 进度记录
 
 - **2026-12-13 骨架落地**（工程 `D:\Coding\fgo-next`，已 `git init`，未提交）：
   - 环境确认：Zig 0.16.0、NSH 0.9.0（本机均已安装）。
-  - 后端：`zig build` 通过，产物 `zig-out/bin/fgo-server.exe`（约 2.07 MB）；
+  - 后端：`zig build` 通过，产物 `zig-out/bin/automation-server.exe`（约 2.07 MB）；
     `zig build test` 全绿（网地址解析、RFC3339 格式化、回放设备计数、取消令牌、卡牌占位等）。
   - 冒烟：`dev/smoke.ps1` 通过——`/api/version`、`/api/status`、`/api/tasks` 返回正常，
     SSE（`/api/events`）收到首帧 `id: 1 / event: status / data: {...}`。
@@ -125,7 +130,7 @@ data: {"kind":"frame","seq":77,"time":"…"}
     （空 serial 自动选首个就绪设备，warmup 截图成功才算连上，错误翻译 unauthorized/offline）、
     `/api/screenshot`（无任务时现抓一帧刷新缓存，JPEG + `X-Frame-Seq` 头）。
   - 验证证据：`zig build`/`zig build test` 全绿（22 例，含新解析/解码/转义单测）；
-    环境门控真机测试 `FGO_ADB_TEST=auto zig build test` 通过（对 MuMu ADB 口
+    环境门控真机测试 `AUTOMATION_ADB_TEST=auto zig build test` 通过（对 MuMu ADB 口
     截图+tap+swipe+key+text）；`dev/smoke.ps1` 扩展后全绿（devices 见三台 MuMu ADB 口、
     connect 成功、status connected、screenshot 回 1280×720 JPEG 且带 seq 头）；
     前端 `nsh check/test/build` 通过（设备列表点选连接 + Image 预览已接线，
@@ -152,7 +157,7 @@ data: {"kind":"frame","seq":77,"time":"…"}
     SSE 手工实测断线补发（Last-Event-ID: 11 重连后直接续 id 12，无合成首帧）；
     前端补 开始预览/停止/重载模板 按钮，`nsh check/test/build` 全绿。
 - **2026-12-13 D2 MuMu 高速通道落地**（详见 `docs/device-connection.md` 第 4 节）：
-  - `framework/device/device_mumu.zig`：Paths 定位（`FGO_MUMU_PATH`→进程→常见路径，nx_main/shell 双布局）、
+  - `framework/device/device_mumu.zig`：Paths 定位（`AUTOMATION_MUMU_PATH`→进程→常见路径，nx_main/shell 双布局）、
     MuMuManager info/version 子进程与 JSON 解析、版本门槛（< 6.3.2.0 时列表标注且 connect 拒绝并指引 ADB）、
     nemu 9 函数加载（自声明 kernel32 LoadLibraryExW/GetProcAddress——0.16 的 std.DynLib 在 Windows 是 compileError）、
     句柄注册表+引用计数、截图回绕翻转与分辨率变化内部重试、触摸（pointer 从 1 起、16ms move 插值、整段手势持锁）、
@@ -160,12 +165,12 @@ data: {"kind":"frame","seq":77,"time":"…"}
   - `framework/device/device_mumu_win.zig`：Toolhelp 进程快照定位 MuMuNxDevice.exe 反推根目录（0.16 无此绑定，自声明 extern）。
   - 引擎：`/api/devices` 合并（MuMu 运行中条目在前，同台双入口）、connect 空 serial 优先 MuMu、空错误可读。
   - 验证证据：单测全绿（实例 JSON/版本门槛边界/键码关键项/序列号/行翻转）；
-    门控真机测试 `FGO_MUMU_TEST=auto` 直跑 test.exe 31/31（实例 0 帧 1280×720、连拍 20 帧 capture 平均约 5ms、tap/swipe/key/text 通）——注：经 `zig build test` 跑时 DLL 的 printf 会污染 runner 的 stdout 协议行（测试本身通过，直跑 exe 为准）；
+    门控真机测试 `AUTOMATION_MUMU_TEST=auto` 直跑 test.exe 31/31（实例 0 帧 1280×720、连拍 20 帧 capture 平均约 5ms、tap/swipe/key/text 通）——注：经 `zig build test` 跑时 DLL 的 printf 会污染 runner 的 stdout 协议行（测试本身通过，直跑 exe 为准）；
     HTTP 实测：devices 见 mumu:0 在首位、connect/screenshot 通、ADB↔MuMu 来回切换干净、mumu:9999 报可读错误；
     **翻转正确性实证**：同屏 MuMu 帧 vs ADB 帧采样平均像素差 4.12（翻转版 249.59）。
 - **2026-12-13 裁剪 OpenCV shim 集成（模板匹配选型）**：
   - 选型：确定 OpenCV 5.1.0 只编 core+imgproc（关 IPP/OpenCL/FFMPEG，AVX2 派发），
-    静态链接进单个 `fgo_opencv_shim.dll`（5.42 MB，链接器死代码剥离；官方全量
+    静态链接进单个 `automation_opencv_shim.dll`（5.42 MB，链接器死代码剥离；官方全量
     79.5 MB、裁剪共享库 19.7 MB），性能与官方全量基本一致；脚本与踩坑见
     `third_party/opencv-shim/README.md`。期间定位 `cv::minMaxLoc` 含 NaN 时漏最小值
     的问题，shim 内改手写扫描跳过 NaN/Inf。
@@ -189,11 +194,11 @@ data: {"kind":"frame","seq":77,"time":"…"}
   合计约 7~11ms、det 全帧（预处理+Run+DB 后处理）70ms，均在 300ms 回路预算内；
   长行裁剪区实测解出「有从者：/228/1000/」conf 0.894、det 检出 65 框。
   落地：`framework/vision/ort.zig` 真实现（LoadLibraryExW→OrtGetApiBase→GetApi(17)，`@cImport`
-  vendored v1.17.1 头文件只取类型，dll 搜索顺序 FGO_ORT_DLL→系统→ocr 目录）、
+  vendored v1.17.1 头文件只取类型，dll 搜索顺序 AUTOMATION_ORT_DLL→系统→ocr 目录）、
   `framework/vision/ocr.zig` 接口补 allocator 参数与所有权语义、engine 经 `initOcr(ocr_dir)`
   接线（失败 warn 降级 NullOcr），main 的 `-ocr` 参数自此真生效。预处理/CTC/DB
   后处理逐项对齐 ingot 语义（48 高、>1.5× 最近邻、ImageNet 归一、0.3/0.6/1.5 阈值）。
-  验证：`zig build test` 全绿（CTC/数字/裁剪宽单测 + FGO_OCR_TEST 门控管线实测）、
+  验证：`zig build test` 全绿（CTC/数字/裁剪宽单测 + AUTOMATION_OCR_TEST 门控管线实测）、
   ReleaseFast 构建、服务器实启日志「OCR 已加载 (onnxruntime 1.17.1)」、`dev/smoke.ps1` 全绿。
   未做：minimal-build dll 与 int8 模型未实测（本机 Python 不可用、无现成量化模型），
   分发体积有硬限制时再以同一基准复测后引入；官方 1.17.2 dll 大小/速度打包时复核。
@@ -299,9 +304,9 @@ data: {"kind":"frame","seq":77,"time":"…"}
   - `ui/src/components/{ui,TitleBarBar,TaskSidebar,HomeOverview,TaskWorkbench,MonitorPane,SettingsDialog}.tsx` + `ui/App.tsx`：采用 **「1+1」结构 + 亮色标准 Mica**（默认居中紧凑窗口 `740×615`，左栏 `154px` 首位为「首页」且默认进入，其余仅默认展开「常用」、其余分组默认折叠并加粗一级/缩进二级区分层级）——`backdrop="window"`（标准 Mica + `bg-[#F4F6F9]/55` 雾白基底，修正 Mica Alt 浅色偏灰问题）承托透明顶栏与左栏（纯白圆角 + 左侧短蓝竖条选中态）；右侧主画布按页面自适应：**首页 `HomeOverview` 独占全画布且不挂右侧预览与日志**，采用 `CHALDEA PORTAL` 冰蓝渐层 Hero 名片 + `Canvas` AP 环形仪表/矢量星环与 Bento 数据矩阵 + 3 张快捷启动卡（支持 `CenteredDialog` 编辑单账号资料）；切至 `实时预览` 或任意任务则拆出 `TaskWorkbench` + `176px` `MonitorPane`（中栏微雾底 `bg-[#F6F8FB]/75` 承托单列紧凑纯白设置卡片 `~38–40px` 与去粗体轻排版；右栏为 `bg-[#EEF1F5]` 16:9 浅灰占位背景框与弱对比度「时间 `10px #949CA6` + 正文 `10.5px #6E7781`」双行日志流，全站隐藏滚动条，窄窗 `< 660` 收起左栏、`< 580` 任务页切双页 `Tabs`），并全量补齐 Argus 风格原生微动效。
   - 验证证据：`nsh check`、`nsh test`（5/5）、`nsh test --target windows`（5/5 真实 Windows 宿主运行，含 `CenteredDialog` 居中与遮罩关闭校验及实拍展开/折叠/浮层截图复核）与 `nsh build App.tsx` 均通过；未做：接入真实 `api.ts` HTTP/SSE 与 `Tray` 系统托盘。
 
-- **2026-12-13 fgo-mcp 调试工具面落地**：
-  - `framework/protocol/mcp.zig` + `framework/mcp_main.zig`：stdio MCP 服务器（JSON-RPC 2.0/每行一帧），复用 `fgo_next.Engine`，暴露 20 个工具：`list_devices`/`connect_device`/`status`/`list_tasks`/`start_task`/`stop_task`、`screenshot`（`inline=true` 返回 base64 image）/`frame_info`、`template_names`/`match`/`match_any`/`ocr`、`tap`/`swipe`/`key`/`input_text`/`wait_template`、`events`/`reload_templates`/`publish_log`。参考 MaaMCP 工具面与坐标约定（AGPL，仅借鉴思路），零新依赖、不链接 MaaFramework。
-  - `build.zig` 增加 `fgo-mcp` 可执行文件目标；`docs/mcp.md` + `dev/mcp-config.json` 记录工具语义、SQDIFF 分数方向（越低越像）与客户端配置。
+- **2026-12-13 automation-mcp 调试工具面落地**：
+  - `framework/protocol/mcp.zig` + `games/fgo/host/mcp_main.zig`：stdio MCP 服务器（JSON-RPC 2.0/每行一帧），复用 `fgo_next.Engine`，暴露 20 个工具：`list_devices`/`connect_device`/`status`/`list_tasks`/`start_task`/`stop_task`、`screenshot`（`inline=true` 返回 base64 image）/`frame_info`、`template_names`/`match`/`match_any`/`ocr`、`tap`/`swipe`/`key`/`input_text`/`wait_template`、`events`/`reload_templates`/`publish_log`。参考 MaaMCP 工具面与坐标约定（AGPL，仅借鉴思路），零新依赖、不链接 MaaFramework。
+  - `build.zig` 增加 `automation-mcp` 可执行文件目标；`docs/mcp.md` + `dev/mcp-config.json` 记录工具语义、SQDIFF 分数方向（越低越像）与客户端配置。
   - 验证证据：zig 0.17.1 `zig build` 通过；stdio 握手/`tools/list`/`status` 正常；MuMu 16384 实机量到 `menu` 0.003 命中、`summon/back` 对主界面「通知」误匹配 0.077（印证召唤阈值 0.05 的必要性）；`ocr`/`wait_template`/`screenshot`（含内联图片）/`start_task`+`status`+`stop_task` 端到端通过。
 
 - **2026-12-13 日常链路实机打通（MCP + MuMu 16384，全程未跑单测）**：
@@ -326,7 +331,7 @@ data: {"kind":"frame","seq":77,"time":"…"}
   - 识别层 `games/fgo/core/detect_interlude.zig`：ROI/阈值逐字平移 MaaFgo pipeline；BGR→HSV 暖色行候选（亮卡定位 + 暗卡补漏 + 地图背景拒绝）、逐行 OCR 分类（stage/interlude/ap0/锁定/完成/accepted 判定式，字距拆分与国服文案兼容）、`same_list` 标题色带签名、界面判定（迦门页/总列表/专属地图/限制编队/跳过/确认/返回）、点击点由行矩形派生（x=row.x+326、y=row.y+74）、滑动端点由 ROI 派生；OCR 失败与不确定行一律 fail-closed。
   - 状态机 `games/fgo/core/task_interlude.zig`：主循环含启动已选关接管、列表/地图扫描（bound 400/12 + 双帧稳定）、逐帧进本分派（战斗/地图/纯剧情）、限制编队自动处理、助战与开战核验、战斗复用 `task_farm.fightOnce`、战后 10 空格吞弹窗、剧情跳过 OCR+确认+4s 等待、结算回列表/有界重进防循环；纯剧情计次、进地图不计次、完成上限 `max_challenges`。
   - `games/fgo/core/task_farm.zig`：`eatApple` 公有化、抽出 `fightOnce`/`readPlanFile`，`FarmOptions` 附加三字段（farm 自身行为不变）；`engine.zig` 增 `interludeLoop` 与选项持有、`http_server.zig` 解析三选项、`tasks.zig` 补 interlude 选项、`task_story.zig` 移除已实现的 interlude 桩。
-  - 验证证据：Zig 0.17.1 `zig build` 通过（fgo-server/fgo-mcp 双目标）。按单元测试纪律未跑 `zig build test`；按用户交代**未连接本机 MuMu**（另一 agent 正在使用），真机闭环（MCP 量迦门/幕间页签分数、start_task→events→stop_task、阈值/ROI 校准）留待设备可用后执行。
+  - 验证证据：Zig 0.17.1 `zig build` 通过（automation-server/automation-mcp 双目标）。按单元测试纪律未跑 `zig build test`；按用户交代**未连接本机 MuMu**（另一 agent 正在使用），真机闭环（MCP 量迦门/幕间页签分数、start_task→events→stop_task、阈值/ROI 校准）留待设备可用后执行。
   - 未做：真机验证与阈值校准；`support.zig` 的 `fallback_after_refresh`（刷新 N 次用首个可用助战）与 Chaldea 助战方案；奖励详情弹窗的专属模板（现用 OCR 证据 + 矩形中心兜底）；`free-quest`/`story-push`/`map-nav` 仍是骨架。
 
 - **2026-12-13 整理礼物盒代码落地（worktree `dev`，来源以 MaaFgo/FGO-py 为准）**：
@@ -334,7 +339,7 @@ data: {"kind":"frame","seq":77,"time":"…"}
   - `games/fgo/core/task_mail.zig`：筛选链（礼物盒确认 → 筛选面板复核 → 回顶 → 重置 → 从者经验值 OCR 复核 → 星级模板/取色 → 决定）与两种领取模式（`stack`：MaaFgo `box_action._filter_get` 的左列狗粮图标定位 + 相对数字 ROI + 勾选框模板/颜色 + 每批 10 次下滑 + 领取选中；`all`：可领取模板 + 领取确认 + 已领完停机）；满盒/断网弹窗识别即停；`max_stack` 保持本项目「≤ 上限才领取」的已定版语义（不改 DTO）。
   - 点击纪律：模板命中中心、已识别矩形中心、OCR 证据后的固定 UI 按钮中心；`findAllMatches` 递归切行 ±36px（FGO-py 行距），翻页差异率 0.01 双帧稳定。
   - `task_farm.FarmOptions` 附加 8 个 mail 字段，`engine.zig` 增 `mailLoop`，`http_server.zig`/`mcp.zig` 解析 `mode`/`max_stack`/`max_select`/`star3..5`/`scrolls_per_batch`/`max_batches`；`docs/mcp.md`、`docs/feature-matrix.md`、`AGENTS.md` 状态同步。
-  - 验证证据：Zig 0.17.1 `zig build` 通过（fgo-server/fgo-mcp 双目标），新文件 `zig fmt --check` 通过；按单元测试纪律未跑 `zig build test`，按用户交代未连 MuMu，真机校准（阈值/ROI/翻页落点）待设备空闲后经 MCP 完成。
+  - 验证证据：Zig 0.17.1 `zig build` 通过（automation-server/automation-mcp 双目标），新文件 `zig fmt --check` 通过；按单元测试纪律未跑 `zig build test`，按用户交代未连 MuMu，真机校准（阈值/ROI/翻页落点）待设备空闲后经 MCP 完成。
 
 - **2026-12-13 搓丸子/无限池连抽代码落地（worktree `dev`，MaaFgo/FGO-py 为准）**：
   - 模板：从 MaaFgo（AGPL-3.0）`base/image/无限池/` 导入 `lottery_details_cn`、`draw_one_cn`、`draw_ten_cn`、`draw100_ch`、`result_return_cn` 五张到 `games/fgo/templates/lottery/`，登记来源与 SQDIFF 阈值换算。
@@ -368,11 +373,11 @@ data: {"kind":"frame","seq":77,"time":"…"}
   - 验证证据：Zig 0.17.1 `zig build` 通过（双目标），`zig fmt` 通过；未跑单测、未连 MuMu；真机校准（槽位空判定/COST OCR/头像与礼装阈值/提交落点）待设备空闲。
 - ✅ story-push / free-quest / map-nav 接真第一步（2026-12-13）：
   - `games/fgo/core/story_phase.zig`：移植达芬奇工房（MIT，仓库外只读参考）`story_phase.rs` 纯决策层——五道准入、候选选择与滚动去重、两个不可合并的 canonical、模糊标题三态匹配、进度验证（`Absent→完成`/`p+1>=t`）、`phaseNext` 11 级严格优先级；常量逐字平移（像素量按 1920→1280 换算）。
-  - `games/fgo/core/story_observe.zig`：`scanList` 行扫描 + `observe` 画面/危险弹窗观察，ROI 为初始稿，须用 fgo-mcp 真机量分。
+  - `games/fgo/core/story_observe.zig`：`scanList` 行扫描 + `observe` 画面/危险弹窗观察，ROI 为初始稿，须用 automation-mcp 真机量分。
   - `games/fgo/core/task_story.zig`：`run()` 从 `NotImplemented` 改为真实主循环，战斗复用 `task_farm` 单场环且 `apples=0`；分支选项无识别命中中心即 fail-closed。
   - `framework/engine/engine.zig`：新增 `storyLoop`/`mapNavLoop` 分发，`map-nav` 注册到已有 `navigate.run`（未重写导航状态机）。
   - 验证证据：Zig 0.17.1 `zig build` 双目标通过；未跑单测、未连 MuMu。
-  - 未做/待校准：`story/{start_confirm,skip,skip_yes,reward_continue}` 四个模板需真机裁剪登记；列表行 ROI/阈值需 fgo-mcp 量分；首通台账、排程器、LB7 切层、`places.tsv` atlas 寻路未做；`free-quest` 与 `story-push` 共用骨架，差异未真机验证。
+  - 未做/待校准：`story/{start_confirm,skip,skip_yes,reward_continue}` 四个模板需真机裁剪登记；列表行 ROI/阈值需 automation-mcp 量分；首通台账、排程器、LB7 切层、`places.tsv` atlas 寻路未做；`free-quest` 与 `story-push` 共用骨架，差异未真机验证。
 - ✅ 导航弹窗全序仲裁（2026-12-13，按达芬奇工房 `cn_nav` 移植）：`games/fgo/core/nav_guard.zig` 移植 `cn_nav.rs::arbitrate_cn_modal` + `defeat_guard.rs` 判决树——AP恢复/续关/资源消耗词表、攻略提示与安全信息弹窗的严格分级，**危险永不因同时出现「关闭/取消」而降级**；`navigate.zig` 每轮刷新后先仲裁，危险零点击停机，安全提示取已识别按钮区域中心关闭。验证证据：Zig 0.17.1 `zig build` 双目标通过（临时 prefix 完整验证）；未跑单测、未连 MuMu；OCR 词表与 ROI 待真机量分。实施方案文档 `docs/story-push-mapnav-plan.md` 已按用户要求删除。
 - ✅ 地图导航数据驱动升级（2026-12-13，对比结论：参考达芬奇工房的**决策纪律**更优，但其 `quests.json` 在线目录与 OCR 文字块坐标/置信度本仓没有，不能整体照搬；底层改用本仓已有的 FGO-py 选关资产）：
   - `games/fgo/core/places.zig`：内嵌 `games/fgo/tables/places.tsv`（FGO-py `fgoReishift` 数据），解析 list/map/mictlan/ordael、坐标、楼层、地标与移动序列；零分配前缀查找。
@@ -424,7 +429,7 @@ data: {"kind":"frame","seq":77,"time":"…"}
   - `framework/notify/notify.zig` 抽出通用 Hub + ChannelVTable + 队列/重试/节流 + 配置持久化，多渠道路由（配置多个类型全部推送、单渠道失败只记 last_error）。
   - `framework/notify/notify_feishu.zig` 实现飞书 App/Webhook 双模式出站、扫码一键创建（RFC8628 设备码 begin/poll，自动回填凭证并把扫码人加入白名单）、`tenant_access_token` 缓存与签名。
   - `framework/notify/feishu_ws.zig` 实现长连接：`/callback/ws/endpoint` bootstrap → WebSocket（vendored `karlseguin/websocket.zig`，MIT，已为 Zig 0.17.1 打 `netRead` 补丁）→ pbbp2 protobuf 帧编解码/分片/ACK → `状态/任务列表/开始/停止/日志摘要/帮助/bind` 七命令，open_id 白名单 fail-closed，3 秒 ACK、异步派发。
-  - REST：`GET|POST /api/notify/config`、`GET /api/notify/status`、`POST /api/notify/test`、`register/begin|poll|cancel`；`fgo-mcp` 加 `notify_status` / `notify_test`。DTO 同步 `ui/src/types.ts`。
+  - REST：`GET|POST /api/notify/config`、`GET /api/notify/status`、`POST /api/notify/test`、`register/begin|poll|cancel`；`automation-mcp` 加 `notify_status` / `notify_test`。DTO 同步 `ui/src/types.ts`。
   - UI：`NotifySettings.tsx`（渠道列表、二维码扫码、测试、状态徽标），内嵌 MIT `qrcode-generator` 前端出码；`zig build` / `nsh check` / `nsh build` 通过，REST 冒烟通过（含 webhook 失败降级、刷新后配置脱敏）。
   - 真机验证（2026-12-14）：飞书扫码创建成功（App ID 已回填、扫码人 open_id 自动进白名单），长连接状态 `connected`，测试通知入队无错误；修复 bootstrap 需 PascalCase `AppID/AppSecret` 且不带 Bearer、poll 的 HTTP400 `authorization_pending` 需收 body、vendored WS 在 Windows 握手跳过 `writeTimeout`。
   - 未做：飞书客户端实际收到测试消息与 `/status` 双向命令的肉眼确认；其它渠道类型（接口已预留）。
@@ -432,26 +437,26 @@ data: {"kind":"frame","seq":77,"time":"…"}
   - 参考项目只读克隆在系统临时目录（不进仓库）：MaaFramework `30ec971`（LGPL-3.0）、ok-ww `4a0d432`（AGPL-3.0）、ok-script `a49f17d`（Apache-2.0 + Commons Clause）。仅借鉴思路与形状，未拷贝代码/资源。
   - `framework/vision/opencv_shim.zig`：`Matcher` 新增 `cloneForWorker` / `owns_handle`——worker 共享只读 hay handle、独享 scratch，避免每个 worker 复制整帧 RGB。
   - `games/fgo/core/context.zig`：
-    - `matchAny` 改为有界并发 fork-join：最多 4 worker（`FGO_MATCH_WORKERS` 可调，0/1 退化为串行），`FGO_MATCH_MIN_PIXELS=32768` 派发门槛，`FGO_OCV_THREADS` 调 OpenCV 内部线程避免超订。调用线程完成模板加载/缓存查重并承担第 0 份工作，结果按原下标归并，best-score 语义逐字不变。
+    - `matchAny` 改为有界并发 fork-join：最多 4 worker（`AUTOMATION_MATCH_WORKERS` 可调，0/1 退化为串行），`AUTOMATION_MATCH_MIN_PIXELS=32768` 派发门槛，`AUTOMATION_OCV_THREADS` 调 OpenCV 内部线程避免超订。调用线程完成模板加载/缓存查重并承担第 0 份工作，结果按原下标归并，best-score 语义逐字不变。
     - 帧内识别缓存：模板按 (模板指针, ROI, 阈值)、OCR int/text 按 ROI 缓存，refresh 即清；OCR 命中返回文本副本，所有权语义不变。
     - refresh 新增采样哈希：像素未变则复用旧帧 / matcher / 缓存，跳过缩放、RGB 拷贝与预览 JPEG 编码。
     - 新增 `firstHit`（Maa recognize_list 式按序首命中）、`preloadTemplates`（ok-ww 预热）、`waitUntilStable`（ok-script settle_time 稳定窗）；原 `waitUntil` 委托新接口、行为不变。
     - `PerfCounters` / `PerfSnapshot` 只附加 `match_count/match_ns/batch_count/batch_parallel_count/ocr_cache_hit/frame_skip_count`，老字段语义不变。
-  - 验证证据：Zig 0.17.1 `zig build --prefix <临时目录>` 双目标通过（zig-out/bin/fgo-mcp.exe 被运行中进程占用，故用临时 prefix 完整安装验证）。按单元测试纪律未跑 `zig build test`；未连 MuMu，4 外部 worker 与 OpenCV 内部线程的最优组合需真机 A/B 校准。
+  - 验证证据：Zig 0.17.1 `zig build --prefix <临时目录>` 双目标通过（zig-out/bin/automation-mcp.exe 被运行中进程占用，故用临时 prefix 完整安装验证）。按单元测试纪律未跑 `zig build test`；未连 MuMu，4 外部 worker 与 OpenCV 内部线程的最优组合需真机 A/B 校准。
   - 未做：OCR 批推理（Maa OCRBatcher batch 4，需改调用面才能成组）；shim `ocv_update` 复用帧 buffer（需重编 DLL）；业务层删识别（MaaFgo 实录）未动。
 
 - ✅ 识别性能 P0–P2（2026-12-15，继续参考 MaaFramework / ok-script / ok-ww 思路）：
   - **P0 主链路接入与缓存修正**：
-    - `games/fgo/core/context.zig`：模板帧缓存改为与阈值无关的 `(模板, ROI) -> 原始分数/左上角`，换阈值不重算；OCR 文本缓存统一，`ocrInt` 复用 `ocrText`（`ocr.parseDigits`）；`firstHit` 改为按输入顺序的 4 槽窗口并发（命中后不再派发后续窗口，窗口内按下标判定，结果与串行逐字一致）；`matchAny` / `bestMatchIndex` / 新增 `selectBestEarly` / `selectBestTemplateEarly` 走常驻有界 worker 池（调用线程算 1 路 + 最多 3 worker，`FGO_MATCH_WORKERS` 0/1 退化串行，32768 像素门槛）；`matchResized` 增加 `(基础模板, w, h)` 跨帧缓存（512 上限，淘汰清帧缓存）；帧不变判断改为采样哈希 + 整帧 `memcmp` 确认，并修复非原生分辨率跳过时 raw 泄漏。
+    - `games/fgo/core/context.zig`：模板帧缓存改为与阈值无关的 `(模板, ROI) -> 原始分数/左上角`，换阈值不重算；OCR 文本缓存统一，`ocrInt` 复用 `ocrText`（`ocr.parseDigits`）；`firstHit` 改为按输入顺序的 4 槽窗口并发（命中后不再派发后续窗口，窗口内按下标判定，结果与串行逐字一致）；`matchAny` / `bestMatchIndex` / 新增 `selectBestEarly` / `selectBestTemplateEarly` 走常驻有界 worker 池（调用线程算 1 路 + 最多 3 worker，`AUTOMATION_MATCH_WORKERS` 0/1 退化串行，32768 像素门槛）；`matchResized` 增加 `(基础模板, w, h)` 跨帧缓存（512 上限，淘汰清帧缓存）；帧不变判断改为采样哈希 + 整帧 `memcmp` 确认，并修复非原生分辨率跳过时 raw 泄漏。
     - `games/fgo/core/detect.zig`：`score/anyMatch/selectBest/selectBestEarly/find/getTeamIndex/selectClassScore/countComponents/getCardGroup/getCardServantSlot/getFieldServantIdWithClass` 全部改走 Context 统一识别层（帧缓存 + 预处理模板 + 并发）；`selectClassScore` 用 `selectBestTemplateEarly` 并行后在输入顺序上折叠 early_stop，语义不变；`getEnemyHpAll` 合并敌方 HP ROI 批 OCR。
     - `framework/engine/engine.zig`：任务启动前预热常用模板（共享 TemplateStore）；`perf_counters` 改到任务启动时清零（MCP 跨调用可累计，`takePerf` 读取并清零）；`framework/protocol/mcp.zig` 新增 `perf` 只读工具。
-  - **P1 OpenCV shim ABI v3**（`third_party/opencv-shim/shim.cpp` + `prebuilt/fgo_opencv_shim.dll` 已重建）：
+  - **P1 OpenCV shim ABI v3**（`third_party/opencv-shim/shim.cpp` + `prebuilt/automation_opencv_shim.dll` 已重建）：
     - 新增 `ocv_update` 复用 Hay 的 RGB 缓冲；`ocv_tmpl_create/ocv_tmpl_destroy/ocv_match_tmpl` 把模板 RGB+mask 预处理一次挂在 `vision.Template.prepared`，所有模板释放统一走 `vision.deinitTemplate`（`templates.zig`、`detect.zig` 等已改）；`framework/vision/opencv_shim.zig` 对 v3 符号可选绑定，旧 DLL 回退旧路径。修复 `vision.makeTemplate` 透明像素 mask 未初始化（应写 0）。
     - `Context.ocvReady` 按需更新 matcher：新帧首次需要模板匹配才做整帧 RGBA→RGB，OCR-only/预览不再白转；`resizeImage/cropImage` 直接用 shim API 不触发整帧转换；MCP 的 `match/match_any/wait_template` 同步改走 `ocvReady/matchInfoTemplate`。
   - **P2 批 OCR 与按序并发首命中**：
     - `framework/vision/ocr.zig` 增加可选 `VTable.text_batch`（缺失时逐 ROI 回退）；`framework/vision/ort.zig` 实现批 rec（按相同宽度排序分组、每组最多 4 个，与单 ROI 同 shape/同采样，按行 CTC 解码）；`Context.ocrTextBatch` 先逐 ROI 查缓存再批推理，`PerfSnapshot` 附加 `match_cache_hit/ocr_batch_count/ocr_batch_rois`。
     - 调用面迁移：`nav_guard.probe` 三区批 OCR；`detect_interlude.rowText` 4 条窄带批 OCR；`story_observe.scanList` 改为两阶段（全部标题一批 + 非空行 AP/进度一批）；`support.zig` 可见助战卡扫描改为三阶段（模板锚点收集 → 全屏卡片字段一批 → 技能数字格一批），手动助战扫描两区批 OCR。
-  - 验证证据：Zig 0.17.1 `zig build`（debug 默认安装）双目标通过；`zig build -Doptimize=ReleaseFast` 通过；shim 由 `build_opencv_shim.ps1` 重编（DLL 5.61 MB，导出 v3）；MuMu 实机只读 fgo-mcp 冒烟：连接 `mumu:0`、`frame_info` 1280x720、`match attack` score=0.00437 命中、`match_any` 一致、OCR 加载 1.17.1 并返回、`perf` 工具输出计数。按单元测试纪律未跑 `zig build test`；未跑会点击/耗 AP 的任务，4 外部 worker × `FGO_OCV_THREADS` 的真机战斗 A/B 与批 OCR 在更多场景下的收益仍需实机校准。
+  - 验证证据：Zig 0.17.1 `zig build`（debug 默认安装）双目标通过；`zig build -Doptimize=ReleaseFast` 通过；shim 由 `build_opencv_shim.ps1` 重编（DLL 5.61 MB，导出 v3）；MuMu 实机只读 automation-mcp 冒烟：连接 `mumu:0`、`frame_info` 1280x720、`match attack` score=0.00437 命中、`match_any` 一致、OCR 加载 1.17.1 并返回、`perf` 工具输出计数。按单元测试纪律未跑 `zig build test`；未跑会点击/耗 AP 的任务，4 外部 worker × `AUTOMATION_OCV_THREADS` 的真机战斗 A/B 与批 OCR 在更多场景下的收益仍需实机校准。
   - 未做：预览 JPEG 编码移出识别线程（现引擎已有 180ms 节流，需测量后再动）；OCR 二值化/亮度预处理（ok-ww `frame_processor`，需回放对拍）；业务层删识别规则未动。
 
 - ✅ 战斗策略 v3 / 关卡攻略 2.0（2026-12-15，按 docs/battle-strategy-v3-plan.md）：
@@ -463,10 +468,10 @@ data: {"kind":"frame","seq":77,"time":"…"}
 - ✅ 飞书进度推送修复（2026-12-15）：
   - 根因：`task_farm.fightOnceFull` 开战固定 `progress.set("战斗中", 0)`，而战斗中不再更新回合数；Feishu 渠道默认 `progress_cooldown_s=60` 合并进度，开战「第 0 回合」占掉冷却窗口，真正带回合数的「结算中 · 第 N 回合」被丢弃，任务结束又写回 `0`；另外 Engine 对所有任务的计数一律格式化为「第 N 回合」。
   - 修复：`games/fgo/core/battle.zig` 新增 `TurnHook`（每回合开始回调），`games/fgo/core/task_farm.zig` 接入把实时回合数写入进度/状态；`framework/engine/engine.zig` 的 `farmProgressSet` 对 `turn_count <= 0` 与 `战斗中` 只更新状态/SSE 不推渠道，`结算中` 推送「第 N 回合」，其它阶段推送「阶段 · 计数」。
-  - 验证：`zig build --prefix <临时目录>` 通过（默认 `zig-out` 的 fgo-mcp.exe 被运行中进程占用，未杀进程）；未跑单测、未发送真实飞书消息；待真机任务观察飞书收到「结算中 · 第 N 回合」。
+  - 验证：`zig build --prefix <临时目录>` 通过（默认 `zig-out` 的 automation-mcp.exe 被运行中进程占用，未杀进程）；未跑单测、未发送真实飞书消息；待真机任务观察飞书收到「结算中 · 第 N 回合」。
 - ✅ UI WebSocket 主通道（2026-12-15，按 docs/ui-websocket-plan.md）：
   - **后端**：新增 `framework/protocol/ui_ws.zig`，复用 60715 的 HTTP Upgrade（Zig 0.17.1 `std.http.Server.Request.respondWebSocket`），支持 `hello/snapshot/event/result/ping` 协议、命令 `status/devices/tasks/connect/start/stop/reload/capture`，二进制帧 `[1][u64 seq][JPEG]`；读线程与事件线程分离，WebSocket 写操作串行化；`framework/engine/engine.zig` 新增 `event_cond`、`waitEventAfter`、`latestFrameCopy`，SSE 改用事件条件变量；REST/SSE/MCP 全部保留。
-  - **前端**：新增 `ui/src/ws.ts`（`nsh/websocket` 带 `X-Fgo-Token` 握手、文本/二进制解析、命令 id/pending、指数退避重连与 `last_seq`）；`ui/src/store.ts` 增加 mock/real 双模式，WebSocket 连接成功（或 REST 可达）进入真实模式，状态/日志/帧实时更新，任务控制优先 WS、失败回退 REST；`MonitorPane` 显示真实 Blob JPEG；设置页显示实时模式并提供「重新连接」。
+  - **前端**：新增 `ui/src/ws.ts`（`nsh/websocket` 带 `X-Api-Token` 握手、文本/二进制解析、命令 id/pending、指数退避重连与 `last_seq`）；`ui/src/store.ts` 增加 mock/real 双模式，WebSocket 连接成功（或 REST 可达）进入真实模式，状态/日志/帧实时更新，任务控制优先 WS、失败回退 REST；`MonitorPane` 显示真实 Blob JPEG；设置页显示实时模式并提供「重新连接」。
   - **验证**：`zig build --prefix <临时目录>` 通过；Node WebSocket 握手/hello/snapshot/status/reload/stop/未知 start/capture 二进制帧通过；SSE 首帧通过；`nsh check`、`nsh build App.tsx` 通过；临时真实模式 UI 测试通过；全量 `nsh test` 4 passed / 1 failed（既有设置弹窗居中布局断言，与本次无关）。未跑 `zig build test`；未在真实 MuMu 任务中跑完整控制/帧链路；通知设置仍走 REST。
 
 
@@ -476,18 +481,18 @@ data: {"kind":"frame","seq":77,"time":"…"}
   - **改动**：`framework/vision/ort.zig` 的 `createSession` 用 `AddSessionConfigEntry` 设置 `session.intra_op.allow_spinning=0` 与 `session.inter_op.allow_spinning=0`（配置失败仅告警，不阻断会话）。
   - **复测**：同一幕间战斗续测 45s 平均 0.46 核（优化前 1.66 核），WS 帧约 4.5fps，任务/画面正常；`zig build` 与 ReleaseFast 临时 prefix 构建通过；未跑 `zig build test`。
   - **后续 UI 帧优化（2026-12-15 已实施）**：任务帧仅在 WS/SSE 消费者存在时编码（无消费者时跳过 180ms JPEG 节流编码，实测 14.4ms/帧）；WS/SSE 连接登记消费者，无消费者时不发 frame 事件；WS 按 `frame_seq` 去重，重连补发历史 frame 事件不再重复发送最新帧。waitFormation 已加 90→180ms 自适应退避（前 8 次快响应），其余战斗等待循环与帧缓冲池未动。
-  - **watcher 通道**：`dev/interlude_watch.mjs` / `.py` 默认 `mumu:0`（`FGO_DEVICE` 可覆盖），连接失败自动回退 `127.0.0.1:16384`；旧 watcher ADB 抓帧约 230ms/次，`mumu:0` 约 11ms/次。
+  - **watcher 通道**：`dev/interlude_watch.mjs` / `.py` 默认 `mumu:0`（`AUTOMATION_DEVICE` 可覆盖），连接失败自动回退 `127.0.0.1:16384`；旧 watcher ADB 抓帧约 230ms/次，`mumu:0` 约 11ms/次。
 
 - ✅ 内存占用优化（2026-12-15）：
   - **懒加载 det**：`framework/vision/ort.zig` 不再在 `initOcr` 创建 det 会话，改为首次 `area()` 时 `ensureDetLocked()`；当前任务链只用 rec（text/text_batch），`area` 无调用。实测连接空闲工作集 60.2→50.4MB、私有 152.8→141.3MB、线程 19→17；OCR 墙钟不变。
   - **任务后释放 OCR 缓冲**：`OrtOcr.trimBuffers()` 在 `Engine.finishTask` 释放 rec/det 临时 f32 缓冲；下次 OCR 按需重建，任务内路径不变。
-  - **峰值（30s 幕间战斗窗口）**：4 worker 时工作集 91.4MB / 私有 296.7MB；2 worker 时 93.4/266.8MB（私有 -30MB，工作集基本持平，短窗 CPU 0.35 vs 0.54 核）；`FGO_OCV_THREADS=1`（4 worker，未懒加载 det 时）约 97/259MB。默认已改为 2 worker（`FGO_MATCH_WORKERS=4` 可恢复旧行为）；未做长时任务速度 A/B。
+  - **峰值（30s 幕间战斗窗口）**：4 worker 时工作集 91.4MB / 私有 296.7MB；2 worker 时 93.4/266.8MB（私有 -30MB，工作集基本持平，短窗 CPU 0.35 vs 0.54 核）；`AUTOMATION_OCV_THREADS=1`（4 worker，未懒加载 det 时）约 97/259MB。默认已改为 2 worker（`AUTOMATION_MATCH_WORKERS=4` 可恢复旧行为）；未做长时任务速度 A/B。
   - **不采用**：关闭 ORT CPU arena/mem pattern 后 boot 私有内存 141→177MB（反而更高），延迟无收益。
   - 验证：ReleaseFast `zig build` 通过；MCP OCR、幕间任务短窗、撤退清理正常；未跑单测。
 
 - ✅ CPU 占用优化（2026-12-15，对比 MaaFgo v2.0.52 后，完整对比与优化过程见 `docs/performance-optimization.md`）：
   - **定位（逐线程采样 + [perf] 日志）**：① 任务启动/战斗等待的轮询循环把 OCR 当每 tick 检查执行——战斗 unknown 分支每 tick 对 700×195 标题区 OCR、进战等待循环每轮 6~8 次 OCR、剧情 skipDialogue 每轮多次 OCR；ORT rec 默认 6 线程，单次 OCR 跨线程 CPU 约为墙钟 4 倍，导致 106s 任务里 OCR 占掉过半 CPU。② main/mcp/http/ws/notify 全部走 page_allocator，帧/事件/日志等小分配反复 VirtualAlloc。③ 模板匹配与 OCR 只做单帧缓存，动画期间场景其余区域变化就会重算静态 UI ROI。④ 预览帧 180ms 同步 JPEG 编码（14.4ms/帧）。
-  - **改动**：`games/fgo/core/context.zig` 增加跨帧 ROI 像素指纹备忘录（OCR 48 项 + 模板匹配 128 项环形，`ocrText`/`ocrTextBatch`/`rawTemplate` 命中复用，缩放模板淘汰清空匹配备忘录）；`games/fgo/core/battle.zig` unknown 分支弹窗检查按 8/16 tick 节流；`games/fgo/core/detect.zig` 的 findEnemyStatusClose 先 cross/close 模板预检再 OCR；`games/fgo/core/task_interlude.zig` 进战等待先判 fade 并每 4 tick 才做带 OCR 的结算/助战/剧情/弹窗检查，skipDialogue 的 isChooseFriend/结算/离开界面检查降频到 4/12 tick；`framework/vision/ort.zig` rec 默认 intra-op=2（FGO_OCR_THREADS 可覆盖，0=ORT 默认，1 更省 CPU 但剧情跳过慢约 2.5s）；main/mcp_main/http_server/sse/ui_ws/notify_feishu/feishu_ws/device_mumu 切到 `std.heap.smp_allocator`；`framework/engine/engine.zig` 预览帧节流 180→250ms（4fps）。
+  - **改动**：`games/fgo/core/context.zig` 增加跨帧 ROI 像素指纹备忘录（OCR 48 项 + 模板匹配 128 项环形，`ocrText`/`ocrTextBatch`/`rawTemplate` 命中复用，缩放模板淘汰清空匹配备忘录）；`games/fgo/core/battle.zig` unknown 分支弹窗检查按 8/16 tick 节流；`games/fgo/core/detect.zig` 的 findEnemyStatusClose 先 cross/close 模板预检再 OCR；`games/fgo/core/task_interlude.zig` 进战等待先判 fade 并每 4 tick 才做带 OCR 的结算/助战/剧情/弹窗检查，skipDialogue 的 isChooseFriend/结算/离开界面检查降频到 4/12 tick；`framework/vision/ort.zig` rec 默认 intra-op=2（AUTOMATION_OCR_THREADS 可覆盖，0=ORT 默认，1 更省 CPU 但剧情跳过慢约 2.5s）；main/mcp_main/http_server/sse/ui_ws/notify_feishu/feishu_ws/device_mumu 切到 `std.heap.smp_allocator`；`framework/engine/engine.zig` 预览帧节流 180→250ms（4fps）。
   - **同机实测（ReleaseFast、mumu:0、模拟 WS、0 AP 幕间「天之理」，同采样脚本）**：任务 0-106s 平均 **0.505→0.189 核**（总 CPU 53.5→19.9s，-63%）；战斗稳态 **0.397→0.138 核**（-65%）；启动窗口 **0.72→0.27 核**；线程峰值 27→26，OpenCV 线程数默认 1 后降至 21（匹配耗时不变）；工作集 峰值 119→116MB、稳态约 112MB；WS 帧 326→267（节流 4fps）。OCR 单次墙钟平均约 10.8→10.7ms 未变（rec 2 线程在受控启动窗口 CPU 15.4→10.1s、剧情跳过/进战墙钟 18.6/35.6s vs 18.4/35.8s 基本不变）；T1 动画等待 30.0s 与优化前一致。未跑 `zig build test`；其余等待循环节拍、帧缓冲复用、JPEG 编码器替换未动。
 
 - ✅ 战斗选敌防误触状态详情（2026-12-15）：
@@ -504,7 +509,7 @@ data: {"kind":"frame","seq":77,"time":"…"}
 - ✅ 构建从者库实机跑通与库存生成（2026-12-16）：
   - **修 bug**：`games/fgo/core/task_scan.zig` 的 `rowOrigins` 曾用 `defer` 释放返回的 origins 切片，导致 ReleaseFast 扫描崩溃 / Debug 识别 0 人（首屏未识别）；改为 `errdefer`。`prepareList` / `prepareEquipList` 适配当前国服筛选面板（打开面板后刷新帧再判定，重置后直接决定，去掉旧版「全部」筛选条/分类页签依赖）。
   - **实机生成**：MuMu `mumu:0` 运行 `inventory-scan` 完成，输出 `servant_inventory.json`（139 名已识别从者，72 页，`scan_complete=true`）与 `servant_inventory_equips.json`（166 件礼装，86 页，`scan_complete=true`）；`/api/formations` 库存状态 `servants_ready/equips_ready=true`，编队与幕间攻略用到的 17 名从者/15 件礼装均在库。
-  - **状态**：ReleaseFast `fgo-server.exe` 运行中（60715，mumu:0，任务已停止，游戏回到 Ordeal Call 地图界面）；单元测试按纪律未跑；真实幕间智能编队战斗仍待验证。
+  - **状态**：ReleaseFast `automation-server.exe` 运行中（60715，mumu:0，任务已停止，游戏回到 Ordeal Call 地图界面）；单元测试按纪律未跑；真实幕间智能编队战斗仍待验证。
 
 - ✅ 幕间智能编队实机验证与写入修复（2026-12-16）：
   - **实机验证**：MuMu `mumu:0` 以默认 `smart`（回退指定编队 1）连续跑通「间隙中窥见的过去之碎片」「这不是迷路」「她眼中的世界」「能做到吗?」「此等辉煌为何人」等多场幕间（0 AP，战斗胜利并正常结算/自动撤退）；用临时调试规则触发「此等辉煌为何人」攻略智能编队，编队栏 10「智能编队」完整写入成功（`编队应用成功（COST 110/112）`/`编队已写入游戏编队栏 10`），并按攻略规则开战获胜（临时规则已还原，校验 139 条 0 警告）。
@@ -514,9 +519,9 @@ data: {"kind":"frame","seq":77,"time":"…"}
 
 - ✅ 战斗提示页探测降频与技术日志开关（2026-12-16，CPU 优化）：
   - **定位**：单场 122s/4 回合战斗「战斗胜利 [总=122326ms 回合=4 | 抓帧=820/3610ms ocr=2752/47124ms 点击=161]」，其中 battle.zig unknown 分支每拍执行 hasTapHint()（1 模板 + 5 路 OCR：tap_hint_low/tap_hint/reward_title/power_up_title/power_up_subtitle）占 43.5s（占该场 OCR 92%）；普通演出帧每次探测约 94ms，2 线程 ORT 推理使 CPU 持续高占用；另每次 match/OCR 写一行 [match]/[ocr] 日志，普通战斗约 1.5 万行/10MB 并逐行 flush。
-  - **改动**：① context.zig refresh 新增 16×9 网格采样运动量 frame_motion（frameMotionCells/frameGeneration），供战斗区分静止插页与动画帧；逐次 [match]/[ocr] 日志默认关闭，FGO_RECOG_LOG=1 可恢复（detect.zig 充能连通域 match 日志同步门控）；② detect_interlude.zig 拆分 hasTapHintBottom（模板 + 底部 2 路 OCR）与 hasTapHint（含 3 路标题/副标题 OCR 兜底）；③ battle.zig unknown 分支提示探测改为门控：同一帧只探测一次；低运动/静止帧（≤4/144 格变化）350ms 间隔走完整探测；高运动动画帧 fast 800ms / safe 1100ms 仅查底部提示，每 3s 仍做一次完整标题 OCR 防「牵绊等级提升/强化」等底部被遮页漏检；战斗胜利后补「提示页探测统计: 次数/命中」日志。
+  - **改动**：① context.zig refresh 新增 16×9 网格采样运动量 frame_motion（frameMotionCells/frameGeneration），供战斗区分静止插页与动画帧；逐次 [match]/[ocr] 日志默认关闭，AUTOMATION_RECOG_LOG=1 可恢复（detect.zig 充能连通域 match 日志同步门控）；② detect_interlude.zig 拆分 hasTapHintBottom（模板 + 底部 2 路 OCR）与 hasTapHint（含 3 路标题/副标题 OCR 兜底）；③ battle.zig unknown 分支提示探测改为门控：同一帧只探测一次；低运动/静止帧（≤4/144 格变化）350ms 间隔走完整探测；高运动动画帧 fast 800ms / safe 1100ms 仅查底部提示，每 3s 仍做一次完整标题 OCR 防「牵绊等级提升/强化」等底部被遮页漏检；战斗胜利后补「提示页探测统计: 次数/命中」日志。
   - **实机验证（ReleaseFast，mumu:0，0 AP 幕间）**：绝望性的过去与希望性的未来 113.6s/3 回合战斗 ocr=502/6253ms（优化前同量级战斗 2000~4000 次 / 35~70s），提示页探测 85 次命中 1 次并正常推进结算；随后 109.2s/3 回合战斗 ocr=518/6825ms、探测 87 次命中 0，结算正常。战斗窗口进程 CPU 增量约 6.1s/45s ≈ 0.135 核（另 60s 窗口 9.2s ≈ 0.153 核）。
-  - **边界**：单测按纪律未跑；仅 zig build -Doptimize=ReleaseFast 编译验证；未改 UI；新增 FGO_RECOG_LOG 默认关闭（排查识别明细时显式开）。
+  - **边界**：单测按纪律未跑；仅 zig build -Doptimize=ReleaseFast 编译验证；未改 UI；新增 AUTOMATION_RECOG_LOG 默认关闭（排查识别明细时显式开）。
 
 - ✅ 强化类三任务对齐 MaaFgo 设置并整合社区做法（2026-12-16）：
   - **设置**：enhance 新增 servant_mode(link/all/current，默认 link)、exp_bonus、tidy_giftbox 礼盒补领(+mail 子项)、stop_at_cap、material_mode(auto/manual)+星级开关+include_fou、目标等级留空按稀有度满级；skill-up/append-skill 新增 mode(all/custom)+逐槽目标(0=关闭/不解锁)+check_only 只读检查；旧键全兼容（无 servant_mode 时按 servant_id 有无迁移 all/current）。三入口解析（HTTP/WS/MCP）与 tasks.zig 同步，UI 新增图鉴目录搜索选择器（名/编号/ID+星级/职介过滤，选中自动填满级目标），mockData 同步并修正 implemented 骨架标记。
@@ -524,7 +529,7 @@ data: {"kind":"frame","seq":77,"time":"…"}
   - **密排统一**：新增 Context.ensureDenseList（左下角图标大小按钮双状态模板确认、不识别 fail-closed）；formation_ui/bond_fill 选择列表由大图标翻转为密排（多尺寸回退匹配）；task_scan 保持既有小图标逻辑；task_mail 礼物盒入口 best-effort 切密排并告警（OCR 列位待复核）；enhance 新模板 bond_fill/icon_scale_dense、enhance/clear_all 裁自用户截图。
   - **验证**：zig build（0.17.1，临时前缀）通过；nsh check 通过；自起临时实例 60716 冒烟 /api/tasks 三任务新选项齐全；nsh test 4/5 通过（设置弹窗居中 1 项失败经 stash 对照确认基线既存）。单测按纪律未跑。
   - **遗留（真机校准）**：密排网格几何与各星 matching 尺寸、礼物盒密排后 OCR 列位、EXP 字样 OCR、手动选材格位与名字 OCR、link 模式星级/职介过滤面板点击、补领后回强化页导航，需 MuMu 空闲时逐项校准。
-- ✅ UI spawn 拉起后端（2026-12-16，PLAN 3.3 落地验证）：store.ts 新增 ensureBackendSpawned——桌面运行时先探测 /api/status，不可达时 spawn zig-out/bin/fgo-server.exe（-addr/-templates/-ocr 绝对路径、cwd 仓库根优先），stdout 监听端口与 UI 配置对齐（顺延端口自动 reconnect）；可达则 attach 手动后端，失败退 Mock 并告警。nsh.json 声明 process.execute 精确路径授权 + fs.write 仓库根（`import ... from "process"`，nsh check 通过）。实机验证：nsh run ui 后 fgo-server 作为 host 子进程监听 60715，/api/version 正常。EXE 绝对路径为本机开发构建专用，打包时改为同目录解析。同轮修复：spawn 后 UI 仍停 Mock——NSH websocket 连接需 capabilities.network.hosts 授权（原仅声明 http 端口，connect 恒 ERR_ACCESS_DENIED）；补 hosts:[\"127.0.0.1\"] 且 spawn 监听行触发 refreshRealData 后，host 与后端 WS 已建立。此后又发现标题栏与首页连接行的 “Mock” 是写死占位文案（从未绑定 backendMode）导致真实模式下仍显示 Mock，已改为实时/后端标签。
+- ✅ UI spawn 拉起后端（2026-12-16，PLAN 3.3 落地验证）：store.ts 新增 ensureBackendSpawned——桌面运行时先探测 /api/status，不可达时 spawn zig-out/bin/automation-server.exe（-addr/-templates/-ocr 绝对路径、cwd 仓库根优先），stdout 监听端口与 UI 配置对齐（顺延端口自动 reconnect）；可达则 attach 手动后端，失败退 Mock 并告警。nsh.json 声明 process.execute 精确路径授权 + fs.write 仓库根（`import ... from "process"`，nsh check 通过）。实机验证：nsh run ui 后 automation-server 作为 host 子进程监听 60715，/api/version 正常。EXE 绝对路径为本机开发构建专用，打包时改为同目录解析。同轮修复：spawn 后 UI 仍停 Mock——NSH websocket 连接需 capabilities.network.hosts 授权（原仅声明 http 端口，connect 恒 ERR_ACCESS_DENIED）；补 hosts:[\"127.0.0.1\"] 且 spawn 监听行触发 refreshRealData 后，host 与后端 WS 已建立。此后又发现标题栏与首页连接行的 “Mock” 是写死占位文案（从未绑定 backendMode）导致真实模式下仍显示 Mock，已改为实时/后端标签。
 - ✅ 前端任务全量接入（2026-12-16）：核对引擎分发 24 任务均有真实线程（story-push/free-quest 共用 task_story、formation-import 已接），同步 mockData——8 个误标骨架任务（inventory-scan/story-push/interlude/free-quest/mail/infinity-pool/lottery/bond-fill）改 implemented:true 并按后端 tasks.zig 定义对齐 name/group/description/options（interlude 补齐至 20 项、inventory-scan 补 scope/equip_filter、free-quest 补 battle_profile/config、bond-fill 补 max_fills/output），新增 formation-import 条目；store 初始日志与 App.test 计数同步为 24/24。此前 implemented:false 会经 mergeRealTasks 保留并被 startTask 守卫拦截，8 个真实任务在 UI 里无法启动，本次一并修复。同轮接首页真实数据：今日挂机由真实任务结束沿计数（进入真实模式归零，applyRealStatus 跟踪 task_id 有→无沿并写上次任务小结），从者灵基改读 /api/catalog/servants 已拥有数（139/476，任务结束与进真实模式时刷新），AP 卡 Mock 标签改按 backendMode 显示（体力/果实后端无数据源，仍为资料手动维护值）。
 - ✅ 终端体力/御主等级探测与果实持有数顺读（2026-12-16）：借鉴达芬奇工房 cn_terminal_hud（MIT）区域与解析——体力条区 [166,644,256,54] OCR 分数（带标签优先、上限 20..400 排除风暴罐）、等级区 [205,601,192,49]（上限 100..300）；后端 engine.probeTerminalHud fail-closed 探测（连设备/任务结束自动、WS probe_ap 手动），Status 新增 ap_current/ap_max/master_level/apples_*（-1 未知，DTO 与 types.ts 镜像）；吃苹果 eatApple 选中时顺读详情区持有数 [775,120,200,47]（借 MaaFgo 苹果接续）存缓存。首页 AP/等级/四种果实优先显示真实值，无数据回落手动资料，AP 卡加「刷新」。实机初验：probe_ap 通路正常，当前游戏在从者强化选素材页（非终端）正确返回未知。校准结果（2026-12-16 实机，MuMu 终端主页）：御主等级四策略多轮探测稳定读到 142；体力条裁剪多倍率放大（×2/×3/×4/原生）+ 无斜杠数字拆分回退，AP=21/22 时可读（22/140），AP=23 时「23/140」被 v4 模型确定性读成 23h40（斜杠变 h 且丢 1）解析 fail-closed 回落手动资料——尽力而为、随数值字形波动，首页「刷新」可手动重试；果实全量读取需开弹窗逐个选中+下半段滚动（未做独立探测，仅清体力弹窗顺读选中那一种）。另修 UI 状态同步：WS 事件线程遇瞬时错误不再退出（重试）、probe_ap 结果直接写状态并回拉 REST，避免首页体力停在旧快照。附带修复：仓库 assets/ocr 原为空目录，UI 拉起的后端 OCR 一直未加载——已补入 PP-OCRv4 det/rec 模型、字典与 onnxruntime.dll（1.17.1；模型来自 PaddleOCR（Apache-2.0））。
 
@@ -546,11 +551,11 @@ data: {"kind":"frame","seq":77,"time":"…"}
   - `framework/vision/vision.zig` 移除纯 Zig 模板匹配（`matchTemplate`/`matchTemplateBruteForce`/`matchScoreAt`/`findCenter`/`scoreAt`/`search`）、`Template.sum_sq`/`computeSumSq` 及对应测试辅助与单测；保留 RgbaImage/Rect/Template、模板构造/释放、`toNormalized` 与单测用缩放参考实现。
   - 调用点清理 `framework/vision/templates.zig`/`games/fgo/core/detect.zig`/`games/fgo/core/mystic_code.zig`/`framework/vision/opencv_shim.zig`（移除 sum_sq 预计算）；删除 `dev/bench_match.zig`，`dev/bench_perf.zig` 移除 purezig 匹配基准项与注释；`framework/vision/opencv_shim.zig` 注释改为生产唯一后端（缺失 fail-closed，无纯 Zig 回退）。
   - 文档同步：`AGENTS.md`、`docs/opencv-trim-integration.md`、`docs/best-practices.md`、`docs/performance-optimization.md`、`third_party/opencv-shim/README.md`、`third_party/README.md` 移除纯 Zig/SIMD/标量匹配与回退说明，统一为 OpenCV shim 单一路径。
-  - 验证证据：`zig build --prefix <临时目录>` 全量构建通过（fgo-server/fgo-mcp 等）；`dev/devbuild.ps1 -Target mcp` 编译通过（install 阶段因运行中的 fgo-mcp.exe 占用被拒，非代码错误）；按单元测试纪律未跑 `zig build test`。未连真机复测。
+  - 验证证据：`zig build --prefix <临时目录>` 全量构建通过（automation-server/automation-mcp 等）；`dev/devbuild.ps1 -Target mcp` 编译通过（install 阶段因运行中的 automation-mcp.exe 占用被拒，非代码错误）；按单元测试纪律未跑 `zig build test`。未连真机复测。
 
-- ✅ 线程栈精简（2026-12-17，内存优化）：Zig `std.Thread.spawn` 默认栈 16 MB；Windows 上 Zig 将其作为 StackCommit 传给 NtCreateThreadEx，整段立即提交（实测每个 worker 线程占 16 MB 私有提交，常驻 6 线程约 96 MB、任务期 8 线程约 128 MB）。将全部 spawn 点改为 1 MB：`framework/engine/engine.zig` 统一 `worker_spawn` 配置（HUD 探测/预览/通知/任务线程等 24 处）、`games/fgo/core/context.zig` 匹配池 worker、`framework/main.zig` HTTP 连接线程、`framework/notify/notify.zig` worker、`framework/protocol/ui_ws.zig` WS 事件线程、`framework/notify/feishu_ws.zig` 会话线程、`dev/fgo_assets.zig` 下载 worker。预计常驻私有提交下降约 90 MB。验证：`zig build --prefix <临时目录>` 通过；`dev/devbuild.ps1 -Target mcp/server` 均通过并更新 `zig-out/bin`；按单元测试纪律未跑 `zig build test`，未实机复测（每线程栈 commit 待下次后端启动用 TEB/VirtualQueryEx 扫描确认）。
+- ✅ 线程栈精简（2026-12-17，内存优化）：Zig `std.Thread.spawn` 默认栈 16 MB；Windows 上 Zig 将其作为 StackCommit 传给 NtCreateThreadEx，整段立即提交（实测每个 worker 线程占 16 MB 私有提交，常驻 6 线程约 96 MB、任务期 8 线程约 128 MB）。将全部 spawn 点改为 1 MB：`framework/engine/engine.zig` 统一 `worker_spawn` 配置（HUD 探测/预览/通知/任务线程等 24 处）、`games/fgo/core/context.zig` 匹配池 worker、`games/fgo/host/server_main.zig` HTTP 连接线程、`framework/notify/notify.zig` worker、`framework/protocol/ui_ws.zig` WS 事件线程、`framework/notify/feishu_ws.zig` 会话线程、`dev/game_assets.zig` 下载 worker。预计常驻私有提交下降约 90 MB。验证：`zig build --prefix <临时目录>` 通过；`dev/devbuild.ps1 -Target mcp/server` 均通过并更新 `zig-out/bin`；按单元测试纪律未跑 `zig build test`，未实机复测（每线程栈 commit 待下次后端启动用 TEB/VirtualQueryEx 扫描确认）。
 
-- ✅ 复查内存：修复 std.Io.Threaded 栈默认值（2026-12-17）：启动后实测发现 Zig start.zig 传入的 `init.io`（std.Io.Threaded）工作线程仍用默认 16 MB 栈，9 个 worker 占 144 MB；`framework/main.zig`/`framework/mcp_main.zig` 入口新增 `shrinkStdIoStack` 将 `Threaded.stack_size` 降为 1 MB。自启 `fgo-mcp` 空载实测：私有提交 247.1 MB → 112.5 MB、线程栈提交 147.4 MB → 12.7 MB（0 个 16 MB 满栈），WS 约 106 MB；已用 devbuild 重建 mcp/server。
+- ✅ 复查内存：修复 std.Io.Threaded 栈默认值（2026-12-17）：启动后实测发现 Zig start.zig 传入的 `init.io`（std.Io.Threaded）工作线程仍用默认 16 MB 栈，9 个 worker 占 144 MB；`games/fgo/host/server_main.zig`/`games/fgo/host/mcp_main.zig` 入口新增 `shrinkStdIoStack` 将 `Threaded.stack_size` 降为 1 MB。自启 `automation-mcp` 空载实测：私有提交 247.1 MB → 112.5 MB、线程栈提交 147.4 MB → 12.7 MB（0 个 16 MB 满栈），WS 约 106 MB；已用 devbuild 重建 mcp/server。
 - ✅ 模板缓存优化（2026-12-17，内存/CPU）：
   - **缩放模板缓存重构**：`matchResized` 不再 `TemplateStore.load` 常驻基础原图（原实现先 `load` 常驻 rgb/mask 又 `loadImage` 再解码一次，扫描类任务会把数千张头像/礼装原图永久留在内存）；改为按 `(name,w,h)` 哈希 key 直接 `loadImage` 单次解码缩放，基础模板不入 `TemplateStore`。`ResizedCache` 由 512 项 FIFO 线性扫描改为 **32 MB 字节预算 + 512 项上限 LRU**，Find O(1)（name/w/h Wyhash）。
   - **局部失效**：缓存项淘汰时调用 `Context.forgetTemplate` 仅移除引用被淘汰模板的帧匹配缓存与 `match_memo` 项，不再清空全部帧缓存/Memo 误伤其他模板（指针地址复用前已解除引用）。
@@ -558,12 +563,12 @@ data: {"kind":"frame","seq":77,"time":"…"}
   - 验证：`zig build --prefix <临时目录>` 通过；`dev/devbuild.ps1 -Target mcp/server` 均通过并更新 `zig-out/bin`；按单元测试纪律未跑 `zig build test`，未实机复测；基础 `TemplateStore` 仍为无界懒加载（未做任务级清理，常用 UI 模板量小，后续按实测再定）。
 
 - ✅ CPU/内存二次优化：P1+P2（2026-12-17）：
-  - **OCR 懒加载**：`Engine.initOcr` 只记录模型目录，`Engine.ocr()` 返回懒代理，首次实际 OCR（任务/HUD/MCP ocr）才创建 `OrtOcr` 并加载 ORT；无设备空闲的 `fgo-mcp` 私有内存从约 112 MB 降至约 27 MB，线程 17→10、栈提交 12.7→6.0 MB（自启实测）。
+  - **OCR 懒加载**：`Engine.initOcr` 只记录模型目录，`Engine.ocr()` 返回懒代理，首次实际 OCR（任务/HUD/MCP ocr）才创建 `OrtOcr` 并加载 ORT；无设备空闲的 `automation-mcp` 私有内存从约 112 MB 降至约 27 MB，线程 17→10、栈提交 12.7→6.0 MB（自启实测）。
   - **std.Io worker 限流**：`shrinkStdIoStack` 同步把 `async_limit`/`concurrent_limit` 限为 2（默认 CPU-1 会常驻多个 1 MB 栈 worker），覆盖 `std.process.run` 双管道读取且大幅减少常驻线程。
   - **基础模板 raw 释放**：`Matcher.prepareTemplate` 成功建立 prepared 后调用 `vision.dropTemplateRaw` 释放 CPU 侧重复 rgb/mask（旧 DLL 无 match_tmpl 时保留）；`Template.raw_pinned` + `TemplateStore.loadPinned` 为礼装 NCC 的 22 个模板保留 raw。
-  - **HUD 探测收敛/日志降噪**：自动探测（连接/任务结束）只跑 1 轮、手动 `probe_ap` 保留 3 轮；逐次未解析日志仅 `FGO_RECOG_LOG=1` 输出；日志文件写入改 `writePositionalAll` 省每行 seek/flush。
+  - **HUD 探测收敛/日志降噪**：自动探测（连接/任务结束）只跑 1 轮、手动 `probe_ap` 保留 3 轮；逐次未解析日志仅 `AUTOMATION_RECOG_LOG=1` 输出；日志文件写入改 `writePositionalAll` 省每行 seek/flush。
   - **小 CPU 修正**：`textBatchLocked` 去掉整块 rec 缓冲冗余 `@memset`（同宽分组 fillQuad 写满）；`support.ceStripeNcc` 改单趟累计统计量（等价 NCC，少一趟采样遍历）。
-  - **P2 帧路径**：OpenCV shim ABI v5 新增 `ocv_resize_flipped`（倒置源帧缩放后原地翻目标行，合成图 64×40/320×180/1280×720/2560×1440 对拍与 flip+resize 逐字节一致）；`MuMuDevice` 去掉常驻 `buf`（2560×1440 约 14.7 MB），capture_display 直接写调用方 dst，新增 `screenshot_raw_into` vtable，Context.refresh 走 raw+resize_flipped，省每帧 14.7 MB 全帧翻转拷贝；旧 DLL 或 ADB 路径回退原逻辑（MuMu `screenshot_into` 也改为直接抓取+原地翻转，同样省内部 buf）。已重编 `prebuilt/fgo_opencv_shim.dll`（5.62 MB，abi=5）。
+  - **P2 帧路径**：OpenCV shim ABI v5 新增 `ocv_resize_flipped`（倒置源帧缩放后原地翻目标行，合成图 64×40/320×180/1280×720/2560×1440 对拍与 flip+resize 逐字节一致）；`MuMuDevice` 去掉常驻 `buf`（2560×1440 约 14.7 MB），capture_display 直接写调用方 dst，新增 `screenshot_raw_into` vtable，Context.refresh 走 raw+resize_flipped，省每帧 14.7 MB 全帧翻转拷贝；旧 DLL 或 ADB 路径回退原逻辑（MuMu `screenshot_into` 也改为直接抓取+原地翻转，同样省内部 buf）。已重编 `prebuilt/automation_opencv_shim.dll`（5.62 MB，abi=5）。
   - 验证：`dev/devbuild.ps1 -Target mcp/server` 通过；MCP 初始化/status/list_devices 实测空闲私有 26.9 MB；连接 mumu:0 后 HUD 探测触发懒加载，frame_info/match 正常（raw 路径）；按单元测试纪律未跑 `zig build test`，未跑完整战斗任务。
 
 - ✅ 幕间编队识别全面彩色特征化 + 幕间入口/受限编队修复（2026-12-18）：
@@ -601,26 +606,26 @@ data: {"kind":"frame","seq":77,"time":"…"}
 - ✅ 飞书自动日志推送（消息卡片，2026-12-18）：
   - **需求**：飞书日志应按每分钟左右检查，有新日志才推送新日志，使用实时消息卡片，限制推送最新的几十条。
   - **实现**：`api.NotifyChannelConfig` 新增 `log_push_interval_s`（默认 60，0=关闭）与 `log_push_max`（默认 30，1..50），UI 设置页同步输入项；`notify.zig` 的 `ChannelVTable` 增加 `tickFn`（Hub 工作线程约 500ms 定时回调，持锁与配置重建互斥）并新增 `LogHooks` / `LogEntry`；`engine.zig` 新增 `uiLogsAfter`（按 cursor 取最新 max 条 UI 日志）与 `attachLogSource`，`main.zig`/`mcp_main.zig` 接线；`notify_feishu.zig` 在 `tick` 中按间隔拉取增量日志，仅 entries 非空时构造 interactive 消息卡片发送（App 走 `msg_type=interactive`，Webhook 走 `msg_type=interactive` + `card`），内容格式 `HH:MM:SS [level] message`，超长按 UTF-8 截断、超预算丢弃较旧行，启动时基线对齐最新事件不补推历史，发送失败保留游标下周期重试；`docs/feishu.md` 补充说明。
-  - **验证**：`dev/devbuild.ps1 -Target server` OK（3.6s）；`zig build dev-mcp -Doptimize=Debug --prefix <temp>` exit 0（运行中 fgo-mcp 占用 zig-out 未覆盖）；`nsh check` / `nsh build App.tsx` 通过；未跑单元测试，未发送真实飞书消息（待后端重启后观察）。
+  - **验证**：`dev/devbuild.ps1 -Target server` OK（3.6s）；`zig build dev-mcp -Doptimize=Debug --prefix <temp>` exit 0（运行中 automation-mcp 占用 zig-out 未覆盖）；`nsh check` / `nsh build App.tsx` 通过；未跑单元测试，未发送真实飞书消息（待后端重启后观察）。
 
 - ✅ 飞书日志改为「每任务一张实时卡片」原地刷新（2026-12-18）：
   - **需求修正**：日志不能每分钟一直发新卡片，要在同一张实时卡片里刷新；每执行一次任务用一张卡片。
   - **实现**：Engine 增加 `task_run_id`（`startTaskOpts` 递增并登记最近 64 个任务名 `task_runs`）；`UiLogEntry`/`notify.LogEntry` 携带 `run_id` 与 `task_name`，`uiLogsAfter` 一并返回。FeishuChannel 增加当前任务卡片状态（`card_run_id/card_message_id/card_task_name/card_lines/card_dirty`）：按 `run_id` 分组累积最新 `log_push_max` 行；同一任务有新日志时 App 模式用 `PATCH /open-apis/im/v1/messages/{message_id}`（body `{"content": card_json}`）原地刷新，首次仍 POST 并从响应 `data.message_id` 记住消息 ID；卡片 `config` 显式带 `update_multi:true`；任务切换时先刷新旧卡片最后一批日志再新建新任务卡片。拉取后立即推进游标，刷新失败保留 `card_dirty` 下周期重试（不重复追加）。Webhook 自定义机器人不支持更新已发消息，保持重新发卡降级。`docs/feishu.md` 同步更新。
   - **验证**：`zig build dev-server -Doptimize=Debug --prefix <temp>` 与 `zig build dev-mcp -Doptimize=Debug --prefix <temp>` 均 exit 0；`nsh check` 通过；未跑单元测试，未发送真实飞书卡片（待重启后实机观察创建+PATCH 刷新）。
 
-- ✅ fgo-mcp 借鉴 ok-script 的 run 管理/产物/技能思路（2026-12-18）：
+- ✅ automation-mcp 借鉴 ok-script 的 run 管理/产物/技能思路（2026-12-18）：
   - **run_id 与状态**：Engine 新增 `currentTaskRunId` / `isTaskRunning`；`start_task` 返回 `run_id`（复用 `task_run_id`）与产物路径；新增 `run_status`；`stop_task` 支持可选 `run_id`（异步取消返回 `stopping`，不带则保持同步兼容）；状态机 `running/stopping/succeeded/failed/cancelled`。
   - **每次运行产物**：watcher 线程把该 run 的 UI 日志落到 `debug/mcp/runs/<run_id>/run.log`、状态原子写 `status.json`（阶段/进度/错误/起止时间/产物路径）；任务中截图写 `runs/<run_id>/screenshots/`，空闲写 `observations/`；失败/取消终态尝试抓现场图 `last.jpg`；按 7 天保留、每小时最多清理一次终态过期目录（仅纯数字 run 目录且 status.json 有效）。
-  - **技能与 resources**：新增 `list_skills` / `get_skill` 工具与 `fgo-next://skills/<id>` MCP resources（内置 `mcp-debug`/`best-practices`/`templates`/`agents-guide` 并扫描 `.agents/skills/*/SKILL.md`），`initialize` 返回调试 instructions 与 resources 能力。
+  - **技能与 resources**：新增 `list_skills` / `get_skill` 工具与 `automation://skills/<id>` MCP resources（内置 `mcp-debug`/`best-practices`/`templates`/`agents-guide` 并扫描 `.agents/skills/*/SKILL.md`），`initialize` 返回调试 instructions 与 resources 能力。
   - **截图与模板重载**：`screenshot` 增加 `width/height/captured_at/cached=false` 与唯一文件名，inline 同时返回元数据文本与图；`reload_templates` 增补 `loaded_count/file_count`。
   - **未照搬**：HTTP/Streamable+token 连接发现、`run_code` 任意脚本执行、`exit_process`、强制 reset_to_start 契约（保持 stdio 零依赖与 FGO fail-closed/付费石纪律）；ok-script 为 Apache-2.0+Commons Clause+附加条款，本改动仅借鉴流程/接口设计，未复制其代码。
-  - **验证**：`zig build dev-mcp -Doptimize=Debug --prefix <temp>` exit 0；临时 fgo-mcp 走 stdio 实测 `initialize`（含 resources/instructions）、`tools/list`、`list_skills`、`get_skill`、`resources/list`、`run_status` 空记录报错均正常；未连设备跑真实任务（watcher/截图待下次真机调试观察）；未跑单元测试。
+  - **验证**：`zig build dev-mcp -Doptimize=Debug --prefix <temp>` exit 0；临时 automation-mcp 走 stdio 实测 `initialize`（含 resources/instructions）、`tools/list`、`list_skills`、`get_skill`、`resources/list`、`run_status` 空记录报错均正常；未连设备跑真实任务（watcher/截图待下次真机调试观察）；未跑单元测试。
 
-- ✅ fgo-next 专用 skills 落地（2026-12-18）：
+- ✅ automation 专用 skills 落地（2026-12-18）：
   - **借鉴 ok-script skills**：工作流优先 + 明确前置检查/边界表/证据闭环/禁止绕过识别与验证纪律；只借鉴组织方式，未复制其文本。
-  - **新增**：`.agents/skills/fgo-mcp-debug/SKILL.md`（MCP 调试循环/run_status/产物/识别点击与付费石纪律）、`fgo-template-authoring/SKILL.md`（来源许可+字芯 mask+正负样本对拍+阈值登记）、`fgo-task-testing/SKILL.md`（验证边界表+正负样本+失败证据+不主动跑单测）、`fgo-build-env/SKILL.md`（devbuild/ReleaseFast 恢复/运行参数/设备互斥）。
+  - **新增**：`.agents/skills/automation-mcp-debug/SKILL.md`（MCP 调试循环/run_status/产物/识别点击与付费石纪律）、`automation-template-authoring/SKILL.md`（来源许可+字芯 mask+正负样本对拍+阈值登记）、`automation-task-testing/SKILL.md`（验证边界表+正负样本+失败证据+不主动跑单测）、`automation-build-env/SKILL.md`（devbuild/ReleaseFast 恢复/运行参数/设备互斥）。
   - **MCP 技能读取加固**：`collectSkills` 返回技能文件绝对路径；`parseFrontmatter` 支持多行折叠 description（zig-tiger-style 等 YAML 块标量）；`list_skills` 实测列出 10 个技能（4 个内置文档 + 4 个 fgo-* + 2 个 zig-*）。
-  - **验证**：`zig build dev-mcp -Doptimize=Debug --prefix <temp>` exit 0；临时 fgo-mcp stdio 实测 `list_skills` 输出含绝对路径与折叠描述；未跑单元测试。
+  - **验证**：`zig build dev-mcp -Doptimize=Debug --prefix <temp>` exit 0；临时 automation-mcp stdio 实测 `list_skills` 输出含绝对路径与折叠描述；未跑单元测试。
 
 - ✅ 幕间自动刷取稳定性修复（2026-12-18）：
   - **编队确认页连点**：`detect_interlude.hasTapHint` 在存在返回按钮 / 幕间列表 / 战斗开始按钮时提前返回，避免把队伍确认页底部「请点击想要替换的从者、概念礼装」当作通关提示反复点 `(640,640)`；实机受限编队从命中条目到受限编队日志由约 40s 降至 8s（04:41、04:46 两次验证）。
@@ -631,29 +636,29 @@ data: {"kind":"frame","seq":77,"time":"…"}
   - **未做 / 剩余**：`梦之终结` 3/4 四血条 Boss 战败北已记录跳过，待补强策略重试；其余幕间与 ReleaseFast 构建待继续（用户暂停 watcher 以提交本轮全部更改）。
 
 - ✅ 进程内 QuickJS 任务流程层（Phase 0 + Phase 1 主体 + Phase 2 起步，2026-12-18）：
-  - **嵌入方式**：vendored quickjs-ng 0.18.0（MIT，commit `97251ae`，`third_party/quickjs/`，来源/许可证登记在 `third_party/README.md`）；C 引擎 + `framework/flow/quickjs_bridge.c` 编成独立 `flow_quickjs.dll`（约 1.16 MB），由 `framework/flow/quickjs_lib.zig` 按 `fgo_stb.dll` 同款 `LoadLibraryExW` 动态加载。原因：主 exe 当前 Debug 自研后端 + 自研链接器不引 libc，QuickJS 直接静态链 libc 会触发 COFF `NAME_EXPORTAS` TODO 并破坏 ~4s 增量构建；DLL 在进程内运行，DLL 缺失/ABI 不匹配时 flow fail-closed，原生任务不受影响。
+  - **嵌入方式**：vendored quickjs-ng 0.18.0（MIT，commit `97251ae`，`third_party/quickjs/`，来源/许可证登记在 `third_party/README.md`）；C 引擎 + `framework/flow/quickjs_bridge.c` 编成独立 `flow_quickjs.dll`（约 1.16 MB），由 `framework/flow/quickjs_lib.zig` 按 `automation_stb.dll` 同款 `LoadLibraryExW` 动态加载。原因：主 exe 当前 Debug 自研后端 + 自研链接器不引 libc，QuickJS 直接静态链 libc 会触发 COFF `NAME_EXPORTAS` TODO 并破坏 ~4s 增量构建；DLL 在进程内运行，DLL 缺失/ABI 不匹配时 flow fail-closed，原生任务不受影响。
   - **FlowRuntime**：`framework/flow/{vm,bindings,runner,manifest,registry,native_registry}.zig`；每任务独立 `JSRuntime/JSContext`，内存/栈上限、`JS_SetInterruptHandler` 取消/超时中断；`FlowContext` 提供 `refresh/match/matchAny/waitFor/sleep/tapHit/cancelled/fail/log/runNative`；点击只能传 match 命中 token（一次性，JS 不能伪造坐标）；`match` 对模板缺失/无阈值/白名单不允许全部 fail-closed。
   - **Manifest / capability / 热重载**：`games/fgo/flows/<id>/flow.json`（templates 前缀白名单、native_tasks 白名单、memory_mb/stack_kb/max_run_ms/checkpoint_bytes；未知 capability 键拒绝）；`FlowRegistry` 扫描校验后原子替换，失败保留旧版本；运行中任务持有源码+manifest 快照，新任务生效；MCP 新增 `list_flows`/`reload_flows`，`start_task` 支持 `flow:<id>`，`-flows <dir>` 可覆盖目录（默认 `games/fgo/flows`）。未实现 checkpoint/resume 迁移、TSX Hook 反向调用、类型自动生成（仍手工 `games/fgo/types/fgo.d.ts`）。
   - **模板阈值**：`TemplateStore.metaThreshold` 支持 `<name>.meta.json` 的 threshold（(0,1] 校验、缓存、reload 清空）；flow 阈值优先级为显式参数 > meta > fail-closed；新增 `games/fgo/templates/summon/free_1.meta.json`（0.05，同 task_daily 口径）。`Engine.reloadTemplates` 运行中只挂起请求，`finishTask` 在任务边界执行，避免模板指针失效。
   - **TS 打包**：`dev/build_flows.ts`（Bun.build 单文件 CJS + 包装导出 `run(ctx)`，并注入 fail/matchAny/waitFor 辅助）；`games/fgo/flows/spike_demo/{flow.ts,flow.json,flow.js}`。
   - **混合模式起步**：`framework/flow/native_registry.zig` + `games/fgo/native/module.zig`（server/mcp 启动时注册 `fgo.login`、`fgo.daily-fp`）；`ctx.runNative` 需 manifest 白名单 + 已注册，否则明确报错。目录物理迁移（通用层领域分组、模板与表资源迁入 `games/fgo/`）与第二游戏包 `demo_game` 尚未开始。
-  - **验证**：`zig build dev-mcp -Doptimize=Debug --prefix <temp>`、`zig build dev-server -Doptimize=Debug --prefix <temp>` exit 0；增量改 Zig 约 3.7s（DLL 仅首次编译）。临时 fgo-mcp（127.0.0.1:16384）实测：流程执行/日志/run_id；超时 200ms 中止；内存上限 OOM 报错；取消含死循环；错误堆栈消息完整；阈值白名单、模板白名单、native 白名单拒绝；无效命中 token 拒绝；`waitFor` 超时返回 null；`reload_flows` 前仍跑旧脚本、reload 后新任务跑 v2、坏 manifest reload 保留旧版本；仓库 `flow:spike_demo` 用 meta 阈值执行成功；`bun dev/build_flows.ts` 打包成功。未跑单元测试。
+  - **验证**：`zig build dev-mcp -Doptimize=Debug --prefix <temp>`、`zig build dev-server -Doptimize=Debug --prefix <temp>` exit 0；增量改 Zig 约 3.7s（DLL 仅首次编译）。临时 automation-mcp（127.0.0.1:16384）实测：流程执行/日志/run_id；超时 200ms 中止；内存上限 OOM 报错；取消含死循环；错误堆栈消息完整；阈值白名单、模板白名单、native 白名单拒绝；无效命中 token 拒绝；`waitFor` 超时返回 null；`reload_flows` 前仍跑旧脚本、reload 后新任务跑 v2、坏 manifest reload 保留旧版本；仓库 `flow:spike_demo` 用 meta 阈值执行成功；`bun dev/build_flows.ts` 打包成功。未跑单元测试。
 - ✅ Flow 热重载迁移 / 类型生成 / 第二游戏包（续，2026-12-18）：
   - **checkpoint 迁移**：`ctx.checkpoint(state)` 经 `quickjs_bridge.c` JSON 序列化（`checkpoint_bytes` 上限校验）并回调 Zig；注册表代际有新版本且流程仍存在时中止旧 VM，`Engine.flowLoop` 取最新快照新建 VM，调用新版本 `resume(ctx, state)` 恢复；无 `resume` 或 resume 报错按失败保留日志；循环迁移上限 16 次；同代 checkpoint 仅校验继续；`dev/build_flows.ts` 打包器同时导出全局 `run`/`resume` 支持 TS 默认导出。QuickJS bridge ABI 升至 2。
   - **类型生成**：`framework/flow/types_gen.zig` + `dev/gen_flow_types.zig` + `zig build flow-types` 从 Zig FlowContext 契约与 `games/fgo/native/module.zig` 的 `task_meta` 生成 `games/fgo/types/fgo.d.ts`（含 `NativeTaskId` 与 `nativeTasks`），不再手改。
   - **第二游戏包**：新增 `games/demo_game/`（`game.json`、独立 `templates/demo/marker.png` + meta、TSX-only `flows/demo_flow`、types）；用 `-templates games/demo_game/templates -flows games/demo_game/flows` 实机验证 `flow:demo_flow` 成功，不改任何 Zig；`game.json` 尚只作元数据，host `-game` 统一加载留 Phase 3。
-  - **验证**：`zig build flow-types` 生成 d.ts；`zig build dev-mcp -Doptimize=Debug --prefix <temp>` exit 0；`bun dev/build_flows.ts`（默认与 demo_game 目录）成功。临时 fgo-mcp 实测：同代 checkpoint 继续并完成；运行中 v1 sleep 后 checkpoint 时 reload v2，日志显示迁移并 `resume` 收到 `{step:1,n:41}`、v2 完成；新版本缺 resume 时 run failed 报 "flow script must define function resume(ctx, state)"；超大 checkpoint 与循环引用状态报错；demo_game 流程 succeeded。未跑单元测试。
+  - **验证**：`zig build flow-types` 生成 d.ts；`zig build dev-mcp -Doptimize=Debug --prefix <temp>` exit 0；`bun dev/build_flows.ts`（默认与 demo_game 目录）成功。临时 automation-mcp 实测：同代 checkpoint 继续并完成；运行中 v1 sleep 后 checkpoint 时 reload v2，日志显示迁移并 `resume` 收到 `{step:1,n:41}`、v2 完成；新版本缺 resume 时 run failed 报 "flow script must define function resume(ctx, state)"；超大 checkpoint 与循环引用状态报错；demo_game 流程 succeeded。未跑单元测试。
 - ✅ 参考 zig-quickjs-ng 完善 FlowRuntime（2026-12-18）：
   - 克隆 `D:\Coding\fgo-refs\zig-quickjs-ng`（MIT，commit `eb1d44c`）只读参考，不引入依赖、不替换 `flow_quickjs.dll` + C bridge。
   - **async / Promise job queue**：`quickjs_bridge.c` 调用 `run`/`resume` 后抽干 `JS_IsJobPending`/`JS_ExecutePendingJob`，支持 `async` flow 中 `await` 续体与 `.then`；返回 Promise rejected 转任务失败并保留错误栈，Promise 永远 pending 报 `flow async entry did not settle`；job 执行期间检查取消与超时。此前 async flow 在首个 await 后静默停止的问题已修复。
   - **reload 语法校验**：flow.js 在 `FlowRegistry.reload` 阶段以 `JS_EVAL_FLAG_COMPILE_ONLY` 编译校验（不执行顶层代码），语法错误在 reload 时失败并保留旧版本；QuickJS bridge ABI 升到 3。
-  - **验证**：`zig build dev-mcp -Doptimize=Debug --prefix <temp>` exit 0；临时 fgo-mcp 实测 async flow 依次输出 a1/a2/a3 并成功；async 抛出在 await 后转 failed 并带消息+栈；pending Promise 失败；坏语法 reload 返回 `flow.js 语法错误: SyntaxError: expecting ';'`，旧版本流程继续可运行。未跑单元测试。
+  - **验证**：`zig build dev-mcp -Doptimize=Debug --prefix <temp>` exit 0；临时 automation-mcp 实测 async flow 依次输出 a1/a2/a3 并成功；async 抛出在 await 后转 failed 并带消息+栈；pending Promise 失败；坏语法 reload 返回 `flow.js 语法错误: SyntaxError: expecting ';'`，旧版本流程继续可运行。未跑单元测试。
 
 - ✅ `-game` 游戏包目录解析 + native 参数（2026-12-18）：
   - 新增 `framework/engine/game_pack.zig`：解析 `game.json`（id/displayName/apiVersion/templates/flows/ocr/tables），相对路径按 game 目录解析；`ocr` 省略默认共享 `assets/ocr`；非法/缺失字段 fail-closed。
   - `main.zig`/`mcp_main.zig` 新增 `-game <dir>`；显式 `-templates/-flows/-ocr` 仍可覆盖 game pack；无 `-game` 时保持内置默认路径（旧顶层模板目录、`games/fgo/flows`、`assets/ocr`）。新增 `games/fgo/game.json`（当前指向已有 games/fgo/templates、tables、flows）与 demo_game 的 `-game games/demo_game` 启动路径。
   - `fgo.login` 解析可选 argsJson `{pkg,timeout_ms}`（类型/范围校验，非法 JSON/类型报错 fail-closed）；其余 native 任务保持默认参数。
-  - **验证**：`zig build dev-mcp -Doptimize=Debug --prefix <temp>`、`zig build dev-server -Doptimize=Debug --prefix <temp>` exit 0；临时 fgo-mcp 仅传 `-game games/demo_game`（不再传 -templates/-flows/-ocr）成功列出 `demo_flow` 并执行 succeeded；stderr 输出 game pack demo_game 路径解析日志。未跑单元测试。
+  - **验证**：`zig build dev-mcp -Doptimize=Debug --prefix <temp>`、`zig build dev-server -Doptimize=Debug --prefix <temp>` exit 0；临时 automation-mcp 仅传 `-game games/demo_game`（不再传 -templates/-flows/-ocr）成功列出 `demo_flow` 并执行 succeeded；stderr 输出 game pack demo_game 路径解析日志。未跑单元测试。
 
 - ✅ 原生循环反向 TSX Hook + 通用命名清理（2026-12-18）：
   - **hook 通道**：`ctx.invokeFlowHook(hook_name, argsJson, outBuf)` → FlowRunner 适配同一 QuickJS VM 的 `globalThis.__flowHooks[name](ctx, state)`，结果 JSON 写回 Zig；结果区分 ok/not_present/failed（原生循环据此不误伤未定义 hook 的流程，hook 失败则 fail-closed）。
@@ -661,20 +666,20 @@ data: {"kind":"frame","seq":77,"time":"…"}
   - **打包器与类型**：`dev/build_flows.ts` 自动收集 `flow.hooks` 或命名导出 hook（如 `export function onTurn`）；`types_gen.zig` 生成 `TurnHookState/TurnHookDecision/FlowHooks` 与 `FlowModule.hooks`。
   - **安全/鲁棒性**：修复 `JS_ParseJSON` 必须 NUL 结尾导致 hook/resume state 解析越界（C bridge 复制并补 0）；hook 支持 async 并正确取 fulfilled Promise 结果（不再 stringify Promise 成 `{}`）；hook 禁止重入与 checkpoint；hook 抛错/未 settle/超缓冲 fail-closed。
   - **命名去 FGO 化（通用层）**：`framework/flow` 通用桥改为 `FLOW_BRIDGE_EXPORT` / `flow_bridge_*` / `FlowBridgeHost` / `FlowBridgeVm`，DLL 改为 `flow_quickjs.dll`，环境变量 `FLOW_QUICKJS_DLL`；游戏相关仍在 `games/fgo/`。
-  - **验证**：`zig build flow-types`、`zig build dev-mcp/dev-server -Doptimize=Debug --prefix <temp>` exit 0；临时 fgo-mcp 实测（临时注册 probe native 调用 `invokeFlowHook`，验证后已移除并重建）：async hook 两次返回 `{"turn":N,"strategy":"smart"}` 且流程 succeeded、命名导出 hook succeeded、无 hook 走 not_present、hook 抛错与 hook 内重入 runNative 均 failed 并记录原因；回归 async/reload 语法校验、demo_game `-game`、checkpoint 迁移测试全部通过。未跑单元测试。
+  - **验证**：`zig build flow-types`、`zig build dev-mcp/dev-server -Doptimize=Debug --prefix <temp>` exit 0；临时 automation-mcp 实测（临时注册 probe native 调用 `invokeFlowHook`，验证后已移除并重建）：async hook 两次返回 `{"turn":N,"strategy":"smart"}` 且流程 succeeded、命名导出 hook succeeded、无 hook 走 not_present、hook 抛错与 hook 内重入 runNative 均 failed 并记录原因；回归 async/reload 语法校验、demo_game `-game`、checkpoint 迁移测试全部通过。未跑单元测试。
 
 - ✅ Phase 3a 资源物理迁移（2026-12-18）：
   - 目录移动：旧顶层模板与表目录迁入 `games/fgo/templates`（16661 文件）与 `games/fgo/tables/`（12 文件）；删除旧的顶层目录。
   - 游戏包自包含：`games/fgo/game.json` 改为相对同包路径 `templates` / `tables` / `flows` / `types`（OCR 仍共享 `assets/ocr`）。
-  - 路径统一：`build.zig` 匿名表导入、`framework/main.zig`/`framework/mcp_main.zig` 默认模板目录、`framework/protocol/mcp.zig` 资源路径、`interlude_strategy` 攻略库默认/探测路径（新增 templates 同级 `games/fgo/tables/` 探测并保留迁移前兼容路径）、`ui/src/store.ts` spawn 路径、`dev/` 生成/探针脚本、`.agents` skills、`README.md`/`assets.README.md`/docs 全部更新；`ui` 任务表单标签同步。
-  - **验证**：`zig build dev-mcp/dev-server -Doptimize=Debug --prefix <temp>` exit 0；临时 fgo-mcp 实测：`-game games/fgo` 可直接加载 `games/fgo/templates`、`list_flows` 含 `spike_demo`、`reload_templates` 16658 文件、`reload_strategies` 139 条、`flow:spike_demo` succeeded；无 `-game` 默认参数同样成功；`-game games/demo_game` 的 `demo_flow` 仍 succeeded。未跑单元测试。
+  - 路径统一：`build.zig` 匿名表导入、`games/fgo/host/server_main.zig`/`games/fgo/host/mcp_main.zig` 默认模板目录、`framework/protocol/mcp.zig` 资源路径、`interlude_strategy` 攻略库默认/探测路径（新增 templates 同级 `games/fgo/tables/` 探测并保留迁移前兼容路径）、`ui/src/store.ts` spawn 路径、`dev/` 生成/探针脚本、`.agents` skills、`README.md`/`assets.README.md`/docs 全部更新；`ui` 任务表单标签同步。
+  - **验证**：`zig build dev-mcp/dev-server -Doptimize=Debug --prefix <temp>` exit 0；临时 automation-mcp 实测：`-game games/fgo` 可直接加载 `games/fgo/templates`、`list_flows` 含 `spike_demo`、`reload_templates` 16658 文件、`reload_strategies` 139 条、`flow:spike_demo` succeeded；无 `-game` 默认参数同样成功；`-game games/demo_game` 的 `demo_flow` 仍 succeeded。未跑单元测试。
   - 剩余：Phase 3b 通用层领域分组与 FGO 专用源码抽离（进行中），以及发布/打包脚本中的路径校对。
 
 - ✅ Phase 3b-1 通用层领域分组（2026-12-18，后目录改名 framework/）：
   - 新建并迁移：`framework/protocol/`（api/http_server/sse/ui_ws/mcp）、`framework/engine/`（engine.zig/game_pack.zig）、`framework/device/`（device/device_adb/device_mumu/device_mumu_win/device_replay）、`framework/vision/`（vision/templates/ocr/ort/ort_c_api/stb/jpeg/png/opencv_shim）、`framework/notify/`（notify/notify_feishu/feishu_ws）。
-  - FGO 任务支撑文件归入任务层：`tables.zig`/`formations.zig`/`battle_tests.zig` → FGO core 目录（最终归入 `games/fgo/core/`）；`framework/root.zig` 继续作为模块聚合根，`framework/main.zig`/`framework/mcp_main.zig`/`framework/env.zig` 保留根入口。
+  - FGO 任务支撑文件归入任务层：`tables.zig`/`formations.zig`/`battle_tests.zig` → FGO core 目录（最终归入 `games/fgo/core/`）；`framework/root.zig` 继续作为模块聚合根，`games/fgo/host/server_main.zig`/`games/fgo/host/mcp_main.zig`/`framework/env.zig` 保留根入口。
   - 批量重写 49 个 Zig 文件的 `@import` 路径（169 处）及 `build.zig` 测试根路径；更新 docs/README/AGENTS/third_party 中的源码路径引用。
-  - **验证**：`zig build dev-mcp/dev-server -Doptimize=Debug --prefix <temp>` exit 0；`zig build flow-types` 通过；临时 fgo-mcp 回归（`-game games/fgo`、默认参数、`-game games/demo_game`）：模板/攻略重载、`spike_demo` 与 `demo_flow` 均 succeeded。未跑单元测试。
+  - **验证**：`zig build dev-mcp/dev-server -Doptimize=Debug --prefix <temp>` exit 0；`zig build flow-types` 通过；临时 automation-mcp 回归（`-game games/fgo`、默认参数、`-game games/demo_game`）：模板/攻略重载、`spike_demo` 与 `demo_flow` 均 succeeded。未跑单元测试。
   - 剩余：Phase 3b-2 用 native 任务注册表解耦 `engine.zig` 对 FGO core 的直接 import，再把 FGO 专用源码迁入 `games/fgo/`（并处理 Zig 模块边界/匿名表导入）。
 
 - ✅ Phase 3b-2a 引擎任务解耦 + FGO 任务 runner 迁入游戏包（2026-12-18）：
@@ -682,24 +687,31 @@ data: {"kind":"frame","seq":77,"time":"…"}
   - 新增 `framework/engine/task_registry.zig`：TaskEntry（api.TaskDef + phase + run 回调）、任务列表 JSON、攻略重载回调；Engine 不再 import 任何 FGO core 模块，内置 preview 任务，新增 `startTaskJson(task_id, interval_ms, opts_json)`，任务选项由引擎持有原始 JSON 到任务结束。
   - FGO 专属功能迁出引擎：`games/fgo/native/tasks.zig` 注册所有 FGO 任务 runner、统一解析 opts JSON 为 `FarmOptions`、保留各任务循环与错误日志；`task_defs.zig`（原游戏 core 的 `tasks.zig`）迁入游戏包；`module.zig` 启动注册任务/native 流程操作/策略重载回调。
   - 协议层去除 FarmOptions 解析：`http_server` 直接传请求 body、`mcp`/`ui_ws` 序列化 args JSON 后调用 `startTaskJson`；Engine.reloadStrategies 走游戏注册 loader。
-  - **验证**：`zig build dev-mcp/dev-server -Doptimize=Debug --prefix <temp>` exit 0；`zig build flow-types` 通过；临时 fgo-mcp 实测 `list_tasks` 含 preview/farm（16084 字节）、`reload_strategies` 139 条、`screenshot` 任务经新 JSON 选项路径 succeeded、`flow:spike_demo` succeeded；临时 fgo-server HTTP `/api/tasks/start`(`screenshot`) 返回 ok、正常结束且 `/api/tasks` 含 farm。未跑单元测试。
+  - **验证**：`zig build dev-mcp/dev-server -Doptimize=Debug --prefix <temp>` exit 0；`zig build flow-types` 通过；临时 automation-mcp 实测 `list_tasks` 含 preview/farm（16084 字节）、`reload_strategies` 139 条、`screenshot` 任务经新 JSON 选项路径 succeeded、`flow:spike_demo` succeeded；临时 automation-server HTTP `/api/tasks/start`(`screenshot`) 返回 ok、正常结束且 `/api/tasks` 含 farm。未跑单元测试。
   - 剩余（3b-2b）：`http_server` 编队 API、MCP FGO 调试工具、`root.zig` core re-export 拆成游戏扩展后，把原 FGO core 目录其余逻辑迁入 `games/fgo/` 独立模块。
 
 - ✅ Phase 3b-2b Core 抽离 + 协议扩展 + 独立游戏模块（2026-12-18）：
   - 新增通用协议扩展：`framework/protocol/http_extension.zig`（Route/RouteContext/Request/ResponseWriter/Extension + 通用 405/二进制响应）与 `framework/protocol/mcp_extension.zig`（ToolDef/ToolContext/Tool/Extension + 共享参数/结果构造）；`http_server.Config.extensions` 与 `mcp.run(..., extensions)` 接收游戏包扩展，`mcp.zig` 仅剩通用工具与协议骨架。
   - FGO 扩展迁入游戏包：`games/fgo/native/http_routes.zig`（编队 GET/POST、从者/礼装目录、目录图像）；`games/fgo/native/mcp_tools.zig`（get_formations/set_formation/strategy_match/mystic_code_probe/master_skill_probe/enemy_target_probe/identify_servant/probe_feature/identify_equip 共 9 个工具）；`framework/protocol/api.zig` 移除 FGO 路由常量。
   - 源码物理迁移：原 FGO core 目录全部 43 个文件 → `games/fgo/core/`，内部对通用模块的引用改为 `@import("fgo_next")`；`games/fgo/core/root.zig` 导出全部模块；`games/fgo/root.zig` 为 `fgo_game` 模块根，导出 core/native/register/getTaskMeta/http_extension/mcp_extension。
-  - 构建与入口：`build.zig` 将模块名 `fgo_native` 改为 `fgo_game`、匿名表导入迁到游戏模块、`battle_tests` 根改到 `games/fgo/core/battle_tests.zig` 并添加 `fgo_next` 依赖；`framework/main.zig`/`framework/mcp_main.zig` 注册 `fgo_game` 并注入协议扩展；`dev/bench_perf.zig`/`dev/gen_flow_types.zig` 改用 `fgo_game`；`framework/root.zig` 仅导出通用模块；`engine.flow_dir` 去除 FGO 默认值由入口注入。
+  - 构建与入口：`build.zig` 将模块名 `fgo_native` 改为 `fgo_game`、匿名表导入迁到游戏模块、`battle_tests` 根改到 `games/fgo/core/battle_tests.zig` 并添加 `fgo_next` 依赖；`games/fgo/host/server_main.zig`/`games/fgo/host/mcp_main.zig` 注册 `fgo_game` 并注入协议扩展；`dev/bench_perf.zig`/`dev/gen_flow_types.zig` 改用 `fgo_game`；`framework/root.zig` 仅导出通用模块；`engine.flow_dir` 去除 FGO 默认值由入口注入。
   - 文档/路径：`AGENTS.md`、`docs/architecture.md`、`docs/flows.md`、`games/fgo/core/README.md`、本文件与相关 UI/dev 注释同步更新。
-  - **验证**：`zig build dev-mcp dev-server -Doptimize=Debug --prefix <temp>` exit 0；`zig build flow-types` 生成 d.ts（3 native tasks）；临时 fgo-mcp 回归：`list_tasks` 含 farm/preview（16084 字节）、`reload_strategies` 139 条、`screenshot` 与 `flow:spike_demo` succeeded；扩展工具列表 39 项含 9 个 FGO 工具，`get_formations`/`set_formation` 非法槽位/`strategy_match`/`未知工具` 分派正常；临时 fgo-server HTTP 回归：`/api/formations` 200、PUT 405、非法 POST 400、`/api/catalog/{servants,equips,image}` 200 与缺失 404、未知路径 404、`/api/tasks` 含 farm。未跑单元测试。
+  - **验证**：`zig build dev-mcp dev-server -Doptimize=Debug --prefix <temp>` exit 0；`zig build flow-types` 生成 d.ts（3 native tasks）；临时 automation-mcp 回归：`list_tasks` 含 farm/preview（16084 字节）、`reload_strategies` 139 条、`screenshot` 与 `flow:spike_demo` succeeded；扩展工具列表 39 项含 9 个 FGO 工具，`get_formations`/`set_formation` 非法槽位/`strategy_match`/`未知工具` 分派正常；临时 automation-server HTTP 回归：`/api/formations` 200、PUT 405、非法 POST 400、`/api/catalog/{servants,equips,image}` 200 与缺失 404、未知路径 404、`/api/tasks` 含 farm。未跑单元测试。
 
 - ✅ 通用 Core 目录改名 framework/（2026-12-18）：`src/` → `framework/`，模块名 `fgo_next` / `fgo_game` 不变；同步 `build.zig`、docs、源码/UI 注释与第三方说明中的源码路径，清理全部旧 `src/` 路径引用（历史进度条目按当前落点更新）。验证：`zig build --prefix <temp>`、`zig build flow-types` 通过；未跑单元测试。
 
 - ✅ FGO 资源迁入游戏包（2026-12-18）：
   - 运行时资产：`assets/cards/`（476 张立绘卡图，23.2MB）→ `games/fgo/cards/`（与 `templates/` 同级，保持 `servantCardBytes` 的 `{templates_dir}/../cards/{id}.jpg` 相对路径；Phase 3a 模板迁入 `games/fgo/templates` 后卡图未同步迁入导致该端点 404，本次同步）。
   - 抓取产物：`assets/atlas_fallback.tsv`、`assets/portraits-missing.txt`（git mv 保留跟踪）及 gitignore 的 `portraits-src/`（2052 文件，约 1.1GB）、`atlas_cn_manifest.tsv`、`cards-missing.txt` → `games/fgo/assets/`（下载暂存与清单）；顶层 `assets/` 仅保留共享 `ocr/`（PP-OCRv4 ONNX/词典/onnxruntime.dll）。
-  - 同步 `.gitignore`、`dev/download_cards.mjs`、`dev/convert_cards.ps1`、`dev/download_faces.mjs`、`dev/fgo_assets.zig`、`assets.README.md`、`docs/atlas-assets.md`、`games/fgo/templates/SOURCES.md`、`README.md`、`AGENTS.md`、`docs/architecture.md`。
-  - **验证**：`zig build --prefix <temp>` 与 `zig build dev-assets --prefix <temp>` 通过；临时 `fgo-server` 请求 `/api/catalog/image?kind=servant_card&id=1000100` 返回 200 `image/jpeg` 51969B（与本地文件一致）；未跑单元测试。
+  - 同步 `.gitignore`、`dev/download_cards.mjs`、`dev/convert_cards.ps1`、`dev/download_faces.mjs`、`dev/game_assets.zig`、`assets.README.md`、`docs/atlas-assets.md`、`games/fgo/templates/SOURCES.md`、`README.md`、`AGENTS.md`、`docs/architecture.md`。
+  - **验证**：`zig build --prefix <temp>` 与 `zig build dev-assets --prefix <temp>` 通过；临时 `automation-server` 请求 `/api/catalog/image?kind=servant_card&id=1000100` 返回 200 `image/jpeg` 51969B（与本地文件一致）；未跑单元测试。
+
+- ✅ **能力注册表 + 协议 v2 + 全量 automation 命名（2026-12-18）**：
+  - 框架扩展层：新增 `framework/extension/{registry,host}.zig`（CapabilityRegistry / EventRegistry / StatusProvider / Lifecycle / LogObserver / ContextInit / GameHost）与 `framework/{host,app_paths}.zig`；`framework/` 移除全部 FGO 字段/任务/HUD/AP/编队/预载/区域/日志嗅探/流程类型，`statusJson` 输出 `game:{id,state}`，`gameJson` 提供能力/事件目录，`reload` 返回扩展 `game` 对象。
+  - 游戏包迁入：新增 `games/fgo/native/runtime.zig`（FGO 状态/HUD 探测/`probe_ap` 能力/`ap` 事件/上下文与生命周期 hooks）、`games/fgo/core/team.zig`；host 入口移至 `games/fgo/host/{server_main,mcp_main}.zig`；`formations.json` 改由 `app_paths` 解析 `%LOCALAPPDATA%\automation\`，旧 `fgo-next` 目录由 `game.json` 的 `legacyDataDirs` 迁移。
+  - 协议/UI：`protocol_version=2`；鉴权头 `X-Api-Token`；新增 `GET /api/game`；WS hello `protocol=2/server="automation"` 与通用 `invoke` 命令；UI 改读 `status.game.state`、`/api/game` 事件目录与 `probe_ap` capability，存储键迁移至 `automation_*`（保留旧键读取兼容），nsh 配置/标题/文案去 FGO 化。
+  - 命名/工具/文档：exe `automation-server/mcp`、DLL `automation_stb`/`automation_opencv_shim`、`AUTOMATION_*` 环境变量、`automation://skills/` URI、`.agents/skills/automation-*`、dev 脚本与文档同步；`flow-types` 读取 `game.json` 的 `flowTypes` 合并 `games/fgo/types/flow_ext.d.ts` 生成 `games/fgo/types/fgo.d.ts`。
+  - **验证**：`zig build flow-types` exit 0（3158 字节，3 native tasks，合并 TurnHook 类型）；`zig build --prefix <temp>` exit 0；`nsh check` exit 0；`zig fmt --check` 对改动 Zig 文件通过；临时 `automation-server`（`-token testtoken`）实测 HTTP 401/version/game/status/reload 与 WS hello/snapshot/invoke `probe_ap` 正常；临时 `automation-mcp -game games/fgo` 实测 initialize/tools(39)/resources(`automation://skills/*`)/status(game state)/list_skills/get_formations 正常；隔离 `LOCALAPPDATA` 实测旧 `fgo-next\formations.json` 迁移到 `automation\` 且 API 可读；未跑单元测试。
 
 ## 5. 编译与资源纪律
 

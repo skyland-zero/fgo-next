@@ -28,6 +28,7 @@ pub const story_observe = @import("story_observe.zig");
 pub const story_phase = @import("story_phase.zig");
 pub const support = @import("support.zig");
 pub const tables = @import("tables.zig");
+pub const team = @import("team.zig");
 pub const task_bond_fill = @import("task_bond_fill.zig");
 pub const task_daily = @import("task_daily.zig");
 pub const task_enhance = @import("task_enhance.zig");

@@ -114,7 +114,7 @@ fn clampRegion(hayW: i32, hayH: i32, region: Rect) ?Rect {
 }
 
 /// 按矩形裁剪（越界收敛；空区域返回 0x0 图）。
-/// 结果归调用方（deinit 释放）。与 FGO-py `_crop` 的 (x1,y1,x2,y2) 截取同义。
+/// 结果归调用方（deinit 释放）。
 pub fn crop(allocator: std.mem.Allocator, src: *const RgbaImage, region: Rect) !RgbaImage {
     const reg = clampRegion(@intCast(src.width), @intCast(src.height), region) orelse
         return .{ .width = 0, .height = 0, .pix = try allocator.alloc(u8, 0) };
@@ -155,7 +155,7 @@ pub fn makeTemplate(allocator: std.mem.Allocator, img: *const RgbaImage, name: [
     return Template{ .name = name, .width = img.width, .height = img.height, .rgb = rgb, .mask = mask };
 }
 
-/// 归一化画面尺寸（1280x720，与 FGO-py/MaaFgo 模板坐标系一致）。
+/// 归一化画面尺寸（1280x720，模板坐标系约定）。
 pub const standard_width: u32 = 1280;
 pub const standard_height: u32 = 720;
 
@@ -242,7 +242,7 @@ fn resizeReference(allocator: std.mem.Allocator, src: *const RgbaImage, w: u32, 
     return .{ .width = w, .height = h, .pix = out };
 }
 
-/// 把截图归一化到 1280x720（模板坐标只在此坐标系里定义，见 FGO-py screenshot）。
+/// 把截图归一化到 1280x720（模板坐标只在此坐标系里定义）。
 /// 已合尺寸时返回独立副本（所有权统一：调用方一律 deinit）。
 pub fn fit(allocator: std.mem.Allocator, src: *const RgbaImage) !RgbaImage {
     return resize(allocator, src, standard_width, standard_height);

@@ -102,9 +102,9 @@ Windows 上采用 **“Win11 原生外壳 + 现代工程工作台（shadcn / Lin
 
 ### 跨端连接与生命周期解耦（实施前置项）
 
-当前 [App.tsx](file:///d:/Coding/fgo-next/ui/App.tsx) 与 `PLAN.md` §3.3 假设运行在本机桌面（默认连 `127.0.0.1:60715` 且可选 `process.spawn` 拉起 `fgo-server.exe`）。扩展到 Web 远程控台与 Android 时须同步解耦：
+当前 [App.tsx](file:///d:/Coding/fgo-next/ui/App.tsx) 与 `PLAN.md` §3.3 假设运行在本机桌面（默认连 `127.0.0.1:60715` 且可选 `process.spawn` 拉起 `automation-server.exe`）。扩展到 Web 远程控台与 Android 时须同步解耦：
 
-1. **后端地址与鉴权持久化**：将 `baseUrl` 与 `X-Fgo-Token` 抽成配置状态，使用 NSH `Storage` 持久化；Web 同源托管时默认使用当前 `origin`（或相对路径）。
+1. **后端地址与鉴权持久化**：将 `baseUrl` 与 `X-Api-Token` 抽成配置状态，使用 NSH `Storage` 持久化；Web 同源托管时默认使用当前 `origin`（或相对路径）。
 2. **进程拉起隔离**：`process.spawn` 自动启动与退出连带关闭后端的能力仅在桌面原生客户端路径开启，Web 与 Android 仅走网络连接模式，连不通时提供清晰的地址/Token 设置引导。
 
 ---

@@ -11,15 +11,15 @@ const task_defs = @import("task_defs.zig");
 const Map = std.json.ObjectMap;
 const TaskRunFn = *const fn (engine: *anyopaque, ctx: *fgo.context.Context, task_id: []const u8, opts_json: []const u8) void;
 
-pub fn register(eng: *fgo.engine.Engine) void {
+pub fn register(host: *fgo.GameHost) void {
     for (task_defs.defs) |d| {
-        eng.registerTask(.{
+        host.registerTask(.{
             .def = d.def,
             .phase = d.phase,
             .run = runnerFor(d.def.id),
         });
     }
-    eng.setStrategyLoader(reloadStrategies);
+    host.setStrategyLoader(reloadStrategies);
 }
 
 pub fn reloadStrategies(
@@ -27,10 +27,12 @@ pub fn reloadStrategies(
     io: std.Io,
     custom_path: []const u8,
     templates_dir: []const u8,
-) anyerror!usize {
+) anyerror!fgo.task_registry.StrategyReload {
     var loaded = try core.interlude_strategy.loadBest(allocator, io, custom_path, templates_dir);
-    defer loaded.deinit();
-    return loaded.rules.len;
+    const n = loaded.rules.len;
+    loaded.deinit();
+    const extra = try std.fmt.allocPrint(allocator, "{{\"interlude_strategies\":{d},\"quest_strategies\":{d}}}", .{ n, n });
+    return .{ .count = n, .extra_json = extra };
 }
 
 fn runnerFor(id: []const u8) ?TaskRunFn {

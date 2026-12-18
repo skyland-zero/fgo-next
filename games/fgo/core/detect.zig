@@ -5,6 +5,7 @@
 //! 本层只读当前帧（Context.frame），不抓屏——抓屏节奏由 turn/battle  owns。
 
 const std = @import("std");
+const team_mod = @import("team.zig");
 const context = @import("fgo_next").context;
 const vision = @import("fgo_next").vision;
 const templates_mod = @import("fgo_next").templates;
@@ -1497,8 +1498,8 @@ pub const Detect = struct {
         var best_id: i32 = 0;
         var best: f64 = std.math.inf(f64);
         var hint_id: i32 = 0;
-        if (pos < 6 and self.ctx.team_cache.valid and self.ctx.team_cache.servant_classes[pos] == cls) {
-            hint_id = self.ctx.team_cache.servant_ids[pos];
+        if (pos < 6 and team_mod.cache(self.ctx).valid and team_mod.cache(self.ctx).servant_classes[pos] == cls) {
+            hint_id = team_mod.cache(self.ctx).servant_ids[pos];
         }
         if (hint_id != 0) {
             const chunks = self.servantChunks(hint_id, "portrait", 63);

@@ -7,6 +7,7 @@ const std = @import("std");
 const fgo = @import("fgo_next");
 const core = @import("../core/root.zig");
 const tasks = @import("tasks.zig");
+const runtime_mod = @import("runtime.zig");
 
 pub const task_meta = [_]fgo.flow_native_registry.TaskMeta{
     .{ .id = "fgo.login", .title = "登录", .description = "启动游戏并推进公告/更新到主界面；argsJson 可选 {pkg,timeout_ms}" },
@@ -18,17 +19,23 @@ pub fn getTaskMeta() []const fgo.flow_native_registry.TaskMeta {
     return &task_meta;
 }
 
-pub fn register(eng: *fgo.engine.Engine) void {
+/// FGO 游戏包组合根：创建游戏运行时并向通用 GameHost 注册扩展。
+pub fn install(host: *fgo.GameHost) void {
+    _ = runtime_mod.Runtime.install(host);
+    register(host);
+}
+
+pub fn register(host: *fgo.GameHost) void {
     const handlers = [_]fgo.flow_native_registry.Handler{ runLogin, runDailyFp, runBattleOnce };
     inline for (task_meta, handlers) |m, h| {
-        eng.registerNativeTask(.{
+        host.registerNativeTask(.{
             .id = m.id,
             .title = m.title,
             .description = m.description,
             .run = h,
         });
     }
-    tasks.register(eng);
+    tasks.register(host);
 }
 
 fn runLogin(ctx: *fgo.context.Context, args_json: []const u8) bool {

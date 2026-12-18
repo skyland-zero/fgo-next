@@ -2,7 +2,7 @@
 //! `story_phase.zig` 需要的观察数据。无状态函数，detect 指针由调用方持有。
 //!
 //! 纪律：所有点击点来自模板命中中心或已识别矩形中心；本文件只产出 Point，
-//! 不直接点击。ROI/阈值为初始稿，**须用 fgo-mcp 真机量分校准**（见
+//! 不直接点击。ROI/阈值为初始稿，**须用 automation-mcp 真机量分校准**（见
 //! docs/story-push-mapnav-plan.md 第 9 节）。参考项目的 CCOEFF 0.8/0.9
 //! 阈值不可照搬；这里一律用 SQDIFF_NORMED + 0.05 起步。
 

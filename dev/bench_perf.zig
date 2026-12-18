@@ -10,7 +10,7 @@
 //!   zig build -Doptimize=ReleaseFast perf-bench -- [--templates <dir>] [--ocr <dir>] [--frame <1280x720 RGBA raw>] [--reps <n>]
 //! 或先构建后直跑：
 //!   zig build -Doptimize=ReleaseFast perf-bench
-//!   zig-out/bin/fgo-perf-bench.exe [--templates ...] [--ocr ...] [--frame ...] [--reps ...]
+//!   zig-out/bin/automation-perf-bench.exe [--templates ...] [--ocr ...] [--frame ...] [--reps ...]
 //!
 //! 输出：每项一行 BENCH <name> median_ms=.. mean_ms=.. min_ms=.. reps=.. [extra]，
 //! OCR 项另有 TEXT 行（识别文本，供优化前后一致性核对）。对比时只看 median_ms。

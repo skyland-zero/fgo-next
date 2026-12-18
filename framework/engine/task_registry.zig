@@ -11,8 +11,14 @@ const context = @import("context.zig");
 /// ctx 已完成初始化，opts_json 在任务运行期间保持稳定；回调返回后引擎负责收尾。
 pub const TaskRunFn = *const fn (engine: *anyopaque, ctx: *context.Context, task_id: []const u8, opts_json: []const u8) void;
 
+/// 攻略/策略重载结果：count 为通用计数，extra_json 为游戏扩展对象（框架不解释字段）。
+pub const StrategyReload = struct {
+    count: usize = 0,
+    extra_json: []u8 = &.{},
+};
+
 /// 攻略/策略文件校验重载回调（由游戏包注册）。
-pub const StrategyLoaderFn = *const fn (allocator: std.mem.Allocator, io: std.Io, custom_path: []const u8, templates_dir: []const u8) anyerror!usize;
+pub const StrategyLoaderFn = *const fn (allocator: std.mem.Allocator, io: std.Io, custom_path: []const u8, templates_dir: []const u8) anyerror!StrategyReload;
 
 pub const TaskEntry = struct {
     def: api.TaskDef,

@@ -1,4 +1,4 @@
-//! dev/fgo_assets.zig — Atlas Academy CN 图片资源抓取/处理工具（独立可执行文件）。
+//! dev/game_assets.zig — Atlas Academy CN 图片资源抓取/处理工具（独立可执行文件）。
 //!
 //! 设计目标：本项目所有自动化任务需要的图像资源，统一从 Atlas Academy CN 区
 //! （游戏内提取的数据）获取，而不是各自从 wiki/账号截图东拼西凑。
@@ -9,13 +9,13 @@
 //!   extraAssets 里给出各图族直链，图片本体在 https://static.atlasacademy.io/CN/...
 //!
 //! 用法（工作目录 = 仓库根）：
-//!   dev/fgo-assets.exe manifest                    # 生成 games/fgo/assets/atlas_cn_manifest.tsv（不提交）
-//!   dev/fgo-assets.exe servant-face [--limit N] [--force]
-//!   dev/fgo-assets.exe servant-card [--limit N] [--force]   # 下载即转 JPEG 360px/q85
-//!   dev/fgo-assets.exe equip-face   [--limit N] [--force]
-//!   dev/fgo-assets.exe compact-card                          # 把已下载的卡面 PNG 批量转 JPEG
-//!   dev/fgo-assets.exe patch-missing                         # 用 games/fgo/assets/atlas_fallback.tsv 补缺失资源
-//!   dev/fgo-assets.exe all          [--limit N] [--force]
+//!   automation-assets.exe manifest                    # 生成 games/fgo/assets/atlas_cn_manifest.tsv（不提交）
+//!   automation-assets.exe servant-face [--limit N] [--force]
+//!   automation-assets.exe servant-card [--limit N] [--force]   # 下载即转 JPEG 360px/q85
+//!   automation-assets.exe equip-face   [--limit N] [--force]
+//!   automation-assets.exe compact-card                          # 把已下载的卡面 PNG 批量转 JPEG
+//!   automation-assets.exe patch-missing                         # 用 games/fgo/assets/atlas_fallback.tsv 补缺失资源
+//!   automation-assets.exe all          [--limit N] [--force]
 //!
 //! 只下载、不改动已有资源目录；输出目录为 servant_face_cn / servant_card_cn / equipfaces_cn。
 //! 来源与许可证登记见 games/fgo/templates/SOURCES.md，图族说明见 docs/atlas-assets.md。
@@ -59,7 +59,7 @@ fn fetch(alloc: std.mem.Allocator, io: std.Io, url: []const u8) ![]u8 {
     const res = try client.fetch(.{
         .location = .{ .url = url },
         .response_writer = &aw.writer,
-        .extra_headers = &.{.{ .name = "user-agent", .value = "fgo-next/dev-fgo_assets (personal automation project)" }},
+        .extra_headers = &.{.{ .name = "user-agent", .value = "automation/game_assets (personal automation project)" }},
     });
     if (res.status != .ok) return error.HttpFailed;
     return aw.toOwnedSlice();
@@ -85,7 +85,7 @@ fn fetchBytes(client: *std.http.Client, alloc: std.mem.Allocator, url: []const u
         .location = .{ .url = url },
         .response_writer = &aw.writer,
         .extra_headers = &.{
-            .{ .name = "user-agent", .value = "fgo-next/dev-fgo_assets (personal automation project)" },
+            .{ .name = "user-agent", .value = "automation/game_assets (personal automation project)" },
             .{ .name = "referer", .value = "https://fgo.wiki/" },
         },
     });
@@ -708,7 +708,7 @@ pub fn main(init: std.process.Init) !void {
     var force = false;
     var out: ?[]const u8 = null;
     const cmd = parseArgs(args, &limit, &force, &out) orelse {
-        std.debug.print("usage: fgo-assets <manifest|servant-face|servant-card|servant-command|equip-face|mystic-code|compact-card|gen-servant-slices|patch-missing|all> [--limit N] [--force] [--out DIR]\n", .{});
+        std.debug.print("usage: automation-assets <manifest|servant-face|servant-card|servant-command|equip-face|mystic-code|compact-card|gen-servant-slices|patch-missing|all> [--limit N] [--force] [--out DIR]\n", .{});
         return;
     };
 

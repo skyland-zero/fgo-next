@@ -1,6 +1,6 @@
-//! fgo_stb.dll 动态加载封装（stb_image 解码 + stb_image_write PNG/JPEG 编码）。
+//! automation_stb.dll 动态加载封装（stb_image 解码 + stb_image_write PNG/JPEG 编码）。
 //!
-//! 通过 LoadLibraryExW 加载独立的 fgo_stb.dll，使主可执行文件保持零 C 源码、
+//! 通过 LoadLibraryExW 加载独立的 automation_stb.dll，使主可执行文件保持零 C 源码、
 //! 零 libc 依赖，从而能在 Debug 模式下使用 Zig 自研后端极速编译。
 
 const std = @import("std");
@@ -62,10 +62,10 @@ fn tryLoad(allocator: std.mem.Allocator, lib_path: []const u8) ?Api {
     const path16 = std.unicode.utf8ToUtf16LeAllocZ(allocator, lib_path) catch return null;
     defer allocator.free(path16);
     const lib = LoadLibraryExW(path16.ptr, null, LOAD_WITH_ALTERED_SEARCH_PATH) orelse return null;
-    const p_load = GetProcAddress(lib, "fgo_stbi_load_from_memory");
-    const p_free = GetProcAddress(lib, "fgo_stbi_image_free");
-    const p_jpg = GetProcAddress(lib, "fgo_stbi_write_jpg_to_func");
-    const p_png = GetProcAddress(lib, "fgo_stbi_write_png_to_func");
+    const p_load = GetProcAddress(lib, "automation_stbi_load_from_memory");
+    const p_free = GetProcAddress(lib, "automation_stbi_image_free");
+    const p_jpg = GetProcAddress(lib, "automation_stbi_write_jpg_to_func");
+    const p_png = GetProcAddress(lib, "automation_stbi_write_png_to_func");
     if (p_load == 0 or p_free == 0 or p_jpg == 0 or p_png == 0) return null;
     return .{
         .load_from_memory = bindFn(FnLoadFromMemory, p_load),
@@ -85,8 +85,8 @@ fn exeDirAlloc(allocator: std.mem.Allocator) ?[]u8 {
     return allocator.dupe(u8, dir) catch null;
 }
 
-/// 加载并缓存 fgo_stb.dll（进程级一次）。
-/// 查找顺序：FGO_STB_DLL -> exe 同目录 -> zig-out/bin/fgo_stb.dll -> 系统搜索路径。
+/// 加载并缓存 automation_stb.dll（进程级一次）。
+/// 查找顺序：AUTOMATION_STB_DLL -> exe 同目录 -> zig-out/bin/automation_stb.dll -> 系统搜索路径。
 pub fn get(allocator: std.mem.Allocator) ?*const Api {
     if (!supported) return null;
     while (spin_lock.cmpxchgWeak(0, 1, .acquire, .monotonic) != null) {
@@ -96,7 +96,7 @@ pub fn get(allocator: std.mem.Allocator) ?*const Api {
 
     if (cached_api) |*a| return a;
 
-    if (env.getAlloc(allocator, "FGO_STB_DLL")) |p| {
+    if (env.getAlloc(allocator, "AUTOMATION_STB_DLL")) |p| {
         defer allocator.free(p);
         if (tryLoad(allocator, p)) |api| {
             cached_api = api;
@@ -105,7 +105,7 @@ pub fn get(allocator: std.mem.Allocator) ?*const Api {
     }
     if (exeDirAlloc(allocator)) |dir| {
         defer allocator.free(dir);
-        if (std.fs.path.join(allocator, &.{ dir, "fgo_stb.dll" })) |joined| {
+        if (std.fs.path.join(allocator, &.{ dir, "automation_stb.dll" })) |joined| {
             defer allocator.free(joined);
             if (tryLoad(allocator, joined)) |api| {
                 cached_api = api;
@@ -113,11 +113,11 @@ pub fn get(allocator: std.mem.Allocator) ?*const Api {
             }
         } else |_| {}
     }
-    if (tryLoad(allocator, "zig-out/bin/fgo_stb.dll")) |api| {
+    if (tryLoad(allocator, "zig-out/bin/automation_stb.dll")) |api| {
         cached_api = api;
         return &cached_api.?;
     }
-    if (tryLoad(allocator, "fgo_stb.dll")) |api| {
+    if (tryLoad(allocator, "automation_stb.dll")) |api| {
         cached_api = api;
         return &cached_api.?;
     }

@@ -1,24 +1,22 @@
-# fgo-mcp：给自动化任务调试用的 MCP 工具面
+# automation-mcp：给自动化任务调试用的 MCP 工具面
 
 **开发调试一律走 MCP**（`AGENTS.md` 调试纪律）：加/调自动化任务时，不要再手敲
 `adb exec-out screencap` 肉眼比对，也不要为量分数临时写探针脚本。
 
-`fgo-mcp` 是一个 **stdio MCP 服务器**（JSON-RPC 2.0，每行一条消息），把 `fgo-next`
+`automation-mcp` 是一个 **stdio MCP 服务器**（JSON-RPC 2.0，每行一条消息），把 `automation`
 的设备、模板匹配、OCR 和任务控制能力直接暴露给 AI 助手。可以让它自己抓图、量模板
 分数、点一下验证落点、看任务日志，而不用手写 HTTP + 截图文件。
 
-零外部依赖：直接复用 `fgo_next` 模块的 `Engine`，与 `fgo-server` 共用同一套设备通道、
+零外部依赖：直接复用 `fgo_next` 模块的 `Engine`，与 `automation-server` 共用同一套设备通道、
 模板商店、OCR 与任务注册表；不链接 MaaFramework。工具面与坐标约定参考
 [MaaMCP](https://github.com/MaaXYZ/MaaMCP)（AGPL-3.0）的思路，只借鉴，不拷代码。
 
 ## 构建与运行
 
 ```powershell
-zig build                       # 同时产出 zig-out/bin/fgo-mcp.exe 与 fgo-server.exe
-zig-out\bin\fgo-mcp.exe `
-  -templates games/fgo/templates `
-  `
-  -ocr assets/ocr `
+zig build                       # 同时产出 zig-out/bin/automation-mcp.exe 与 automation-server.exe
+zig-out\bin\automation-mcp.exe `
+  -game games/fgo `
   -device 127.0.0.1:16384       # 可选：启动即连接设备
 ```
 
@@ -27,16 +25,19 @@ zig-out\bin\fgo-mcp.exe `
 | 参数 | 默认 | 说明 |
 |---|---|---|
 | `-adb <path>` | `adb` | adb 可执行文件 |
-| `-templates <dir>` | `games/fgo/templates` | 模板主目录 |
+| `-game <dir>` | `games/fgo` | 游戏包目录（读取 game.json 的 templates/flows/ocr 等） |
+| `-templates <dir>` | 由 game pack 决定 | 模板主目录（显式覆盖） |
 | `-templates-fallback <dir>` | 空 | 模板回退目录 |
-| `-ocr <dir>` | `assets/ocr` | OCR 模型目录 |
+| `-ocr <dir>` | 由 game pack 决定 | OCR 模型目录（显式覆盖） |
+| `-flows <dir>` | 由 game pack 决定 | TS/JS 流程目录（显式覆盖） |
 | `-screenshot-dir <dir>` | `debug/mcp` | 截图落盘目录 |
 | `-device <serial>` | 空 | 启动后自动连接（也可后续调 `connect_device`） |
+| `-log-file <file>` | `logs/automation-mcp.log` | 日志文件路径 |
 
 **stdout 只输出协议帧**；所有诊断/日志走 stderr，不会污染 MCP 通道。
 
-> 注意：`fgo-mcp` 自带一个 `Engine`，与正在运行的 `fgo-server` 会争抢同一设备截图。
-> 调试时二选一：要么只开 `fgo-mcp`，要么不连设备、只用 `status`/`events` 读状态。
+> 注意：`automation-mcp` 自带一个 `Engine`，与正在运行的 `automation-server` 会争抢同一设备截图。
+> 调试时二选一：要么只开 `automation-mcp`，要么不连设备、只用 `status`/`events` 读状态。
 
 ## 客户端配置示例
 
@@ -46,20 +47,18 @@ OpenCode（`opencode.json`）：
 {
   "$schema": "https://opencode.ai/config.json",
   "mcp": {
-    "fgo": {
+    "automation": {
       "type": "local",
-      "command": ["D:\\Coding\\fgo-next\\zig-out\\bin\\fgo-mcp.exe",
-                  "-templates", "games/fgo/templates",
-                  
-                  "-ocr", "assets/ocr"],
+      "command": ["D:\\Coding\\automation\\zig-out\\bin\\automation-mcp.exe",
+                  "-game", "games/fgo"],
       "enabled": true
     }
   }
 }
 ```
 
-其它 MCP 客户端（Cursor / Claude Desktop 等）格式相同：command 指向 `fgo-mcp.exe`，
-参数按上面传；工作目录设为仓库根，`games/fgo/templates` 等相对路径才有效。仓库内也放了
+其它 MCP 客户端（Cursor / Claude Desktop 等）格式相同：command 指向 `automation-mcp.exe`，
+参数按上面传；工作目录设为仓库根，`games/fgo` 等相对路径才有效。仓库内也放了
 一份可直接复制的 `dev/mcp-config.json`。
 
 ## 工具清单
@@ -71,9 +70,9 @@ OpenCode（`opencode.json`）：
 | `status` | — | 引擎状态（设备/任务/阶段/回合） |
 | `run_status` | 可选 `run_id` | 查询一次任务运行的状态/阶段/进度/错误/产物路径；省略则返回最近一次运行 |
 | `list_skills` | — | 列出项目调试/规范技能（docs 与 `.agents/skills`） |
-| `get_skill` | `skill_id` | 读取技能完整内容（也有 MCP resources `fgo-next://skills/<id>`） |
+| `get_skill` | `skill_id` | 读取技能完整内容（也有 MCP resources `automation://skills/<id>`） |
 | `list_tasks` | — | 任务注册表（id/名称/选项） |
-| `get_formations` | — | 读取后端编队配置（`%LOCALAPPDATA%\fgo-next\formations.json`，同 `GET /api/formations`；只读，不连设备） |
+| `get_formations` | — | 读取后端编队配置（`%LOCALAPPDATA%\automation\formations.json`，同 `GET /api/formations`；只读，不连设备） |
 | `set_formation` | `slot`（1-9），`slots`（按第 1/2/4/5/6 号位顺序最多 5 个 `{servant_id, equip_id}`），可选 `name` | 修改本地保存编队 1-9（第 3 号位自动固定为助战空位；**10 保留给智能/自动编队，不允许修改**）；只写 `formations.json`，不动游戏内编队；指定编队战斗时任务会按它应用到游戏 |
 | `start_task` | `task_id`，可选 `interval_ms`/`times`/`quest`/`chapter`/`preset`/`steps`/`config`/`paid_story`/`battle_times`/`timeout_ms`/`output`/`pkg`/`formation_mode`/`formation_id`/`formation_fallback_auto`/`formation_fallback_builtin`（编队默认 smart + 回退编队 1 + 关闭自动/内置回退），幕间另可传 `max_challenges`/`skip_story`/`auto_handle_restrictions`，礼物盒另可传 `mode`/`max_stack`/`max_select`/`star3`/`star4`/`star5`/`scrolls_per_batch`/`max_batches`，搓丸子另可传 `max_taps`，无限池另可传 `max_rounds`，从者库另可传 `max_pages`/`scope`/`equip_filter`（`output` 指定输出 JSON），强化类另可传 `servant_id`/`target_level`/`max_upgrades`/`unlock_skills`，羁绊补齐另可传 `replace_existing`/`max_fills`（`output` 指定本地库存 JSON） | 启动任务，语义同 `POST /api/tasks/start`；立即返回 `run_id` 与本次运行产物路径 |
 | `stop_task` | 可选 `run_id` | 带 `run_id` 时异步请求取消并立即返回 `stopping`（用 `run_status` 等终态）；不带则同步停止当前任务 |
@@ -121,14 +120,14 @@ OpenCode（`opencode.json`）：
 
 产物默认保留 **7 天**，MCP 调用时最多每小时清理一次过期的已完成 run 目录（只处理 `runs/` 下纯数字目录且 `status.json` 状态为终态、`finished_at_epoch` 过期的记录，不删除未知文件）。
 
-`list_skills` / `get_skill` 同时把技能注册为 MCP resources：`resources/list` 返回 `fgo-next://skills/<id>`，`resources/read` 读取 Markdown。内置条目包括 `mcp-debug`（本文件）、`best-practices`、`templates`、`agents-guide`，以及 `.agents/skills/*/SKILL.md`（返回绝对路径，便于按引用继续读本地文件）。
+`list_skills` / `get_skill` 同时把技能注册为 MCP resources：`resources/list` 返回 `automation://skills/<id>`，`resources/read` 读取 Markdown。内置条目包括 `mcp-debug`（本文件）、`best-practices`、`templates`、`agents-guide`，以及 `.agents/skills/*/SKILL.md`（返回绝对路径，便于按引用继续读本地文件）。
 
 项目专用技能（借鉴 ok-script 的 skill 组织方式，自行编写）：
 
-- `fgo-mcp-debug`：MCP 调试/任务开发标准循环与识别/点击/付费石/fail-closed 纪律
-- `fgo-template-authoring`：模板来源许可、字芯 mask、正负样本对拍与阈值登记
-- `fgo-task-testing`：按行为边界选验证方式、正负样本、复跑与失败证据、单测纪律
-- `fgo-build-env`：devbuild 增量/ReleaseFast 恢复、运行参数、MuMu 设备与进程互斥
+- `automation-mcp-debug`：MCP 调试/任务开发标准循环与识别/点击/付费石/fail-closed 纪律
+- `automation-template-authoring`：模板来源许可、字芯 mask、正负样本对拍与阈值登记
+- `automation-task-testing`：按行为边界选验证方式、正负样本、复跑与失败证据、单测纪律
+- `automation-build-env`：devbuild 增量/ReleaseFast 恢复、运行参数、MuMu 设备与进程互斥
 
 > 任务说明：`roster-scan`（整理从者详情）每次读完一名从者即原子写入
 > `<output>.checkpoint.json`；中途失败/取消后用同一 `output` 重启会自动恢复并跳过已完成条目，

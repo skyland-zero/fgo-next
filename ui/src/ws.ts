@@ -1,4 +1,4 @@
-// WebSocket 主通道客户端（nsh 内置 "websocket" 模块，带 X-Fgo-Token 握手头）。
+// WebSocket 主通道客户端（nsh 内置 "websocket" 模块，带 X-Api-Token 握手头）。
 //
 // 协议见 docs/ui-websocket-plan.md：
 //   - ws(s)://<base>/ws/ui?last_seq=N
@@ -221,7 +221,7 @@ export class UiSocket {
       let conn: WebSocketConnection | null = null;
       try {
         const headers: Record<string, string> = {};
-        if (this.token) headers["X-Fgo-Token"] = this.token;
+        if (this.token) headers["X-Api-Token"] = this.token;
         conn = await connect(
           url,
           Object.keys(headers).length > 0 ? { headers } : undefined,

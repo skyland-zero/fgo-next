@@ -20,7 +20,7 @@
     同屏其他从者卡 ~0.18；
   - 整格 SQDIFF 不可靠：被等级/星级/锁/背景污染，真身分数 ~0.1~0.3 且背景有 0.10~0.17 假候选。
 - **换区域/换尺寸须知**：`servant_face.zig` 的常量被 `task_enhance.selectServant` 的密集格滑扫与
-  `fgo-mcp identify_servant` 共用；改动前须用真机帧重新校准两者。
+  `automation-mcp identify_servant` 共用；改动前须用真机帧重新校准两者。
 
 ## 2. 已接入 `servant_face.zig` 的位置
 
@@ -43,7 +43,7 @@
 
 ## 4. 调试/新增接入流程
 
-1. 先 `fgo-mcp` `connect_device` → `screenshot` 看现场，用 `match` 量模板分数、`identify_servant`（传单个完整头像格 ROI）
+1. 先 `automation-mcp` `connect_device` → `screenshot` 看现场，用 `match` 量模板分数、`identify_servant`（传单个完整头像格 ROI）
    确认眼部特征分数与次优 margin；不要用整格 SQDIFF 做选人判定。
 2. 选人点击点取识别到的格中心（`(origin_x+64, origin_y+64)` 密集格），点击后必须用独立证据复核身份
    （强化页等级 + HP/ATK，技能页左下 HP/ATK 数值配对），核验失败记黑名单换格/翻页。
@@ -108,8 +108,8 @@
   `scan_complete=true`；`with_level=83`、`with_np_level=83`、`with_skills=83`；45 名低练度从者有
   未解放技能槽（null + `skills_locked=true`）。另有 2 名（尼托克丽丝/超人俄里翁）是断点续跑补出。
 - **二次校验**：以全部 83 名为检查点重跑全量遍历（8 页），未发现新从者，输出 `servants` 与正式
-  结果逐字段一致；`FGO_RECOG_LOG=1` 记录 392 个格位匹配（83 个不同 id，5 次重复副本/低 margin
+  结果逐字段一致；`AUTOMATION_RECOG_LOG=1` 记录 392 个格位匹配（83 个不同 id，5 次重复副本/低 margin
   格被拒，无漏读格）。
-- 排障可设 `FGO_OCR_BOX_DEBUG=1` 输出 `[ocrbox]`（各框坐标/文本）与 `[ocrtime] total=.. det=.. rec=..`；
-  `FGO_RECOG_LOG=1` 输出每格 `roster cell oy=.. x=.. best=.. score=.. margin=.. accepted=..`；
-  或用 fgo-mcp `ocr_area` 看多行框。
+- 排障可设 `AUTOMATION_OCR_BOX_DEBUG=1` 输出 `[ocrbox]`（各框坐标/文本）与 `[ocrtime] total=.. det=.. rec=..`；
+  `AUTOMATION_RECOG_LOG=1` 输出每格 `roster cell oy=.. x=.. best=.. score=.. margin=.. accepted=..`；
+  或用 automation-mcp `ocr_area` 看多行框。

@@ -1,6 +1,6 @@
-//! fgo-mcp 入口：stdio MCP 服务器，供 AI 助手调试自动化任务。
+//! automation-mcp 入口（FGO 游戏包 host）：stdio MCP 服务器，供 AI 助手调试自动化任务。
 //!
-//! 与 fgo-server 共用 fgo_next 模块（同一套设备通道/模板/OCR/任务），但只走
+//! 与 automation-server 共用 fgo_next 模块（同一套设备通道/模板/OCR/任务），但只走
 //! stdio JSON-RPC，不占 HTTP 端口。诊断信息走 stderr，stdout 只出协议帧。
 
 const std = @import("std");
@@ -9,34 +9,21 @@ const fgo_game = @import("fgo_game");
 const mcp = fgo.mcp;
 
 const usage =
-    "fgo-mcp - MCP (stdio) tools for fgo-next\n" ++
+    "automation-mcp - MCP (stdio) tools for automation (FGO game host)\n" ++
     "  -adb <path>                 adb executable (default adb from PATH)\n" ++
-    "  -game <dir>                 game pack dir (game.json: templates/flows/ocr; explicit flags override)\n" ++
+    "  -game <dir>                 game pack dir (default games/fgo; templates/flows/ocr; explicit flags override)\n" ++
     "  -templates <dir>            template dir (default games/fgo/templates or game pack)\n" ++
     "  -templates-fallback <dir>   fallback template dir (optional)\n" ++
     "  -ocr <dir>                  OCR model dir (default assets/ocr)\n" ++
     "  -flows <dir>                TS/JS flow dir (default games/fgo/flows)\n" ++
     "  -screenshot-dir <dir>       screenshot output dir (default debug/mcp)\n" ++
     "  -device <serial>            auto-connect on startup (optional)\n" ++
-    "  -log-file <file>            log file path (default logs/fgo-mcp.log)\n" ++
+    "  -log-file <file>            log file path (default logs/automation-mcp.log)\n" ++
     "  -h, --help                  show this help\n";
-
-fn shrinkStdIoStack(io: std.Io) void {
-    // Zig 0.17 start.zig 用 std.Io.Threaded 提供 init.io，默认工作线程栈 16 MB；
-    // Windows 上经 NtCreateThreadEx 整段提交，每 worker 占 16 MB。入口先降为 1 MB。
-    const ud = io.userdata orelse return;
-    const threaded: *std.Io.Threaded = @ptrCast(@alignCast(ud));
-    threaded.stack_size = 1024 * 1024;
-    // 标准库 process.run/MultiReader 等会用 io.async 起 worker；默认上限=CPU-1 会
-    // 常驻多个 1 MB 栈线程。业务代码本身不直接用 io.async/concurrent，限到 2 即可
-    // 覆盖双管道读取（stdout+stderr），其余任务按 std 语义内联执行。
-    threaded.async_limit = .limited(2);
-    threaded.concurrent_limit = .limited(2);
-}
 
 pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
-    shrinkStdIoStack(init.io);
+    fgo.host.shrinkStdIoStack(init.io);
     const io = init.io;
     const args = try init.minimal.args.toSlice(arena);
 
@@ -48,7 +35,7 @@ pub fn main(init: std.process.Init) !void {
     var game_dir_opt: ?[]const u8 = null;
     var screenshot_dir: []const u8 = "debug/mcp";
     var auto_connect: []const u8 = "";
-    var log_file: []const u8 = "logs/fgo-mcp.log";
+    var log_file: []const u8 = "logs/automation-mcp.log";
 
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
@@ -89,17 +76,24 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 
-    var templates_dir: []const u8 = templates_opt orelse "games/fgo/templates";
-    var ocr_dir: []const u8 = ocr_opt orelse "assets/ocr";
-    var flow_dir: []const u8 = flow_opt orelse "games/fgo/flows";
-    if (game_dir_opt) |gd| {
-        const gp = fgo.game_pack.load(arena, io, gd) catch |err| {
-            std.debug.print("invalid game pack '{s}': {s}\n", .{ gd, @errorName(err) });
-            return err;
-        };
-        templates_dir = templates_opt orelse gp.templates;
-        flow_dir = flow_opt orelse gp.flows;
-        ocr_dir = ocr_opt orelse gp.ocr;
+    const game_dir = game_dir_opt orelse "games/fgo";
+    const resolved = fgo.host.resolveGame(arena, io, .{
+        .game_dir = game_dir,
+        .game_dir_explicit = game_dir_opt != null,
+        .templates_opt = templates_opt,
+        .ocr_opt = ocr_opt,
+        .flow_opt = flow_opt,
+        .default_templates = "games/fgo/templates",
+        .default_flows = "games/fgo/flows",
+        .default_ocr = "assets/ocr",
+    }) catch |err| {
+        std.debug.print("invalid game pack '{s}': {s}\n", .{ game_dir, @errorName(err) });
+        return err;
+    };
+    const templates_dir = resolved.templates_dir;
+    const ocr_dir = resolved.ocr_dir;
+    const flow_dir = resolved.flow_dir;
+    if (resolved.pack) |gp| {
         std.debug.print("[info] game pack {s} ({s}) templates={s} flows={s} ocr={s}\n", .{ gp.id, gp.display_name, templates_dir, flow_dir, ocr_dir });
     }
 
@@ -107,10 +101,10 @@ pub fn main(init: std.process.Init) !void {
     var eng = fgo.engine.Engine.init(alloc, io, adb_path, templates_dir);
     defer eng.deinit();
     eng.setLogFile(log_file);
+    fgo.host.applyGamePack(arena, io, &eng, &resolved);
     eng.setTemplatesFallback(templates_fallback);
-    eng.setFlowDir(flow_dir);
-    eng.initOcr(ocr_dir);
-    fgo_game.register(&eng);
+    var game_host = fgo.GameHost.init(&eng);
+    fgo_game.install(&game_host);
 
     if (auto_connect.len > 0) {
         eng.connect(auto_connect) catch {

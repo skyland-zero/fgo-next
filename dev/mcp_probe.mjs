@@ -3,7 +3,7 @@ import fs from 'node:fs';
 
 const args = process.argv.slice(2);
 const get = (k, d) => { const i = args.indexOf('--'+k); return i>=0 && i+1<args.length ? args[i+1] : d; };
-const exe = get('exe', 'D:\\Coding\\fgo-next\\zig-out\\bin\\fgo-mcp.exe');
+const exe = get('exe', 'D:\\Coding\\fgo-next\\zig-out\\bin\\automation-mcp.exe');
 const templates = get('templates', 'games/fgo/templates');
 const templatesFallback = get('templates-fallback', 'games/fgo/templates');
 const ocrDir = get('ocr', 'assets/ocr');

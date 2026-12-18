@@ -1,6 +1,6 @@
 {
-  "name": "fgo-next",
-  "id": "local.fgo.next",
+  "name": "automation",
+  "id": "local.automation",
   "version": "0.1.0",
   "build": 1,
   "appearance": "light",
@@ -83,7 +83,10 @@
     "clipboard": true,
     "picker": true,
     "windows": true,
-    "process": { "execute": ["D:\\Coding\\fgo-next\\zig-out\\bin\\fgo-server.exe"] },
+    "process": {
+      "execute": ["D:\\Coding\\fgo-next\\zig-out\\bin\\automation-server.exe"],
+      "env": ["AUTOMATION_BACKEND_EXE", "AUTOMATION_REPO_ROOT", "AUTOMATION_GAME_DIR"]
+    },
     "fs": { "write": ["D:\\Coding\\fgo-next"] }
   }
 }

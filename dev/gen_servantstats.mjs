@@ -5,7 +5,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 const OUT = 'games/fgo/tables/servantstats.tsv';
 if (existsSync(OUT)) { console.log('exists, skip'); process.exit(0); }
-const UA = { 'user-agent': 'fgo-next/dev-gen_servantstats (personal automation project)' };
+const UA = { 'user-agent': 'automation/dev-gen_servantstats (personal automation project)' };
 const tsv = await readFile('games/fgo/tables/servantlist.tsv', 'utf8');
 const ids = tsv.split(/\r?\n/).slice(1).map(l => l.split('\t')[0].trim()).filter(x => /^\d+$/.test(x));
 console.log('servants=' + ids.length);

@@ -5,7 +5,7 @@ test("renders light desktop workbench with Home portal by default without monito
   await app.setViewport(740, 615);
 
   const texts = app.texts();
-  expect(texts).toContain("fgo-next");
+  expect(texts).toContain("automation");
   expect(texts).toContain("Mock");
   expect(texts).toContain("首页");
   expect(texts).toContain("CHALDEA PORTAL");

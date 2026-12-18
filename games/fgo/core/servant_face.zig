@@ -1,6 +1,6 @@
 //! 从者头像识别通用模块（2026-12-17）。
 //!
-//! 参考项目的两条路线都在这里固化，供 fgo-mcp 与各自动化任务共用：
+//! 参考项目的两条路线都在这里固化，供 automation-mcp 与各自动化任务共用：
 //!   - FGO-py getFieldServant / MaaFgo：模板缩放到格子尺寸 + SQDIFF_NORMED，
 //!     分数越低越像；先按职阶/稀有度缩小候选，再取全局最优。
 //!   - MaaFgo formation_action / inventory_scan_action 归一化特征：
@@ -321,7 +321,7 @@ pub fn templateFeature(
 }
 
 /// 在当前帧的 region 内（region 应为一个完整头像格方形区域），用归一化特征识别从者。
-/// 这是 fgo-mcp identify_servant 的调试核心；任务选人用 fillCellEyeFeature 扫描网格。
+/// 这是 automation-mcp identify_servant 的调试核心；任务选人用 fillCellEyeFeature 扫描网格。
 pub fn identifyByFeature(
     ctx: *const Ctx,
     alloc: Allocator,

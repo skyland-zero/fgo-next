@@ -44,7 +44,7 @@ pub const ResponseWriter = struct {
         const headers = [_]std.http.Header{
             .{ .name = "content-type", .value = "application/json" },
             .{ .name = "access-control-allow-origin", .value = "*" },
-            .{ .name = "access-control-allow-headers", .value = "X-Fgo-Token, Content-Type" },
+            .{ .name = "access-control-allow-headers", .value = "X-Api-Token, Content-Type" },
         };
         self.req.respond(body, .{
             .status = status,

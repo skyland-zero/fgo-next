@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-const EXE='D:\\Coding\\fgo-next\\zig-out\\bin\\fgo-mcp.exe';
+const EXE='D:\\Coding\\fgo-next\\zig-out\\bin\\automation-mcp.exe';
 const dir='D:\\Coding\\fgo-next\\debug\\mcp_shots';
 const proc=spawn(EXE,['-templates','games/fgo/templates','-ocr','assets/ocr','-screenshot-dir',dir,'-device','127.0.0.1:16384'],{stdio:['pipe','pipe','pipe'],windowsHide:true});
 proc.stderr.on('data',()=>{});

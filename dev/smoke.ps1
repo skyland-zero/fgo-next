@@ -6,18 +6,21 @@ Push-Location $root
 $proc = $null
 try {
     zig build
-    $exe = Join-Path $root 'zig-out\bin\fgo-server.exe'
+    $exe = Join-Path $root 'zig-out\bin\automation-server.exe'
     if (-not (Test-Path $exe)) { throw "构建产物不存在: $exe" }
 
-    $errLog = Join-Path $env:TEMP 'fgo-next-smoke.err'
+    $errLog = Join-Path $env:TEMP 'automation-smoke.err'
     $proc = Start-Process -FilePath $exe `
-        -ArgumentList '-addr', '127.0.0.1:60716', '-templates', 'games/fgo/templates', '-ocr', 'assets/ocr' `
+        -ArgumentList '-addr', '127.0.0.1:60716', '-game', 'games/fgo' `
         -PassThru -NoNewWindow `
         -RedirectStandardError $errLog
     Start-Sleep -Milliseconds 800
 
     Write-Host '--- GET /api/version'
     curl.exe -s 'http://127.0.0.1:60716/api/version'
+
+    Write-Host '--- GET /api/game'
+    curl.exe -s 'http://127.0.0.1:60716/api/game'
 
     Write-Host '--- GET /api/status'
     curl.exe -s 'http://127.0.0.1:60716/api/status'
@@ -45,8 +48,8 @@ try {
         curl.exe -s -X POST -H 'Content-Type: application/json' -d $body 'http://127.0.0.1:60716/api/device/connect'
         Write-Host ''
         Write-Host '--- GET /api/screenshot（连接后应回 JPEG + X-Frame-Seq）'
-        $jpg = Join-Path $env:TEMP 'fgo-next-smoke.jpg'
-        $hdr = Join-Path $env:TEMP 'fgo-next-smoke.hdr'
+        $jpg = Join-Path $env:TEMP 'automation-smoke.jpg'
+        $hdr = Join-Path $env:TEMP 'automation-smoke.hdr'
         curl.exe -s -D $hdr -o $jpg 'http://127.0.0.1:60716/api/screenshot'
         Get-Content $hdr | Select-String -Pattern 'HTTP/|content-type|x-frame-seq'
         $bytes = [IO.File]::ReadAllBytes($jpg)
@@ -64,7 +67,7 @@ try {
     $mumuResp = curl.exe -s -X POST -H 'Content-Type: application/json' -d '{"serial":"mumu:0"}' 'http://127.0.0.1:60716/api/device/connect'
     Write-Host $mumuResp
     if ($mumuResp -match '"ok":true') {
-        $jpg2 = Join-Path $env:TEMP 'fgo-next-smoke-mumu.jpg'
+        $jpg2 = Join-Path $env:TEMP 'automation-smoke-mumu.jpg'
         curl.exe -s -o $jpg2 'http://127.0.0.1:60716/api/screenshot'
         $bytes2 = [IO.File]::ReadAllBytes($jpg2)
         if ($bytes2.Length -lt 2 -or $bytes2[0] -ne 0xFF -or $bytes2[1] -ne 0xD8) {
@@ -83,7 +86,7 @@ try {
     curl.exe -s 'http://127.0.0.1:60716/api/status'
     Write-Host ''
     Write-Host '--- GET /api/screenshot (运行中应发缓存帧 JPEG)'
-    $jpg3 = Join-Path $env:TEMP 'fgo-next-smoke-preview.jpg'
+    $jpg3 = Join-Path $env:TEMP 'automation-smoke-preview.jpg'
     curl.exe -s -o $jpg3 'http://127.0.0.1:60716/api/screenshot'
     if (Test-Path $jpg3) {
         $bytes3 = [IO.File]::ReadAllBytes($jpg3)

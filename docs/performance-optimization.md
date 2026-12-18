@@ -1,56 +1,56 @@
-# 性能对比与 CPU/内存优化记录（fgo-next vs MaaFgo）
+# 性能对比与 CPU/内存优化记录（automation vs MaaFgo）
 
 > 日期：2026-12-15
 > 环境：AMD Ryzen 5 5600（6 核 12 线程）/ 32 GB / Windows 11 / MuMu 12（`mumu:0`，1280×720 横屏）
-> 对象：`fgo-next` ReleaseFast 后端（`fgo-server.exe`，Zig 0.17.1）+ 模拟 UI WebSocket 客户端；对照 `MaaFgo` v2.0.52（MXU GUI/WebView2 + MaaFramework + Python agent + adb）
+> 对象：`automation` ReleaseFast 后端（`automation-server.exe`，Zig 0.17.1）+ 模拟 UI WebSocket 客户端；对照 `MaaFgo` v2.0.52（MXU GUI/WebView2 + MaaFramework + Python agent + adb）
 
 ## 1. 结论摘要
 
-- 同场景、同设备、同采样脚本下，**优化前** fgo-next 战斗稳态 CPU 约 0.39~0.41 核，MaaFgo（含 MXU/WebView2 UI）约 0.62~0.63 核；只算 MaaFgo 核心 + Python agent（去掉 WebView2）约 0.32~0.33 核，反而略低于当时的 fgo-next。
+- 同场景、同设备、同采样脚本下，**优化前** automation 战斗稳态 CPU 约 0.39~0.41 核，MaaFgo（含 MXU/WebView2 UI）约 0.62~0.63 核；只算 MaaFgo 核心 + Python agent（去掉 WebView2）约 0.32~0.33 核，反而略低于当时的 automation。
 - 逐线程采样和 `[perf]` 日志定位出差距来自：
   1. 战斗 `unknown` 分支、进战等待、剧情 `skipDialogue` 等轮询循环把 5~10 次 OCR 当成每 tick 检查执行；ORT rec 默认 6 线程，单次 OCR 消耗的跨线程 CPU 约为墙钟 4 倍。
   2. 引擎/HTTP/WS/通知等所有分配都走 `std.heap.page_allocator`，帧、事件、日志等小分配反复触发 `VirtualAlloc/Free`。
   3. OCR/模板匹配只有单帧缓存：动画期间场景里任意像素变化就清空全部缓存，静态 UI ROI 也被重算。
   4. 任务线程每 180ms 同步编码一次 1280×720 JPEG 预览帧（约 14.4ms/帧）。
-- **优化后**（同场景、同 1s 采样）fgo-next：
+- **优化后**（同场景、同 1s 采样）automation：
   - 任务全程 0-106s 平均 CPU **0.505 → 0.189 核**，总 CPU 时间 **53.2 → 19.9s（-63%）**；
   - 战斗稳态 **0.389 → 0.138 核（-65%）**；
   - 启动/加载窗口 **0.78 → 0.285 核**；
   - OCR 单次墙钟约 10.8 → 10.7ms，T1 动画等待 29917 → 29928ms，未发现任务墙钟变慢。
-- 现在 fgo-next 战斗稳态 0.138 核已低于 MaaFgo 核心+agent 的约 0.32~0.33 核，约为 MaaFgo 整套进程树的 22%。
-- 内存方面 MaaFgo 整树空闲约 663.5MB 工作集 / 452.8MB 私有，任务稳态约 1.24~1.28GB 工作集 / 1.64~1.69GB 私有（约 5~6 分钟后涨到约 1.43GB / 1.83GB）；fgo-next 空闲约 50MB 工作集，任务峰值约 123~127MB。MaaFgo 的 WebView2 空闲单独占约 494.6MB 工作集（约 75%），Python agent 的私有内存在任务期间从约 690MB 持续涨到约 900MB。
+- 现在 automation 战斗稳态 0.138 核已低于 MaaFgo 核心+agent 的约 0.32~0.33 核，约为 MaaFgo 整套进程树的 22%。
+- 内存方面 MaaFgo 整树空闲约 663.5MB 工作集 / 452.8MB 私有，任务稳态约 1.24~1.28GB 工作集 / 1.64~1.69GB 私有（约 5~6 分钟后涨到约 1.43GB / 1.83GB）；automation 空闲约 50MB 工作集，任务峰值约 123~127MB。MaaFgo 的 WebView2 空闲单独占约 494.6MB 工作集（约 75%），Python agent 的私有内存在任务期间从约 690MB 持续涨到约 900MB。
 
 ## 2. 测量方法与前提
 
-- **采样**：PowerShell 脚本每 1 秒遍历一次目标根进程及其后代进程（MaaFgo 根为 `MaaFgo.exe`；fgo-next 根为 `fgo-server.exe`，树中包含 conhost），取 `TotalProcessorTime` 差分计算平均 CPU 核数；`WorkingSet64` / `PrivateMemorySize64` 求和得到进程树工作集/私有内存；`Threads.Count`、`HandleCount` 同理。
+- **采样**：PowerShell 脚本每 1 秒遍历一次目标根进程及其后代进程（MaaFgo 根为 `MaaFgo.exe`；automation 根为 `automation-server.exe`，树中包含 conhost），取 `TotalProcessorTime` 差分计算平均 CPU 核数；`WorkingSet64` / `PrivateMemorySize64` 求和得到进程树工作集/私有内存；`Threads.Count`、`HandleCount` 同理。
   - CPU 核数 = 窗口内进程树 CPU 秒差分 / 墙钟秒；内存为采样点平均/峰值。
   - 同时使用逐线程 CPU 采样（`ProcessThread.TotalProcessorTime`）定位 ORT/OpenCV/任务线程的分布。
 - **场景**：同一台 MuMu、同一账号、第三特异点 0 AP 幕间「天之理」（选助战 → 编队 → 开始任务 → 地图流程），不消耗 AP、不使用付费道具；所有运行结束后均退回幕间地图（AP 140/140 未变）。
-- **fgo-next**：`zig build -Doptimize=ReleaseFast` 产物，参数 `-templates games/fgo/templates -ocr assets/ocr`；设备 `mumu:0`；任务 `interlude`（`max_challenges=1, skip_story=true, auto_handle_restrictions=true, battle_profile=fast`）；另开一个 Node WebSocket 客户端连接 `/ws/ui?last_seq=0`，只统计 `fgo-server.exe` 进程树（**不含测试用 Node WS 客户端**），等价于 UI 预览打开时的服务端开销。
+- **automation**：`zig build -Doptimize=ReleaseFast` 产物，参数 `-templates games/fgo/templates -ocr assets/ocr`；设备 `mumu:0`；任务 `interlude`（`max_challenges=1, skip_story=true, auto_handle_restrictions=true, battle_profile=fast`）；另开一个 Node WebSocket 客户端连接 `/ws/ui?last_seq=0`，只统计 `automation-server.exe` 进程树（**不含测试用 Node WS 客户端**），等价于 UI 预览打开时的服务端开销。
 - **MaaFgo**：`D:\Coding\MaaFgo` 现有安装，启动时其自动更新器把 v2.0.50 升到 **v2.0.52**；实例「性能对比-幕间」仅启用任务「自动幕间副本」（挑战次数 1、跳过剧情、自动处理编队限制、首个助战、不吃苹果）；关闭旧实例的自动任务；运行结束后恢复 `config/mxu-MaaFgo.json` 原备份。
   - MaaFgo 使用 `MaaFgo.exe --autostart -i "性能对比-幕间"` 启动任务，GUI 窗口（WebView2）保持打开，属于其正常产品形态。
-  - MaaFgo 该场战斗打了 6 分钟以上（wave 2 第 8 回合 HP 仍有约 76 万）仍未结束，为采集数据人工停止并撤退；fgo-next 也在 104s（第 2 回合）停止采样后撤退。**因此这里的结论是资源占用对比，不是完整通关速度对比**。
-- 两边同一时间段内的系统负载基本一致；采样脚本自身不计入目标进程树。内存的私有字节在不同构建/运行间会有 Windows ASLR/DLL 映射波动（fgo-next 见第 5 节），工作集更稳定。
+  - MaaFgo 该场战斗打了 6 分钟以上（wave 2 第 8 回合 HP 仍有约 76 万）仍未结束，为采集数据人工停止并撤退；automation 也在 104s（第 2 回合）停止采样后撤退。**因此这里的结论是资源占用对比，不是完整通关速度对比**。
+- 两边同一时间段内的系统负载基本一致；采样脚本自身不计入目标进程树。内存的私有字节在不同构建/运行间会有 Windows ASLR/DLL 映射波动（automation 见第 5 节），工作集更稳定。
 
 ## 3. 性能对比结果（优化前 vs MaaFgo）
 
 ### 3.1 空闲（已连接设备、未跑任务）
 
-| 指标 | MaaFgo v2.0.52（整树） | fgo-next（优化前，整树） |
+| 指标 | MaaFgo v2.0.52（整树） | automation（优化前，整树） |
 |---|---:|---:|
 | CPU | 0.005 核 | 0 核 |
-| 工作集 | 663.5 MB（峰值 664.8） | 57.7 MB（`fgo-server` 50.1） |
-| 私有内存 | 452.8 MB（峰值 454.3） | 206.9 MB（`fgo-server` 205.8） |
-| 线程 | 196（峰值 200） | 23（`fgo-server` 21） |
+| 工作集 | 663.5 MB（峰值 664.8） | 57.7 MB（`automation-server` 50.1） |
+| 私有内存 | 452.8 MB（峰值 454.3） | 206.9 MB（`automation-server` 205.8） |
+| 线程 | 196（峰值 200） | 23（`automation-server` 21） |
 | 句柄 | 4443 | 226 |
 
 MaaFgo 空闲拆分：`MaaFgo.exe` 150.9MB / 116.5MB（工作集/私有）、WebView2 494.6MB / 331.2MB（占整树工作集约 75%）、adb 10.4MB、conhost 7.6MB。
 
 ### 3.2 任务战斗稳态
 
-> 窗口：MaaFgo 为进入战斗后的稳定 70s 窗口；fgo-next 优化前为任务启动后 40-100s 窗口（已进入战斗）。同为 1s 采样。
+> 窗口：MaaFgo 为进入战斗后的稳定 70s 窗口；automation 优化前为任务启动后 40-100s 窗口（已进入战斗）。同为 1s 采样。
 
-| 指标 | MaaFgo v2.0.52（整树） | fgo-next 优化前 | fgo-next 优化后 |
+| 指标 | MaaFgo v2.0.52（整树） | automation 优化前 | automation 优化后 |
 |---|---:|---:|---:|
 | CPU | 0.628 核 | 0.389 核 | **0.138 核** |
 | 工作集 | 1278.3 MB（峰值 1320.1） | 122.7 MB（峰值 126.9） | 约 120 MB（峰值约 123） |
@@ -58,9 +58,9 @@ MaaFgo 空闲拆分：`MaaFgo.exe` 150.9MB / 116.5MB（工作集/私有）、Web
 | 线程 | 241（峰值 242） | 26.1（峰值 29） | 约 21（最终默认 OpenCV 1 线程；峰值约 23） |
 | 句柄 | 4985 | 277 | 约 221~278 |
 
-- fgo-next 优化前 30-105s 窗口为 0.406 核，40-100s 窗口为 0.389 核（早期 PLAN 记录约 0.41 核）；优化后 40-100s 窗口阶段 3/4 分别为 0.136 / 0.138 核。
-- 任务全程（含启动/进战/战斗，约 106s）：fgo-next 优化前平均 0.505 核、总 CPU 53.2s；优化后平均 0.189 核、总 CPU 19.9s。
-- 工作集/私有内存为进程树求和；fgo-next 的 conhost 约 7.6MB 工作集、2 线程已包含在整树数字中。
+- automation 优化前 30-105s 窗口为 0.406 核，40-100s 窗口为 0.389 核（早期 PLAN 记录约 0.41 核）；优化后 40-100s 窗口阶段 3/4 分别为 0.136 / 0.138 核。
+- 任务全程（含启动/进战/战斗，约 106s）：automation 优化前平均 0.505 核、总 CPU 53.2s；优化后平均 0.189 核、总 CPU 19.9s。
+- 工作集/私有内存为进程树求和；automation 的 conhost 约 7.6MB 工作集、2 线程已包含在整树数字中。
 
 ### 3.3 MaaFgo 任务内部拆分（战斗稳态 70s 窗口）
 
@@ -78,9 +78,9 @@ MaaFgo 空闲拆分：`MaaFgo.exe` 150.9MB / 116.5MB（工作集/私有）、Web
 
 ### 3.4 对比解读
 
-- **CPU**：整树看 MaaFgo 是优化前 fgo-next 的约 1.6 倍；但把 WebView2（约 0.30 核/529.6MB 工作集）去掉后，MaaFgo 核心 + agent 约 0.32~0.33 核，优化前 fgo-next（约 0.39~0.41 核）略逊。优化后 fgo-next 稳态 0.138 核，已低于 MaaFgo 核心+agent，也约为 MaaFgo 整树的 22%。
-- **内存**：MaaFgo 整树约为优化前 fgo-next 的 10 倍工作集 / 5.6 倍私有；即使去掉 WebView2，MaaFgo 核心 + Python agent 仍有约 748MB 工作集 / 1.3GB 私有（约 fgo-next 的 6 倍 / 4.4 倍）。MaaFgo 的 Python agent 在战斗中持续增长到约 900MB 私有，是额外风险点。
-- **线程**：MaaFgo 约 196 空闲 / 241 战斗；fgo-next 23 空闲 / 约 21~26 战斗（最终默认 OpenCV 1 线程后约 21 峰值 23）。
+- **CPU**：整树看 MaaFgo 是优化前 automation 的约 1.6 倍；但把 WebView2（约 0.30 核/529.6MB 工作集）去掉后，MaaFgo 核心 + agent 约 0.32~0.33 核，优化前 automation（约 0.39~0.41 核）略逊。优化后 automation 稳态 0.138 核，已低于 MaaFgo 核心+agent，也约为 MaaFgo 整树的 22%。
+- **内存**：MaaFgo 整树约为优化前 automation 的 10 倍工作集 / 5.6 倍私有；即使去掉 WebView2，MaaFgo 核心 + Python agent 仍有约 748MB 工作集 / 1.3GB 私有（约 automation 的 6 倍 / 4.4 倍）。MaaFgo 的 Python agent 在战斗中持续增长到约 900MB 私有，是额外风险点。
+- **线程**：MaaFgo 约 196 空闲 / 241 战斗；automation 23 空闲 / 约 21~26 战斗（最终默认 OpenCV 1 线程后约 21 峰值 23）。
 
 ## 4. 优化过程记录
 
@@ -125,16 +125,16 @@ MaaFgo 空闲拆分：`MaaFgo.exe` 150.9MB / 116.5MB（工作集/私有）、Web
    - 进战等待循环：先查 `isTurnBegin`/`areCommandCardsVisible` 与便宜的 `isFadeScreen`；fade 期间直接 sleep 350ms 跳过所有 OCR 检查；非 fade 时轻量 tick 只查开战按钮，带 OCR 的结算/助战/剧情/弹窗检查每 4 tick（约 1s）执行一次。
    - `skipDialogue`：保留每轮必要 `hasSkip` 与确认按钮识别；`isChooseFriend`/结算/离开界面检查降频（4/12 tick）；列表/地图检查改到 heavy tick。**跳过点击的 300ms/420ms 等节奏不变**。
 5. **`framework/vision/ort.zig` — rec 默认 2 线程**
-   - 新增 `FGO_OCR_THREADS` 环境变量覆盖（`0`=ORT 默认，默认值改为 `2`）。
+   - 新增 `AUTOMATION_OCR_THREADS` 环境变量覆盖（`0`=ORT 默认，默认值改为 `2`）。
    - 受控启动窗口同场景对比：6 线程 CPU 15.4s、剧情跳过 18.4s、进战 35.8s；2 线程 CPU **10.1s**、剧情跳过 18.6s、进战 35.6s；1 线程 CPU 9.6s 但剧情跳过 20.9s、进战 38.1s（慢约 2.5s，不采用）。
 6. **`framework/engine/context.zig` — OpenCV 内部线程默认 1**
-   - `FGO_OCV_THREADS` 默认由 4 改为 1：实测匹配耗时/CPU 基本持平（stage3 与 stage4 对比），但少 OpenCV 线程池约 5 个线程，任务峰值线程从 26~28 降到 21~23。
-7. **`framework/main.zig`、`framework/mcp_main.zig`、`framework/protocol/http_server.zig`、`framework/protocol/sse.zig`、`framework/protocol/ui_ws.zig`、`framework/notify/notify_feishu.zig`、`framework/notify/feishu_ws.zig`、`framework/device/device_mumu.zig`**
+   - `AUTOMATION_OCV_THREADS` 默认由 4 改为 1：实测匹配耗时/CPU 基本持平（stage3 与 stage4 对比），但少 OpenCV 线程池约 5 个线程，任务峰值线程从 26~28 降到 21~23。
+7. **`games/fgo/host/server_main.zig`、`games/fgo/host/mcp_main.zig`、`framework/protocol/http_server.zig`、`framework/protocol/sse.zig`、`framework/protocol/ui_ws.zig`、`framework/notify/notify_feishu.zig`、`framework/notify/feishu_ws.zig`、`framework/device/device_mumu.zig`**
    - `std.heap.page_allocator` → `std.heap.smp_allocator`，覆盖任务上下文帧/事件/日志/HTTP 连接/WS 推送/通知等全链路分配。
 8. **`framework/engine/engine.zig` — 预览帧节流 180→250ms**
    - 预览 JPEG 由约 5.5fps 降到 4fps 上限，匹配前端预览刷新；本次任务采样中 WS 推帧 326→267，换来任务线程阻塞减少与 CPU 降低。无 WS/SSE 消费者时仍完全不编码任务帧。
 
-### 4.3 分阶段实测（fgo-next，同机 ReleaseFast + 模拟 WS）
+### 4.3 分阶段实测（automation，同机 ReleaseFast + 模拟 WS）
 
 > 每阶段都跑同一 0 AP 幕间任务；1s 进程树采样。阶段 1~4 所列为本轮连续优化记录，`任务0-30s` 覆盖启动/进战/加载，`战斗40-100s` 为进入战斗后的稳定窗口。由于每场选到的助战/队伍与剧情加载时长略有差异，阶段间启动窗口有少量噪声，CPU 用同一采样器直接测。
 
@@ -146,8 +146,8 @@ MaaFgo 空闲拆分：`MaaFgo.exe` 150.9MB / 116.5MB（工作集/私有）、Web
 | 阶段 3 | 跨帧 OCR 备忘录 + skipDialogue 检查降频 + rec 默认 2 线程（本次测量用 OCV_THREADS=1） | 0.313 | 0.136 | 0.194 / 20.6s | 21.1 / 23 |
 | 阶段 4 | 跨帧匹配备忘录 + ocrTextBatch 备忘录 + JPEG 250ms（本次测量用 OCV 默认 4） | 0.285 | 0.138 | 0.189 / 19.9s | 26.1 / 28 |
 
-> 最终代码在阶段 4 基础把 OpenCV 线程默认设为 1；阶段 3 已实测 `FGO_OCV_THREADS=1` 与默认 4 的匹配耗时/CPU 持平且少 5 线程，因此最终线程预期回到约 21 峰值 23。阶段 4 的 26~28 是测量时临时用 OCV=4 的线程数。
-> 第 5 节给出 fgo-next 改动后的内存补充说明；本轮目标 CPU，未改变任务帧缓冲大小/模板缓存策略。
+> 最终代码在阶段 4 基础把 OpenCV 线程默认设为 1；阶段 3 已实测 `AUTOMATION_OCV_THREADS=1` 与默认 4 的匹配耗时/CPU 持平且少 5 线程，因此最终线程预期回到约 21 峰值 23。阶段 4 的 26~28 是测量时临时用 OCV=4 的线程数。
+> 第 5 节给出 automation 改动后的内存补充说明；本轮目标 CPU，未改变任务帧缓冲大小/模板缓存策略。
 
 ### 4.4 任务速度验证与未采纳项
 
@@ -157,24 +157,24 @@ MaaFgo 空闲拆分：`MaaFgo.exe` 150.9MB / 116.5MB（工作集/私有）、Web
   - rec 线程 2 的受控启动窗口见 4.2-5：剧情跳过/进战墙钟 18.6/35.6s vs 默认 6 线程 18.4/35.8s。
   - JPEG 节流只影响 UI 预览帧编码频率（4fps 上限），任务逻辑不读取预览帧。
 - **未采用/仍可做**
-  - `FGO_OCR_THREADS=1`：CPU 仅再省 ~0.5s/35s 窗口，但剧情跳过慢约 2.5s、进战慢约 2.3s，放弃。
-  - `FGO_OCV_THREADS=1`：匹配耗时不变、线程少 5 个，已设为默认；`FGO_OCR_THREADS`/`FGO_OCV_THREADS` 均保留环境变量覆盖。
+  - `AUTOMATION_OCR_THREADS=1`：CPU 仅再省 ~0.5s/35s 窗口，但剧情跳过慢约 2.5s、进战慢约 2.3s，放弃。
+  - `AUTOMATION_OCV_THREADS=1`：匹配耗时不变、线程少 5 个，已设为默认；`AUTOMATION_OCR_THREADS`/`AUTOMATION_OCV_THREADS` 均保留环境变量覆盖。
   - 帧缓冲复用/去掉截图分配拷贝、JPEG 编码器替换（libjpeg-turbo/zig 图像库）本轮未做：需要额外改设备接口或引入/自写编码器，当前收益占比已较小；可作为后续优化项。
   - 未运行 `zig build test`（按项目单元测试纪律）；仅做 `zig build -Doptimize=ReleaseFast` 编译与多次真实 0 AP 幕间任务运行验证。
 
 ## 5. 内存与附加观察
 
-- fgo-next 各阶段（`fgo-server` 单独统计）：
+- automation 各阶段（`automation-server` 单独统计）：
   - 空闲工作集约 49~50MB；空闲私有内存在不同构建/运行间见 172.5 / 205.6 / 251.8 / 252.9MB（差异远大于代码改动量，疑为 Windows 映射/ASLR/ORT 映射私有页统计波动；工作集稳定）。
   - 任务峰值工作集约 119~128MB；任务私有峰值约 301~376MB（同样存在跨次波动）。
   - 完整进程树空闲约 57.7MB 工作集 / 206.9MB 私有 / 23 线程；任务稳态约 122.7MB 工作集 / 297.5MB 私有 / 26 线程（优化前），优化后工作集约 120MB、线程约 21~23。
-- 与 MaaFgo 对比时，即使取 fgo-next 较高的一次私有内存统计（约 376MB 峰值），仍显著低于 MaaFgo 核心 + agent 的约 1.3GB 私有及整树约 1.75GB 私有；工作集差距更明显（约 123MB vs 1278MB）。
+- 与 MaaFgo 对比时，即使取 automation 较高的一次私有内存统计（约 376MB 峰值），仍显著低于 MaaFgo 核心 + agent 的约 1.3GB 私有及整树约 1.75GB 私有；工作集差距更明显（约 123MB vs 1278MB）。
 - MaaFgo 的 WebView2 空闲占整树工作集约 75%、战斗时约 0.30 核；Python agent 私有持续增长（约 690→900MB）；MXU 进程树空闲约 663.5MB 工作集。
 
 ## 6. 复现与参考
 
-- fgo-next 构建：`zig build -Doptimize=ReleaseFast`；启动样例：
-  `zig-out\bin\fgo-server.exe -addr 127.0.0.1:60750 -templates games/fgo/templates -ocr assets/ocr`
+- automation 构建：`zig build -Doptimize=ReleaseFast`；启动样例：
+  `zig-out\bin\automation-server.exe -addr 127.0.0.1:60750 -templates games/fgo/templates -ocr assets/ocr`
 - 连接设备：`POST /api/device/connect {"serial":"mumu:0"}`；WS：`ws://127.0.0.1:<port>/ws/ui?last_seq=0`；
 - 启动 0 AP 幕间：`POST /api/tasks/start {"task_id":"interlude","max_challenges":1,"skip_story":true,"auto_handle_restrictions":true,"battle_profile":"fast"}`；调试时按 `[perf]` 日志（需 WS/SSE 接收 log 事件）或 `/api/events` 观察 `抓帧/skip/match(cache)/ocr(cache)`。
 - MaaFgo 对比：同目录 `D:\Coding\MaaFgo`，自动幕间副本实例（挑战 1、跳过剧情、自动处理编队限制、首个助战、不吃苹果）；记录前备份并测后恢复 `config/mxu-MaaFgo.json`。
@@ -278,7 +278,7 @@ MaaFgo 空闲拆分：`MaaFgo.exe` 150.9MB / 116.5MB（工作集/私有）、Web
 ### 7.7 已落地记录（2026-12-15，P0 第 1/2/4 项）
 
 1. **P0-1 整区匹配 + 连通域计数**
-   - `third_party/opencv-shim/shim.cpp`：ABI v4 新增 `ocv_count_components(handle, tmpl, rx, ry, rw, rh, threshold, outCount)`，一次 `cv::matchTemplate` 得整区结果矩阵后统计 `isfinite(v) && v < threshold` 的 4-连通域数；`ocv_abi_version()` 3→4；`build_opencv_shim.ps1` 导出列表与 `README.md` ABI 清单同步；已重编 `prebuilt/fgo_opencv_shim.dll`（5.62MB，导出符号已确认）。
+   - `third_party/opencv-shim/shim.cpp`：ABI v4 新增 `ocv_count_components(handle, tmpl, rx, ry, rw, rh, threshold, outCount)`，一次 `cv::matchTemplate` 得整区结果矩阵后统计 `isfinite(v) && v < threshold` 的 4-连通域数；`ocv_abi_version()` 3→4；`build_opencv_shim.ps1` 导出列表与 `README.md` ABI 清单同步；已重编 `prebuilt/automation_opencv_shim.dll`（5.62MB，导出符号已确认）。
    - `framework/vision/opencv_shim.zig`：`Api.count_components` 可选绑定（v4，旧 DLL 缺符号返回 null），`Matcher.countComponents(tmpl, region, threshold) ?usize` 做边界/模板有效性检查并调用。
    - `games/fgo/core/detect.zig`：`countComponents` 优先调用 `m.countComponents(tmpl, region, 0.1)`，旧 DLL/越界时回退原逐点 `countComponentsSlow`；`getEnemyNp` 调用面不变，阈值/4-连通/NaN 语义与原实现一致。
 2. **P0-2 同帧 ROI 指纹缓存 + 复用**
@@ -324,7 +324,7 @@ MaaFgo 空闲拆分：`MaaFgo.exe` 150.9MB / 116.5MB（工作集/私有）、Web
    - 预览编码失败等引擎技术警告改走 `publishTechLog`。
 2. **日志文件 sink 与轮转**
    - `framework/engine/engine.zig`：`setLogFile` / `writeLogFile` / `rotateLogLocked`；默认单文件 10MB，按大小轮转保留 `.1`~`.3` 共 3 份；启动时文件超限先轮转；行格式 `<RFC3339> [<level>] <message>`，独立 `log_mutex`，逐行 flush。
-   - `framework/main.zig` 默认 `logs/fgo-server.log`（`-log-file` 可覆盖）；`framework/mcp_main.zig` 默认 `logs/fgo-mcp.log`（`-log-file` 可覆盖）；测试/未设置路径时文件日志关闭。
+   - `games/fgo/host/server_main.zig` 默认 `logs/automation-server.log`（`-log-file` 可覆盖）；`games/fgo/host/mcp_main.zig` 默认 `logs/automation-mcp.log`（`-log-file` 可覆盖）；测试/未设置路径时文件日志关闭。
 3. **UI 日志环与订阅协议**
    - `framework/engine/engine.zig`：新增 `UiLogEntry` 环（容量 256，只存 UI 通道日志，带事件 id/time/level/message），`uiLogsJson(limit)` 生成补发 JSON；`appendEventLocked` 返回事件 id。
    - `framework/protocol/ui_ws.zig`：Session 新增 `logs_enabled`（默认开启）；未订阅会话跳过 `log` 事件推送；新增 `set_log {enabled,limit}` 命令，开启时 result.data 返回最新 `limit` 条（默认 200）日志，SSE/事件环只含 UI 日志。
@@ -349,21 +349,21 @@ MaaFgo 空闲拆分：`MaaFgo.exe` 150.9MB / 116.5MB（工作集/私有）、Web
 
 分析建议：按 `name`/区域聚类统计 `full=1`、`ra` 过大的调用与 `ra >= 模板面积*N` 的比例；结合 `hit=1` 的 `ctr` 与 ROI 边界距离，把 ROIs 收缩到命中区域加边距；用 `ms` 排序优先处理大区域/高频模板。
 
-**验证**：`zig build -Doptimize=ReleaseFast --prefix <临时目录>` 双目标通过；未运行 `zig build test`；需真机跑一段任务后分析 `logs/fgo-server.log`。
+**验证**：`zig build -Doptimize=ReleaseFast --prefix <临时目录>` 双目标通过；未运行 `zig build test`；需真机跑一段任务后分析 `logs/automation-server.log`。
 
 > 验证建议：实测前在 `Context`/`battle` 的 `[perf]` 日志补充分项计时（`getEnemyNp`、`roiFingerprint`、OCR 预处理、JPEG 编码、编队 OCR），在 ReleaseFast + MuMu `mumu:0` 上做 0 AP 幕间/战斗对照，保持现有 `PerfSnapshot` 字段只增不改。
 ## 7. 2026-12-16 战斗提示页探测降频（继续优化）
 
 - 现象：12/16 实机幕间战斗日志单场 122s/4 回合 抓帧=820/3610ms、match=12391/4810ms、ocr=2752/47252ms；其中 battle.zig unknown 分支每拍跑 hasTapHint() 的 5 路 OCR（tap_hint_low/tap_hint/reward_title/power_up_title/power_up_subtitle），4 个 ROI 各约 479 次、合计 43.5s（占 OCR 92%），普通演出帧每拍约 94ms。
 - 改动：
-  1. context.zig：refresh 时用 16×9 网格采样计算相对上一帧的 frame_motion（0..144 格变化），可区分静止插页与动画帧；逐次 [match]/[ocr] 技术日志默认关闭，FGO_RECOG_LOG=1 开启。
+  1. context.zig：refresh 时用 16×9 网格采样计算相对上一帧的 frame_motion（0..144 格变化），可区分静止插页与动画帧；逐次 [match]/[ocr] 技术日志默认关闭，AUTOMATION_RECOG_LOG=1 开启。
   2. detect_interlude.zig：hasTapHintBottom 只做模板 + 底部两路 OCR；hasTapHint 保留 3 路标题/副标题 OCR 兜底。
   3. battle.zig：提示探测按帧序号去重；低运动帧 350ms 间隔全量探测，高运动动画帧 fast 800ms / safe 1100ms 只查底部提示，每 3s 一次完整标题 OCR 兜底。
 - 实测：绝望性的过去与希望性的未来（113.6s/3 回合）ocr=502/6253ms，提示探测 85 次命中 1 次；随后 109.2s/3 回合 ocr=518/6825ms、87 次命中 0；引导期进程 CPU 约 0.135~0.153 核。zig build -Doptimize=ReleaseFast 通过。
 
 ## 8. 2026-12-16 离线基准工具与场上 HP/NP 批 OCR
 
-- 新增 `dev/bench_perf.zig` + `build.zig` 的 `perf-bench` 步骤（产物 `fgo-perf-bench.exe`，不进正式发布包）：合成帧假设备驱动真实 `Context`/`Detect`/OpenCV shim/ORT 管线，不依赖真机。运行：`zig build -Doptimize=ReleaseFast perf-bench -- --templates games/fgo/templates --ocr <ocr目录> [--frame <1280x720 RGBA raw>] [--reps n]`。输出 `BENCH <name> median_ms=.. mean_ms=.. min_ms=.. reps=..`（ocr_serial3/batch3 另含 `cpu_per_rep_ms`，经 GetProcessTimes 计 user+kernel）。
+- 新增 `dev/bench_perf.zig` + `build.zig` 的 `perf-bench` 步骤（产物 `automation-perf-bench.exe`，不进正式发布包）：合成帧假设备驱动真实 `Context`/`Detect`/OpenCV shim/ORT 管线，不依赖真机。运行：`zig build -Doptimize=ReleaseFast perf-bench -- --templates games/fgo/templates --ocr <ocr目录> [--frame <1280x720 RGBA raw>] [--reps n]`。输出 `BENCH <name> median_ms=.. mean_ms=.. min_ms=.. reps=..`（ocr_serial3/batch3 另含 `cpu_per_rep_ms`，经 GetProcessTimes 计 user+kernel）。
 - 基线结论（ReleaseFast）：refresh 约 0.19ms、小 ROI 匹配（含整帧转 RGB）约 0.39ms、战斗轮询链约 1.15ms/拍，均非热点；全帧匹配约 112ms（生产轮询不走全帧）。OCR 单条约 12~13ms（宽 ROI 28ms），且 bench_ocr 拆分显示预处理 0.05~0.5ms、CTC 解码 0.16~0.8ms，耗时几乎全在 ORT 推理本身，故 fillQuad/CTC 微优化上限 <3%，本轮未做。
 - 优化：`Detect` 新增 `getFieldServantHpList`/`getFieldServantNpList`（只读 positions 里的槽位、一次批 OCR、批失败逐个回退，HP 回退 0 / NP 回退 -1 与单条版一致，解析同走 parseDigits）；`Turn` 的 `captureTurnState`/`ensureServantHp`/`chooseTacticalTarget` 改为批量读取。ROI、解析、回退、同一帧读取语义与单条版逐项对齐，任务流程/点击/等待未动。
 - 对比（同一轮、同一图、3 个 HP ROI）：串行墙钟 36.8ms / 总 CPU 65.6ms → 批处理 30.7ms（-17%）/ 53.1ms（-19%）。批处理省的是单次 Run 的线程唤醒/张量创建等固定开销，计算量不变，故墙钟与总 CPU 同降。

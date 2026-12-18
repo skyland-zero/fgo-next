@@ -1,9 +1,9 @@
 ---
-name: fgo-task-testing
-description: Choose and run verification for fgo-next task changes - boundary table for recognition, geometry, decisions, retry/counters and persistence, positive/negative fixtures, MCP real-device loop and failure evidence.
+name: automation-task-testing
+description: Choose and run verification for automation task changes - boundary table for recognition, geometry, decisions, retry/counters and persistence, positive/negative fixtures, MCP real-device loop and failure evidence.
 ---
 
-# fgo-next 任务验证与测试
+# automation 任务验证与测试
 
 修改识别、决策、重试、状态或持久化逻辑后，按行为边界选择最小但真实的验证方式。开始前读取 `get_skill("mcp-debug")`。
 
@@ -16,7 +16,7 @@ description: Choose and run verification for fgo-next task changes - boundary ta
 | 选卡/分支决策/动作顺序 | 构造最小输入或 mock 设备动作，保持生产决策函数真实；断言返回值与状态变化 |
 | 重试循环/计数/超时/取消 | 有界场景 + 假时钟/假依赖；断言终止与恢复路径，避免真实 sleep |
 | 持久化/清理/恢复 | 临时目录/临时配置；验证失败/中断后重跑能幂等恢复 |
-| 真实点击与设备交互 | 通过 fgo-mcp `start_task` → `run_status` → 产物检查做真机验证 |
+| 真实点击与设备交互 | 通过 automation-mcp `start_task` → `run_status` → 产物检查做真机验证 |
 
 ## 断言原则
 

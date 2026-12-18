@@ -1,9 +1,9 @@
 //! 任务上下文：任务层唯一看世界的方式（能力面形状对齐 MaaFramework 的
-//! TaskerContext 一族——控制器动作 + 截图 + 区域识别；语义对齐 FGO-py 的
-//! Detect：一帧多问、TM_SQDIFF_NORMED + alpha mask、默认阈值 0.05、
+//! TaskerContext 一族——控制器动作 + 截图 + 区域识别：一帧多问、
+//! TM_SQDIFF_NORMED + alpha mask、默认阈值 0.05、
 //! 识别前把截图归一化到 1280x720）。
 //!
-//! //! FGO-py/Maa 语义落地（见 PLAN.md 进度记录的来源纠正注记）；引擎侧的
+//! //! 通用能力面语义参考主流自动化框架；引擎侧的
 //! 帧缓存回写（OnFrame 等价回调）按事件束对接。
 //!
 //! 线程约定：Context 由单个任务线程持有使用（无内部锁）；引擎的取消令牌
@@ -82,51 +82,11 @@ pub const FlowHookFn = *const fn (ptr: *anyopaque, hook_name: []const u8, args_j
 /// 每帧回调：引擎注入（编码预览帧、刷新缓存、发 frame 事件）。
 pub const FrameFn = *const fn (*anyopaque, *const vision.RgbaImage) void;
 
-pub const TeamNeed = enum(u8) {
-    auto = 0,
-    buster_support = 1,
-    arts_support = 2,
-    quick_support = 3,
-    dps = 4,
-};
-
-/// 跨界面/跨局共享的编队画像（由队伍确认页或战斗首回合感知写入，供智能助战直选）。
-pub const TeamProfile = struct {
-    valid: bool = false,
-    from_battle: bool = false,
-    team_index: i32 = -1,
-    primary_color: i8 = -1, // 0=Q, 1=A, 2=B, -1=未知
-    servant_ids: [6]i32 = .{ 0, 0, 0, 0, 0, 0 },
-    servant_classes: [6]i32 = .{ -1, -1, -1, -1, -1, -1 },
-    support_slot: i8 = -1,
-    dps_count: u8 = 0,
-    meta_support_count: u8 = 0,
-    buster_weight: u16 = 0,
-    arts_weight: u16 = 0,
-    quick_weight: u16 = 0,
-    enemy_class: i32 = -1,
-    need: TeamNeed = .auto,
-    /// 是否已在当前会话内核对过国服「战斗菜单」加速选项（技能确认关/宝具匀速关/缩短消失开）。
-    battle_settings_ok: bool = false,
-    /// 本场助战是否检测到剧情固定 NPC/客将从者（供全任务触发限编安全策略）。
-    forced_npc: bool = false,
-    /// 编队确认页识别到的己方从者宝具等级（1..5，0=未读到）与主动技能等级（1..10，0=未知）。
-    servant_np_lvs: [6]u8 = .{ 0, 0, 0, 0, 0, 0 },
-    servant_skill_lvs: [6][3]u8 = @splat(.{ 0, 0, 0 }),
-    /// 已选好友助战的宝具等级与满级技能数（供战斗估算宝具倍率与技能效果）。
-    support_np_lv: u8 = 0,
-    support_skills_ten: u8 = 0,
-    /// 编队确认页自动识别到的御主礼装 ID（0=未识别，禁用御主技能）。
-    mystic_code_id: i32 = 0,
-};
-
-pub const TeamFn = *const fn (*anyopaque, *const TeamProfile) void;
+/// Context 游戏扩展数据析构回调（框架不解释 user_data 内容）。
+pub const UserDataDeinitFn = *const fn (allocator: std.mem.Allocator, data: *anyopaque) void;
 
 fn noopLog(_: *anyopaque, _: []const u8, _: []const u8) void {}
 fn noopFrame(_: *anyopaque, _: *const vision.RgbaImage) void {}
-fn noopTeam(_: *anyopaque, _: *const TeamProfile) void {}
-pub const AppleFn = *const fn (ptr: *anyopaque, kind: usize, count: i64) void;
-fn noopApple(_: *anyopaque, _: usize, _: i64) void {}
 
 /// 构造 Context 需要的依赖（设备/模板/OCR 可缺，缺失走与旧版一致的错误语义）。
 pub const Deps = struct {
@@ -144,11 +104,6 @@ pub const Deps = struct {
     tech_log_ptr: *anyopaque = undefined,
     on_frame_fn: FrameFn = noopFrame,
     on_frame_ptr: *anyopaque = undefined,
-    initial_team: TeamProfile = .{},
-    on_team_fn: TeamFn = noopTeam,
-    on_team_ptr: *anyopaque = undefined,
-    on_apple_fn: AppleFn = noopApple,
-    on_apple_ptr: *anyopaque = undefined,
     perf: ?*PerfCounters = null,
     /// flow runNative 桥接（Engine.createContext 注入）。
     native_run_fn: ?NativeRunFn = null,
@@ -623,7 +578,9 @@ pub const Context = struct {
     ocv: ?*opencv_shim.Matcher = null,
     /// 新帧已到但 matcher 的 RGB 缓冲尚未更新（OCR-only/预览不触发整帧转换）。
     ocv_dirty: bool = true,
-    team_cache: TeamProfile = .{},
+    /// 游戏包通过 context init hook 挂载的不透明任务扩展数据。
+    user_data: ?*anyopaque = null,
+    user_data_deinit_fn: ?UserDataDeinitFn = null,
     /// 帧内识别缓存（以指针持有，便于 *const Context 的识别方法复用）。
     cache: *RecoCache,
     /// 常驻有界匹配 worker 池（线程数 = match_workers - 1，调用线程也算一路）。
@@ -631,8 +588,8 @@ pub const Context = struct {
     /// matchResized 的跨帧缩放模板缓存。
     resized: *ResizedCache,
     /// 批量匹配的并发上限（默认 2；ok-script ok-match 同款，最多可调 4 个 score map）。
-    /// 默认 2 兼顾内存与吞吐；FGO_MATCH_WORKERS=4 可恢复旧的全并发，0/1 退化为串行。
-    /// FGO_MATCH_MIN_PIXELS 调整派发门槛。
+    /// 默认 2 兼顾内存与吞吐；AUTOMATION_MATCH_WORKERS=4 可恢复旧的全并发，0/1 退化为串行。
+    /// AUTOMATION_MATCH_MIN_PIXELS 调整派发门槛。
     match_workers: usize = 2,
     match_min_pixels: u64 = 32768,
     /// 单次 cv::matchTemplate 的 OpenCV 内部线程数。实测 1 与 4 匹配耗时/CPU 持平，
@@ -644,7 +601,7 @@ pub const Context = struct {
     /// 新帧相对上一帧的采样运动量（16×9 网格中变化格数，0=静止；
     /// 供战斗 unknown 分支只在静止/低频画面做全量提示页探测）。
     frame_motion: u16 = 0,
-    /// 逐次 [match]/[ocr] 技术日志开关（FGO_RECOG_LOG=1 开启；默认关，只保留 per-battle 汇总）。
+    /// 逐次 [match]/[ocr] 技术日志开关（AUTOMATION_RECOG_LOG=1 开启；默认关，只保留任务汇总）。
     recog_log: bool = false,
     /// 跨帧 OCR 备忘录（固定容量，满时淘汰最旧项）。
     ocr_memo: [48]OcrMemoEntry = undefined,
@@ -683,23 +640,23 @@ pub const Context = struct {
         const cache = d.allocator.create(RecoCache) catch @panic("Context: 帧内识别缓存分配失败");
         cache.* = .{};
         var workers: usize = 2;
-        if (env.getAlloc(d.allocator, "FGO_MATCH_WORKERS")) |v| {
+        if (env.getAlloc(d.allocator, "AUTOMATION_MATCH_WORKERS")) |v| {
             defer d.allocator.free(v);
             workers = std.fmt.parseInt(usize, v, 10) catch 2;
         }
         workers = @min(@max(workers, 1), 4);
         var min_pixels: u64 = 32768;
-        if (env.getAlloc(d.allocator, "FGO_MATCH_MIN_PIXELS")) |v| {
+        if (env.getAlloc(d.allocator, "AUTOMATION_MATCH_MIN_PIXELS")) |v| {
             defer d.allocator.free(v);
             min_pixels = std.fmt.parseInt(u64, v, 10) catch 32768;
         }
         var ocv_threads: i32 = 1;
-        if (env.getAlloc(d.allocator, "FGO_OCV_THREADS")) |v| {
+        if (env.getAlloc(d.allocator, "AUTOMATION_OCV_THREADS")) |v| {
             defer d.allocator.free(v);
             ocv_threads = std.fmt.parseInt(i32, v, 10) catch 1;
         }
         var recog_log = false;
-        if (env.getAlloc(d.allocator, "FGO_RECOG_LOG")) |v| {
+        if (env.getAlloc(d.allocator, "AUTOMATION_RECOG_LOG")) |v| {
             defer d.allocator.free(v);
             recog_log = std.mem.eql(u8, v, "1") or
                 std.ascii.eqlIgnoreCase(v, "true") or
@@ -707,7 +664,6 @@ pub const Context = struct {
         }
         return .{
             .deps = d,
-            .team_cache = d.initial_team,
             .cache = cache,
             .recog_log = recog_log,
             .pool = MatchPool.init(d.allocator, d.io, if (workers > 1) workers - 1 else 0),
@@ -718,12 +674,12 @@ pub const Context = struct {
         };
     }
 
-    pub fn updateTeamProfile(self: *Context, profile: TeamProfile) void {
-        self.team_cache = profile;
-        self.deps.on_team_fn(self.deps.on_team_ptr, &self.team_cache);
-    }
-
     pub fn deinit(self: *Context) void {
+        if (self.user_data) |ud| {
+            if (self.user_data_deinit_fn) |f| f(self.deps.allocator, ud);
+            self.user_data = null;
+            self.user_data_deinit_fn = null;
+        }
         self.pool.deinit();
         self.resized.deinit();
         if (self.ocv) |m| {
@@ -1651,11 +1607,6 @@ pub const Context = struct {
     }
 
     /// 数字 OCR：统一复用 ocrText 的文本缓存（int 由文本提取数字，同 ROI 不重跑 rec）。
-    /// 上报苹果弹窗中当前选中道具的持有数量（引擎缓存供首页果实库存展示）。
-    pub fn noteAppleCount(self: *const Context, kind: usize, count: i64) void {
-        self.deps.on_apple_fn(self.deps.on_apple_ptr, kind, count);
-    }
-
     pub fn ocrInt(self: *const Context, r: vision.Rect) CtxError!i64 {
         const raw_text = try self.ocrText(r);
         defer if (raw_text.len > 0) self.deps.allocator.free(raw_text);
@@ -1880,7 +1831,7 @@ pub const Context = struct {
         return self.deps.token.sleepMs(self.deps.io, ms);
     }
 
-    /// 调用当前流程的 hook（如 onTurn）；无流程上下文或 hook 缺失返回 .not_present。
+    /// 调用当前流程的命名 hook；无流程上下文或 hook 缺失返回 .not_present。
     pub fn invokeFlowHook(self: *const Context, hook_name: []const u8, args_json: []const u8, out_buf: []u8) FlowHookResult {
         if (out_buf.len > 0) out_buf[0] = 0;
         const f = self.deps.flow_hook_fn orelse return .not_present;
@@ -2132,7 +2083,7 @@ const FakeDevice = struct {
     fn noopApp(_: *anyopaque, _: []const u8) device.CallError!void {}
 };
 
-/// 判定区（FGO-py isTurnBegin 同款）：右下角攻击按钮区。
+/// 测试用判定区：右下角矩形。
 const r_attack = vision.Rect{ .x = 1155, .y = 635, .w = 1210 - 1155, .h = 682 - 635 };
 
 /// 造一张 1280x720 确定性底图，把 attack 模板（alpha>=128 的像素）贴到 (atx, aty)。
@@ -2194,7 +2145,7 @@ test "取消令牌" {
 
 test "Match 找到 attack 并点击中心 (TestContextMatchThenTap)" {
     const alloc = std.testing.allocator;
-    var store = templates_mod.TemplateStore.init(alloc, std.testing.io, "games/fgo/templates");
+    var store = templates_mod.TemplateStore.init(alloc, std.testing.io, "test-fixtures/templates");
     defer store.deinit();
     var frame_img = battleFrame(alloc, &store, 1157, 637) catch |err| {
         if (err == error.FileNotFound) return error.SkipZigTest;
@@ -2223,7 +2174,7 @@ test "Match 找到 attack 并点击中心 (TestContextMatchThenTap)" {
 
 test "Match 未命中时不误报 (TestContextMatchMiss)" {
     const alloc = std.testing.allocator;
-    var store = templates_mod.TemplateStore.init(alloc, std.testing.io, "games/fgo/templates");
+    var store = templates_mod.TemplateStore.init(alloc, std.testing.io, "test-fixtures/templates");
     defer store.deinit();
     var frame_img = battleFrame(alloc, &store, 10, 10) catch |err| {
         if (err == error.FileNotFound) return error.SkipZigTest;
@@ -2247,7 +2198,7 @@ fn condAttack(_: *anyopaque, ctx: *Context) bool {
 
 test "WaitUntil 条件满足返回、超时报错 (TestWaitUntil)" {
     const alloc = std.testing.allocator;
-    var store = templates_mod.TemplateStore.init(alloc, std.testing.io, "games/fgo/templates");
+    var store = templates_mod.TemplateStore.init(alloc, std.testing.io, "test-fixtures/templates");
     defer store.deinit();
     var frame_img = battleFrame(alloc, &store, 1157, 637) catch |err| {
         if (err == error.FileNotFound) return error.SkipZigTest;
@@ -2271,7 +2222,7 @@ fn condNever(_: *anyopaque, _: *Context) bool {
 
 test "WaitUntil 被取消立即返回" {
     const alloc = std.testing.allocator;
-    var store = templates_mod.TemplateStore.init(alloc, std.testing.io, "games/fgo/templates");
+    var store = templates_mod.TemplateStore.init(alloc, std.testing.io, "test-fixtures/templates");
     defer store.deinit();
     var fake = FakeDevice{ .alloc = alloc, .frame_pix = &.{} };
     defer fake.taps.deinit(alloc);
@@ -2284,7 +2235,7 @@ test "WaitUntil 被取消立即返回" {
 
 test "OCR 无帧与未启用分别报错" {
     const alloc = std.testing.allocator;
-    var store = templates_mod.TemplateStore.init(alloc, std.testing.io, "games/fgo/templates");
+    var store = templates_mod.TemplateStore.init(alloc, std.testing.io, "test-fixtures/templates");
     defer store.deinit();
     var frame_img = battleFrame(alloc, &store, 1157, 637) catch |err| {
         if (err == error.FileNotFound) return error.SkipZigTest;
@@ -2305,7 +2256,7 @@ test "OCR 无帧与未启用分别报错" {
 
 test "MatchAny 跳过缺失模板并选最优" {
     const alloc = std.testing.allocator;
-    var store = templates_mod.TemplateStore.init(alloc, std.testing.io, "games/fgo/templates");
+    var store = templates_mod.TemplateStore.init(alloc, std.testing.io, "test-fixtures/templates");
     defer store.deinit();
     var frame_img = battleFrame(alloc, &store, 1157, 637) catch |err| {
         if (err == error.FileNotFound) return error.SkipZigTest;

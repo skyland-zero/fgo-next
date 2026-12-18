@@ -97,8 +97,8 @@ third_party/opencv-shim/
   build_opencv_shim.ps1     裁剪构建脚本（下载/配置/构建/链接一键完成）
   README.md                 操作手册（重建命令、开关、产物清单）
   prebuilt/
-    fgo_opencv_shim.dll     5,684,736 字节（5.42 MiB）
-    fgo_opencv_shim.lib     导入库（动态加载路线下链接期不需要，留作备用）
+    automation_opencv_shim.dll     5,684,736 字节（5.42 MiB）
+    automation_opencv_shim.lib     导入库（动态加载路线下链接期不需要，留作备用）
     LICENSE-OpenCV.txt      Apache-2.0，分发须保留
 framework/vision/opencv_shim.zig         动态加载 + Matcher（ABI v3 模板预处理 / v4 整区连通域）
 build.zig                   -Dopencv 开关：装 DLL 进 zig-out/bin + build_options.opencv
@@ -171,15 +171,15 @@ build.zig                   -Dopencv 开关：装 DLL 进 zig-out/bin + build_op
 
 - `zig build test`：62/62 全绿（含 shim 匹配植入模板用例，
   经 cwd 预编译路径真实加载 DLL 并完成两次搜索断言）。
-- `zig build -Dopencv=true`：`zig-out/bin/` 同时产出 `fgo-server.exe` 与
-  `fgo_opencv_shim.dll`；实机启动后 `/api/version`、`/api/status` 正常。
+- `zig build -Dopencv=true`：`zig-out/bin/` 同时产出 `automation-server.exe` 与
+  `automation_opencv_shim.dll`；实机启动后 `/api/version`、`/api/status` 正常。
 - 独立运行验证：把官方 OpenCV 从 PATH 摘除、目录内仅放 exe + shim DLL，
   基准程序照常运行且分数/定位与官方版逐项一致（静态 CRT 零运行时依赖）。
 - 诊断验证：第 4 节 minMaxLoc 用例在手写扫描后两版均正确（0 @ 60,60）。
 
 ## 9. 分发与后续扩展
 
-**分发物**（Phase 7 打包时）：`fgo-server.exe` + `fgo_opencv_shim.dll` +
+**分发物**（Phase 7 打包时）：`automation-server.exe` + `automation_opencv_shim.dll` +
 `LICENSE-OpenCV.txt`（置于 DLL 同目录或 dist 根目录均可，须保留）。
 不需要 `OPENCV_DIR` 等任何环境变量，用户机不需要装 OpenCV 或 VS 运行时。
 

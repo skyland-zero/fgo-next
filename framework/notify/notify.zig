@@ -6,24 +6,23 @@
 //!   - publish() 把消息拷入有界队列，工作线程逐条投递给所有 enabled 渠道；
 //!     任一渠道失败只记 last_error，不影响其它渠道（配置多个类型时全部推送）；
 //!   - 渠道自己按 notify_events / progress_cooldown_s 过滤，Hub 不做业务判断；
-//!   - 配置落盘在 %LOCALAPPDATA%\fgo-next\notify.json，Secret 只在后端保存，
+//!   - 配置落盘在 %LOCALAPPDATA%\automation\notify.json，Secret 只在后端保存，
 //!     GET /api/notify/config 返回时置空并用 has_* 标记（留空=不修改）。
 //!
 //! 工程纪律：通知线程绝不执行自动化动作，命令由渠道层异步派发给 Engine。
 
 const std = @import("std");
 const api = @import("../protocol/api.zig");
-const env_mod = @import("../env.zig");
+const app_paths = @import("../app_paths.zig");
 
-/// 进程内唯一的通知中枢（fgo-server 单例）。命令层（飞书长连接）据此回写 /bind 配置。
+/// 进程内唯一的通知中枢（automation-server 单例）。命令层（飞书长连接）据此回写 /bind 配置。
 pub var global_hub: ?*Hub = null;
 
-/// 事件类型名避开 Zig 关键字（error / test）。
-pub const EventKind = enum { start, stop, failure, ap, progress, probe };
-
+/// 事件 kind 为通用字符串；显示标签由事件注册表或事件本身给出。
 pub const Message = struct {
-    kind: EventKind,
-    title: []const u8 = "fgo-next",
+    kind: []const u8,
+    label: []const u8 = "",
+    title: []const u8 = "automation",
     text: []const u8 = "",
     time: []const u8 = "",
 };
@@ -98,12 +97,15 @@ pub const ChannelBuilder = struct {
 };
 
 const OwnedMessage = struct {
-    kind: EventKind,
+    kind: []u8,
+    label: []u8,
     title: []u8,
     text: []u8,
     time: []u8,
 
     fn deinit(self: *OwnedMessage, allocator: std.mem.Allocator) void {
+        allocator.free(self.kind);
+        allocator.free(self.label);
         allocator.free(self.title);
         allocator.free(self.text);
         allocator.free(self.time);
@@ -132,14 +134,7 @@ pub const Hub = struct {
     log_hooks: ?LogHooks = null,
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io, ctx: *anyopaque) Hub {
-        var path: []u8 = allocator.dupe(u8, "notify.json") catch @panic("oom");
-        if (env_mod.getAlloc(allocator, "LOCALAPPDATA")) |base| {
-            defer allocator.free(base);
-            if (std.fmt.allocPrint(allocator, "{s}\\fgo-next\\notify.json", .{base})) |p| {
-                allocator.free(path);
-                path = p;
-            } else |_| {}
-        }
+        const path = app_paths.localDataPath(allocator, "notify.json") catch allocator.dupe(u8, "notify.json") catch @panic("oom");
         return .{ .allocator = allocator, .io = io, .ctx = ctx, .config_path = path };
     }
 
@@ -416,7 +411,8 @@ pub const Hub = struct {
     /// 入队一条通知：非阻塞、OOM 静默丢弃（绝不影响任务线程）。
     pub fn publish(self: *Hub, msg: Message) void {
         var owned = OwnedMessage{
-            .kind = msg.kind,
+            .kind = self.allocator.dupe(u8, msg.kind) catch return,
+            .label = self.allocator.dupe(u8, msg.label) catch return,
             .title = self.allocator.dupe(u8, msg.title) catch return,
             .text = self.allocator.dupe(u8, msg.text) catch return,
             .time = self.allocator.dupe(u8, msg.time) catch return,
@@ -431,7 +427,7 @@ pub const Hub = struct {
     }
 
     pub fn sendTest(self: *Hub, text: []const u8) void {
-        self.publish(.{ .kind = .probe, .title = "fgo-next 测试", .text = text });
+        self.publish(.{ .kind = "test", .label = "测试", .title = "automation 测试", .text = text });
     }
 
     fn workerLoop(self: *Hub) void {
@@ -453,7 +449,7 @@ pub const Hub = struct {
                 continue;
             }
             var msg = self.queue.orderedRemove(0);
-            const view: Message = .{ .kind = msg.kind, .title = msg.title, .text = msg.text, .time = msg.time };
+            const view: Message = .{ .kind = msg.kind, .label = msg.label, .title = msg.title, .text = msg.text, .time = msg.time };
             // 持锁投递：配置重建与发送互斥，避免渠道对象在使用中被释放。
             for (self.channels.items) |ch| {
                 const accepted = if (ch.vt.acceptsFn) |f| f(ch.ptr, &view) else true;
@@ -471,7 +467,7 @@ pub const Hub = struct {
     }
 };
 
-test "EventKind 覆盖多渠道路由需要的事件" {
-    const kinds = [_]EventKind{ .start, .stop, .failure, .ap, .progress, .probe };
-    try std.testing.expectEqual(@as(usize, 6), kinds.len);
+test "通知事件 kind 为通用字符串" {
+    const kinds = [_][]const u8{ "start", "stop", "error", "progress", "test" };
+    try std.testing.expectEqual(@as(usize, 5), kinds.len);
 }

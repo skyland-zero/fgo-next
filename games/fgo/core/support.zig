@@ -7,6 +7,7 @@
 //! 绝不盲点固定坐标（AGENTS.md 点击纪律）。
 
 const std = @import("std");
+const team_mod = @import("team.zig");
 const context = @import("fgo_next").context;
 const detect_mod = @import("detect.zig");
 const keys = @import("keys.zig");
@@ -184,7 +185,7 @@ pub fn isMetaSupportId(id: i32, srows: []const tables_mod.ServantRow, mrows: []c
     return false;
 }
 
-fn needLabel(need: context.TeamNeed) []const u8 {
+fn needLabel(need: team_mod.TeamNeed) []const u8 {
     return switch (need) {
         .auto => "通用",
         .buster_support => "红卡拐",
@@ -204,7 +205,7 @@ fn colorLabel(c: i8) []const u8 {
 }
 
 fn finalizeTeamProfile(
-    prof: *context.TeamProfile,
+    prof: *team_mod.TeamProfile,
     srows: []const tables_mod.ServantRow,
     mrows: []const tables_mod.ServantMetaRow,
     decks: [6][3]u8,
@@ -301,18 +302,18 @@ pub fn cacheFormation(ctx: *context.Context, detect: *detect_mod.Detect) void {
     defer if (mrows.len > 0) alloc.free(mrows);
 
     const slots = detect.readFormationSlots(srows);
-    const keep_battle = ctx.team_cache.valid and ctx.team_cache.from_battle;
-    var prof = context.TeamProfile{
+    const keep_battle = team_mod.cache(ctx).valid and team_mod.cache(ctx).from_battle;
+    var prof = team_mod.TeamProfile{
         .from_battle = false,
-        .team_index = detect.getTeamIndex() orelse ctx.team_cache.team_index,
-        .enemy_class = detect.getQuestEnemyClass() orelse ctx.team_cache.enemy_class,
-        .battle_settings_ok = ctx.team_cache.battle_settings_ok,
-        .forced_npc = ctx.team_cache.forced_npc,
-        .support_np_lv = ctx.team_cache.support_np_lv,
-        .support_skills_ten = ctx.team_cache.support_skills_ten,
-        .mystic_code_id = ctx.team_cache.mystic_code_id,
+        .team_index = detect.getTeamIndex() orelse team_mod.cache(ctx).team_index,
+        .enemy_class = detect.getQuestEnemyClass() orelse team_mod.cache(ctx).enemy_class,
+        .battle_settings_ok = team_mod.cache(ctx).battle_settings_ok,
+        .forced_npc = team_mod.cache(ctx).forced_npc,
+        .support_np_lv = team_mod.cache(ctx).support_np_lv,
+        .support_skills_ten = team_mod.cache(ctx).support_skills_ten,
+        .mystic_code_id = team_mod.cache(ctx).mystic_code_id,
     };
-    const same_team = keep_battle and prof.team_index == ctx.team_cache.team_index;
+    const same_team = keep_battle and prof.team_index == team_mod.cache(ctx).team_index;
     var decks: [6][3]u8 = @splat(.{ 0, 0, 0 });
     var kept_battle_ids = false;
     var own_present = false;
@@ -323,11 +324,11 @@ pub fn cacheFormation(ctx: *context.Context, detect: *detect_mod.Detect) void {
         prof.servant_np_lvs[i] = slots[i].np_lv;
         prof.servant_skill_lvs[i] = slots[i].skill_lvs;
         if (same_team and !slots[i].is_support and slots[i].class_id >= 0 and
-            slots[i].class_id == ctx.team_cache.servant_classes[i] and ctx.team_cache.servant_ids[i] != 0)
+            slots[i].class_id == team_mod.cache(ctx).servant_classes[i] and team_mod.cache(ctx).servant_ids[i] != 0)
         {
-            prof.servant_ids[i] = ctx.team_cache.servant_ids[i];
-            if (prof.servant_np_lvs[i] == 0) prof.servant_np_lvs[i] = ctx.team_cache.servant_np_lvs[i];
-            if (prof.servant_skill_lvs[i][0] == 0) prof.servant_skill_lvs[i] = ctx.team_cache.servant_skill_lvs[i];
+            prof.servant_ids[i] = team_mod.cache(ctx).servant_ids[i];
+            if (prof.servant_np_lvs[i] == 0) prof.servant_np_lvs[i] = team_mod.cache(ctx).servant_np_lvs[i];
+            if (prof.servant_skill_lvs[i][0] == 0) prof.servant_skill_lvs[i] = team_mod.cache(ctx).servant_skill_lvs[i];
             kept_battle_ids = true;
         } else {
             prof.servant_ids[i] = slots[i].servant_id;
@@ -350,7 +351,7 @@ pub fn cacheFormation(ctx: *context.Context, detect: *detect_mod.Detect) void {
         prof.mystic_code_id = 0;
         ctx.log("warn", "御主礼装自动识别失败：本场禁用御主技能（不猜测）");
     }
-    ctx.updateTeamProfile(prof);
+    team_mod.updateProfile(ctx, prof);
     ctx.logf("debug", "编队详情：[0]({d}:{d},{d}/{d}/{d},np{d},{d}/{d}/{d}) [1]({d}:{d},{d}/{d}/{d},np{d},{d}/{d}/{d}) sup={d}", .{
         prof.servant_ids[0], prof.servant_classes[0], decks[0][0], decks[0][1], decks[0][2], prof.servant_np_lvs[0], prof.servant_skill_lvs[0][0], prof.servant_skill_lvs[0][1], prof.servant_skill_lvs[0][2],
         prof.servant_ids[1], prof.servant_classes[1], decks[1][0], decks[1][1], decks[1][2], prof.servant_np_lvs[1], prof.servant_skill_lvs[1][0], prof.servant_skill_lvs[1][1], prof.servant_skill_lvs[1][2],
@@ -376,7 +377,7 @@ pub fn updateFromBattle(
     is_friend: [3]bool,
     enemy_cls: i32,
 ) void {
-    var prof = ctx.team_cache;
+    var prof = team_mod.cache(ctx).*;
     prof.from_battle = true;
     if (enemy_cls >= 0) prof.enemy_class = enemy_cls;
     for (0..3) |i| {
@@ -389,7 +390,7 @@ pub fn updateFromBattle(
     }
     const decks: [6][3]u8 = @splat(.{ 0, 0, 0 });
     finalizeTeamProfile(&prof, srows, mrows, decks);
-    ctx.updateTeamProfile(prof);
+    team_mod.updateProfile(ctx, prof);
 }
 
 fn activeSupportTab(ctx: *const context.Context) ?SupportTab {
@@ -670,7 +671,7 @@ fn resolveRowServant(
 
 fn scoreServantCandidate(
     card: *const ScannedCard,
-    team: *const context.TeamProfile,
+    team: *const team_mod.TeamProfile,
     srows: []const tables_mod.ServantRow,
     mrows: []const tables_mod.ServantMetaRow,
 ) i32 {
@@ -1004,7 +1005,7 @@ fn scanVisibleSupportCards(
     lrows: []const tables_mod.ServantListRow,
     srows: []const tables_mod.ServantRow,
     mrows: []const tables_mod.ServantMetaRow,
-    team: *const context.TeamProfile,
+    team: *const team_mod.TeamProfile,
     out: []ScannedCard,
 ) usize {
     const alloc = ctx.deps.allocator;
@@ -1240,7 +1241,7 @@ fn pushTabUnique(list: *[4]SupportTab, len: *usize, tab: SupportTab) void {
     }
 }
 
-fn preferredTabsForTeam(need: context.TeamNeed, current: ?SupportTab, enemy_cls: i32) struct { tabs: [4]SupportTab, count: usize } {
+fn preferredTabsForTeam(need: team_mod.TeamNeed, current: ?SupportTab, enemy_cls: i32) struct { tabs: [4]SupportTab, count: usize } {
     var tabs: [4]SupportTab = @splat(.all);
     var count: usize = 0;
     // 优先核心需求职阶栏；不要让上场残留栏位（如 EX / ALL）抢占首位并提前截胡低配卡
@@ -1308,17 +1309,17 @@ fn peekFormationOnce(
     _ = ctx.refresh() catch {};
     cacheFormation(ctx, detect);
     if (tentative.collection_no > 0) {
-        const re_score = scoreServantCandidate(&tentative, &ctx.team_cache, srows, mrows);
-        const re_thresh: i32 = if (ctx.team_cache.need == .dps or ctx.team_cache.need == .auto) 150 else 138;
+        const re_score = scoreServantCandidate(&tentative, team_mod.cache(ctx), srows, mrows);
+        const re_thresh: i32 = if (team_mod.cache(ctx).need == .dps or team_mod.cache(ctx).need == .auto) 150 else 138;
         if (re_score >= re_thresh) {
-            ctx.team_cache.support_np_lv = @intCast(std.math.clamp(tentative.np_lv, 1, 5));
-            ctx.team_cache.support_skills_ten = @intCast(std.math.clamp(tentative.skills_ten, 0, 3));
-            ctx.techLogf("info", "预选助战「{s}」(分={d})已契合当前编队（{s}），直接出击", .{ tentative.name, re_score, needLabel(ctx.team_cache.need) });
+            team_mod.cache(ctx).support_np_lv = @intCast(std.math.clamp(tentative.np_lv, 1, 5));
+            team_mod.cache(ctx).support_skills_ten = @intCast(std.math.clamp(tentative.skills_ten, 0, 3));
+            ctx.techLogf("info", "预选助战「{s}」(分={d})已契合当前编队（{s}），直接出击", .{ tentative.name, re_score, needLabel(team_mod.cache(ctx).need) });
             return .settled_on_formation;
         }
-        ctx.techLogf("info", "当前编队推荐「{s}」，预选「{s}」(分={d})非最优，返回重选助战", .{ needLabel(ctx.team_cache.need), tentative.name, re_score });
+        ctx.techLogf("info", "当前编队推荐「{s}」，预选「{s}」(分={d})非最优，返回重选助战", .{ needLabel(team_mod.cache(ctx).need), tentative.name, re_score });
     } else {
-        ctx.techLogf("info", "当前编队推荐「{s}」，返回助战列表精准择优", .{needLabel(ctx.team_cache.need)});
+        ctx.techLogf("info", "当前编队推荐「{s}」，返回助战列表精准择优", .{needLabel(team_mod.cache(ctx).need)});
     }
 
     const b = il_mod.findBack(ctx);
@@ -1368,9 +1369,9 @@ pub fn choose(ctx: *context.Context, detect: *detect_mod.Detect, cfg: *const Con
     var peeked = false;
     var refreshes: u32 = 0;
     var empty_waits: u32 = 0;
-    ctx.team_cache.forced_npc = false;
-    ctx.team_cache.support_np_lv = 0;
-    ctx.team_cache.support_skills_ten = 0;
+    team_mod.cache(ctx).forced_npc = false;
+    team_mod.cache(ctx).support_np_lv = 0;
+    team_mod.cache(ctx).support_skills_ten = 0;
 
     while (!ctx.isCancelled()) {
         _ = ctx.refresh() catch {
@@ -1396,12 +1397,12 @@ pub fn choose(ctx: *context.Context, detect: *detect_mod.Detect, cfg: *const Con
             if (cfg.force_npc) {
                 if (detect.find("support/npc", .{ .x = 40, .y = 160, .w = 1200, .h = 560 }, 0.08)) |p| {
                     ctx.log("info", "规则要求NPC助战：检测到剧情固定 NPC，直接点击");
-                    ctx.team_cache.forced_npc = true;
+                    team_mod.cache(ctx).forced_npc = true;
                     return tapHit(ctx, p);
                 }
                 if (findGuestNpcCard(ctx)) |card_rect| {
                     ctx.log("info", "规则要求NPC助战：检测到剧情固定「客将从者」，直接点击");
-                    ctx.team_cache.forced_npc = true;
+                    team_mod.cache(ctx).forced_npc = true;
                     keys.tapCenter(ctx, card_rect);
                     return true;
                 }
@@ -1422,12 +1423,12 @@ pub fn choose(ctx: *context.Context, detect: *detect_mod.Detect, cfg: *const Con
             if (!has_ref) {
                 if (detect.find("support/npc", .{ .x = 40, .y = 160, .w = 1200, .h = 560 }, 0.08)) |p| {
                     ctx.log("info", "检测到剧情固定 NPC 助战，直接点击");
-                    ctx.team_cache.forced_npc = true;
+                    team_mod.cache(ctx).forced_npc = true;
                     return tapHit(ctx, p);
                 }
                 if (findGuestNpcCard(ctx)) |card_rect| {
                     ctx.log("info", "检测到剧情固定「客将从者」助战，直接点击");
-                    ctx.team_cache.forced_npc = true;
+                    team_mod.cache(ctx).forced_npc = true;
                     keys.tapCenter(ctx, card_rect);
                     return true;
                 }
@@ -1444,10 +1445,10 @@ pub fn choose(ctx: *context.Context, detect: *detect_mod.Detect, cfg: *const Con
             }
 
             // 3) 首次尚未缓存编队画像时，先短停编队确认页读取己方阵容再择优
-            if (!ctx.team_cache.valid and !peeked and has_ref and cfg.servant_id == 0 and cfg.template.len == 0) {
+            if (!team_mod.cache(ctx).valid and !peeked and has_ref and cfg.servant_id == 0 and cfg.template.len == 0) {
                 peeked = true;
                 var peek_cards: [4]ScannedCard = undefined;
-                const pc = scanVisibleSupportCards(ctx, detect, lrows, srows, mrows, &ctx.team_cache, &peek_cards);
+                const pc = scanVisibleSupportCards(ctx, detect, lrows, srows, mrows, team_mod.cache(ctx), &peek_cards);
                 if (pc > 0) {
                     if (peekFormationOnce(ctx, detect, peek_cards[0], srows, mrows) == .settled_on_formation) {
                         return true;
@@ -1457,13 +1458,13 @@ pub fn choose(ctx: *context.Context, detect: *detect_mod.Detect, cfg: *const Con
             }
 
             // 4) 依据编队需求画像分职阶栏扫描择优
-            if (ctx.team_cache.enemy_class < 0) {
-                if (detect.getQuestEnemyClass()) |ec| ctx.team_cache.enemy_class = ec;
+            if (team_mod.cache(ctx).enemy_class < 0) {
+                if (detect.getQuestEnemyClass()) |ec| team_mod.cache(ctx).enemy_class = ec;
             }
             const cur_tab = activeSupportTab(ctx);
-            const plan = preferredTabsForTeam(ctx.team_cache.need, cur_tab, ctx.team_cache.enemy_class);
+            const plan = preferredTabsForTeam(team_mod.cache(ctx).need, cur_tab, team_mod.cache(ctx).enemy_class);
 
-            const early_thresh: i32 = if (ctx.team_cache.need == .dps or ctx.team_cache.need == .auto) 172 else 155;
+            const early_thresh: i32 = if (team_mod.cache(ctx).need == .dps or team_mod.cache(ctx).need == .auto) 172 else 155;
             var best: ?ScannedCard = null;
             for (plan.tabs[0..plan.count], 0..) |tab, ti| {
                 if (ctx.isCancelled()) return false;
@@ -1472,16 +1473,16 @@ pub fn choose(ctx: *context.Context, detect: *detect_mod.Detect, cfg: *const Con
                 var sw: usize = 0;
                 while (sw <= max_swipes and !ctx.isCancelled()) : (sw += 1) {
                     var cards: [4]ScannedCard = undefined;
-                    const n = scanVisibleSupportCards(ctx, detect, lrows, srows, mrows, &ctx.team_cache, &cards);
+                    const n = scanVisibleSupportCards(ctx, detect, lrows, srows, mrows, team_mod.cache(ctx), &cards);
                     for (cards[0..n]) |c| {
                         if (best == null or c.score > best.?.score) best = c;
                     }
                     if (best) |b| {
                         if (b.score >= early_thresh) {
-                            ctx.team_cache.support_np_lv = @intCast(std.math.clamp(b.np_lv, 1, 5));
-                            ctx.team_cache.support_skills_ten = @intCast(std.math.clamp(b.skills_ten, 0, 3));
+                            team_mod.cache(ctx).support_np_lv = @intCast(std.math.clamp(b.np_lv, 1, 5));
+                            team_mod.cache(ctx).support_skills_ten = @intCast(std.math.clamp(b.skills_ten, 0, 3));
                             ctx.techLogf("info", "智能助战选人：需求={s} 命中「{s}」(宝{d}/Lv{d}/310:{d}/{s}{s}, 分={d})", .{
-                                needLabel(ctx.team_cache.need), b.name, b.np_lv, b.card_lv, b.skills_ten,
+                                needLabel(team_mod.cache(ctx).need), b.name, b.np_lv, b.card_lv, b.skills_ten,
                                 if (b.ce_name.len > 0) b.ce_name else "未录礼装",
                                 if (b.ce_mlb) "[满破]" else "",
                                 b.score,
@@ -1499,7 +1500,7 @@ pub fn choose(ctx: *context.Context, detect: *detect_mod.Detect, cfg: *const Con
                             if (@abs(nh.y - prev_y) <= 4 and prev_no > 0) {
                                 // 若滚动未位移且首页条目未变，已达列表底端。
                                 var chk: [1]ScannedCard = undefined;
-                                if (scanVisibleSupportCards(ctx, detect, lrows, srows, mrows, &ctx.team_cache, &chk) > 0 and
+                                if (scanVisibleSupportCards(ctx, detect, lrows, srows, mrows, team_mod.cache(ctx), &chk) > 0 and
                                     chk[0].collection_no == prev_no) break;
                             }
                         }
@@ -1512,16 +1513,16 @@ pub fn choose(ctx: *context.Context, detect: *detect_mod.Detect, cfg: *const Con
                     if (activeSupportTab(ctx) != bt) {
                         switchTab(ctx, bt);
                         var back_cards: [4]ScannedCard = undefined;
-                        const bn = scanVisibleSupportCards(ctx, detect, lrows, srows, mrows, &ctx.team_cache, &back_cards);
+                        const bn = scanVisibleSupportCards(ctx, detect, lrows, srows, mrows, team_mod.cache(ctx), &back_cards);
                         var top_pick: ?ScannedCard = null;
                         for (back_cards[0..bn]) |c| {
                             if (top_pick == null or c.score > top_pick.?.score) top_pick = c;
                         }
                         if (top_pick) |tp| {
-                            ctx.team_cache.support_np_lv = @intCast(std.math.clamp(tp.np_lv, 1, 5));
-                            ctx.team_cache.support_skills_ten = @intCast(std.math.clamp(tp.skills_ten, 0, 3));
+                            team_mod.cache(ctx).support_np_lv = @intCast(std.math.clamp(tp.np_lv, 1, 5));
+                            team_mod.cache(ctx).support_skills_ten = @intCast(std.math.clamp(tp.skills_ten, 0, 3));
                             ctx.techLogf("info", "智能助战选人：需求={s} 择优「{s}」(宝{d}/Lv{d}/310:{d}/{s}{s}, 分={d})", .{
-                                needLabel(ctx.team_cache.need), tp.name, tp.np_lv, tp.card_lv, tp.skills_ten,
+                                needLabel(team_mod.cache(ctx).need), tp.name, tp.np_lv, tp.card_lv, tp.skills_ten,
                                 if (tp.ce_name.len > 0) tp.ce_name else "未录礼装",
                                 if (tp.ce_mlb) "[满破]" else "",
                                 tp.score,
@@ -1530,10 +1531,10 @@ pub fn choose(ctx: *context.Context, detect: *detect_mod.Detect, cfg: *const Con
                         }
                     }
                 }
-                ctx.team_cache.support_np_lv = @intCast(std.math.clamp(b.np_lv, 1, 5));
-                ctx.team_cache.support_skills_ten = @intCast(std.math.clamp(b.skills_ten, 0, 3));
+                team_mod.cache(ctx).support_np_lv = @intCast(std.math.clamp(b.np_lv, 1, 5));
+                team_mod.cache(ctx).support_skills_ten = @intCast(std.math.clamp(b.skills_ten, 0, 3));
                 ctx.techLogf("info", "智能助战选人：需求={s} 择优「{s}」(宝{d}/Lv{d}/310:{d}/{s}{s}, 分={d})", .{
-                    needLabel(ctx.team_cache.need), b.name, b.np_lv, b.card_lv, b.skills_ten,
+                    needLabel(team_mod.cache(ctx).need), b.name, b.np_lv, b.card_lv, b.skills_ten,
                     if (b.ce_name.len > 0) b.ce_name else "未录礼装",
                     if (b.ce_mlb) "[满破]" else "",
                     b.score,
@@ -1546,14 +1547,14 @@ pub fn choose(ctx: *context.Context, detect: *detect_mod.Detect, cfg: *const Con
             }
             const flag_roi = vision.Rect{ .x = 1080, .y = 160, .w = 140, .h = 560 };
             if (detect.find("support/npc", flag_roi, 0.1)) |p| {
-                ctx.team_cache.forced_npc = true;
+                team_mod.cache(ctx).forced_npc = true;
                 const n = vision.toNormalized(p.x - 520, p.y);
                 ctx.tap(n.x, n.y) catch {};
                 return true;
             }
             if (findGuestNpcCard(ctx)) |card_rect| {
                 ctx.log("info", "检测到剧情固定「客将从者」助战，直接点击");
-                ctx.team_cache.forced_npc = true;
+                team_mod.cache(ctx).forced_npc = true;
                 keys.tapCenter(ctx, card_rect);
                 return true;
             }

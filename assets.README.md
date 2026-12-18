@@ -3,7 +3,7 @@
 顶层 `assets/` 仅保留游戏无关的共享运行时资源（OCR）；FGO 模板、卡图与资源抓取产物已归入 `games/fgo/`。
 
 ```powershell
-zig build run -- -templates games/fgo/templates -ocr assets/ocr
+zig build run -- -game games/fgo
 ```
 
 - `assets/ocr/`：PP-OCRv4 的 det/rec ONNX 模型、词典与 `onnxruntime.dll`（通用 OCR，游戏包共享）

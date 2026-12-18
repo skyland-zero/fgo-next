@@ -3,7 +3,7 @@
 > 状态：**实时更新中**；方案已定，代码实施将在**单独 worktree** 进行，当前工作树不改代码
 > 日期：2026-12-13（第二轮细化探查已并入第 4 节）
 > 本文件路径：`D:\Coding\fgo-next\docs\interlude-plan.md`（已提交；worktree 可直接读取）
-> 工程：`D:\Coding\fgo-next`（Zig 后端 `fgo-server` + NSH 前端）
+> 工程：`D:\Coding\fgo-next`（Zig 后端 `automation-server` + NSH 前端）
 > 参考项目（只读）：`D:\Coding\fgo-refs\{FGO-py,MaaFgo,MaaFramework,BBChannel}`
 
 ---
@@ -16,7 +16,7 @@
 | 模板来源 | **引入 MaaFgo 模板**，并按 `games/fgo/templates/README.md` 先例逐条登记 AGPL-3.0 来源 |
 | 纯剧情条目 | **跳过剧情并计入完成次数**（与 MaaFgo 一致） |
 | 区服 | 首版**国服优先**（用 MaaFgo `cn` 覆盖资源）；日服后续按 `TemplateStore` 区服覆盖机制补 |
-| 纪律红线 | 点击必须识别驱动（模板命中中心 / 识别矩形派生点），禁止写死目标关卡坐标；阈值/常量逐字平移，不顺手优化；调试走 `fgo-mcp`，不手敲 `screencap`；单元测试仅在用户明确要求时运行 |
+| 纪律红线 | 点击必须识别驱动（模板命中中心 / 识别矩形派生点），禁止写死目标关卡坐标；阈值/常量逐字平移，不顺手优化；调试走 `automation-mcp`，不手敲 `screencap`；单元测试仅在用户明确要求时运行 |
 
 ---
 
@@ -179,7 +179,7 @@
 - `main_interlude_action.py` 是活动主线物语，不是从者幕间
 - `strengthening_action.py:11` / `strengthening_recognition.py:11` 复用幕间识别原语做强化本，语义独立
 
-### 1.3 当前 fgo-next 工程现状
+### 1.3 当前 automation 工程现状
 
 #### 任务注册（`games/fgo/native/task_defs.zig`，共 23 条）
 
@@ -244,7 +244,7 @@ story 相关（`:114-149`）：
 
 **不做**：通用 `places.tsv` / `navigate`（幕间走页签，不走章节地图；留给后续 free-quest 导航）。
 
-### 2.2 识别层详细设计（常量逐字平移，按 fgo-next 适配）
+### 2.2 识别层详细设计（常量逐字平移，按 automation 适配）
 
 > 所有矩形统一转成 `vision.Rect{ .x=..., .y=..., .w=..., .h=... }`（MaaFgo `[x,y,w,h]`）。
 > 阈值语义：SQDIFF_NORMED，`score <= threshold` 命中。
@@ -252,7 +252,7 @@ story 相关（`:114-149`）：
 #### 界面进入
 
 1. **主界面 → 迦门页签**：模板 `chaldea_gate/主界面页签-迦勒底之门.png`，ROI `(620,90,615,620)`，thr 0.8，`ctx.match` → 命中中心 `ctx.tap`。找不到时从 ROI 派生 swipe 端点做有界翻页（`max_hit 20`，对应 `幕间-主界面查找下滑` `[941,520]→[941,220]`），且先经 `幕间-主界面确认`（`isMainInterface()` 且无弹窗）
-2. **迦门页确认**：模板页签 + OCR `迦勒底之门`（ROI `(940,0,340,90)`）。MaaFgo 带 `color_filter: 剧情奖励-前景白字过滤`，fgo-next 无该能力 → 用 **模板 + OCR 子串双证据**补强
+2. **迦门页确认**：模板页签 + OCR `迦勒底之门`（ROI `(940,0,340,90)`）。MaaFgo 带 `color_filter: 剧情奖励-前景白字过滤`，automation 无该能力 → 用 **模板 + OCR 子串双证据**补强
 3. **幕间页签（CN）**：模板 `chaldea_gate/幕间物语.png`，crop `(776,210,200,68)` → 导入时**预裁成独立文件**（如 `chaldea_gate/幕间物语-cn.png`），避免运行时 crop 语义差异；ROI `(650,95,585,605)`，thr 0.85；命中中心点击，随后确认总列表
 4. **总列表/地图确认**：`ocrText((1000,0,280,90))` 含「幕间物语」且 `ocrText((0,0,175,90))` 含「关闭」；地图身份用 `后退按钮.png` + `interlude_map` 语义（无专用模板时以地图卡片特征 + 返回按钮判定）
 
@@ -414,7 +414,7 @@ if ocrText((360,55,620,110)) 含 "先发成员不足":
 
 **真机调试**（严格按 `AGENTS.md` + `docs/mcp.md`）：
 
-1. 不与 `fgo-server` 同时连同一设备
+1. 不与 `automation-server` 同时连同一设备
 2. `connect_device` → `screenshot(inline=true)` 看图
 3. `match` 量迦门页签 / CN 幕间页签分数与 `center_x/y`；`match_any` 复现任务分支
 4. `start_task`（`interlude`，带 `max_challenges` 等选项）→ `events` 看日志 → `stop_task`
@@ -450,7 +450,7 @@ if ocrText((360,55,620,110)) 含 "先发成员不足":
 ## 3. 执行前置条件
 
 - 代码实施在**单独 worktree** 做；当前工作树只维护本文档，不改代码
-- 真机验证需 MuMu/设备可用且 `fgo-mcp` 可连接（当前仅 MuMu 在连）
+- 真机验证需 MuMu/设备可用且 `automation-mcp` 可连接（当前仅 MuMu 在连）
 - 运行单元测试需用户明确指定（默认只 `zig build`）
 - **当前工作树有未提交改动（非本次任务产生）**：`games/fgo/core/detect.zig`、`framework/vision/opencv_shim.zig`（涉及 shim 匹配/fail-closed，且在我核对期间内容仍在变化）。worktree 实施前务必以最新基线为准，勿覆盖或重复这些改动
 
@@ -478,14 +478,14 @@ MaaFgo 模板文件已逐一确认存在并读取尺寸，可直接导入（**�
 - 点击跳过后检查确认弹窗：模板 `battle/是.png`，ROI `(756,535,144,49)`，thr 0.8；无弹窗则视为跳过完成。
 - 点击后等 4 秒切换动画（`战斗-剧情切换等待`，`post_delay:4000`），避免旧帧重复触发 SKIP。
 - 剧情也可能直接回列表；必须组合「可能已在主界面」检查后停止盲点，再继续扫描。
-- fgo-next 落地：`skipDialogue()` 用 `ocrText((1143,24,80,35))` 找「跳过/SKIP」→ 点识别框中心 → `ctx.match("battle/是", (756,535,144,49), 0.8)` 命中则点中心 → 等 4s → 回面板判定。
+- automation 落地：`skipDialogue()` 用 `ocrText((1143,24,80,35))` 找「跳过/SKIP」→ 点识别框中心 → `ctx.match("battle/是", (756,535,144,49), 0.8)` 命中则点中心 → 等 4s → 回面板判定。
 
 ### 4.3 限制编队（来自 `主线限制编队.json` + 幕间 pipeline）
 
 - `幕间-先发成员不足`：OCR `(360,55,620,110)` = `^先发成员不足$` thr 0.8，且须同时有 `主线-编队弹窗关闭保底`（OCR `(490,520,300,120)` = `^关闭$`/`^閉じる$`，thr 0.8）；命中点关闭按钮，`post_delay 500`。
 - `幕间-第三个先发位空缺`：OCR `(440,263,187,77)` = `^选择$` thr 0.8，仅识别不点。
 - `主线限制-打开自动编队`：And（队伍确认页 + `formation_confirmation_lighting` 自定义识别 + OCR `(260,640,85,75)` = `^自$`/`^自动(编队|编成)?$`/`自動編成` thr 0.8），`box_index:1` 点击，`post_delay 700`。
-- fgo-next 简化落地：用 `detect.isBattleFormation()` 代替「队伍确认页」，用 `ocrText((260,640,85,75))` 找「自/自动编队/自动编成/自動編成」，命中点该 OCR 区域中心；再用 `(440,263,187,77)` 的「选择」复核是否仍缺员。无证据则停机并提示用户手动补第三个先发位。
+- automation 简化落地：用 `detect.isBattleFormation()` 代替「队伍确认页」，用 `ocrText((260,640,85,75))` 找「自/自动编队/自动编成/自動編成」，命中点该 OCR 区域中心；再用 `(440,263,187,77)` 的「选择」复核是否仍缺员。无证据则停机并提示用户手动补第三个先发位。
 
 ### 4.4 代码落点细化（供 worktree 实施照做）
 
@@ -548,7 +548,7 @@ MaaFgo 模板文件已逐一确认存在并读取尺寸，可直接导入（**�
 - [x] `task_farm.zig`：`eatApple` 公有化、抽 `fightOnce`/`readPlanFile`、`FarmOptions` 加三字段，`zig build` 验证 farm 行为未变
 - [x] `task_interlude.zig`：状态机全链路（含剧情计次、fail-closed、防重进）
 - [x] `http_server.zig` + `engine.zig` + `tasks.zig`（另含 `mcp.zig`/`docs/mcp.md`）：选项与分发接线
-- [x] `zig build` 通过（Zig 0.17.1，fgo-server/fgo-mcp 双目标）；UI 未改，`nsh check` 跳过
+- [x] `zig build` 通过（Zig 0.17.1，automation-server/automation-mcp 双目标）；UI 未改，`nsh check` 跳过
 - [ ] MCP 真机闭环：`connect_device` → `screenshot(inline=true)` → `match` 迦门/幕间页签 → `start_task` → `events` → `stop_task`（本机 MuMu 被另一 agent 占用，待设备空闲）
 - [ ] 按实机分数微调阈值/ROI，把校准结果回填本文档
 
@@ -560,7 +560,7 @@ MaaFgo 模板文件已逐一确认存在并读取尺寸，可直接导入（**�
 
 ---
 
-## 5. 真机调试问题记录（2026-12-13，MuMu 国服 `mumu:0`，全程 `fgo-mcp`）
+## 5. 真机调试问题记录（2026-12-13，MuMu 国服 `mumu:0`，全程 `automation-mcp`）
 
 > 调试纪律：所有分数来自 `match`，日志来自 `events`，不手敲 screencap。
 > 模板匹配为 SQDIFF_NORMED（分数越低越像，真匹配约 0.003~0.02，误匹配 >=0.1）。

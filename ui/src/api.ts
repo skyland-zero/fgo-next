@@ -8,7 +8,8 @@
 import type {
   DeviceInfo,
   EquipCatalogItem,
-  FgoEvent,
+  ServerEvent,
+  GameMeta,
   Formation,
   FormationsResponse,
   NotifyConfig,
@@ -36,7 +37,7 @@ async function getJson<T>(
   token?: string,
 ): Promise<T> {
   const res = await fetch(baseUrl + path, {
-    headers: token ? { "X-Fgo-Token": token } : undefined,
+    headers: token ? { "X-Api-Token": token } : undefined,
   });
   if (!res.ok) {
     let detail = res.statusText;
@@ -65,6 +66,13 @@ export function fetchStatus(
   return getJson<Status>(baseUrl, "/api/status", token);
 }
 
+export function fetchGameMeta(
+  baseUrl: string = DEFAULT_BASE_URL,
+  token?: string,
+): Promise<GameMeta> {
+  return getJson<GameMeta>(baseUrl, "/api/game", token);
+}
+
 async function postJson<T>(
   baseUrl: string,
   path: string,
@@ -75,7 +83,7 @@ async function postJson<T>(
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      ...(token ? { "X-Fgo-Token": token } : {}),
+      ...(token ? { "X-Api-Token": token } : {}),
     },
     body: JSON.stringify(body),
   });
@@ -127,7 +135,7 @@ export async function fetchScreenshotInfo(
   token?: string,
 ): Promise<{ seq: number }> {
   const res = await fetch(`${baseUrl}/api/screenshot`, {
-    headers: token ? { "X-Fgo-Token": token } : undefined,
+    headers: token ? { "X-Api-Token": token } : undefined,
   });
   if (!res.ok) {
     let detail = res.statusText;
@@ -356,7 +364,7 @@ export function subscribeEvents(
         const headers: Record<string, string> = {
           Accept: "text/event-stream",
         };
-        if (options.token) headers["X-Fgo-Token"] = options.token;
+        if (options.token) headers["X-Api-Token"] = options.token;
         if (lastId > 0) headers["Last-Event-ID"] = String(lastId);
 
         const res = await fetch(`${baseUrl}/api/events`, { headers, signal });
@@ -395,9 +403,9 @@ export function subscribeEvents(
 }
 
 /** 把 SSE 的 data 字符串解析为强类型事件，失败返回 null。 */
-export function parseEventData(data: string): FgoEvent | null {
+export function parseEventData(data: string): ServerEvent | null {
   try {
-    return JSON.parse(data) as FgoEvent;
+    return JSON.parse(data) as ServerEvent;
   } catch {
     return null;
   }

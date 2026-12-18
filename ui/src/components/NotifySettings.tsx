@@ -16,6 +16,7 @@ import {
   blankNotifyConfig,
   notifyBusy,
   notifyConfig,
+  notifyEventOptions,
   notifyMessage,
   notifyRegistration,
   notifyStatus,
@@ -45,14 +46,6 @@ const qrcode = qrcodeLib as (
   getModuleCount(): number;
   isDark(row: number, col: number): boolean;
 };
-
-const EVENT_OPTIONS = [
-  { value: "start", label: "开始" },
-  { value: "stop", label: "结束" },
-  { value: "error", label: "异常" },
-  { value: "ap", label: "AP/体力" },
-  { value: "progress", label: "进度" },
-];
 
 function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
@@ -93,7 +86,7 @@ function defaultChannel(): NotifyChannelConfig {
     webhook_secret: "",
     allowed_users: [],
     realtime: true,
-    notify_events: EVENT_OPTIONS.map((o) => o.value),
+    notify_events: notifyEventOptions().map((o) => o.value),
     progress_cooldown_s: 60,
     log_push_interval_s: 60,
     log_push_max: 30,
@@ -168,7 +161,7 @@ export function NotifySettings() {
     if (!(await save())) return;
     notifyBusy.set(true);
     try {
-      await sendNotifyTest("fgo-next 飞书通知连通测试 ✅", backendBaseUrl(), backendToken());
+      await sendNotifyTest("automation 飞书通知连通测试 ✅", backendBaseUrl(), backendToken());
       notifyMessage.set("测试消息已入队，请到飞书确认（渠道无效时状态页会显示 last_error）");
     } catch (e) {
       notifyMessage.set("测试失败: " + errText(e));
@@ -351,7 +344,7 @@ export function NotifySettings() {
             <View class="gap-1">
               <Text class="text-[11.5px] text-muted-foreground">推送事件</Text>
               <View class="flex-row flex-wrap gap-1">
-                <Each of={EVENT_OPTIONS} key={(o) => o.value}>
+                <Each of={notifyEventOptions()} key={(o) => o.value}>
                   {(o) => (
                     <ActionButton
                       label={`${channel().notify_events.includes(o().value) ? "●" : "○"} ${o().label}`}

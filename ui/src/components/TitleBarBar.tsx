@@ -90,7 +90,7 @@ export function TitleBarBar(props: {
 
         <View class="flex-row items-center gap-1.5 pr-0.5">
           <Text class="text-[13.5px] font-medium text-foreground">
-            fgo-next
+            automation
           </Text>
           <StatusBadge text={backendMode() === "real" ? "实时" : "Mock"} tone={backendMode() === "real" ? "ok" : "neutral"} />
         </View>

@@ -7,6 +7,7 @@
 //! 结构对齐 FGO-py skillInfo/houguInfo/masterSkill 表，见该函数注记）。
 
 const std = @import("std");
+const team_mod = @import("team.zig");
 const context = @import("fgo_next").context;
 const device = @import("fgo_next").device;
 const detect_mod = @import("detect.zig");
@@ -183,7 +184,7 @@ fn containsAny(hay: []const u8, needles: []const []const u8) bool {
 
 /// 若本会话尚未核对（或刚检测到 1x 触发复查），在回合开始界面打开「战斗菜单」校验并应用最优加速配置。
 fn ensureBattleSettingsOptimal(ctx: *context.Context, detect: *detect_mod.Detect) void {
-    if (ctx.team_cache.battle_settings_ok) return;
+    if (team_mod.cache(ctx).battle_settings_ok) return;
     const menu_btn = detect.findBattleMenuBtn() orelse return;
     tapPoint(ctx, menu_btn);
     _ = ctx.sleepMs(240);
@@ -213,8 +214,8 @@ fn ensureBattleSettingsOptimal(ctx: *context.Context, detect: *detect_mod.Detect
         } else {
             ctx.log("warn", "未能确认打开「战斗菜单」，跳过本次战斗设置调整");
         }
-        ctx.team_cache.battle_settings_ok = true;
-        ctx.updateTeamProfile(ctx.team_cache);
+        team_mod.cache(ctx).battle_settings_ok = true;
+        team_mod.updateProfile(ctx, team_mod.cache(ctx).*);
         return;
     };
 
@@ -250,8 +251,8 @@ fn ensureBattleSettingsOptimal(ctx: *context.Context, detect: *detect_mod.Detect
         if (close_tries == 2) tapPoint(ctx, xp);
         _ = ctx.sleepMs(120);
     }
-    ctx.team_cache.battle_settings_ok = true;
-    ctx.updateTeamProfile(ctx.team_cache);
+    team_mod.cache(ctx).battle_settings_ok = true;
+    team_mod.updateProfile(ctx, team_mod.cache(ctx).*);
 }
 
 /// 选卡界面检查并确保 2x 战斗倍速。
@@ -272,9 +273,9 @@ fn ensureBattleSpeed2x(ctx: *context.Context, detect: *detect_mod.Detect, speed_
         return;
     }
     ctx.log("info", "倍速已确认为 2x，标记下一回合复查战斗设置");
-    if (ctx.team_cache.battle_settings_ok) {
-        ctx.team_cache.battle_settings_ok = false;
-        ctx.updateTeamProfile(ctx.team_cache);
+    if (team_mod.cache(ctx).battle_settings_ok) {
+        team_mod.cache(ctx).battle_settings_ok = false;
+        team_mod.updateProfile(ctx, team_mod.cache(ctx).*);
     }
 }
 
@@ -1292,7 +1293,7 @@ pub const Turn = struct {
 
     fn currentMysticCode(self: *const Turn) ?*const battlemeta.MysticCodeMeta {
         if (std.mem.eql(u8, self.directive.limited_mystic_code, "ares")) return &battlemeta.ares_mystic_code;
-        const mc_id = self.detect.ctx.team_cache.mystic_code_id;
+        const mc_id = team_mod.cache(self.detect.ctx).mystic_code_id;
         if (mc_id <= 0 or self.mc_rows.len == 0) return null;
         return battlemeta.findMysticCode(self.mc_rows, mc_id);
     }
@@ -1667,7 +1668,7 @@ pub const Turn = struct {
     }
 
     fn syncServantStatsFromTeam(self: *Turn, friend: *const [3]bool) void {
-        const tc = &self.detect.ctx.team_cache;
+        const tc = team_mod.cache(self.detect.ctx);
         if (!tc.valid) return;
         for (0..3) |i| {
             if (friend[i]) {
@@ -1695,7 +1696,7 @@ pub const Turn = struct {
     }
 
     fn syncSubstituteStats(self: *Turn, pos: usize, is_friend: bool) void {
-        const tc = &self.detect.ctx.team_cache;
+        const tc = team_mod.cache(self.detect.ctx);
         if (!tc.valid) return;
         if (is_friend) {
             if (tc.support_np_lv > 0) self.servant_np_lv[pos] = tc.support_np_lv;
@@ -2001,7 +2002,7 @@ pub const Turn = struct {
     fn orderChangeCandidate(self: *const Turn, st: *const TurnState) ?struct { front: usize, back: usize } {
         const mc = self.currentMysticCode() orelse return null;
         if (!mc.order_change or self.order_changed) return null;
-        const tc = &self.detect.ctx.team_cache;
+        const tc = team_mod.cache(self.detect.ctx);
         if (!tc.valid) return null;
         var front_worst: usize = 0;
         var front_worst_score: f64 = 1e9;
@@ -2058,7 +2059,7 @@ pub const Turn = struct {
 
     fn performOrderChange(self: *Turn, front_slot: usize, back_slot: usize) bool {
         const ctx = self.detect.ctx;
-        const tc = &ctx.team_cache;
+        const tc = team_mod.cache(ctx);
         ctx.techLogf("info", "Order Change：前排位{d} -> 后排位{d}（换人服技能3）", .{ front_slot + 1, back_slot + 1 });
         keys.tapCenter(ctx, keys.masterSkillRect(3));
         _ = ctx.sleepMs(if (self.profile == .fast) 220 else 320);

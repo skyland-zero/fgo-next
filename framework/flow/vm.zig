@@ -151,7 +151,7 @@ pub const Vm = struct {
         };
     }
 
-    /// 原生任务在安全边界反向调用流程 hook（如 onTurn）；结果 JSON 写入 out_buf。
+    /// 原生任务在安全边界反向调用流程命名 hook；结果 JSON 写入 out_buf。
     pub fn callHook(self: *Vm, hook_name: []const u8, args_json: []const u8, out_buf: []u8) !void {
         if (hook_name.len == 0 or hook_name.len >= 128) return error.InvalidHookName;
         const rc = self.api.vm_call_hook(

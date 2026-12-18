@@ -73,7 +73,7 @@ pub fn runScript(
         return .{ .status = .failed };
     };
     defer vm.deinit();
-    // 原生循环（runNative 内部）可在安全点反向调用本 VM 的 hooks（如 onTurn）。
+    // 原生循环（runNative 内部）可在安全点反向调用本 VM 的命名 hooks。
     ctx.deps.flow_hook_fn = invokeHookAdapter;
     ctx.deps.flow_hook_ptr = &vm;
     defer {

@@ -38,9 +38,18 @@ pub const ToolOverride = struct {
     schema: ?[]const u8 = null,
 };
 
+pub const SkillDoc = struct {
+    id: []const u8,
+    name: []const u8,
+    description: []const u8,
+    path: []const u8,
+};
+
 pub const Extension = struct {
     tools: []const Tool = &.{},
     start_task: ?ToolOverride = null,
+    /// 游戏包贡献的 MCP 技能文档（框架不硬编码具体游戏文档路径）。
+    skills: []const SkillDoc = &.{},
 };
 
 // ---------------- 参数小工具 ----------------

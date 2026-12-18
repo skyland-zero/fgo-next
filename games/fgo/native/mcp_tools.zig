@@ -26,7 +26,7 @@ const failEngine = mcp_ext.failEngine;
 const missing = mcp_ext.missing;
 
 pub const tools = [_]mcp_ext.Tool{
-    .{ .def = .{ .name = "get_formations", .description = "读取后端编队配置（%LOCALAPPDATA%\\fgo-next\\formations.json，同 GET /api/formations；只读，不连设备）", .schema = "{\"type\":\"object\",\"properties\":{}}" }, .handler = getFormationsTool },
+    .{ .def = .{ .name = "get_formations", .description = "读取后端编队配置（%LOCALAPPDATA%\\automation\\formations.json，同 GET /api/formations；只读，不连设备）", .schema = "{\"type\":\"object\",\"properties\":{}}" }, .handler = getFormationsTool },
     .{ .def = .{ .name = "set_formation", .description = "设置后端保存编队 1-9 中的一个（只改本地 formations.json，不改游戏内编队；编队 10 保留给智能/自动编队）。slots 按游戏第 1/2/4/5/6 号位顺序给出己方槽位，第 3 号位固定为助战空位；指定编队战斗时任务会按该配置应用到游戏", .schema = "{\"type\":\"object\",\"properties\":{\"slot\":{\"type\":\"integer\",\"description\":\"编队槽位 1-9（10 保留给智能/自动编队，不允许修改）\"},\"name\":{\"type\":\"string\",\"description\":\"编队名称，可选；省略则保留当前名称\"},\"slots\":{\"type\":\"array\",\"maxItems\":5,\"description\":\"己方槽位，按游戏第 1、2、4、5、6 号位顺序；每项可给 servant_id/equip_id，空槽留空字符串或省略\",\"items\":{\"type\":\"object\",\"properties\":{\"servant_id\":{\"type\":\"string\",\"description\":\"从者图鉴 ID（纯数字，可空）\"},\"equip_id\":{\"type\":\"string\",\"description\":\"礼装图鉴 ID（纯数字，可空）\"}}}}},\"required\":[\"slot\",\"slots\"]}" }, .handler = setFormationTool },
     .{ .def = .{ .name = "strategy_match", .description = "按关卡标题查询命中的攻略规则（只读，不启动任务）；返回规则/状态/来源/备注", .schema = "{\"type\":\"object\",\"properties\":{\"primary\":{\"type\":\"string\",\"description\":\"列表/关卡主标题\"},\"secondary\":{\"type\":\"string\",\"description\":\"章节/地图/副标题，可选\"},\"config\":{\"type\":\"string\",\"description\":\"可选攻略 JSON 路径\"}},\"required\":[\"primary\"]}" }, .handler = strategyMatchTool },
     .{ .def = .{ .name = "mystic_code_probe", .description = "在当前帧（建议编队确认页）探测自动识别的御主礼装：返回 id/name/score；用于实机校准", .schema = "{\"type\":\"object\",\"properties\":{}}" }, .handler = mysticCodeProbeTool },
@@ -61,12 +61,22 @@ pub const tools = [_]mcp_ext.Tool{
 const start_task_description = "启动任务（与 POST /api/tasks/start 等价，支持 farm/daily/login 选项）；立即返回 run_id 与本次运行的产物路径，用 run_status(run_id) 轮询状态";
 const start_task_schema = "{\"type\":\"object\",\"properties\":{\"task_id\":{\"type\":\"string\",\"description\":\"任务 id，见 list_tasks\"},\"interval_ms\":{\"type\":\"integer\",\"default\":800},\"times\":{\"type\":\"integer\"},\"quest\":{\"type\":\"string\"},\"strategy\":{\"type\":\"string\"},\"battle_profile\":{\"type\":\"string\",\"enum\":[\"fast\",\"safe\"],\"default\":\"fast\"},\"preset\":{\"type\":\"string\"},\"steps\":{\"type\":\"string\"},\"config\":{\"type\":\"string\"},\"paid_story\":{\"type\":\"boolean\",\"description\":\"每日 1 石（有偿），默认 false\"},\"battle_times\":{\"type\":\"integer\"},\"timeout_ms\":{\"type\":\"integer\"},\"output\":{\"type\":\"string\"},\"pkg\":{\"type\":\"string\"},\"formation_mode\":{\"type\":\"string\",\"enum\":[\"\",\"specified\",\"smart\",\"auto\",\"builtin\"],\"description\":\"编队方式，默认 smart\"},\"formation_id\":{\"type\":\"string\",\"description\":\"指定/回退编队槽位 1-9，默认 1\"},\"formation_fallback_auto\":{\"type\":\"boolean\",\"description\":\"前序失败后回退自动编队，默认 false\"},\"formation_fallback_builtin\":{\"type\":\"boolean\",\"description\":\"前序失败后回退第10栏游戏内置自动编队，默认 false\"}},\"required\":[\"task_id\"]}";
 
+pub const skills = [_]mcp_ext.SkillDoc{
+    .{
+        .id = "templates",
+        .name = "模板资源说明",
+        .description = "模板来源/许可、mask 规范与阈值登记",
+        .path = "games/fgo/templates/README.md",
+    },
+};
+
 pub const extension = mcp_ext.Extension{
     .tools = &tools,
     .start_task = .{
         .description = start_task_description,
         .schema = start_task_schema,
     },
+    .skills = &skills,
 };
 
 fn getFormationsTool(tctx: *mcp_ext.ToolContext, args: mcp_ext.Value) !mcp_ext.Value {

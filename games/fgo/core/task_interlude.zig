@@ -9,6 +9,7 @@
 //!   - `on_error: []`：any failure preserves the current screen.
 
 const std = @import("std");
+const team_mod = @import("team.zig");
 const context = @import("fgo_next").context;
 const detect_mod = @import("detect.zig");
 const il = @import("detect_interlude.zig");
@@ -205,7 +206,7 @@ const Runner = struct {
         return true;
     }
 
-    /// 清四类奖励/详情弹窗（MaaFgo `interrupt` 的 fgo-next 简化：OCR 证据驱动）。
+    /// 清四类奖励/详情弹窗（MaaFgo `interrupt` 的 automation 简化：OCR 证据驱动）。
     /// 当「跳过」置灰锁死或连点未弹出确认框时，处理强制剧情选项 / 点对话区推进。
     fn tryAdvanceBlockedStory(self: *Runner, blocked_tries: *usize) bool {
         const ctx = self.ctx;
@@ -851,7 +852,7 @@ const Runner = struct {
         var saw_choose_friend = false;
         var saw_restriction = false;
         self.restriction_seen = false;
-        ctx.team_cache.forced_npc = false;
+        team_mod.cache(ctx).forced_npc = false;
         self.refreshStrategies();
         const list_t = self.last_list_title[0..self.last_list_title_len];
         const map_t = self.last_map_title[0..self.last_map_title_len];
@@ -1023,7 +1024,7 @@ const Runner = struct {
                 return .failed;
             }
         }
-        const is_forced_npc = saw_restriction or ctx.team_cache.forced_npc or (!already_in_battle and !saw_choose_friend);
+        const is_forced_npc = saw_restriction or team_mod.cache(ctx).forced_npc or (!already_in_battle and !saw_choose_friend);
         const directive = interlude_strategy.directiveFor(rule, is_forced_npc);
         if (directive.guide_name.len > 0) {
             ctx.techLogf("info", "套用关卡攻略[{s}/{s}/{s}]: {s} (npc={} source={s}{s}{s})", .{

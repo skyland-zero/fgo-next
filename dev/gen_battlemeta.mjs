@@ -50,8 +50,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 
-const CATALOG_PATH = process.env.FGO_CATALOG || 'D:\\Coding\\fgo-refs\\MaaFgo\\agent\\battle_editor\\data\\catalog.json';
-const MC_DATA_PATH = process.env.FGO_MC_DATA || 'D:\\Coding\\fgo-refs\\MaaFgo\\agent\\custom\\mystic_code_data.json';
+const CATALOG_PATH = process.env.AUTOMATION_CATALOG || 'D:\\Coding\\fgo-refs\\MaaFgo\\agent\\battle_editor\\data\\catalog.json';
+const MC_DATA_PATH = process.env.AUTOMATION_MC_DATA || 'D:\\Coding\\fgo-refs\\MaaFgo\\agent\\custom\\mystic_code_data.json';
 const SERVANTLIST_PATH = path.join(REPO_ROOT, 'tables', 'servantlist.tsv');
 const OUT_BATTLEMETA = path.join(REPO_ROOT, 'tables', 'battlemeta.tsv');
 const OUT_MYSTICCODE = path.join(REPO_ROOT, 'tables', 'mysticcode.tsv');

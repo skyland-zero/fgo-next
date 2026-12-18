@@ -209,8 +209,8 @@ function App() {
   if (desktopAvailable) {
     return (
       <Window
-        id="fgo-workbench-v5"
-        title="fgo-next"
+        id="automation-workbench-v1"
+        title="automation"
         titleBar={{ style: "hidden", height: 36 }}
         backdrop="window"
         defaultSize={{ width: 740, height: 615 }}

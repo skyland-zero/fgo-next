@@ -37,7 +37,7 @@
 
 | 指标 | 定义 | 单位 | 无活动时 |
 |---|---|---|---|
-| CPU 使用 | 本进程（托管 Engine 的 `fgo-server.exe` 或 `fgo-mcp.exe`）user+kernel CPU 时间差分 / 采样墙钟间隔 × 100 | %（100 = 单核） | 0 |
+| CPU 使用 | 本进程（托管 Engine 的 `automation-server.exe` 或 `automation-mcp.exe`）user+kernel CPU 时间差分 / 采样墙钟间隔 × 100 | %（100 = 单核） | 0 |
 | 运行内存 | 当前进程 Working Set（工作集）大小 | MB（1 位小数） | 当前值 |
 | 取帧耗时 | 本采样间隔内每次 `Context.refresh()` 平均耗时：`Δ刷新耗时 / Δ刷新尝试次数`；**包含**画面未变化的跳过路径（抓帧与缩放实际已发生） | ms（1 位小数） | `null`（图上断线/不参与统计） |
 | 文字识别耗时 | 本采样间隔内每次 OCR 调用的平均耗时：`ΔOCR耗时 / ΔOCR次数`（批量 OCR 按 ROI 调用数计） | ms（1 位小数） | `null`（图上断线/不参与统计） |
@@ -241,7 +241,7 @@ Zig 侧在 `framework/protocol/api.zig` 定义镜像 DTO（或在 Engine 中直�
 2. **单测纪律**：不主动跑 `zig build test`（项目纪律，仅用户明确要求时执行）；如需局部逻辑自测，可仅在用户指定时跑相关测试目标。
 3. **真实后端 + 任务验证**：
    - 启动任务后在「性能」页观察 4 项数值每 1 秒更新，曲线与数值合理；
-   - 对照 `logs/fgo-mcp.log` 的 `[perf] ... 抓帧/ocr` 与任务管理器核对 CPU/内存量级；
+   - 对照 `logs/automation-mcp.log` 的 `[perf] ... 抓帧/ocr` 与任务管理器核对 CPU/内存量级；
    - 任务结束后确认显示「上次结果」且曲线保留；
    - 重新启动任务确认 `run_id` 变化、数据归零重新采样。
 4. **交互/异常**：

@@ -68,7 +68,7 @@ Telegram 等，只需实现同一张虚函数表并在 builder 里按 `kind` 构
 
 ## 配置文件与密钥
 
-默认 `%LOCALAPPDATA%\fgo-next\notify.json`（可用 `-notify-config <path>` 覆盖）：
+默认 `%LOCALAPPDATA%\automation\notify.json`（可用 `-notify-config <path>` 覆盖）：
 
 ```json
 {
@@ -103,7 +103,7 @@ Secret 只落后端文件、不入 git；`GET /api/notify/config` 返回时置�
 | POST | `/api/notify/register/poll` | 轮询创建结果，成功后自动回填配置 |
 | POST | `/api/notify/register/cancel` | 取消注册 |
 
-全部走 `X-Fgo-Token`（后端启用 `-token` 时）。
+全部走 `X-Api-Token`（后端启用 `-token` 时）。
 
 ## 代码结构
 

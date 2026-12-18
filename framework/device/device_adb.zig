@@ -487,12 +487,12 @@ test "screencap 坏数据被拒" {
 }
 
 // 真机集成（默认跳过，需本机有 adb 设备）：
-//   FGO_ADB_TEST=auto zig build test        # 自动选第一个 device 状态设备
-//   FGO_ADB_TEST=127.0.0.1:16384 zig build test
+//   AUTOMATION_ADB_TEST=auto zig build test        # 自动选第一个 device 状态设备
+//   AUTOMATION_ADB_TEST=127.0.0.1:16384 zig build test
 // 注意：auto/指定序列号都会对设备点一次屏幕中央。
-test "ADB 真机冒烟（FGO_ADB_TEST 门控）" {
+test "ADB 真机冒烟（AUTOMATION_ADB_TEST 门控）" {
     const testing = std.testing;
-    const pick = env.getAlloc(testing.allocator, "FGO_ADB_TEST") orelse return;
+    const pick = env.getAlloc(testing.allocator, "AUTOMATION_ADB_TEST") orelse return;
     defer testing.allocator.free(pick);
 
     var serial_buf: []const u8 = pick;

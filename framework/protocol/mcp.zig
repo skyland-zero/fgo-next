@@ -1,7 +1,7 @@
-//! fgo-mcp：把 fgo-next 的识别/设备/任务能力暴露为 MCP tools（stdio JSON-RPC 2.0）。
+//! automation-mcp：把自动化的识别/设备/任务能力暴露为 MCP tools（stdio JSON-RPC 2.0）。
 //!
 //! 用途：加自动化任务时用 AI 助手直接看图、量模板分数、OCR、点一下验证判定，
-//! 比手写 HTTP + 截图文件方便。零外部依赖：直接复用 fgo_next.Engine，不链接
+//! 比手写 HTTP + 截图文件方便。零外部依赖：直接复用核心 Engine，不链接
 //! MaaFramework。工具面与坐标约定参考 MaaMCP（AGPL-3.0）的思路，不拷代码。
 //!
 //! 传输：MCP stdio，每行一条 JSON-RPC 消息；所有诊断走 stderr，stdout 只出协议。
@@ -16,7 +16,7 @@ const mcp_ext = @import("mcp_extension.zig");
 const Engine = engine_mod.Engine;
 
 const protocol_version = "2024-11-05";
-const server_name = "fgo-next";
+const server_name = "automation";
 const server_version = "0.1.0";
 
 const Obj = std.json.ObjectMap;
@@ -152,6 +152,11 @@ const tool_defs = [_]ToolDef{
     .{ .name = "reload_strategies", .description = "校验并热重载关卡攻略 JSON，返回规则数量", .schema = "{\"type\":\"object\",\"properties\":{\"config\":{\"type\":\"string\",\"description\":\"可选攻略 JSON 路径，为空则使用游戏包默认攻略库\"}}}" },
     .{ .name = "publish_log", .description = "向事件环写一条日志，用于给调试会话打标记", .schema = "{\"type\":\"object\",\"properties\":{\"level\":{\"type\":\"string\",\"default\":\"info\"},\"message\":{\"type\":\"string\"}},\"required\":[\"message\"]}" },
 };
+
+fn parseGameExtra(a: std.mem.Allocator, extra_json: []const u8) Value {
+    const src = if (extra_json.len > 0) extra_json else "{}";
+    return std.json.parseFromSliceLeaky(Value, a, src, .{ .allocate = .alloc_always }) catch Value{ .object = .empty };
+}
 
 // ---------------- 参数小工具 ----------------
 
@@ -420,10 +425,9 @@ const Server = struct {
     fn collectSkills(self: *Server, a: std.mem.Allocator) !std.ArrayList(SkillRef) {
         var out: std.ArrayList(SkillRef) = .empty;
         const curated = [_]struct { id: []const u8, name: []const u8, desc: []const u8, path: []const u8 }{
-            .{ .id = "mcp-debug", .name = "fgo-mcp 调试指南", .desc = "fgo-mcp 工具清单、分数语义、典型调试流程与纪律", .path = "docs/mcp.md" },
-            .{ .id = "best-practices", .name = "fgo-next 最佳实践", .desc = "点击识别纪律、模板 mask 规范与常见反模式", .path = "docs/best-practices.md" },
-            .{ .id = "templates", .name = "模板资源说明", .desc = "模板来源/许可、mask 规范与阈值登记", .path = "games/fgo/templates/README.md" },
-            .{ .id = "agents-guide", .name = "fgo-next AGENTS 指南", .desc = "项目结构、构建验证、通信契约与移植纪律", .path = "AGENTS.md" },
+            .{ .id = "mcp-debug", .name = "automation-mcp 调试指南", .desc = "automation-mcp 工具清单、分数语义、典型调试流程与纪律", .path = "docs/mcp.md" },
+            .{ .id = "best-practices", .name = "automation 最佳实践", .desc = "点击识别纪律、模板 mask 规范与常见反模式", .path = "docs/best-practices.md" },
+            .{ .id = "agents-guide", .name = "automation AGENTS 指南", .desc = "项目结构、构建验证、通信契约与移植纪律", .path = "AGENTS.md" },
         };
         for (curated) |c| {
             const file = std.Io.Dir.cwd().openFile(self.io, c.path, .{}) catch continue;
@@ -433,8 +437,29 @@ const Server = struct {
                 .name = c.name,
                 .description = c.desc,
                 .path = self.resolveSkillPath(a, c.path),
-                .uri = try std.fmt.allocPrint(a, "fgo-next://skills/{s}", .{c.id}),
+                .uri = try std.fmt.allocPrint(a, "automation://skills/{s}", .{c.id}),
             });
+        }
+        for (self.extensions) |ext| {
+            for (ext.skills) |c| {
+                const file = std.Io.Dir.cwd().openFile(self.io, c.path, .{}) catch continue;
+                file.close(self.io);
+                var duplicate = false;
+                for (out.items) |s| {
+                    if (std.mem.eql(u8, s.id, c.id)) {
+                        duplicate = true;
+                        break;
+                    }
+                }
+                if (duplicate) continue;
+                try out.append(a, .{
+                    .id = c.id,
+                    .name = c.name,
+                    .description = c.description,
+                    .path = self.resolveSkillPath(a, c.path),
+                    .uri = try std.fmt.allocPrint(a, "automation://skills/{s}", .{c.id}),
+                });
+            }
         }
         const skills_root = ".agents/skills";
         var dir = std.Io.Dir.cwd().openDir(self.io, skills_root, .{ .iterate = true }) catch return out;
@@ -458,7 +483,7 @@ const Server = struct {
                 .name = if (fm.name.len > 0) try a.dupe(u8, fm.name) else try a.dupe(u8, entry.name),
                 .description = try a.dupe(u8, if (fm.description.len > 0) fm.description else "项目技能"),
                 .path = self.resolveSkillPath(a, path),
-                .uri = try std.fmt.allocPrint(a, "fgo-next://skills/{s}", .{entry.name}),
+                .uri = try std.fmt.allocPrint(a, "automation://skills/{s}", .{entry.name}),
             });
         }
         // 字典序，便于客户端稳定展示。
@@ -624,7 +649,7 @@ const Server = struct {
         }
         if (std.mem.eql(u8, name, "notify_test")) {
             const hub = self.notify orelse return self.textResult(a, "通知中枢未初始化", true);
-            const text = getStr(args, "text") orelse "fgo-mcp 飞书通知测试";
+            const text = getStr(args, "text") orelse "automation-mcp 飞书通知测试";
             hub.sendTest(text);
             return self.textResult(a, "测试消息已入队（用 notify_status 看最近错误）", false);
         }
@@ -745,21 +770,24 @@ const Server = struct {
         }
         if (std.mem.eql(u8, name, "reload_templates")) {
             const n = self.eng.reloadTemplates() catch return self.failText(a, "模板重载失败");
-            const sn = self.eng.reloadStrategies("") catch return self.failText(a, "关卡攻略 JSON 校验失败");
+            const sr = self.eng.reloadStrategies(self.alloc, "") catch return self.failText(a, "关卡攻略 JSON 校验失败");
+            defer if (sr.extra_json.len > 0) self.alloc.free(sr.extra_json);
+            const game_val = parseGameExtra(a, sr.extra_json);
             var r: Obj = .empty;
             try putInt(&r, a, "count", @intCast(n));
             try putInt(&r, a, "loaded_count", @intCast(self.eng.templates.loadedCount()));
             try putInt(&r, a, "file_count", @intCast(self.eng.templates.fileCount()));
-            try putInt(&r, a, "interlude_strategies", @intCast(sn));
-            try putInt(&r, a, "quest_strategies", @intCast(sn));
+            try r.put(a, "game", game_val);
             return self.okValue(a, .{ .object = r });
         }
         if (std.mem.eql(u8, name, "reload_strategies")) {
             const custom = getStr(args, "config") orelse "";
-            const sn = self.eng.reloadStrategies(custom) catch return self.failText(a, "关卡攻略 JSON 校验失败");
+            const sr = self.eng.reloadStrategies(self.alloc, custom) catch return self.failText(a, "关卡攻略 JSON 校验失败");
+            defer if (sr.extra_json.len > 0) self.alloc.free(sr.extra_json);
+            const game_val = parseGameExtra(a, sr.extra_json);
             var r: Obj = .empty;
-            try putInt(&r, a, "interlude_strategies", @intCast(sn));
-            try putInt(&r, a, "quest_strategies", @intCast(sn));
+            try putInt(&r, a, "count", @intCast(sr.count));
+            try r.put(a, "game", game_val);
             return self.okValue(a, .{ .object = r });
         }
         if (std.mem.eql(u8, name, "publish_log")) {
@@ -807,7 +835,7 @@ const Server = struct {
             return self.okValue(a, .{ .object = r });
         }
 
-        // 游戏包扩展工具（如 FGO 编队/识别探针）。
+        // 游戏包扩展工具。
         for (self.extensions) |ext| {
             for (ext.tools) |tool| {
                 if (!std.mem.eql(u8, name, tool.def.name)) continue;
@@ -1079,7 +1107,7 @@ const Server = struct {
         try putString(&r, a, "protocolVersion", protocol_version);
         try r.put(a, "capabilities", .{ .object = caps });
         try r.put(a, "serverInfo", .{ .object = info });
-        try putString(&r, a, "instructions", "调试 fgo-next 前先调用 list_skills 再用 get_skill 读取 mcp-debug / best-practices 等规范。启动任务用 start_task，记录返回的 run_id；用 run_status(run_id) 轮询状态与产物路径（debug/mcp/runs/<run_id>/run.log、status.json、screenshots），用 stop_task(run_id) 异步取消、events 看事件/screenshot 看现场。模板/OCR/点击工具只是验证手段，任务实现仍须识别驱动、fail-closed。");
+        try putString(&r, a, "instructions", "调试 automation 前先调用 list_skills 再用 get_skill 读取 mcp-debug / best-practices 等规范。启动任务用 start_task，记录返回的 run_id；用 run_status(run_id) 轮询状态与产物路径（debug/mcp/runs/<run_id>/run.log、status.json、screenshots），用 stop_task(run_id) 异步取消、events 看事件/screenshot 看现场。模板/OCR/点击工具只是验证手段，任务实现仍须识别驱动、fail-closed。");
         return .{ .object = r };
     }
 
@@ -1101,7 +1129,7 @@ const Server = struct {
     }
 
     fn resourcesRead(self: *Server, a: std.mem.Allocator, uri: []const u8) !Value {
-        const prefix = "fgo-next://skills/";
+        const prefix = "automation://skills/";
         if (!std.mem.startsWith(u8, uri, prefix)) {
             const msg = try std.fmt.allocPrint(a, "未知资源 URI: {s}", .{uri});
             return self.failText(a, msg);

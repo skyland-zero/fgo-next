@@ -1,4 +1,4 @@
-"""幕间物语自动化长期监控（fgo-mcp stdio）。
+"""幕间物语自动化长期监控（automation-mcp stdio）。
 
 - 启动 interlude 任务（max_challenges=0 无限刷）
 - 每 ~5s 拉事件/状态，写 UTF-8 日志
@@ -8,12 +8,12 @@
 """
 import json, subprocess, sys, time, os, threading, argparse
 
-EXE = r'D:\Coding\fgo-next\zig-out\bin\fgo-mcp.exe'
+EXE = r'D:\Coding\fgo-next\zig-out\bin\automation-mcp.exe'
 TEMPLATES = 'games/fgo/templates'
 FALLBACK = 'games/fgo/templates'
 OCR = 'assets/ocr'
 SHOTS = r'D:\Coding\fgo-next\debug\mcp_shots'
-DEVICE = os.environ.get('FGO_DEVICE', 'mumu:0')
+DEVICE = os.environ.get('AUTOMATION_DEVICE', 'mumu:0')
 FALLBACK_DEVICE = '127.0.0.1:16384'
 LOG = r'D:\Coding\fgo-next\debug\interlude_watch.log'
 STATE = r'D:\Coding\fgo-next\debug\interlude_watch_state.json'

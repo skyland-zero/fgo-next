@@ -1,7 +1,8 @@
-//! fgo-next 通用后端模块索引。
+//! automation 通用后端模块索引。
 //!
-//! 按功能模块组织。游戏专属逻辑/资源在 games/<game>/ 下，经游戏包模块接入。
-//! 业务入口是 main.zig（fgo-server 可执行文件）与 mcp_main.zig（fgo-mcp）。
+//! 这里只聚合游戏无关的基础设施；具体游戏逻辑与资源位于 games/<game>/ 下，
+//! 由各游戏的 host 在启动时通过 GameHost 注册接入。
+//! 具体游戏 host 入口位于 games/<game>/host/。
 
 pub const api = @import("protocol/api.zig");
 pub const engine = @import("engine/engine.zig");
@@ -23,6 +24,12 @@ pub const png = @import("vision/png.zig");
 pub const stb = @import("vision/stb.zig");
 pub const env = @import("env.zig");
 pub const game_pack = @import("engine/game_pack.zig");
+pub const task_registry = @import("engine/task_registry.zig");
+pub const extension_registry = @import("extension/registry.zig");
+pub const game_host = @import("extension/host.zig");
+pub const GameHost = game_host.GameHost;
+pub const app_paths = @import("app_paths.zig");
+pub const host = @import("host.zig");
 pub const ocr = @import("vision/ocr.zig");
 pub const ort = @import("vision/ort.zig");
 pub const opencv_shim = @import("vision/opencv_shim.zig");
@@ -51,4 +58,8 @@ test {
     _ = ui_ws;
     _ = http_extension;
     _ = mcp_extension;
+    _ = extension_registry;
+    _ = game_host;
+    _ = app_paths;
+    _ = host;
 }

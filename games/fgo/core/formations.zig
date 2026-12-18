@@ -4,12 +4,12 @@
 //! 每栏 6 个卡位（先发 3 + 支援 3），其中 1 个为助战位（support=true，助战
 //! 从者/礼装由助战选择流程决定，不写入固定 ID），其余为己方从者及其礼装。
 //!
-//! 配置文件：%LOCALAPPDATA%\fgo-next\formations.json（同 notify.json 模式）。
+//! 配置文件：%LOCALAPPDATA%\automation\formations.json（由 framework/app_paths 解析，旧目录经清单 legacyDataDirs 迁移）。
 //! 固定长度内部表示避免运行期切片生命周期问题；JSON 读写仅用临时 arena。
 
 const std = @import("std");
 const api = @import("fgo_next").api;
-const env_mod = @import("fgo_next").env;
+const app_paths = @import("fgo_next").app_paths;
 const tables = @import("tables.zig");
 
 pub const formation_count: usize = 10;
@@ -109,11 +109,7 @@ pub const Config = struct {
 };
 
 pub fn configPathAlloc(allocator: std.mem.Allocator) ![]u8 {
-    if (env_mod.getAlloc(allocator, "LOCALAPPDATA")) |base| {
-        defer allocator.free(base);
-        return std.fmt.allocPrint(allocator, "{s}\\fgo-next\\{s}", .{ base, config_rel_name });
-    }
-    return allocator.dupe(u8, config_rel_name);
+    return app_paths.localDataPath(allocator, config_rel_name) catch allocator.dupe(u8, config_rel_name);
 }
 
 fn setFormationName(f: *OwnedFormation, raw: []const u8) void {

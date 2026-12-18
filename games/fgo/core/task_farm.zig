@@ -9,6 +9,7 @@
 //! 按当前界面路径继续/停机，分别归 Phase 4 与 plan 数据层扩展。
 
 const std = @import("std");
+const team_mod = @import("team.zig");
 const context = @import("fgo_next").context;
 const detect_mod = @import("detect.zig");
 const turn = @import("turn.zig");
@@ -299,7 +300,7 @@ pub fn eatApple(ctx: *context.Context, left: *i64, kind: i64) bool {
     // 顺读选中道具持有数量存引擎缓存（区域借自 MaaFgo 苹果接续弹窗，待真机校准）。
     if (ctx.ocrText(.{ .x = 775, .y = 120, .w = 200, .h = 47 })) |txt| {
         defer ctx.deps.allocator.free(txt);
-        if (firstIntIn(txt)) |n| ctx.noteAppleCount(kind_clamped, n);
+        if (firstIntIn(txt)) |n| team_mod.noteAppleCount(ctx, kind_clamped, n);
     } else |_| {}
     keys.tapCenter(ctx, keys.appleConfirmRect());
     _ = ctx.sleepMs(450);
@@ -500,7 +501,7 @@ pub fn run(ctx: *context.Context, opts_in: FarmOptions, progress: Progress) void
         var saw_support = false;
         var saw_formation = false;
         var already_in_battle = false;
-        ctx.team_cache.forced_npc = false;
+        team_mod.cache(ctx).forced_npc = false;
         while (!ctx.isCancelled()) {
             if (!refreshOrLog(ctx)) {
                 _ = ctx.sleepMs(120);
@@ -641,7 +642,7 @@ pub fn run(ctx: *context.Context, opts_in: FarmOptions, progress: Progress) void
         interlude_strategy.refreshCtx(&strategies, ctx, opts.config);
         const title_primary = if (opts.quest_title.len > 0) opts.quest_title else opts.quest;
         const title_secondary = if (opts.chapter.len > 0) opts.chapter else opts.quest;
-        const is_forced_npc = ctx.team_cache.forced_npc or (!already_in_battle and saw_formation and !saw_support);
+        const is_forced_npc = team_mod.cache(ctx).forced_npc or (!already_in_battle and saw_formation and !saw_support);
         const rule = if (strategies) |*s| s.matchQuest(title_primary, title_secondary) else null;
         const directive = interlude_strategy.directiveFor(rule, is_forced_npc);
         if (directive.guide_name.len > 0) {

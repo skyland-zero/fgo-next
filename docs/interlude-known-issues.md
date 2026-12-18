@@ -16,7 +16,7 @@
 2. 循环内移除 `isScrollAtTop` 的单帧提前 break，改用「连续两次下滑后列表签名不变」
    （`il.same` / stable_top>=2）判定确已到顶；已在顶部时最多多花 2 次下滑，无副作用。
 
-**生效条件**：下次 `zig build -Doptimize=ReleaseFast` 并重启 fgo-mcp/任务后生效。
+**生效条件**：下次 `zig build -Doptimize=ReleaseFast` 并重启 automation-mcp/任务后生效。
 正在运行的任务不受影响（已映射旧二进制）。
 
 **验证办法**：重启后看日志应出现 `确保幕间列表已滚动至顶部`，且首个候选行为列表第 1 项。
@@ -86,20 +86,20 @@ else if (saw_settle) { idle_ticks += 1; if (idle_ticks >= 22) break; }
 但可行动作同样是底部那句提示。旧模板 `settle/tap_hint.png`（蓝色箭头条）依旧匹配不上，
 所以会复现同样的空转。上面的 OCR 兜底（ROI 350,580,580,120 识别「请点击游戏界面」）
 不依赖背景，对这一页同样生效。
-## 2026-12-14 长时间运行后 fgo-mcp 崩溃（0xC0000005）
+## 2026-12-14 长时间运行后 automation-mcp 崩溃（0xC0000005）
 
-**现象**：任务连续运行约 5.5 小时后，21:16:04 fgo-mcp 以退出码 `3221225477`
+**现象**：任务连续运行约 5.5 小时后，21:16:04 automation-mcp 以退出码 `3221225477`
 （0xC0000005，访问违例）崩溃。当时正处于战斗 T2（从者 184,355,440）。
 监控脚本未识别子进程死亡，继续对其发 RPC，全部超时，任务停机近 2 小时未恢复。
 
 **修复（监控层，已生效）**：
-1. `dev/interlude_watch.mjs`：监听 fgo-mcp 子进程 `exit`，非正常退出时记录 fatal 并
+1. `dev/interlude_watch.mjs`：监听 automation-mcp 子进程 `exit`，非正常退出时记录 fatal 并
    `process.exit(2)`；正常收尾置 `shuttingDown` 标志避免误重启。
 2. 新增 `dev/watch_supervisor.mjs` 守护进程：监控脚本以非 0 退出时，5 秒后自动重启；
    正常退出（收到 STOP_INTERLUDE）则不重启。
 3. 当前由守护进程（PID 22860）常驻托管，已验证在 23:11 自动拉起任务并恢复正常刷本。
 
-**待查**：崩溃根因未定位（WER 无 fgo-mcp dump）。疑似长时间运行的内存问题或
+**待查**：崩溃根因未定位（WER 无 automation-mcp dump）。疑似长时间运行的内存问题或
 特定帧上的模板匹配/OCR 访问越界。后续若复现需收集更详细的崩溃上下文。
 ## 2026-12-15 受限幕间「梦之先后」必须先从助战选 Napoleon
 

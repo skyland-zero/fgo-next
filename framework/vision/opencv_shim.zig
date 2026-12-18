@@ -172,7 +172,7 @@ pub fn load(io: std.Io, allocator: std.mem.Allocator, dll_path: ?[]const u8) Shi
 
     if (exeDirAlloc(allocator)) |dir| {
         defer allocator.free(dir);
-        if (std.fs.path.join(allocator, &.{ dir, "fgo_opencv_shim.dll" })) |joined| {
+        if (std.fs.path.join(allocator, &.{ dir, "automation_opencv_shim.dll" })) |joined| {
             defer allocator.free(joined);
             if (tryLoad(allocator, joined)) |api| {
                 install(api);
@@ -180,11 +180,11 @@ pub fn load(io: std.Io, allocator: std.mem.Allocator, dll_path: ?[]const u8) Shi
             }
         } else |_| {}
     }
-    if (tryLoad(allocator, "third_party/opencv-shim/prebuilt/fgo_opencv_shim.dll")) |api| {
+    if (tryLoad(allocator, "third_party/opencv-shim/prebuilt/automation_opencv_shim.dll")) |api| {
         install(api);
         return &cached_api.?;
     }
-    if (tryLoad(allocator, "fgo_opencv_shim.dll")) |api| {
+    if (tryLoad(allocator, "automation_opencv_shim.dll")) |api| {
         install(api);
         return &cached_api.?;
     }
@@ -458,7 +458,7 @@ pub fn cropRgba(
 // ---- 测试 ----
 
 test "load 不存在的 dll 路径返回 DllNotFound" {
-    try std.testing.expectError(error.DllNotFound, load(std.testing.io, std.testing.allocator, "nope/no_such_fgo_shim.dll"));
+    try std.testing.expectError(error.DllNotFound, load(std.testing.io, std.testing.allocator, "nope/no_such_shim.dll"));
 }
 
 test "opencv shim 匹配植入模板" {

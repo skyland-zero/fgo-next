@@ -45,7 +45,7 @@ framework/protocol/http_server.zig     /api/devices、/api/device/connect 路由
 
 ### 4.1 发现与实例枚举
 
-1. 定位安装根目录，顺位：环境变量 `FGO_MUMU_PATH` → 进程快照找 `MuMuNxDevice.exe`
+1. 定位安装根目录，顺位：环境变量 `AUTOMATION_MUMU_PATH` → 进程快照找 `MuMuNxDevice.exe`
    （v5+；v4 为 `MuMuPlayer.exe`，见 Maa Win32Finder）取其 exe 路径上溯四层
    （`shell → 版本号 → nx_device → MuMu`）→ 常见安装路径表（旧版 `commonMuMuRoots`）。
 2. 候选 DLL 路径：`nx_main\sdk\external_renderer_ipc.dll`（现行），
@@ -146,7 +146,7 @@ framework/protocol/http_server.zig     /api/devices、/api/device/connect 路由
 
 - 纯逻辑单测（无设备）：`adb devices` 输出解析（含 unauthorized/offline/模拟器序列号样本）、
   MuMuManager JSON 解析样本、screencap gzip 合成回环、坐标换算基准、Android→Linux 键码表关键项。
-- 真机集成（环境门控，默认跳过）：`FGO_MUMU_TEST=1` 对应旧版 `TestMuMuCapture`，
+- 真机集成（环境门控，默认跳过）：`AUTOMATION_MUMU_TEST=1` 对应旧版 `TestMuMuCapture`，
   连真 MuMu 截图 20 帧测 fps 并落盘 PNG 肉眼验方向；ADB 用连接过的设备冒烟
   （`/api/devices` 看到真机序列号 → connect → `/api/screenshot` 出帧）。
 

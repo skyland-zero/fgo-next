@@ -52,25 +52,17 @@ const FeishuChannel = struct {
 
     fn accepts(ptr: *anyopaque, msg: *const notify.Message) bool {
         const self: *FeishuChannel = @ptrCast(@alignCast(ptr));
-        if (msg.kind == .probe) return true;
+        if (std.mem.eql(u8, msg.kind, "test")) return true;
         const c = self.first(std.heap.smp_allocator);
         var matched = false;
-        const want: []const u8 = switch (msg.kind) {
-            .start => "start",
-            .stop => "stop",
-            .failure => "error",
-            .ap => "ap",
-            .progress => "progress",
-            .probe => "test",
-        };
         for (c.notify_events) |e| {
-            if (std.mem.eql(u8, e, want)) {
+            if (std.mem.eql(u8, e, msg.kind)) {
                 matched = true;
                 break;
             }
         }
         if (!matched) return false;
-        if (msg.kind == .progress) {
+        if (std.mem.eql(u8, msg.kind, "progress")) {
             const now_ms: i64 = @intCast(@divTrunc(std.Io.Timestamp.now(self.io, .awake).toNanoseconds(), 1_000_000));
             const prev = self.last_progress_ms.load(.monotonic);
             const cooldown_ms = @max(@as(i64, 1), c.progress_cooldown_s) * 1000;
@@ -87,15 +79,9 @@ const FeishuChannel = struct {
         const alloc = self.allocator;
         const c = self.first(alloc);
         if (!c.enabled) return;
+        const label = if (msg.label.len > 0) msg.label else msg.kind;
         const text = std.fmt.allocPrint(alloc, "[{s}] {s}\n{s}", .{
-            switch (msg.kind) {
-                .start => "开始",
-                .stop => "结束",
-                .failure => "异常",
-                .ap => "体力",
-                .progress => "进度",
-                .probe => "测试",
-            },
+            label,
             msg.title,
             msg.text,
         }) catch return error.OutOfMemory;
@@ -588,7 +574,7 @@ fn buildLogCard(alloc: std.mem.Allocator, task_name: []const u8, lines: []const 
 
     var title = std.Io.Writer.Allocating.init(alloc);
     defer title.deinit();
-    try title.writer.writeAll("fgo-next · ");
+    try title.writer.writeAll("automation · ");
     try title.writer.writeAll(if (task_name.len > 0) task_name else "任务日志");
 
     var card = std.Io.Writer.Allocating.init(alloc);
@@ -643,9 +629,9 @@ pub fn registerBegin(alloc: std.mem.Allocator, io: std.Io) !api.NotifyRegisterBe
     const addons = "{\"scopes\":{\"tenant\":[\"im:message\",\"im:message:send_as_bot\",\"im:message.p2p_msg:readonly\",\"im:message.group_at_msg:readonly\"]},\"events\":{\"items\":{\"tenant\":[\"im.message.receive_v1\"]}}}";
     const enc_addons = try urlEncode(alloc, addons);
     defer alloc.free(enc_addons);
-    const enc_name = try urlEncode(alloc, "fgo-next 助手");
+    const enc_name = try urlEncode(alloc, "automation 助手");
     defer alloc.free(enc_name);
-    const url = try std.fmt.allocPrint(alloc, "https://open.feishu.cn/page/launcher?user_code={s}&from=sdk&tp=sdk&source=fgo-next&name={s}&createOnly=true&addons={s}", .{ user_code, enc_name, enc_addons });
+    const url = try std.fmt.allocPrint(alloc, "https://open.feishu.cn/page/launcher?user_code={s}&from=sdk&tp=sdk&source=automation&name={s}&createOnly=true&addons={s}", .{ user_code, enc_name, enc_addons });
 
     const session = try std.fmt.allocPrint(alloc, "reg-{d}", .{std.Io.Timestamp.now(io, .awake).toNanoseconds()});
     pending_mutex.lockUncancelable(io);

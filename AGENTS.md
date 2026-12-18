@@ -1,13 +1,13 @@
-# AGENTS.md — fgo-next 工程指南
+# AGENTS.md — automation 工程指南
 
 > 本文件给后续接手的 AI agent 与开发者：先读这里，再读 `PLAN.md`
 > （定版方案与阶段进度），最后按任务需要查参考项目。
 
 ## 项目概览
 
-- **定位**：FGO 国服自动化。Zig 后端 `fgo-server`（`framework/`）+ NSH TSX 前端（`ui/`）。
-- **现状**：骨架已完成并验证（2026-12-13），识别与任务逻辑尚未移植。
-  进度以 `PLAN.md` 第 4 节「进度记录」为准，每完成一步追加一条（日期 + 证据 + 未做项）。
+- **定位**：通用游戏自动化内核（`framework/`，游戏无关）+ 游戏包（当前 FGO 国服，`games/fgo/`）+ NSH TSX 前端（`ui/`）。
+  后端入口为 `automation-server` / `automation-mcp`（位于 `games/fgo/host/`）。
+- **现状**：能力注册表/协议 v2 迁移完成（2026-12-18），详见 `docs/architecture.md` 与 `PLAN.md` 第 4 节进度记录。
 
 ## 参考项目（只读，位于仓库外 `D:\Coding\fgo-refs\`）
 
@@ -34,30 +34,34 @@
 ## 目录地图
 
 ```
-framework/main.zig              入口：参数解析、顺延监听（60715→60724）、每连接一线程
-framework/mcp_main.zig          fgo-mcp 入口（复用 Engine，不占 HTTP 端口；见 docs/mcp.md）
-framework/root.zig              模块根：聚合导出各领域模块（供 main/mcp_main/dev 使用）
-framework/protocol/             api.zig（DTO/路由常量）、http_server.zig、http_extension.zig、sse.zig、ui_ws.zig、mcp.zig、mcp_extension.zig
-framework/engine/               engine.zig、context.zig（通用 Context/CancelToken）、task_registry.zig（任务注册/分发/攻略回调）、game_pack.zig
+framework/root.zig              模块根：聚合导出通用领域与扩展层（不导出任何游戏模块）
+framework/extension/            registry.zig（Capability/Event/Status/Context/Lifecycle 注册表）、host.zig（GameHost 门面）
+framework/host.zig              通用 host 辅助：参数/清单解析、game pack 应用、shrinkStdIoStack
+framework/app_paths.zig         数据目录 %LOCALAPPDATA%\automation\ + legacy 目录迁移
+framework/protocol/             api.zig（DTO/路由常量，协议 v2）、http_server.zig、http_extension.zig、sse.zig、ui_ws.zig、mcp.zig、mcp_extension.zig
+framework/engine/               engine.zig（通用状态/扩展注册表/事件）、context.zig（通用 Context/CancelToken + user_data）、task_registry.zig、game_pack.zig
 framework/device/               device.zig + device_adb / device_mumu / device_mumu_win / device_replay
 framework/vision/               vision.zig、templates.zig、ocr.zig、ort.zig、ort_c_api.zig、stb.zig、jpeg.zig、png.zig、opencv_shim.zig
-framework/notify/               notify.zig、notify_feishu.zig、feishu_ws.zig
-framework/flow/                 QuickJS 流程运行时：vm、runner、registry、manifest、native_registry、quickjs_bridge.c
-games/fgo/                游戏包根 root.zig：core/（FGO 逻辑：detect/turn/battle/task_*/tables/formations/battle_tests）、native/（module、tasks runner/选项解析、task_defs 元数据、http_routes、mcp_tools）、templates/、cards/（立绘卡图）、tables/、assets/（资源抓取产物）、flows/、types/
-games/demo_game/          第二游戏包（TSX-only 示例）
-assets/                   共享 OCR 模型与运行时（PP-OCRv4 ONNX + ppocr_keys + onnxruntime.dll）
-third_party/              vendored 单头文件与 quickjs（清单见其 README）
-ui/                       NSH 应用：App.tsx + src/api.ts（fetch + SSE 订阅）+ src/types.ts
-dev/smoke.ps1             一条龙冒烟
+framework/notify/               notify.zig（字符串事件 kind）、notify_feishu.zig、feishu_ws.zig
+framework/flow/                 QuickJS 流程运行时：vm、runner、registry、manifest、native_registry、quickjs_bridge.c、types_gen.zig
+games/fgo/core/                 FGO 逻辑：detect/turn/battle/task_*/tables/formations/battle_tests + team.zig（TeamProfile/TaskState 上下文扩展）
+games/fgo/native/               module.zig（install 组合根）、runtime.zig（状态/HUD/能力/事件/生命周期）、tasks、task_defs、http_routes、mcp_tools
+games/fgo/host/                 server_main.zig / mcp_main.zig（automation-server / automation-mcp 薄组合根）
+games/fgo/{game.json,templates,cards,tables,assets,flows,types}/
+games/demo_game/                第二游戏包（TSX-only 示例，game.json + templates + flows）
+assets/                         仅共享 OCR 模型与运行时（assets/ocr）
+third_party/                    vendored 单头文件/DLL/quickjs（清单见其 README）
+ui/                             NSH 应用：App.tsx + src/api.ts + src/types.ts（Status.game / capability invoke / X-Api-Token）
+dev/smoke.ps1                   一条龙冒烟
 ```
 
 ## 开发调试：优先用 MCP
 
-> **调试纪律（2026-12-13 用户定版）**：加/调自动化任务时，开发调试一律走 `fgo-mcp`，
+> **调试纪律（2026-12-13 用户定版）**：加/调自动化任务时，开发调试一律走 `automation-mcp`，
 > 不要手敲 `adb exec-out screencap` 再肉眼比对，也不要为看分数临时写探针脚本。
 > 工具清单、参数与客户端配置见 `docs/mcp.md`，OpenCode 示例见 `dev/mcp-config.json`。
 
-- 调试时不要让 `fgo-mcp` 与 `fgo-server` 同时连同一台设备（两边各持一个 Engine，会争抢截图）。
+- 调试时不要让 `automation-mcp` 与 `automation-server` 同时连同一台设备（两边各持一个 Engine，会争抢截图）。
 - 先 `connect_device` → `screenshot(inline=true)` 看图，再 `match` 量分数/看 `center_x/y`，
   用 `match_any` 复现任务分支，最后 `start_task` → `events` 看日志 → `stop_task`。
 - 阈值语义：SQDIFF_NORMED **分数越低越像**，`score <= threshold` 才命中；
@@ -69,9 +73,10 @@ dev/smoke.ps1             一条龙冒烟
 > **单元测试纪律（2026-12-13 用户定版）**：除非用户明确指定要跑单元测试，否则不要主动运行单元测试（`zig build test`）；日常验证只做 `zig build` 编译即可。
 
 ```powershell
-zig build                                   # 构建 fgo-server.exe 与 fgo-mcp.exe（工具链 zig 0.17.1）
+zig build                                   # 构建 automation-server.exe 与 automation-mcp.exe（工具链 zig 0.17.1）
+zig build flow-types                        # 生成 games/fgo/types/fgo.d.ts（核心契约 + 游戏类型片段）
 zig build test -Doptimize=ReleaseFast       # 单测（仅在用户明确指定时运行）
-zig build run -- -addr 127.0.0.1:60715 -templates games/fgo/templates -ocr assets/ocr
+zig build run -- -addr 127.0.0.1:60715 -game games/fgo
 pwsh -File dev/smoke.ps1                    # 开发实例(60716)冒烟：version/status/tasks/SSE
 ```
 
@@ -81,8 +86,8 @@ pwsh -File dev/smoke.ps1                    # 开发实例(60716)冒烟：versio
 > 默认 `use_llvm=false`（实测改公共模块后重编约 3.4s，LLVM 版约 14s）。
 
 ```powershell
-pwsh -NoProfile -File dev/devbuild.ps1 -Target mcp       # 只增量编 fgo-mcp（MCP 调试验证用）
-pwsh -NoProfile -File dev/devbuild.ps1 -Target server    # 只增量编 fgo-server（HTTP/SSE 验证用）
+pwsh -NoProfile -File dev/devbuild.ps1 -Target mcp       # 只增量编 automation-mcp（MCP 调试验证用）
+pwsh -NoProfile -File dev/devbuild.ps1 -Target server    # 只增量编 automation-server（HTTP/SSE 验证用）
 pwsh -NoProfile -File dev/devbuild.ps1 -Target mcp -Llvm # 需要 PDB/行号排查崩溃时（约 14s）
 pwsh -NoProfile -File dev/devbuild.ps1 -Target mcp -Watch # 保存源码自动重建
 pwsh -NoProfile -File dev/devbuild.ps1 -Target perf      # 性能测试：ReleaseFast 全量 + perf-bench
@@ -104,8 +109,14 @@ nsh run .                                   # 开发运行（热更新）
 
 - 地址：正式 `127.0.0.1:60715`，开发/回放 `127.0.0.1:60716`（60715 在 Windows
   临时端口段内，启动有顺延兜底；`-addr` 可改，UI 自定义地址在设置里）。
+- 协议 v2：`protocol_version = 2`；`GET /api/game` 返回能力/事件目录；
+  `Status` 为通用核心字段 + `game:{id,state}`；WS `invoke` 调用命名能力；reload 返回 `game` 扩展对象。
 - 命令面 HTTP REST（路由表见 `PLAN.md` 3.1），错误统一 `{"error":"..."}`，
-  鉴权头 `X-Fgo-Token`（后端 `-token` 非空时生效）。
+  鉴权头 `X-Api-Token`（后端 `-token` 非空时生效，REST/SSE/WS 通用）。
+- 数据目录 `%LOCALAPPDATA%\automation\`；旧目录由 `game.json` 的 `legacyDataDirs` 一次性迁移。
+- **框架边界纪律**：`framework/` 禁止出现任何 FGO/游戏专属字段、任务 id、模板名或游戏文档路径；
+  游戏状态/命令/事件/预载/流程类型片段全部经 `GameHost` 注册或 `game.json` 声明。`framework/` 不 import `fgo_game`。
+- 模块名按历史约定保持 `fgo_next` / `fgo_game`；命名清理覆盖 exe/DLL/头/环境变量/URL/数据目录/UI/脚本/文档。
 - 事件面 SSE：`GET /api/events`，`id` = 事件序号（环形缓冲 512），
   断线带 `Last-Event-ID` 补发；`frame` 事件带 `seq`，截图走 `GET /api/screenshot`
   拉取并按 seq 去重、~4fps 节流、Blob URL 及时 revoke。
@@ -144,7 +155,7 @@ nsh run .                                   # 开发运行（热更新）
   裁剪静态构建须加 `-DOPENCV_PYTHON_SKIP_DETECTION=ON`，否则 5.1 的 Python 检测宏报错。
 - 新建线程统一 `.stack_size = 1024 * 1024`（1 MB）：Zig 默认 16 MB，Windows 上经
   `NtCreateThreadEx` 整段提交，每线程实测占 16 MB 私有提交（2026-12-17 内存优化）。
-  `main`/`mcp_main` 入口还会把 start.zig 提供的 `std.Io.Threaded`（`init.io`）的
+  游戏 host 入口还会把 start.zig 提供的 `std.Io.Threaded`（`init.io`）的
   `stack_size` 降为 1 MB，并把 `async_limit`/`concurrent_limit` 限为 2（默认 CPU-1
   会按需常驻多个 worker），否则 std 异步 worker 仍按默认 16 MB/大量常驻。
 

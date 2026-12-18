@@ -10,6 +10,7 @@ pub const mcp_tools = @import("native/mcp_tools.zig");
 
 pub const task_meta = native.task_meta;
 pub const getTaskMeta = native.getTaskMeta;
+pub const install = native.install;
 pub const register = native.register;
 
 pub const http_extension = http_routes.extension;

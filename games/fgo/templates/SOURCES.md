@@ -11,7 +11,7 @@
 - `servant/<id>/` (40 个新增从者目录，`#426` 起，含 `#444` Ｕ－奥尔加玛丽等):
   来自 `FGO-py` (`fgoImage/servant/`)，补全 `games/fgo/templates/servant/` 之后的从者 `portrait.png` 与 `card.png`，许可证 **AGPL-3.0**。
 - `servant_face_cn/f_*.png`、`servant_card_cn/f_*.jpg`、`equipfaces_cn/f_*.png`（Atlas Academy **CN** 区，游戏内提取数据）:
-  由 `dev/fgo_assets.zig`（`fgo-assets.exe`）从 `https://api.atlasacademy.io/export/CN/nice_{servant,equip}.json`
+  由 `dev/game_assets.zig`（`automation-assets.exe`）从 `https://api.atlasacademy.io/export/CN/nice_{servant,equip}.json`
   的 `extraAssets` 取直链，再从 `https://static.atlasacademy.io/CN/` 下载。
   `servant_face_cn` 是缩略图 Faces（4 灵基阶段 + 灵衣），`servant_card_cn` 是卡面 CharaGraph，
   `equipfaces_cn` 是概念礼装脸像。`servant_card_cn` 的卡面下载后等比缩到宽 360、
@@ -41,7 +41,7 @@
   来自 `games/fgo/templates/support/ref.png`（「助战编队确认」按钮参照模板，用于助战条目定位），许可证 **AGPL-3.0**。
 
 - `mystic_codes_cn/`（52 个 PNG，`masterequip*.png`，Atlas Academy CN 区）:
-  由 `dev/fgo_assets.zig` 的 `mystic-code` 子命令从 `export/CN/nice_mystic_code.json` 的
+  由 `dev/game_assets.zig` 的 `mystic-code` 子命令从 `export/CN/nice_mystic_code.json` 的
   `extraAssets.item.male/female` 取直链下载（150×150），等比缩放到 102×136，
   与旧 MaaFgo 模板同源。`mystic_codes/选择界面.png` 是 UI 标记，Atlas 没有，仍保留旧目录。
 - `mystic_codes/`（53 个 PNG，含 `masterequip*.png` 与 `选择界面.png`）:

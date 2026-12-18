@@ -1,6 +1,6 @@
-//! 游戏包 game.json 解析（Phase 3 起步：路由模板/流程/OCR 目录，game.json 元数据）。
+//! 游戏包 game.json 解析（路由模板/流程/OCR 目录、资源变体与静态声明）。
 //! 路径字段相对 game 目录解析；ocr 省略时默认共享 assets/ocr。
-//! 目前 host 用 `-game <dir>` 选择游戏包；未传时入口默认指向 FGO 游戏包路径以兼容旧启动方式。
+//! 框架只解析通用清单字段，不包含任何具体游戏的资源路径或名字。
 
 const std = @import("std");
 
@@ -13,6 +13,10 @@ pub const GamePack = struct {
     flows: []u8,
     ocr: []u8,
     tables: ?[]u8 = null,
+    region: []u8 = &.{},
+    preload_templates: [][]u8 = &.{},
+    legacy_data_dirs: [][]u8 = &.{},
+    flow_types: ?[]u8 = null,
 
     pub fn deinit(self: *GamePack, allocator: std.mem.Allocator) void {
         allocator.free(self.id);
@@ -22,6 +26,12 @@ pub const GamePack = struct {
         allocator.free(self.flows);
         allocator.free(self.ocr);
         if (self.tables) |t| allocator.free(t);
+        if (self.region.len > 0) allocator.free(self.region);
+        for (self.preload_templates) |s| allocator.free(s);
+        if (self.preload_templates.len > 0) allocator.free(self.preload_templates);
+        for (self.legacy_data_dirs) |s| allocator.free(s);
+        if (self.legacy_data_dirs.len > 0) allocator.free(self.legacy_data_dirs);
+        if (self.flow_types) |t| allocator.free(t);
         self.* = undefined;
     }
 };
@@ -40,6 +50,27 @@ fn strField(allocator: std.mem.Allocator, obj: std.json.ObjectMap, key: []const 
     }
     if (default) |d| return allocator.dupe(u8, d) catch return error.OutOfMemory;
     return null;
+}
+
+fn stringArrayField(allocator: std.mem.Allocator, obj: std.json.ObjectMap, key: []const u8) GamePackError![][]u8 {
+    const v = obj.get(key) orelse return &.{};
+    if (v != .array) return fail();
+    const items = v.array.items;
+    if (items.len > 256) return fail();
+    var list: std.ArrayList([]u8) = .empty;
+    errdefer {
+        for (list.items) |s| allocator.free(s);
+        list.deinit(allocator);
+    }
+    for (items) |it| {
+        if (it != .string or it.string.len == 0 or it.string.len > 256) return fail();
+        const copy = allocator.dupe(u8, it.string) catch return error.OutOfMemory;
+        list.append(allocator, copy) catch {
+            allocator.free(copy);
+            return error.OutOfMemory;
+        };
+    }
+    return list.toOwnedSlice(allocator) catch return error.OutOfMemory;
 }
 
 fn resolvePath(allocator: std.mem.Allocator, base_dir: []const u8, rel: []const u8) GamePackError![]u8 {
@@ -108,10 +139,30 @@ pub fn load(allocator: std.mem.Allocator, io: std.Io, game_dir_in: []const u8) G
     errdefer allocator.free(ocr);
 
     var tables: ?[]u8 = null;
+    errdefer if (tables) |t| allocator.free(t);
     if (try strField(allocator, obj, "tables", null)) |t| {
-        errdefer allocator.free(t);
+        defer allocator.free(t);
         tables = try resolvePath(allocator, game_dir, t);
-        allocator.free(t);
+    }
+
+    var region: []u8 = &.{};
+    errdefer if (region.len > 0) allocator.free(region);
+    if (try strField(allocator, obj, "region", null)) |r| region = r;
+    const preload_templates = try stringArrayField(allocator, obj, "preloadTemplates");
+    errdefer {
+        for (preload_templates) |s| allocator.free(s);
+        if (preload_templates.len > 0) allocator.free(preload_templates);
+    }
+    const legacy_data_dirs = try stringArrayField(allocator, obj, "legacyDataDirs");
+    errdefer {
+        for (legacy_data_dirs) |s| allocator.free(s);
+        if (legacy_data_dirs.len > 0) allocator.free(legacy_data_dirs);
+    }
+    var flow_types: ?[]u8 = null;
+    errdefer if (flow_types) |t| allocator.free(t);
+    if (obj.get("flowTypes")) |v| {
+        if (v != .string or v.string.len == 0 or v.string.len > 512) return fail();
+        flow_types = try resolvePath(allocator, game_dir, v.string);
     }
 
     return .{
@@ -123,5 +174,9 @@ pub fn load(allocator: std.mem.Allocator, io: std.Io, game_dir_in: []const u8) G
         .flows = flows,
         .ocr = ocr,
         .tables = tables,
+        .region = region,
+        .preload_templates = preload_templates,
+        .legacy_data_dirs = legacy_data_dirs,
+        .flow_types = flow_types,
     };
 }

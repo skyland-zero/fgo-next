@@ -186,7 +186,7 @@ const common_roots = [_][]const u8{
     "E:\\Netease\\MuMuPlayer",
 };
 
-/// 定位安装目录：FGO_MUMU_PATH → MuMuNxDevice.exe 进程 → 常见安装路径。
+/// 定位安装目录：AUTOMATION_MUMU_PATH → MuMuNxDevice.exe 进程 → 常见安装路径。
 /// 返回 null 表示未找到（字符串归调用方，Paths.deinit 释放）。
 pub fn findMuMuPaths(allocator: std.mem.Allocator, io: std.Io) !?Paths {
     if (!supported) return null;
@@ -197,7 +197,7 @@ pub fn findMuMuPaths(allocator: std.mem.Allocator, io: std.Io) !?Paths {
         roots.deinit(allocator);
     }
 
-    if (env.getAlloc(allocator, "FGO_MUMU_PATH")) |s| {
+    if (env.getAlloc(allocator, "AUTOMATION_MUMU_PATH")) |s| {
         try roots.append(allocator, s);
     }
     if (mumu_win.rootFromProcess(allocator) catch null) |p| {
@@ -923,12 +923,12 @@ test "帧行翻转" {
 }
 
 // 真机集成（默认跳过，需本机装 MuMu 且有运行中实例）：
-//   FGO_MUMU_TEST=1 zig build test             # 自动选第一个运行中实例
-//   FGO_MUMU_TEST=0 zig build test             # 指定实例 0
+//   AUTOMATION_MUMU_TEST=1 zig build test             # 自动选第一个运行中实例
+//   AUTOMATION_MUMU_TEST=0 zig build test             # 指定实例 0
 // 会对设备点一次屏幕中央并敲 BACK。
-test "MuMu 真机冒烟（FGO_MUMU_TEST 门控）" {
+test "MuMu 真机冒烟（AUTOMATION_MUMU_TEST 门控）" {
     const testing = std.testing;
-    const gate_s = env.getAlloc(testing.allocator, "FGO_MUMU_TEST") orelse return;
+    const gate_s = env.getAlloc(testing.allocator, "AUTOMATION_MUMU_TEST") orelse return;
     defer testing.allocator.free(gate_s);
     if (!supported) return error.SkipZigTest;
 

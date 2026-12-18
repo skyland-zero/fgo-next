@@ -1,9 +1,9 @@
 const std = @import("std");
 
-// fgo-next 后端构建脚本。
+// automation 后端构建脚本。
 //
 // 常用命令：
-//   zig build                    # 构建 fgo-server
+//   zig build                    # 构建 automation-server
 //   zig build run -- -addr 127.0.0.1:60715
 //   zig build test               # 运行测试
 //   zig build -Doptimize=ReleaseFast -Dort=true   # Phase 6 起链接 ONNX Runtime
@@ -17,7 +17,7 @@ pub fn build(b: *std.Build) void {
     // -Dopencv：裁剪静态 OpenCV shim（third_party/opencv-shim/prebuilt，约 5.4 MB）。
     // 识别/缩放/裁剪运行时不回退纯 Zig，故默认安装（-Dopencv=false 仅用于无识别构建）。
     // 该开关只决定是否把 DLL 装进安装目录（见 framework/vision/opencv_shim.zig）。
-    const enable_opencv = b.option(bool, "opencv", "Install trimmed OpenCV shim DLL next to fgo-server") orelse true;
+    const enable_opencv = b.option(bool, "opencv", "Install trimmed OpenCV shim DLL next to automation-server") orelse true;
     // -Dstrip：剥离调试符号（默认 false；Debug 模式保留错误信息与栈回溯）。
     const strip = b.option(bool, "strip", "Strip debug symbols") orelse false;
     // -Dno-llvm：Debug 模式改用 Zig 自研后端（~1.2s 极速编，但 Windows COFF 暂不生成 PDB 行号）。
@@ -28,7 +28,7 @@ pub fn build(b: *std.Build) void {
     build_options.addOption(bool, "ort", enable_ort);
     build_options.addOption(bool, "opencv", enable_opencv);
 
-    // 把 stb_image / stb_image_write 编成独立缓存 DLL（fgo_stb.dll），主程序无需
+    // 把 stb_image / stb_image_write 编成独立缓存 DLL（automation_stb.dll），主程序无需
     // 链接 libc 或编译 C 源码，供 Debug 需要时开启 -Dno-llvm=true 极速编译，也免去 translate-c。
     const stb_mod = b.createModule(.{
         .target = target,
@@ -37,9 +37,9 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
     });
     stb_mod.addIncludePath(b.path("third_party"));
-    stb_mod.addCSourceFile(.{ .file = b.path("third_party/fgo_stb.c"), .flags = &.{} });
+    stb_mod.addCSourceFile(.{ .file = b.path("third_party/automation_stb.c"), .flags = &.{} });
     const stb_dll = b.addLibrary(.{
-        .name = "fgo_stb",
+        .name = "automation_stb",
         .linkage = .dynamic,
         .root_module = stb_mod,
     });
@@ -73,7 +73,7 @@ pub fn build(b: *std.Build) void {
     fgo_game_mod.addAnonymousImport("battlemeta_tsv", .{ .root_source_file = b.path("games/fgo/tables/battlemeta.tsv") });
     fgo_game_mod.addAnonymousImport("mysticcode_tsv", .{ .root_source_file = b.path("games/fgo/tables/mysticcode.tsv") });
     // vendored quickjs-ng 0.18.0（MIT，见 third_party/quickjs/SOURCE.txt）：
-    // 进程内 TS/JS 任务运行时。C 库 + bridge 编成独立 DLL（与 fgo_stb / OpenCV shim
+    // 进程内 TS/JS 任务运行时。C 库 + bridge 编成独立 DLL（与 automation_stb / OpenCV shim
     // 同模式：主 exe 不引 libc，Debug 自研后端仍可 ~4s 增量编译）；运行时按需
     // LoadLibraryExW 加载，缺失时 flow 任务 fail-closed，原生任务不受影响。
     const quickjs_mod = b.createModule(.{
@@ -115,11 +115,11 @@ pub fn build(b: *std.Build) void {
 
     const use_self_hosted = (optimize == .debug and no_llvm);
     const exe = b.addExecutable(.{
-        .name = "fgo-server",
+        .name = "automation-server",
         .use_llvm = if (use_self_hosted) false else null,
         .use_lld = if (use_self_hosted) false else null,
         .root_module = b.createModule(.{
-            .root_source_file = b.path("framework/main.zig"),
+            .root_source_file = b.path("games/fgo/host/server_main.zig"),
             .target = target,
             .optimize = optimize,
             .strip = strip,
@@ -132,13 +132,13 @@ pub fn build(b: *std.Build) void {
 
     b.installArtifact(exe);
 
-    // fgo-mcp：stdio MCP 服务器（调试用工具面），复用 fgo_next 模块。
+    // automation-mcp：stdio MCP 服务器（调试用工具面），复用 fgo_next 模块。
     const mcp_exe = b.addExecutable(.{
-        .name = "fgo-mcp",
+        .name = "automation-mcp",
         .use_llvm = if (use_self_hosted) false else null,
         .use_lld = if (use_self_hosted) false else null,
         .root_module = b.createModule(.{
-            .root_source_file = b.path("framework/mcp_main.zig"),
+            .root_source_file = b.path("games/fgo/host/mcp_main.zig"),
             .target = target,
             .optimize = optimize,
             .strip = strip,
@@ -150,14 +150,14 @@ pub fn build(b: *std.Build) void {
     });
     b.installArtifact(mcp_exe);
 
-    // dev-assets：Atlas Academy CN 图资源抓取工具（dev/fgo_assets.zig）。
+    // dev-assets：Atlas Academy CN 图资源抓取工具（dev/game_assets.zig）。
     // 独立 exe，不进默认 install step；只在显式请求 dev-assets 时构建。
     const assets_exe = b.addExecutable(.{
-        .name = "fgo-assets",
+        .name = "automation-assets",
         .use_llvm = if (use_self_hosted) false else null,
         .use_lld = if (use_self_hosted) false else null,
         .root_module = b.createModule(.{
-            .root_source_file = b.path("dev/fgo_assets.zig"),
+            .root_source_file = b.path("dev/game_assets.zig"),
             .target = target,
             .optimize = optimize,
             .strip = strip,
@@ -169,12 +169,12 @@ pub fn build(b: *std.Build) void {
     assets_exe.root_module.addCSourceFile(.{ .file = b.path("third_party/stb_image_impl.c"), .flags = &.{} });
     assets_exe.root_module.addCSourceFile(.{ .file = b.path("third_party/stb_image_write_impl.c"), .flags = &.{} });
     const assets_install = b.addInstallArtifact(assets_exe, .{});
-    const dev_assets_step = b.step("dev-assets", "Fast dev build: only fgo-assets (Atlas CN assets fetcher)");
+    const dev_assets_step = b.step("dev-assets", "Fast dev build: only automation-assets (Atlas CN assets fetcher)");
     dev_assets_step.dependOn(&assets_install.step);
 
     // 离线性能基准工具（合成帧驱动真实管线，见 dev/bench_perf.zig 头注释）。
     const perf_bench_exe = b.addExecutable(.{
-        .name = "fgo-perf-bench",
+        .name = "automation-perf-bench",
         .use_llvm = if (use_self_hosted) false else null,
         .use_lld = if (use_self_hosted) false else null,
         .root_module = b.createModule(.{
@@ -199,8 +199,8 @@ pub fn build(b: *std.Build) void {
     var install_shim_step: ?*std.Build.Step = null;
     if (enable_opencv) {
         const install_shim = b.addInstallFile(
-            b.path("third_party/opencv-shim/prebuilt/fgo_opencv_shim.dll"),
-            "bin/fgo_opencv_shim.dll",
+            b.path("third_party/opencv-shim/prebuilt/automation_opencv_shim.dll"),
+            "bin/automation_opencv_shim.dll",
         );
         b.getInstallStep().dependOn(&install_shim.step);
         install_shim_step = &install_shim.step;
@@ -211,11 +211,11 @@ pub fn build(b: *std.Build) void {
     const dev_use_llvm: ?bool = if (dev_llvm) null else false;
     const dev_use_lld: ?bool = if (dev_llvm) null else false;
     const server_dev_exe = b.addExecutable(.{
-        .name = "fgo-server",
+        .name = "automation-server",
         .use_llvm = dev_use_llvm,
         .use_lld = dev_use_lld,
         .root_module = b.createModule(.{
-            .root_source_file = b.path("framework/main.zig"),
+            .root_source_file = b.path("games/fgo/host/server_main.zig"),
             .target = target,
             .optimize = optimize,
             .strip = strip,
@@ -226,11 +226,11 @@ pub fn build(b: *std.Build) void {
         }),
     });
     const mcp_dev_exe = b.addExecutable(.{
-        .name = "fgo-mcp",
+        .name = "automation-mcp",
         .use_llvm = dev_use_llvm,
         .use_lld = dev_use_lld,
         .root_module = b.createModule(.{
-            .root_source_file = b.path("framework/mcp_main.zig"),
+            .root_source_file = b.path("games/fgo/host/mcp_main.zig"),
             .target = target,
             .optimize = optimize,
             .strip = strip,
@@ -242,8 +242,8 @@ pub fn build(b: *std.Build) void {
     });
     const server_dev_install = b.addInstallArtifact(server_dev_exe, .{});
     const mcp_dev_install = b.addInstallArtifact(mcp_dev_exe, .{});
-    const dev_server_step = b.step("dev-server", "Fast dev build: only fgo-server (self-hosted backend unless -Ddev_llvm=true)");
-    const dev_mcp_step = b.step("dev-mcp", "Fast dev build: only fgo-mcp (self-hosted backend unless -Ddev_llvm=true)");
+    const dev_server_step = b.step("dev-server", "Fast dev build: only automation-server (self-hosted backend unless -Ddev_llvm=true)");
+    const dev_mcp_step = b.step("dev-mcp", "Fast dev build: only automation-mcp (self-hosted backend unless -Ddev_llvm=true)");
     dev_server_step.dependOn(&server_dev_install.step);
     dev_mcp_step.dependOn(&mcp_dev_install.step);
     dev_server_step.dependOn(&install_stb.step);
@@ -257,7 +257,7 @@ pub fn build(b: *std.Build) void {
 
     // flow-types：从 Zig FlowContext 契约 + NativeRegistry 元数据生成 d.ts（自研后端工具，~4s）。
     const flow_types_exe = b.addExecutable(.{
-        .name = "fgo-flow-types",
+        .name = "automation-flow-types",
         .use_llvm = false,
         .use_lld = false,
         .root_module = b.createModule(.{
@@ -271,11 +271,11 @@ pub fn build(b: *std.Build) void {
         }),
     });
     const flow_types_cmd = b.addRunArtifact(flow_types_exe);
-    const flow_types_step = b.step("flow-types", "Generate games/fgo/types/fgo.d.ts from Zig contract");
+    const flow_types_step = b.step("flow-types", "Generate games/fgo/types/fgo.d.ts from Zig contract + game fragment");
     flow_types_step.dependOn(&flow_types_cmd.step);
     flow_types_cmd.addPassthruArgs();
 
-    const run_step = b.step("run", "Run fgo-server");
+    const run_step = b.step("run", "Run automation-server");
     const run_cmd = b.addRunArtifact(exe);
     run_step.dependOn(&run_cmd.step);
     run_cmd.step.dependOn(b.getInstallStep());

@@ -102,7 +102,7 @@ fn sendEvent(session: *Session, seq: u64, event: []const u8, data: []const u8) v
 }
 
 fn sendHello(session: *Session, last_seq: u64) void {
-    const out = std.fmt.allocPrint(alloc, "{{\"v\":1,\"type\":\"hello\",\"protocol\":1,\"server\":\"fgo-next\",\"seq\":{d}}}", .{last_seq}) catch return;
+    const out = std.fmt.allocPrint(alloc, "{{\"v\":1,\"type\":\"hello\",\"protocol\":{d},\"server\":\"automation\",\"seq\":{d}}}", .{ api.protocol_version, last_seq }) catch return;
     defer alloc.free(out);
     sendText(session, out);
 }
@@ -292,16 +292,26 @@ fn handleText(session: *Session, text: []const u8) void {
             sendResultError(session, id, "reload templates failed");
             return;
         };
-        const strategies = session.engine.reloadStrategies("") catch {
+        const sr = session.engine.reloadStrategies(alloc, "") catch {
             sendResultError(session, id, "reload strategies failed");
             return;
         };
-        const raw = std.fmt.allocPrint(alloc, "{{\"ok\":true,\"templates\":{d},\"strategies\":{d}}}", .{ templates, strategies }) catch {
+        defer if (sr.extra_json.len > 0) alloc.free(sr.extra_json);
+        var aw = std.Io.Writer.Allocating.init(alloc);
+        defer aw.deinit();
+        aw.writer.print("{{\"ok\":true,\"templates\":{d},\"strategies\":{d},\"game\":", .{ templates, sr.count }) catch {
             sendResultError(session, id, "oom");
             return;
         };
-        defer alloc.free(raw);
-        sendResultRaw(session, id, raw);
+        aw.writer.writeAll(if (sr.extra_json.len > 0) sr.extra_json else "{}") catch {
+            sendResultError(session, id, "oom");
+            return;
+        };
+        aw.writer.writeAll("}") catch {
+            sendResultError(session, id, "oom");
+            return;
+        };
+        sendResultRaw(session, id, aw.writer.buffered());
     } else if (std.mem.eql(u8, cmd, "set_preview")) {
         const enabled = optBool(args, "enabled", false);
         if (args) |a| {
@@ -372,15 +382,61 @@ fn handleText(session: *Session, text: []const u8) void {
         };
         defer alloc.free(raw);
         sendResultRaw(session, id, raw);
-    } else if (std.mem.eql(u8, cmd, "probe_ap")) {
-        session.engine.probeTerminalHud();
-        const snap = session.engine.snapshot();
-        const raw = std.fmt.allocPrint(alloc, "{{\"ok\":true,\"ap_current\":{d},\"ap_max\":{d},\"master_level\":{d}}}", .{ snap.ap_current, snap.ap_max, snap.master_level }) catch {
+    } else if (std.mem.eql(u8, cmd, "invoke")) {
+        const cap_id = argString(args, "capability") orelse {
+            sendResultError(session, id, "missing capability");
+            return;
+        };
+        const cap_args_val = argValue(args, "args");
+        const cap_args_value = if (cap_args_val) |v| v else std.json.Value{ .object = .empty };
+        const cap_args_json = std.json.Stringify.valueAlloc(alloc, cap_args_value, .{}) catch {
+            sendResultError(session, id, "capability args serialize failed");
+            return;
+        };
+        defer alloc.free(cap_args_json);
+        var res_aw = std.Io.Writer.Allocating.init(alloc);
+        defer res_aw.deinit();
+        const found = session.engine.invokeCapability(alloc, cap_id, cap_args_json, &res_aw.writer) catch |err| {
+            var ebuf: [192]u8 = undefined;
+            const msg = std.fmt.bufPrint(&ebuf, "capability failed: {s}", .{@errorName(err)}) catch "capability failed";
+            sendResultError(session, id, msg);
+            return;
+        };
+        if (!found) {
+            sendResultError(session, id, "unknown capability");
+            return;
+        }
+        var raw_aw = std.Io.Writer.Allocating.init(alloc);
+        defer raw_aw.deinit();
+        const rw = &raw_aw.writer;
+        rw.writeAll("{\"ok\":true,\"capability\":\"") catch {
             sendResultError(session, id, "oom");
             return;
         };
-        defer alloc.free(raw);
-        sendResultRaw(session, id, raw);
+        api.writeJsonStringContent(rw, cap_id) catch {
+            sendResultError(session, id, "oom");
+            return;
+        };
+        rw.writeAll("\",\"result\":") catch {
+            sendResultError(session, id, "oom");
+            return;
+        };
+        if (res_aw.writer.buffered().len > 0) {
+            rw.writeAll(res_aw.writer.buffered()) catch {
+                sendResultError(session, id, "oom");
+                return;
+            };
+        } else {
+            rw.writeAll("null") catch {
+                sendResultError(session, id, "oom");
+                return;
+            };
+        }
+        rw.writeAll("}") catch {
+            sendResultError(session, id, "oom");
+            return;
+        };
+        sendResultRaw(session, id, rw.buffered());
     } else {
         sendResultError(session, id, "unknown cmd");
     }

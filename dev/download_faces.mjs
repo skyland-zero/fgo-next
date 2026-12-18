@@ -6,7 +6,7 @@ import { readFile, writeFile, mkdir, stat } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 const ROOT = new URL('..', import.meta.url).pathname.replace(/^\/(.:)/, '$1');
 const OUT = ROOT + '/games/fgo/assets/portraits-src';
-const UA = { 'user-agent': 'fgo-next/dev-download_faces (personal automation project)' };
+const UA = { 'user-agent': 'automation/dev-download_faces (personal automation project)' };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 await mkdir(OUT, { recursive: true });
 const tsv = await readFile(ROOT + '/games/fgo/tables/servantlist.tsv', 'utf8');

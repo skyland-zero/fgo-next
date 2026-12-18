@@ -1,10 +1,10 @@
 //! 模板图商店：按名懒加载 + 缓存 + 热重载（2026-12-13 切片 1 落地加载）。
 //!
-//! 语义对齐 FGO-py（IMG/IMG_CN 家族）与 MaaFramework 的资源覆盖：
+//! 模板资源覆盖语义：
 //!   - 模板以 IMREAD_UNCHANGED 等价方式读入（stb 解码 4 通道），RGB 作匹配图、
-//!     alpha>127 作 mask（FGO-py 把 alpha 通道直接喂给 matchTemplate 的 mask）；
+//!     alpha>127 作 mask；
 //!   - 区服子目录（cn/jp/na/tw）优先：先找 dir/<region>/<name>.png，不存在回退
-//!     dir/<name>.png（与 FGO-py 的 IMG_CN 子类覆盖同语义；本机资源 cn/attack.png
+//!     dir/<name>.png（区域覆盖；区域名完全由 game.json 配置）
 //!     不存在时自动回退基底）；
 //!   - 懒加载：首次 load 才读盘解码，之后命中缓存；
 //!     reload 清空缓存（调用方持有的模板指针在 reload 后失效，任务运行中禁 reload，
@@ -466,9 +466,9 @@ fn countInDir(io: std.Io, dir_path: []const u8, depth: usize) usize {
 
 test "回退目录：主目录缺失时从 fallback 加载" {
     const testing = std.testing;
-    var store = TemplateStore.init(testing.allocator, testing.io, "games/fgo/templates");
+    var store = TemplateStore.init(testing.allocator, testing.io, "test-fixtures/templates");
     defer store.deinit();
-    store.setFallback("games/fgo/templates");
+    store.setFallback("test-fixtures/templates");
     const t = store.load("attack") catch |err| {
         if (err == error.FileNotFound) return error.SkipZigTest;
         return err;
@@ -484,7 +484,7 @@ test "回退目录：主目录缺失时从 fallback 加载" {
 
 test "reload 清缓存并数文件（不存在的目录记 0）" {
     const testing = std.testing;
-    var store = TemplateStore.init(testing.allocator, testing.io, "games/fgo/templates-definitely-missing-xyz");
+    var store = TemplateStore.init(testing.allocator, testing.io, "test-fixtures/templates-definitely-missing-xyz");
     defer store.deinit();
 
     // 手工塞一个缓存条目，reload 应清掉
@@ -503,7 +503,7 @@ test "reload 清缓存并数文件（不存在的目录记 0）" {
 
 test "扫描模板目录数得到正数" {
     const testing = std.testing;
-    var store = TemplateStore.init(testing.allocator, testing.io, "games/fgo/templates");
+    var store = TemplateStore.init(testing.allocator, testing.io, "test-fixtures/templates");
     defer store.deinit();
     const n = try store.reload();
     try testing.expect(n > 0);
@@ -513,7 +513,7 @@ test "扫描模板目录数得到正数" {
 test "load attack 模板并缓存命中同一指针" {
     const testing = std.testing;
     const alloc = testing.allocator;
-    var store = TemplateStore.init(alloc, testing.io, "games/fgo/templates");
+    var store = TemplateStore.init(alloc, testing.io, "test-fixtures/templates");
     defer store.deinit();
 
     const t1 = store.load("attack") catch |err| {
@@ -538,7 +538,7 @@ test "load attack 模板并缓存命中同一指针" {
 
 test "load 不存在的模板返回 FileNotFound" {
     const testing = std.testing;
-    var store = TemplateStore.init(testing.allocator, testing.io, "games/fgo/templates");
+    var store = TemplateStore.init(testing.allocator, testing.io, "test-fixtures/templates");
     defer store.deinit();
     try testing.expectError(error.FileNotFound, store.load("definitely_missing_template_xyz"));
     try testing.expectError(error.FileNotFound, store.loadImage("definitely_missing_template_xyz"));
@@ -547,7 +547,7 @@ test "load 不存在的模板返回 FileNotFound" {
 test "loadImage 返回 attack 原图四通道" {
     const testing = std.testing;
     const alloc = testing.allocator;
-    var store = TemplateStore.init(alloc, testing.io, "games/fgo/templates");
+    var store = TemplateStore.init(alloc, testing.io, "test-fixtures/templates");
     defer store.deinit();
     var img = store.loadImage("attack") catch |err| {
         if (err == error.FileNotFound) return error.SkipZigTest;
@@ -562,7 +562,7 @@ test "loadImage 返回 attack 原图四通道" {
 
 test "区服子目录不存在该模板时回退基底" {
     const testing = std.testing;
-    var store = TemplateStore.init(testing.allocator, testing.io, "games/fgo/templates");
+    var store = TemplateStore.init(testing.allocator, testing.io, "test-fixtures/templates");
     defer store.deinit();
     store.region = "cn"; // cn/attack.png 不存在，应回退到基底 attack.png
     const t = store.load("attack") catch |err| {
@@ -575,7 +575,7 @@ test "区服子目录不存在该模板时回退基底" {
 test "names 列出 material 子目录并排序" {
     const testing = std.testing;
     const alloc = testing.allocator;
-    var store = TemplateStore.init(alloc, testing.io, "games/fgo/templates");
+    var store = TemplateStore.init(alloc, testing.io, "test-fixtures/templates");
     defer store.deinit();
     const list = store.names("material") catch |err| {
         if (err == error.FileNotFound) return error.SkipZigTest;

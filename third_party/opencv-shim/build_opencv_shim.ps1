@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  构建裁剪版 OpenCV 静态 shim DLL（fgo_opencv_shim.dll，约 5.4 MB）。
+  构建裁剪版 OpenCV 静态 shim DLL（automation_opencv_shim.dll，约 5.4 MB）。
 
 .DESCRIPTION
   只编 core+imgproc 两个模块（imgproc 的依赖 geometry/flann 自动带上），
@@ -24,7 +24,7 @@
   已配置好的静态构建目录（复用时存在 opencv_imgproc*.lib 即跳过配置与构建）。
 
 .PARAMETER OutDir
-  产物输出目录（默认 ./prebuilt：fgo_opencv_shim.dll/.lib + LICENSE）。
+  产物输出目录（默认 ./prebuilt：automation_opencv_shim.dll/.lib + LICENSE）。
 
 .EXAMPLE
   pwsh -File third_party/opencv-shim/build_opencv_shim.ps1
@@ -107,8 +107,8 @@ if (-not $vcvars) { throw 'vcvars64.bat not found (需要 VS2022 BuildTools)' }
 $batPath = Join-Path $WorkDir 'build_shim.bat'
 $shimCpp = Join-Path $Root 'shim.cpp'
 $shimObj = Join-Path $WorkDir 'shim.obj'
-$dllOut  = Join-Path $OutDir 'fgo_opencv_shim.dll'
-$libOut  = Join-Path $OutDir 'fgo_opencv_shim.lib'
+$dllOut  = Join-Path $OutDir 'automation_opencv_shim.dll'
+$libOut  = Join-Path $OutDir 'automation_opencv_shim.lib'
 $incCore    = Join-Path $SourceDir 'modules/core/include'
 $incImgproc = Join-Path $SourceDir 'modules/imgproc/include'
 $incGeom    = Join-Path $SourceDir 'modules/geometry/include'

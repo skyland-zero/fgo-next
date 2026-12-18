@@ -8,7 +8,7 @@ import { existsSync } from 'node:fs';
 
 const ROOT = new URL('..', import.meta.url).pathname.replace(/^\/(.:)/, '$1');
 const OUT = ROOT + '/games/fgo/assets/cards-src';
-const UA = { 'user-agent': 'fgo-next/dev-download_cards (personal automation project)' };
+const UA = { 'user-agent': 'automation/dev-download_cards (personal automation project)' };
 
 async function getBytes(url, tries = 3) {
   let lastErr = null;

@@ -1,10 +1,12 @@
-//! 生成 FlowContext / NativeTaskId 的 TypeScript 类型声明（从 Zig 契约单一来源）。
-//! 由 `zig build flow-types`（dev/gen_flow_types.zig）调用，输出 games/fgo/types/fgo.d.ts。
+//! FlowContext / NativeTaskId TypeScript declaration generator.
+//! Called by `zig build flow-types` (dev/gen_flow_types.zig); game-specific hook
+//! declarations are passed in as an extra TypeScript fragment by the game pack.
 
 const std = @import("std");
+const api = @import("../protocol/api.zig");
 const native_registry = @import("native_registry.zig");
 
-pub fn generate(allocator: std.mem.Allocator, tasks: []const native_registry.TaskMeta) ![]u8 {
+pub fn generate(allocator: std.mem.Allocator, tasks: []const native_registry.TaskMeta, extra_types: []const u8) ![]u8 {
     var aw = std.Io.Writer.Allocating.init(allocator);
     errdefer aw.deinit();
     const w = &aw.writer;
@@ -21,11 +23,11 @@ pub fn generate(allocator: std.mem.Allocator, tasks: []const native_registry.Tas
         \\}
         \\
         \\export interface Hit {
-        \\  /** match 产生的一次性命中 token；只能交给 tapHit，不能伪造坐标。 */
+        \\  /** Opaque token returned by match; only tapHit() may consume it. */
         \\  readonly id: number;
         \\  readonly name: string;
         \\  readonly score: number;
-        \\  /** 点击目标中心（1280x720 基准坐标）。 */
+        \\  /** Hit center in 1280x720 standard coordinates. */
         \\  readonly x: number;
         \\  readonly y: number;
         \\}
@@ -49,72 +51,33 @@ pub fn generate(allocator: std.mem.Allocator, tasks: []const native_registry.Tas
         \\  readonly runId: number;
         \\
         \\  log(level: LogLevel, message: string): void;
-        \\  /** 等待毫秒；取消时抛出异常。 */
         \\  sleep(ms: number): void;
-        \\  /** 抓一帧（设备缺失时抛出异常）。 */
         \\  refresh(): FrameInfo;
-        \\  /**
-        \\   * 在当前帧匹配模板。
-        \\   * 阈值优先级：显式 threshold > 模板 <name>.meta.json 的 threshold > fail-closed。
-        \\   * 模板未在 flow.json capabilities.templates 白名单内会抛异常。
-        \\   */
         \\  match(name: string, threshold?: number): Hit | null;
-        \\  /** 当前帧按名称顺序匹配多个模板，返回首个命中。 */
         \\  matchAny(names: string[], threshold?: number): Hit | null;
-        \\  /** 每次 refresh 后 matchAny；超时返回 null；取消抛异常。 */
         \\  waitFor(names: string[], opts?: { timeout?: number; interval?: number; threshold?: number }): Hit | null;
-        \\  /** 点击 match 返回的命中中心；token 无效/过期抛异常（禁止伪造坐标）。 */
         \\  tapHit(hit: Hit): void;
-        \\  /** 当前任务是否已请求取消。 */
         \\  cancelled(): boolean;
-        \\  /** 抛出失败终止本次流程。 */
         \\  fail(message: string): never;
-        \\  /**
-        \\   * 调用游戏 native 任务/操作（需在 flow.json capabilities.native_tasks 白名单内）。
-        \\   * argsJson 为可选 JSON 字符串，默认 "{}"。
-        \\   */
         \\  runNative(taskId: NativeTaskId | string, argsJson?: string): void;
-        \\  /**
-        \\   * 安全点保存可 JSON 序列化状态。若注册表已有新版本，运行在此中止并由
-        \\   * Engine 用新版本 resume(ctx, state) 继续；同版本时仅校验并继续。
-        \\   */
         \\  checkpoint(state: unknown): void;
         \\}
         \\
-        \\export interface TurnHookState {
-        \\  readonly turn: number;
-        \\  readonly max_turns: number;
-        \\  readonly strategy: "smart" | "classic";
-        \\  readonly profile: "fast" | "safe";
-        \\}
-        \\
-        \\export interface TurnHookDecision {
-        \\  /** true=中止本场战斗（won=false, aborted=true）。 */
-        \\  stop?: boolean;
-        \\  /** 从下一回合起切换策略。 */
-        \\  strategy?: "smart" | "classic";
-        \\  /** 从下一回合起切换识别/节奏档位。 */
-        \\  profile?: "fast" | "safe";
-        \\  /** 覆盖本场单场回合上限。 */
-        \\  max_turns?: number;
-        \\}
-        \\
-        \\export interface FlowHooks {
-        \\  /**
-        \\   * 原生循环在安全点反向调用：战斗每回合开始前触发。
-        \\   * 未定义该 hook 时原生循环照常运行；hook 抛错/非法返回值 fail-closed 中止战斗。
-        \\   */
-        \\  onTurn?(ctx: FlowContext, state: TurnHookState): void | TurnHookDecision | Promise<void | TurnHookDecision>;
-        \\}
+        \\/** Extended by game packs via declaration merging. */
+        \\export interface FlowHooks {}
         \\
         \\export interface FlowModule {
         \\  run(ctx: FlowContext): void | Promise<void>;
-        \\  /** 可选：热重载迁移恢复入口（state 为 checkpoint 保存并 JSON 解析后的对象）。 */
         \\  resume?(ctx: FlowContext, state: unknown): void | Promise<void>;
-        \\  /** 可选：供 native 循环反向调用的 hooks（如 onTurn）。 */
         \\  hooks?: FlowHooks;
         \\}
         \\
+    );
+    if (extra_types.len > 0) {
+        try w.writeAll(extra_types);
+        try w.writeAll("\n");
+    }
+    try w.writeAll(
         \\export const nativeTasks: readonly { id: NativeTaskId; title: string; description: string }[] = [
     );
     for (tasks) |t| {
@@ -129,5 +92,3 @@ pub fn generate(allocator: std.mem.Allocator, tasks: []const native_registry.Tas
     try w.writeAll("\n];\n");
     return aw.toOwnedSlice();
 }
-
-const api = @import("../protocol/api.zig");

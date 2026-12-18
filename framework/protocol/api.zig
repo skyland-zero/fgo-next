@@ -4,7 +4,7 @@
 //! 前端 ui/src/types.ts 与本文件一一镜像；改一处必须改两处。
 //! 本文件只放纯数据，不依赖任何实现。
 
-pub const protocol_version: u32 = 1;
+pub const protocol_version: u32 = 2;
 pub const server_version: []const u8 = "0.1.0";
 
 // 默认端口 60715：含生日 0715（6|0715）。该号落在 IANA Dynamic 段
@@ -16,6 +16,7 @@ pub const dev_addr: []const u8 = "127.0.0.1:60716";
 
 pub const status_route = "/api/status";
 pub const version_route = "/api/version";
+pub const game_route = "/api/game";
 pub const devices_route = "/api/devices";
 pub const connect_route = "/api/device/connect";
 pub const tasks_route = "/api/tasks";
@@ -43,14 +44,6 @@ pub const Status = struct {
     stage: []const u8 = "",
     turn: i64 = 0,
     progress: []const u8 = "",
-    /// 终端 HUD 探测缓存（-1=未知）：体力当前/上限、御主等级、四种果实持有数。
-    ap_current: i64 = -1,
-    ap_max: i64 = -1,
-    master_level: i64 = -1,
-    apples_gold: i64 = -1,
-    apples_silver: i64 = -1,
-    apples_copper: i64 = -1,
-    apples_blue: i64 = -1,
     updated_at: []const u8 = "",
 };
 
@@ -104,7 +97,7 @@ pub const NotifyChannelConfig = struct {
     webhook_secret: []const u8 = "",
     allowed_users: []const []const u8 = &.{},
     realtime: bool = true,
-    notify_events: []const []const u8 = &.{ "start", "stop", "error", "ap", "progress" },
+    notify_events: []const []const u8 = &.{ "start", "stop", "error", "progress" },
     progress_cooldown_s: i64 = 60,
     /// 自动日志推送间隔（秒，0=关闭；仅在有新日志时推送消息卡片，默认 60）。
     log_push_interval_s: i64 = 60,
@@ -187,5 +180,5 @@ test "默认端口包含生日并落在顺延区间内" {
     const testing = @import("std").testing;
     try testing.expectEqualStrings("127.0.0.1:60715", default_addr);
     try testing.expectEqualStrings("127.0.0.1:60716", dev_addr);
-    try testing.expectEqual(@as(u32, 1), protocol_version);
+    try testing.expectEqual(@as(u32, 2), protocol_version);
 }

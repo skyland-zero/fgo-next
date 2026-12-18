@@ -114,7 +114,7 @@ export function SettingsDialog() {
 
           <View class="gap-1">
             <Text class="text-[12.5px] font-normal text-foreground">
-              鉴权令牌 X-Fgo-Token（可选）
+              鉴权令牌 X-Api-Token（可选）
             </Text>
             <FieldInput
               value={backendToken()}

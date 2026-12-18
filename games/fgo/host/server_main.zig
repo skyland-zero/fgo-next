@@ -1,4 +1,4 @@
-//! fgo-server 入口（骨架）：参数解析 + 监听 + 每连接一线程。
+//! automation-server 入口（FGO 游戏包 host）：参数解析 + 监听 + 每连接一线程。
 //!
 //! 默认监听 127.0.0.1:60715。60715 落在 Windows 临时端口段内，
 //! 因此绑定被占时顺延尝试后续 9 个端口并在日志打出实际端口，
@@ -83,35 +83,22 @@ fn makeIpAddress(a: ListenAddr, port: u16) std.Io.net.IpAddress {
 }
 
 const usage =
-    "fgo-server (skeleton)\n" ++
+    "automation-server (FGO game host)\n" ++
     "  -addr <host:port>   listen address (default {s})\n" ++
     "  -adb <path>         adb executable (default adb from PATH)\n" ++
-    "  -game <dir>         game pack dir (game.json: templates/flows/ocr; explicit flags override)\n" ++
+    "  -game <dir>         game pack dir (default games/fgo; templates/flows/ocr; explicit flags override)\n" ++
     "  -templates <dir>    template dir (default games/fgo/templates or game pack)\n" ++
     "  -templates-fallback <dir>  fallback template dir (optional)\n" ++
     "  -ocr <dir>          OCR model dir (default assets/ocr)\n" ++
     "  -flows <dir>        TS/JS flow dir (default games/fgo/flows)\n" ++
-    "  -token <token>      require X-Fgo-Token header (or env only via flag for now)\n" ++
-    "  -notify-config <file>  notification config path (default %LOCALAPPDATA%\\fgo-next\\notify.json)\n" ++
-    "  -log-file <file>    log file path (default logs/fgo-server.log; 10MB rotate, 3 backups)\n" ++
+    "  -token <token>      require X-Api-Token header\n" ++
+    "  -notify-config <file>  notification config path (default %LOCALAPPDATA%\\automation\\notify.json)\n" ++
+    "  -log-file <file>    log file path (default logs/automation-server.log; 10MB rotate, 3 backups)\n" ++
     "  -h, --help          show this help\n";
-
-fn shrinkStdIoStack(io: std.Io) void {
-    // Zig 0.17 start.zig 用 std.Io.Threaded 提供 init.io，默认工作线程栈 16 MB；
-    // Windows 上经 NtCreateThreadEx 整段提交，每 worker 占 16 MB。入口先降为 1 MB。
-    const ud = io.userdata orelse return;
-    const threaded: *std.Io.Threaded = @ptrCast(@alignCast(ud));
-    threaded.stack_size = 1024 * 1024;
-    // 标准库 process.run/MultiReader 等会用 io.async 起 worker；默认上限=CPU-1 会
-    // 常驻多个 1 MB 栈线程。业务代码本身不直接用 io.async/concurrent，限到 2 即可
-    // 覆盖双管道读取（stdout+stderr），其余任务按 std 语义内联执行。
-    threaded.async_limit = .limited(2);
-    threaded.concurrent_limit = .limited(2);
-}
 
 pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
-    shrinkStdIoStack(init.io);
+    fgo.host.shrinkStdIoStack(init.io);
     const io = init.io;
     const args = try init.minimal.args.toSlice(arena);
 
@@ -124,7 +111,7 @@ pub fn main(init: std.process.Init) !void {
     var game_dir_opt: ?[]const u8 = null;
     var token: []const u8 = "";
     var notify_config: []const u8 = "";
-    var log_file: []const u8 = "logs/fgo-server.log";
+    var log_file: []const u8 = "logs/automation-server.log";
 
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
@@ -168,17 +155,24 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 
-    var templates_dir: []const u8 = templates_opt orelse "games/fgo/templates";
-    var ocr_dir: []const u8 = ocr_opt orelse "assets/ocr";
-    var flow_dir: []const u8 = flow_opt orelse "games/fgo/flows";
-    if (game_dir_opt) |gd| {
-        const gp = fgo.game_pack.load(arena, io, gd) catch |err| {
-            std.debug.print("invalid game pack '{s}': {s}\n", .{ gd, @errorName(err) });
-            return err;
-        };
-        templates_dir = templates_opt orelse gp.templates;
-        flow_dir = flow_opt orelse gp.flows;
-        ocr_dir = ocr_opt orelse gp.ocr;
+    const game_dir = game_dir_opt orelse "games/fgo";
+    const resolved = fgo.host.resolveGame(arena, io, .{
+        .game_dir = game_dir,
+        .game_dir_explicit = game_dir_opt != null,
+        .templates_opt = templates_opt,
+        .ocr_opt = ocr_opt,
+        .flow_opt = flow_opt,
+        .default_templates = "games/fgo/templates",
+        .default_flows = "games/fgo/flows",
+        .default_ocr = "assets/ocr",
+    }) catch |err| {
+        std.debug.print("invalid game pack '{s}': {s}\n", .{ game_dir, @errorName(err) });
+        return err;
+    };
+    const templates_dir = resolved.templates_dir;
+    const ocr_dir = resolved.ocr_dir;
+    const flow_dir = resolved.flow_dir;
+    if (resolved.pack) |gp| {
         std.debug.print("[info] game pack {s} ({s}) templates={s} flows={s} ocr={s}\n", .{ gp.id, gp.display_name, templates_dir, flow_dir, ocr_dir });
     }
 
@@ -203,7 +197,7 @@ pub fn main(init: std.process.Init) !void {
     };
     defer server.deinit(io);
 
-    std.debug.print("[info] fgo-server listening {s}:{d} (templates={s} ocr={s})\n", .{
+    std.debug.print("[info] automation-server listening {s}:{d} (templates={s} ocr={s})\n", .{
         if (std.mem.eql(u8, addr_spec[0 .. std.mem.lastIndexOfScalar(u8, addr_spec, ':') orelse 0], "")) "0.0.0.0" else addr_spec[0 .. std.mem.lastIndexOfScalar(u8, addr_spec, ':') orelse 0],
         chosen_port,
         templates_dir,
@@ -213,10 +207,10 @@ pub fn main(init: std.process.Init) !void {
     const page = std.heap.smp_allocator;
     var eng = engine_mod.Engine.init(page, io, adb_path, templates_dir);
     eng.setLogFile(log_file);
+    fgo.host.applyGamePack(arena, io, &eng, &resolved);
     eng.setTemplatesFallback(templates_fallback);
-    eng.setFlowDir(flow_dir);
-    eng.initOcr(ocr_dir);
-    fgo_game.register(&eng);
+    var game_host = fgo.GameHost.init(&eng);
+    fgo_game.install(&game_host);
 
     // 通知中枢：可插拔渠道（飞书为第一个实现），配置多类型时全部推送。
     var hub = notify_mod.Hub.init(page, io, &eng);

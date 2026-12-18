@@ -469,8 +469,9 @@ export function HomeOverview() {
     profileDialogOpen.set(false);
   };
 
+  const gameState = () => status().game?.state ?? {};
   const realAp = () => {
-    const s = status();
+    const s = gameState();
     const c = s.ap_current ?? -1;
     return c >= 0 ? { cur: c, max: s.ap_max ?? -1 } : null;
   };
@@ -563,7 +564,7 @@ export function HomeOverview() {
                           class="text-[11px] font-normal text-[#005A9E] dark:text-[#93C5FD]"
                           style={{ fontVariant: ["tabular-nums"] }}
                         >
-                          Lv.{(status().master_level ?? -1) >= 0 ? status().master_level : profile().level}
+                          Lv.{(gameState().master_level ?? -1) >= 0 ? gameState().master_level : profile().level}
                         </Text>
                       </View>
                     </View>
@@ -735,7 +736,7 @@ export function HomeOverview() {
                       class="text-[12px] font-normal text-foreground"
                       style={{ fontVariant: ["tabular-nums"] }}
                     >
-                      金 {fruitDisplay(status().apples_gold, profile().applesGold)}
+                      金 {fruitDisplay(gameState().apples_gold, profile().applesGold)}
                     </Text>
                   </View>
                   <View class="flex-1 flex-row items-center gap-1.5">
@@ -744,7 +745,7 @@ export function HomeOverview() {
                       class="text-[12px] font-normal text-foreground"
                       style={{ fontVariant: ["tabular-nums"] }}
                     >
-                      银 {fruitDisplay(status().apples_silver, profile().applesSilver)}
+                      银 {fruitDisplay(gameState().apples_silver, profile().applesSilver)}
                     </Text>
                   </View>
                 </View>
@@ -755,7 +756,7 @@ export function HomeOverview() {
                       class="text-[12px] font-normal text-foreground"
                       style={{ fontVariant: ["tabular-nums"] }}
                     >
-                      铜 {fruitDisplay(status().apples_copper, profile().applesBronze)}
+                      铜 {fruitDisplay(gameState().apples_copper, profile().applesBronze)}
                     </Text>
                   </View>
                   <View class="flex-1 flex-row items-center gap-1.5">
@@ -764,7 +765,7 @@ export function HomeOverview() {
                       class="text-[12px] font-normal text-foreground"
                       style={{ fontVariant: ["tabular-nums"] }}
                     >
-                      青 {fruitDisplay(status().apples_blue, profile().applesBlue)}
+                      青 {fruitDisplay(gameState().apples_blue, profile().applesBlue)}
                     </Text>
                   </View>
                 </View>

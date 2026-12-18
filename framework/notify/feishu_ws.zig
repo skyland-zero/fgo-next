@@ -397,7 +397,7 @@ fn handlePayload(s: *Session, payload: []const u8) !void {
 
     const h = hooks orelse return;
     if (std.mem.eql(u8, text, "/help") or std.mem.eql(u8, text, "帮助")) {
-        try reply(s, chat_id, "fgo-next 命令：\n/status 状态\n/tasks 任务列表\n/start <任务id> 启动\n/stop 停止\n/logs [n] 最近日志\n/bind 绑定当前会话为通知目标");
+        try reply(s, chat_id, "automation 命令：\n/status 状态\n/tasks 任务列表\n/start <任务id> 启动\n/stop 停止\n/logs [n] 最近日志\n/bind 绑定当前会话为通知目标");
     } else if (std.mem.eql(u8, text, "/status") or std.mem.eql(u8, text, "状态")) {
         const out = try h.status(h.ptr, alloc);
         defer alloc.free(out);

@@ -106,7 +106,7 @@ pub const OrtOcr = struct {
 
         {
             var tmp: ?*c.OrtEnv = null;
-            self.check(self.api.CreateEnv.?(c.ORT_LOGGING_LEVEL_FATAL, "fgo", &tmp)) catch return error.OrtUnavailable;
+            self.check(self.api.CreateEnv.?(c.ORT_LOGGING_LEVEL_FATAL, "automation", &tmp)) catch return error.OrtUnavailable;
             self.env = tmp.?;
         }
         errdefer self.api.ReleaseEnv.?(self.env);
@@ -140,7 +140,7 @@ pub const OrtOcr = struct {
         // 默认 2 线程：OCR 密集窗口实测 CPU 15.4→10.1s，任务墙钟不慢；
         // 1 线程仅再省 ~0.5s CPU 却让剧情跳过慢 2.5s，0=ORT 默认线程数。
         var rec_threads: i32 = 2;
-        if (env.getAlloc(allocator, "FGO_OCR_THREADS")) |v| {
+        if (env.getAlloc(allocator, "AUTOMATION_OCR_THREADS")) |v| {
             defer allocator.free(v);
             rec_threads = std.fmt.parseInt(i32, v, 10) catch 2;
         }
@@ -511,7 +511,7 @@ pub const OrtOcr = struct {
     }
 
     fn areaLocked(self: *OrtOcr, alloc: std.mem.Allocator, img: *const vision.RgbaImage, filter: ocr_mod.AreaFilter) ocr_mod.OcrError![][]const u8 {
-        const dbg = env.isSet(alloc, "FGO_OCR_BOX_DEBUG");
+        const dbg = env.isSet(alloc, "AUTOMATION_OCR_BOX_DEBUG");
         const t0: i64 = if (dbg) @intCast(@divTrunc(std.Io.Timestamp.now(self.io, .awake).toNanoseconds(), 1_000_000)) else 0;
         self.ensureDetLocked();
         const det = self.det orelse return error.OcrUnavailable;
@@ -671,10 +671,10 @@ fn tryLoad(allocator: std.mem.Allocator, path: []const u8) ?HANDLE {
 }
 
 fn loadDll(allocator: std.mem.Allocator, ocr_dir: []const u8) InitError!HANDLE {
-    if (env.getAlloc(allocator, "FGO_ORT_DLL")) |s| {
+    if (env.getAlloc(allocator, "AUTOMATION_ORT_DLL")) |s| {
         defer allocator.free(s);
         if (tryLoad(allocator, s)) |h| return h;
-        std.debug.print("[warn] ocr: FGO_ORT_DLL 加载失败: {s}\n", .{s});
+        std.debug.print("[warn] ocr: AUTOMATION_ORT_DLL 加载失败: {s}\n", .{s});
     }
     if (tryLoad(allocator, "onnxruntime.dll")) |h| return h;
     const joined = std.fs.path.join(allocator, &.{ ocr_dir, "onnxruntime.dll" }) catch return error.OutOfMemory;
@@ -1177,8 +1177,8 @@ test "裁剪宽计算" {
 
 test "ort 门控实测 rec" {
     const testing = std.testing;
-    if (!env.isSet(testing.allocator, "FGO_OCR_TEST")) return error.SkipZigTest;
-    const dir_env = env.getAlloc(testing.allocator, "FGO_OCR_DIR");
+    if (!env.isSet(testing.allocator, "AUTOMATION_OCR_TEST")) return error.SkipZigTest;
+    const dir_env = env.getAlloc(testing.allocator, "AUTOMATION_OCR_DIR");
     defer if (dir_env) |d| testing.allocator.free(d);
     const dir: []const u8 = dir_env orelse "assets/ocr";
     const impl = try OrtOcr.init(testing.allocator, testing.io, dir);

@@ -6,6 +6,7 @@ import {
   DEFAULT_BASE_URL,
   connectDevice as apiConnectDevice,
   fetchDevices as apiFetchDevices,
+  fetchGameMeta,
   fetchNotifyConfig,
   fetchScreenshotInfo,
   fetchServantCatalog,
@@ -28,7 +29,8 @@ import {
 } from "./mockData";
 import type {
   DeviceInfo,
-  FgoEvent,
+  GameMeta,
+  ServerEvent,
   NotifyConfig,
   NotifyRegisterBegin,
   NotifyStatus,
@@ -54,10 +56,16 @@ export type TaskFilterMode = "all" | "ready";
 export type GroupFilterMode = "all" | "战斗相关" | "日常行为" | "基础流程" | "其他";
 
 const LOG_LIMIT = 300;
-const STORAGE_OPTS_KEY = "fgo_next_mock_task_opts_v1";
-const STORAGE_PREFS_KEY = "fgo_next_ui_prefs_v8";
-const STORAGE_PROFILE_KEY = "fgo_next_account_profile_v1";
-const STORAGE_NOTIFY_KEY = "fgo_next_notify_draft_v1";
+const STORAGE_OPTS_KEY = "automation_mock_task_opts_v1";
+const STORAGE_PREFS_KEY = "automation_ui_prefs_v9";
+const STORAGE_PROFILE_KEY = "automation_account_profile_v1";
+const STORAGE_NOTIFY_KEY = "automation_notify_draft_v1";
+const LEGACY_STORAGE_KEYS: Record<string, string> = {
+  [STORAGE_OPTS_KEY]: "fgo_next_mock_task_opts_v1",
+  [STORAGE_PREFS_KEY]: "fgo_next_ui_prefs_v8",
+  [STORAGE_PROFILE_KEY]: "fgo_next_account_profile_v1",
+  [STORAGE_NOTIFY_KEY]: "fgo_next_notify_draft_v1",
+};
 
 function nowTimeStr(): string {
   const d = new Date();
@@ -186,15 +194,23 @@ export const status = signal<Status>({
   stage: "待命",
   turn: 0,
   progress: "",
-  ap_current: -1,
-  ap_max: -1,
-  master_level: -1,
-  apples_gold: -1,
-  apples_silver: -1,
-  apples_copper: -1,
-  apples_blue: -1,
   updated_at: nowTimeStr(),
+  game: {
+    id: "fgo",
+    state: {
+      ap_current: -1,
+      ap_max: -1,
+      master_level: -1,
+      apples_gold: -1,
+      apples_silver: -1,
+      apples_copper: -1,
+      apples_blue: -1,
+    },
+  },
 });
+
+/** 游戏包元数据（/api/game）：能力、事件标签等由后端 GameHost 注册。 */
+export const gameMeta = signal<GameMeta | null>(null);
 
 export const shotSeq = signal<number>(1);
 /** 真实 JPEG 预览的 Blob URL（或 REST 兜底 URL）；Mock 模式保持 null。 */
@@ -257,7 +273,7 @@ export const logs = signal<LogEntry[]>([
     id: 1,
     time: nowTimeStr(),
     level: "info",
-    message: "UI 已进入 Mock 演示模式（未连接真实 fgo-server）",
+    message: "UI 已进入 Mock 演示模式（未连接真实 automation-server）",
   },
   {
     id: 2,
@@ -612,7 +628,7 @@ function mergeRealTasks(remote: TaskDef[]): void {
 }
 
 function appendServerLog(
-  data: FgoEvent | undefined,
+  data: ServerEvent | undefined,
   fallbackLevel?: string,
   seq?: number,
 ): void {
@@ -728,16 +744,20 @@ function enterRealMode(reason: string): void {
 async function refreshRealData(): Promise<void> {
   const base = backendBaseUrl();
   const token = backendToken() || undefined;
-  const [devRes, taskRes, statusRes] = await Promise.allSettled([
+  const [devRes, taskRes, statusRes, gameRes] = await Promise.allSettled([
     apiFetchDevices(base, token),
     apiFetchTasks(base, token),
     apiFetchStatus(base, token),
+    fetchGameMeta(base, token),
   ]);
   if (devRes.status === "fulfilled" && Array.isArray(devRes.value)) {
     devices.set(devRes.value);
   }
   if (taskRes.status === "fulfilled" && Array.isArray(taskRes.value)) {
     mergeRealTasks(taskRes.value);
+  }
+  if (gameRes.status === "fulfilled") {
+    gameMeta.set(gameRes.value);
   }
   if (statusRes.status === "fulfilled") {
     applyRealStatus(statusRes.value);
@@ -773,16 +793,16 @@ async function runRealCommand(
 
 // ---------------------------------------------------------------------------
 // 后端自动拉起（PLAN 3.3 spawn 模式）：先探测 /api/status，不可达且为桌面运行时才
-// spawn 本机 fgo-server.exe（-addr/-templates/-ocr 传绝对路径），其 stdout 打印
+// spawn 本机 automation-server.exe（-addr/-game 等参数），其 stdout 打印
 // 实际监听端口后与 UI 配置对齐。探测可达则 attach 手动启动的后端；spawn 失败仅
 // 告警并停留在 Mock/手动模式。EXE 路径为本机 zig build 产出（zig-out/bin），
 // capabilities.process.execute 中有同路径授权。
 // ---------------------------------------------------------------------------
 
-const BACKEND_EXE = "D:\\Coding\\fgo-next\\zig-out\\bin\\fgo-server.exe";
-const BACKEND_REPO_ROOT = "D:\\Coding\\fgo-next";
-const BACKEND_TEMPLATES = "D:\\Coding\\fgo-next\\games\\fgo\\templates";
-const BACKEND_OCR = "D:\\Coding\\fgo-next\\assets\\ocr";
+const BACKEND_EXE =
+  process.env.AUTOMATION_BACKEND_EXE || "D:\\Coding\\fgo-next\\zig-out\\bin\\automation-server.exe";
+const BACKEND_REPO_ROOT = process.env.AUTOMATION_REPO_ROOT || "D:\\Coding\\fgo-next";
+const BACKEND_GAME_DIR = process.env.AUTOMATION_GAME_DIR || "games/fgo";
 
 let backendSpawnAttempted = false;
 let backendChild: ChildProcess | null = null;
@@ -794,7 +814,7 @@ async function probeBackendReachable(): Promise<boolean> {
   const timer = setTimeout(() => controller.abort(), 900);
   try {
     const res = await fetch(base + "/api/status", {
-      headers: token ? { "X-Fgo-Token": token } : undefined,
+      headers: token ? { "X-Api-Token": token } : undefined,
       signal: controller.signal,
     });
     return res.ok;
@@ -818,7 +838,7 @@ function alignBackendPort(line: string): void {
   void refreshRealData();
 }
 
-/** 探测后端不可达时拉起 fgo-server（仅桌面运行时、仅尝试一次）。 */
+/** 探测后端不可达时拉起 automation-server（仅桌面运行时、仅尝试一次）。 */
 export function ensureBackendSpawned(): void {
   if (!desktopAvailable || backendSpawnAttempted) return;
   backendSpawnAttempted = true;
@@ -834,24 +854,19 @@ export function ensureBackendSpawned(): void {
     } catch {
       // 地址不可解析时沿用默认正式端口。
     }
-    const args = [
-      "-addr", addr,
-      "-templates", BACKEND_TEMPLATES,
-      "-ocr", BACKEND_OCR,
-    ];
+    const args = ["-addr", addr, "-game", BACKEND_GAME_DIR];
     let child: ChildProcess;
     try {
-      try {
-        child = spawnProcess(BACKEND_EXE, args, { cwd: BACKEND_REPO_ROOT, lines: true });
-      } catch {
-        child = spawnProcess(BACKEND_EXE, args, { lines: true });
-      }
+      const spawnOpts = BACKEND_REPO_ROOT
+        ? { cwd: BACKEND_REPO_ROOT, lines: true }
+        : { lines: true };
+      child = spawnProcess(BACKEND_EXE, args, spawnOpts);
     } catch (err) {
-      appendLog("warn", "未能自动拉起后端（可手动启动 fgo-server 后重连）：" + (err instanceof Error ? err.message : String(err)));
+      appendLog("warn", "未能自动拉起后端（可手动启动 automation-server 后重连）：" + (err instanceof Error ? err.message : String(err)));
       return;
     }
     backendChild = child;
-    appendLog("info", "已由 UI 拉起后端 fgo-server（pid " + child.pid + "）");
+    appendLog("info", "已由 UI 拉起后端 automation-server（pid " + child.pid + "）");
     child.on("stdout", (line: string) => alignBackendPort(line));
     child.on("stderr", (line: string) => {
       if (line.trim()) appendLog("warn", "[后端] " + line.trim());
@@ -867,20 +882,38 @@ export function probeAp(): void {
   if (backendMode() !== "real") return;
   void (async () => {
     try {
-      const res = (await runRealCommand("probe_ap", undefined, async () => null)) as
-        | { data?: { ap_current?: number; ap_max?: number; master_level?: number } }
+      const res = (await runRealCommand(
+        "invoke",
+        { capability: "probe_ap", args: {} },
+        async () => null,
+      )) as
+        | {
+            data?: {
+              ok?: boolean;
+              result?: { ap_current?: number; ap_max?: number; master_level?: number };
+            };
+          }
         | null;
-      const d = res?.data;
+      const d = res?.data?.result;
       if (d && typeof d.ap_current === "number" && d.ap_current >= 0) {
-        status.update((s) => ({
-          ...s,
-          ap_current: d.ap_current as number,
-          ap_max: typeof d.ap_max === "number" ? d.ap_max : s.ap_max,
-          master_level:
-            typeof d.master_level === "number" && d.master_level >= 0
-              ? d.master_level
-              : s.master_level,
-        }));
+        status.update((s) => {
+          const prevState = s.game?.state ?? {};
+          return {
+            ...s,
+            game: {
+              ...s.game,
+              state: {
+                ...prevState,
+                ap_current: d.ap_current as number,
+                ap_max: typeof d.ap_max === "number" ? d.ap_max : prevState.ap_max,
+                master_level:
+                  typeof d.master_level === "number" && d.master_level >= 0
+                    ? d.master_level
+                    : prevState.master_level,
+              },
+            },
+          };
+        });
       }
     } catch {}
     void refreshRealData();
@@ -964,6 +997,19 @@ export const notifyRegistration = signal<NotifyRegisterBegin | null>(null);
 export const notifyBusy = signal<boolean>(false);
 export const notifyMessage = signal<string>("");
 
+export const notifyEventOptions = computed(() => {
+  const events = gameMeta()?.events;
+  if (events && events.length > 0) {
+    return events.map((e) => ({ value: e.kind, label: e.label }));
+  }
+  return [
+    { value: "start", label: "开始" },
+    { value: "stop", label: "结束" },
+    { value: "error", label: "异常" },
+    { value: "ap", label: "AP/体力" },
+    { value: "progress", label: "进度" },
+  ];
+});
 const DEFAULT_NOTIFY_EVENTS = ["start", "stop", "error", "ap", "progress"];
 
 export function blankNotifyConfig(cfg: NotifyConfig): NotifyConfig {
@@ -990,7 +1036,7 @@ export async function hydrateNotify(): Promise<void> {
     const cfg = await fetchNotifyConfig(backendBaseUrl(), backendToken());
     notifyConfig.set(cfg);
   } catch {
-    const raw = await safeStorageGet(STORAGE_NOTIFY_KEY);
+    const raw = await readStorageWithLegacy(STORAGE_NOTIFY_KEY);
     if (raw) {
       try {
         const cfg = JSON.parse(raw) as NotifyConfig;
@@ -1081,11 +1127,18 @@ function saveProfileNow(): void {
   void safeStorageSet(STORAGE_PROFILE_KEY, JSON.stringify(accountProfile()));
 }
 
+async function readStorageWithLegacy(key: string): Promise<string | null> {
+  const cur = await safeStorageGet(key);
+  if (cur !== null) return cur;
+  const legacy = LEGACY_STORAGE_KEYS[key];
+  return legacy ? await safeStorageGet(legacy) : null;
+}
+
 export async function hydratePersistedState(): Promise<void> {
   const [rawPrefs, rawOpts, rawProfile] = await Promise.all([
-    safeStorageGet(STORAGE_PREFS_KEY),
-    safeStorageGet(STORAGE_OPTS_KEY),
-    safeStorageGet(STORAGE_PROFILE_KEY),
+    readStorageWithLegacy(STORAGE_PREFS_KEY),
+    readStorageWithLegacy(STORAGE_OPTS_KEY),
+    readStorageWithLegacy(STORAGE_PROFILE_KEY),
   ]);
   if (rawPrefs) {
     try {

@@ -16,7 +16,7 @@ function parseArgs(argv) {
 }
 
 const args = parseArgs(process.argv);
-const exe = args.exe || 'D:\\Coding\\fgo-next\\zig-out\\bin\\fgo-mcp.exe';
+const exe = args.exe || 'D:\\Coding\\fgo-next\\zig-out\\bin\\automation-mcp.exe';
 const templates = args.templates || 'games/fgo/templates';
 const templatesFallback = args['templates-fallback'] || 'games/fgo/templates';
 const ocr = args.ocr || 'assets/ocr';

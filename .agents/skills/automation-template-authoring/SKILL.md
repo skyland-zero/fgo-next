@@ -1,9 +1,9 @@
 ---
-name: fgo-template-authoring
-description: Author or recalibrate fgo-next image templates safely - choose source screenshots, apply alpha masks for static UI text, bench positive and negative scores through fgo-mcp, register license sources and update thresholds.
+name: automation-template-authoring
+description: Author or recalibrate automation image templates safely - choose source screenshots, apply alpha masks for static UI text, bench positive and negative scores through automation-mcp, register license sources and update thresholds.
 ---
 
-# fgo-next 模板制作与阈值校准
+# automation 模板制作与阈值校准
 
 在新增/重裁模板、修复误匹配/漏匹配、调整阈值或迁移参考项目模板时使用。开始前读取 `get_skill("mcp-debug")` 与 `get_skill("best-practices")`。
 

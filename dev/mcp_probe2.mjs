@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-const exe = 'D:\\Coding\\fgo-next\\zig-out\\bin\\fgo-mcp.exe';
+const exe = 'D:\\Coding\\fgo-next\\zig-out\\bin\\automation-mcp.exe';
 const templates = 'games/fgo/templates';
 const templatesFallback = 'games/fgo/templates';
 const ocrDir = 'assets/ocr';

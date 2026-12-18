@@ -7,6 +7,23 @@ export interface VersionInfo {
   version: string;
 }
 
+export interface GameState {
+  /** 当前游戏扩展状态（字段由游戏包定义，通用 UI 只按可选键消费）。 */
+  ap_current?: number;
+  ap_max?: number;
+  master_level?: number;
+  apples_gold?: number;
+  apples_silver?: number;
+  apples_copper?: number;
+  apples_blue?: number;
+  [key: string]: unknown;
+}
+
+export interface GameInfo {
+  id?: string;
+  state?: GameState;
+}
+
 export interface Status {
   connected: boolean;
   device: string;
@@ -15,14 +32,29 @@ export interface Status {
   stage: string;
   turn: number;
   progress: string;
-  ap_current: number;
-  ap_max: number;
-  master_level: number;
-  apples_gold: number;
-  apples_silver: number;
-  apples_copper: number;
-  apples_blue: number;
   updated_at: string;
+  game?: GameInfo;
+}
+
+export interface GameCapabilityDef {
+  id: string;
+  title?: string;
+  description?: string;
+  schema?: unknown;
+  emits_events?: boolean;
+}
+
+export interface GameEventDef {
+  kind: string;
+  label: string;
+  default_enabled?: boolean;
+}
+
+export interface GameMeta {
+  id: string;
+  displayName: string;
+  capabilities: GameCapabilityDef[];
+  events: GameEventDef[];
 }
 
 export interface DeviceInfo {
@@ -172,7 +204,7 @@ export interface NotifyRegisterPoll {
   message: string;
 }
 
-export interface FgoEvent {
+export interface ServerEvent {
   kind: "log" | "status" | "frame" | "error" | string;
   time?: string;
   level?: string;
@@ -204,7 +236,7 @@ export interface WsEventMessage {
   type: "event";
   seq?: number;
   event: string;
-  data?: FgoEvent;
+  data?: ServerEvent;
 }
 
 export interface WsResultMessage {

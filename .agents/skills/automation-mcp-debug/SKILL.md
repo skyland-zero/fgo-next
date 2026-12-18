@@ -1,15 +1,15 @@
 ---
-name: fgo-mcp-debug
-description: Debug or develop fgo-next automation through fgo-mcp - connect device, inspect screenshots, measure template scores, run tasks, poll run_status and read per-run artifacts without breaking recognition/click or paid-stone rules.
+name: automation-mcp-debug
+description: Debug or develop automation through automation-mcp - connect device, inspect screenshots, measure template scores, run tasks, poll run_status and read per-run artifacts without breaking recognition/click or paid-stone rules.
 ---
 
-# fgo-next MCP 调试与任务开发
+# automation MCP 调试与任务开发
 
-当任务是新增/调整 fgo-next 自动化、校准阈值与 ROI、复现识别分支或观察任务日志时使用本技能。开始前先调用 MCP 的 `list_skills` 读取相关条目。
+当任务是新增/调整 automation 自动化、校准阈值与 ROI、复现识别分支或观察任务日志时使用本技能。开始前先调用 MCP 的 `list_skills` 读取相关条目。
 
 ## 前置检查
 
-1. 确认设备没有被两个进程争抢：`fgo-mcp` 与 `fgo-server` 不要同时持有同一台设备截图通道；调试时只保留一个。
+1. 确认设备没有被两个进程争抢：`automation-mcp` 与 `automation-server` 不要同时持有同一台设备截图通道；调试时只保留一个。
 2. `list_devices` → `connect_device(serial)`；`screenshot(inline=true)` 看当前画面（MCP 截图是实时现抓，不是任务缓存）。
 3. 明确当前界面、预期分支、成功条件和是否会产生不可逆消耗（AP、付费石、材料、编队变更）。
 
@@ -36,4 +36,4 @@ description: Debug or develop fgo-next automation through fgo-mcp - connect devi
 
 - 工具清单/参数/分数含义：`get_skill("mcp-debug")`（docs/mcp.md）。
 - 最佳实践与反模式：`get_skill("best-practices")`。
-- 摄像头/设备/构建细节：`get_skill("fgo-build-env")`。
+- 摄像头/设备/构建细节：`get_skill("automation-build-env")`。

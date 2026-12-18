@@ -1,14 +1,14 @@
-// 幕间物语自动化长期监控（fgo-mcp stdio / Node）
+// 幕间物语自动化长期监控（automation-mcp stdio / Node）
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const EXE = 'D:\\Coding\\fgo-next\\zig-out\\bin\\fgo-mcp.exe';
+const EXE = 'D:\\Coding\\fgo-next\\zig-out\\bin\\automation-mcp.exe';
 const TEMPLATES = 'games/fgo/templates';
 const FALLBACK = 'games/fgo/templates';
 const OCR = 'assets/ocr';
 const SHOTS = 'D:\\Coding\\fgo-next\\debug\\mcp_shots';
-const DEVICE = process.env.FGO_DEVICE || 'mumu:0';
+const DEVICE = process.env.AUTOMATION_DEVICE || 'mumu:0';
 const FALLBACK_DEVICE = '127.0.0.1:16384';
 const LOG = 'D:\\Coding\\fgo-next\\debug\\interlude_watch.log';
 const STATE = 'D:\\Coding\\fgo-next\\debug\\interlude_watch_state.json';

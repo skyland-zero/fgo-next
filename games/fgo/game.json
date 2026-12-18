@@ -10,5 +10,22 @@
   "flows": "flows",
   "ocr": "../../assets/ocr",
   "tables": "tables",
-  "types": "types"
+  "types": "types",
+  "flowTypes": "types/flow_ext.d.ts",
+  "region": "cn",
+  "preloadTemplates": [
+    "attack",
+    "menu",
+    "summon/back",
+    "battle/speed_2",
+    "battle/menu_btn",
+    "still",
+    "support",
+    "weak",
+    "resist",
+    "arts",
+    "quick",
+    "buster"
+  ],
+  "legacyDataDirs": ["fgo-next"]
 }

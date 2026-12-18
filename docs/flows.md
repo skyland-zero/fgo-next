@@ -4,7 +4,7 @@
 
 - 任务流程用 TS 写：`games/<game>/flows/<id>/flow.ts`，开发期用 Bun 打包成同目录 `flow.js`。
 - 运行时由 `flow_quickjs.dll`（quickjs-ng 0.18.0 引擎 + `framework/flow/quickjs_bridge.c`）在进程内执行，每个任务运行独立 `JSRuntime/JSContext`，任务线程独占。
-- DLL 与 `fgo_stb.dll` / OpenCV shim 同模式：主 exe 不链接 libc，Debug 自研后端仍可约 4s 增量编译；DLL 缺失或 ABI 不匹配时 flow 任务 fail-closed，原生任务不受影响。
+- DLL 与 `automation_stb.dll` / OpenCV shim 同模式：主 exe 不链接 libc，Debug 自研后端仍可约 4s 增量编译；DLL 缺失或 ABI 不匹配时 flow 任务 fail-closed，原生任务不受影响。
 - 识别（模板匹配/OCR/OCR 模型/卡牌打分）全部留在 Zig；TS 只做流程分支与策略，且只能通过粗粒度 `FlowContext` 调 Core。
 
 ## 目录与打包
@@ -105,7 +105,7 @@ export default {
 
 - 任务 id：`flow:<flow-id>`（如 `flow:spike_demo`），通过 `start_task` / HTTP 启动，复用 task_run_id/SSE/飞书日志卡片/MCP 产物。
 - 注册表：`FlowRegistry` 启动或首次使用时扫描 `<flows dir>/<id>/{flow.json,flow.js}`；MCP `list_flows` / `reload_flows`。
-- 热重载：`reload_flows` 校验 manifest + **只编译不执行**校验 flow.js 语法（`JS_EVAL_FLAG_COMPILE_ONLY`，脚本顶层的语法错误不会等到运行时才暴露，且校验无副作用）后原子替换；失败保留旧版本并返回错误文本。运行中任务持有源码+manifest 快照不受影响；新任务使用新脚本。改完 TS 需重新打包再 `reload_flows`，无需重启 `fgo-mcp`/不重连设备。
+- 热重载：`reload_flows` 校验 manifest + **只编译不执行**校验 flow.js 语法（`JS_EVAL_FLAG_COMPILE_ONLY`，脚本顶层的语法错误不会等到运行时才暴露，且校验无副作用）后原子替换；失败保留旧版本并返回错误文本。运行中任务持有源码+manifest 快照不受影响；新任务使用新脚本。改完 TS 需重新打包再 `reload_flows`，无需重启 `automation-mcp`/不重连设备。
 - 重启入口：`-flows <dir>`（默认 `games/fgo/flows`；main / mcp_main 均支持）。
 - **检查点迁移（协作式）**：
   1. 旧任务在安全点调用 `ctx.checkpoint(state)`（state 需可 JSON 序列化，且不超过 `checkpoint_bytes`）。
@@ -141,10 +141,10 @@ zig build flow-types
 
 ```powershell
 bun dev/build_flows.ts games/demo_game/flows
-fgo-mcp -game games/demo_game -device 127.0.0.1:16384
+automation-mcp -game games/demo_game -device 127.0.0.1:16384
 ```
 
-FGO 同样可用 `fgo-mcp -game games/fgo ...`（`games/fgo/game.json` 指向同包 `templates`、`tables`、`flows`；OCR 仍共享 `assets/ocr`）。
+FGO 同样可用 `automation-mcp -game games/fgo ...`（`games/fgo/game.json` 指向同包 `templates`、`tables`、`flows`；OCR 仍共享 `assets/ocr`）。
 
 
 ## 已知边界/下一步

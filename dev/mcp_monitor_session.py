@@ -59,7 +59,7 @@ def tool_text(resp):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--exe', default=r'D:\Coding\fgo-next\zig-out\bin\fgo-mcp.exe')
+    ap.add_argument('--exe', default=r'D:\Coding\fgo-next\zig-out\bin\automation-mcp.exe')
     ap.add_argument('--templates', default=r'games/fgo/templates')
     ap.add_argument('--templates-fallback', default=r'games/fgo/templates')
     ap.add_argument('--ocr', default=r'assets/ocr')

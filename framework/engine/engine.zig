@@ -23,6 +23,7 @@ const flow_runner = @import("../flow/runner.zig");
 const flow_registry_mod = @import("../flow/registry.zig");
 const flow_vm_mod = @import("../flow/vm.zig");
 const native_registry_mod = @import("../flow/native_registry.zig");
+const ext_registry = @import("../extension/registry.zig");
 
 /// SSE 环形缓冲中的一条事件（data 由 engine 持有）。
 pub const StoredEvent = struct {
@@ -114,16 +115,12 @@ pub const Engine = struct {
     stage: []const u8 = "未连接",
     turn: i64 = 0,
     progress: []const u8 = "",
-    /// 终端 HUD 探测缓存（-1=未知；apples 下标 0金 1银 2铜 3蓝 4彩）。
-    ap_current: i64 = -1,
-    ap_max: i64 = -1,
-    master_level: i64 = -1,
-    apples: [5]i64 = .{ -1, -1, -1, -1, -1 },
-    hud_probe_running: std.atomic.Value(bool) = .init(false),
-    /// 设备切换/任务启动期间阻止启动新的 HUD 探测（在途探测会持有设备指针与截图通道）。
-    hud_probe_blocked: std.atomic.Value(bool) = .init(false),
-    /// 引擎收尾中：不再启动新的 HUD 探测。
-    engine_shutting_down: std.atomic.Value(bool) = .init(false),
+    /// 通用后台 worker 门控（由游戏扩展的后台线程使用，框架不关心其业务含义）。
+    bg_running: std.atomic.Value(bool) = .init(false),
+    /// 设备切换/任务启动期间阻止启动新的后台 worker。
+    bg_blocked: std.atomic.Value(bool) = .init(false),
+    /// 引擎收尾中：不再启动新的后台 worker。
+    shutting_down: std.atomic.Value(bool) = .init(false),
     /// 最新一帧的序号，截图端点标注在 X-Frame-Seq 响应头。
     frame_seq: u64 = 0,
     latest_jpeg: []u8 = &.{},
@@ -195,26 +192,66 @@ pub const Engine = struct {
     ocr_dir: []u8 = &.{},
     ocr_disabled: bool = false,
     ocr_mutex: std.Io.Mutex = .init,
-    /// 最近一次任务/编队感知到的己方编队画像（供续跑与跨关助战智能直选）。
-    last_team: context_mod.TeamProfile = .{},
     perf_counters: context_mod.PerfCounters = .{},
 
-    /// 通知中枢（由 main 注入；通知与命令层共享 Engine，但通知线程不跑任务）。
+    /// 通知中枢（由 host 注入；通知与命令层共享 Engine，但通知线程不跑任务）。
     notify_hub: ?*notify_mod.Hub = null,
 
+    /// 游戏扩展注册表 / 通用回调（框架只做分派与序列化）。
+    capabilities: ext_registry.CapabilityRegistry,
+    event_kinds: ext_registry.EventRegistry,
+    status_provider: ?ext_registry.StatusProvider = null,
+    lifecycle: ?ext_registry.Lifecycle = null,
+    context_init: ?ext_registry.ContextInit = null,
+    log_observer: ?ext_registry.LogObserver = null,
+    game_data: ?*anyopaque = null,
+    game_id: []u8 = &.{},
+    game_display_name: []u8 = &.{},
+    preload_templates: [][]u8 = &.{},
+
     pub fn init(allocator: std.mem.Allocator, io: std.Io, adb_path: []const u8, templates_dir: []const u8) Engine {
-        var templates = templates_mod.TemplateStore.init(allocator, io, templates_dir);
-        templates.region = "cn";
+        const templates = templates_mod.TemplateStore.init(allocator, io, templates_dir);
         var eng: Engine = .{
             .allocator = allocator,
             .io = io,
             .adb_path = adb_path,
             .templates = templates,
             .native_tasks = native_registry_mod.NativeRegistry.init(allocator),
+            .capabilities = ext_registry.CapabilityRegistry.init(allocator),
+            .event_kinds = ext_registry.EventRegistry.init(allocator),
         };
+        _ = eng.event_kinds.register(.{ .kind = "start", .label = "开始", .default_enabled = true });
+        _ = eng.event_kinds.register(.{ .kind = "stop", .label = "结束", .default_enabled = true });
+        _ = eng.event_kinds.register(.{ .kind = "error", .label = "异常", .default_enabled = true });
+        _ = eng.event_kinds.register(.{ .kind = "progress", .label = "进度", .default_enabled = true });
         // preview 是通用引擎内置任务（不依赖任何游戏包）。
         eng.registerTask(.{ .def = preview_task_def, .phase = "done", .run = null });
         return eng;
+    }
+
+    pub fn setTemplatesRegion(self: *Engine, region: []const u8) void {
+        self.templates.region = region;
+    }
+
+    pub fn setGameIdentity(self: *Engine, id: []const u8, display_name: []const u8) void {
+        if (self.game_id.len > 0) self.allocator.free(self.game_id);
+        if (self.game_display_name.len > 0) self.allocator.free(self.game_display_name);
+        self.game_id = self.allocator.dupe(u8, id) catch &.{};
+        self.game_display_name = self.allocator.dupe(u8, display_name) catch &.{};
+    }
+
+    pub fn setPreloadTemplates(self: *Engine, names: []const []const u8) void {
+        for (self.preload_templates) |s| self.allocator.free(s);
+        if (self.preload_templates.len > 0) self.allocator.free(self.preload_templates);
+        var list: std.ArrayList([]u8) = .empty;
+        for (names) |name| {
+            const dup = self.allocator.dupe(u8, name) catch continue;
+            list.append(self.allocator, dup) catch {
+                self.allocator.free(dup);
+                continue;
+            };
+        }
+        self.preload_templates = list.toOwnedSlice(self.allocator) catch &.{};
     }
 
     const preview_task_def: api.TaskDef = .{
@@ -337,11 +374,20 @@ pub const Engine = struct {
 
     /// 释放引擎持有的设备与字符串（进程级单例可不调，测试须调）。
     pub fn deinit(self: *Engine) void {
-        _ = self.engine_shutting_down.store(true, .release);
+        _ = self.shutting_down.store(true, .release);
         self.stopTask();
         self.shutdownPreview();
-        // 在途 HUD 探测线程持有设备指针；未等它退出就释放设备会 UAF（2026-12-17 实测退出时崩溃）。
-        self.waitHudProbeIdle();
+        // 先通知游戏扩展停止/回收后台 worker（如 HUD 探测线程），再等待通用门控空闲。
+        if (self.lifecycle) |lc| {
+            if (lc.on_shutdown) |f| f(lc.ptr);
+        }
+        self.lifecycle = null;
+        self.status_provider = null;
+        self.log_observer = null;
+        self.context_init = null;
+        self.game_data = null;
+        // 在途后台 worker 可能持有设备指针；未等它退出就释放设备会 UAF。
+        self.waitBackgroundIdle();
         if (self.adb_device) |d| d.deinit();
         if (self.mumu_device) |d| d.deinit();
         if (self.device.len > 0) self.allocator.free(self.device);
@@ -371,7 +417,49 @@ pub const Engine = struct {
             self.flow_registry = null;
         }
         self.native_tasks.deinit();
+        self.capabilities.deinit();
+        self.event_kinds.deinit();
+        if (self.game_id.len > 0) self.allocator.free(self.game_id);
+        if (self.game_display_name.len > 0) self.allocator.free(self.game_display_name);
+        for (self.preload_templates) |s| self.allocator.free(s);
+        if (self.preload_templates.len > 0) self.allocator.free(self.preload_templates);
         self.* = undefined;
+    }
+
+    pub fn isConnected(self: *Engine) bool {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return self.connected;
+    }
+
+    pub fn isShuttingDown(self: *Engine) bool {
+        return self.shutting_down.load(.acquire);
+    }
+
+    /// 尝试启动一个游戏后台 worker（如 HUD 探测）。成功返回 true，调用方退出时必须 endBackground()。
+    pub fn tryStartBackground(self: *Engine) bool {
+        if (self.shutting_down.load(.acquire) or self.bg_blocked.load(.acquire)) return false;
+        if (self.isTaskRunning()) return false;
+        if (self.bg_running.swap(true, .acq_rel)) return false;
+        if (self.shutting_down.load(.acquire) or self.bg_blocked.load(.acquire) or self.isTaskRunning()) {
+            _ = self.bg_running.store(false, .release);
+            return false;
+        }
+        return true;
+    }
+
+    pub fn endBackground(self: *Engine) void {
+        _ = self.bg_running.store(false, .release);
+    }
+
+    /// 等待在途后台 worker 收尾（设备切换/任务启动/引擎释放前调用）。
+    pub fn waitBackgroundIdle(self: *Engine) void {
+        var waited_ms: usize = 0;
+        while (self.bg_running.load(.acquire)) {
+            if (waited_ms >= 30_000) break;
+            self.io.sleep(.fromMilliseconds(50), .awake) catch break;
+            waited_ms += 50;
+        }
     }
 
     /// 配置 OCR 模型目录（main 启动时调用）：只记录路径，首次真正调用 OCR 时才加载
@@ -465,9 +553,8 @@ pub const Engine = struct {
     pub fn createContext(self: *Engine) context_mod.Context {
         self.mutex.lockUncancelable(self.io);
         const dev: ?device.Device = self.device_obj;
-        const init_team = self.last_team;
         self.mutex.unlock(self.io);
-        return context_mod.Context.init(.{
+        var ctx = context_mod.Context.init(.{
             .allocator = self.allocator,
             .io = self.io,
             .device = dev,
@@ -480,15 +567,12 @@ pub const Engine = struct {
             .tech_log_ptr = self,
             .on_frame_fn = frameAdapter,
             .on_frame_ptr = self,
-            .initial_team = init_team,
-            .on_team_fn = teamAdapter,
-            .on_team_ptr = self,
-            .on_apple_fn = appleAdapter,
-            .on_apple_ptr = self,
             .perf = &self.perf_counters,
             .native_run_fn = nativeRunAdapter,
             .native_run_ptr = self,
         });
+        if (self.context_init) |ci| ci.init_fn(ci.ptr, &ctx);
+        return ctx;
     }
 
     fn logAdapter(ptr: *anyopaque, level: []const u8, message: []const u8) void {
@@ -514,338 +598,6 @@ pub const Engine = struct {
         eng.tryQueuePreviewFrame(img);
     }
 
-    fn appleAdapter(ptr: *anyopaque, kind: usize, count: i64) void {
-        const eng: *Engine = @ptrCast(@alignCast(ptr));
-        eng.setAppleCount(kind, count);
-    }
-
-    pub fn setAppleCount(self: *Engine, kind: usize, count: i64) void {
-        if (kind >= self.apples.len) return;
-        self.mutex.lockUncancelable(self.io);
-        self.apples[kind] = count;
-        self.mutex.unlock(self.io);
-        self.publishStatus();
-    }
-
-    fn fractionAfter(text: []const u8, start: usize) ?struct { a: i64, b: i64, end: usize } {
-        var i: usize = start;
-        while (i < text.len) : (i += 1) {
-            if (text[i] < '0' or text[i] > '9') continue;
-            var a: i64 = 0;
-            var da: usize = 0;
-            while (i < text.len and text[i] >= '0' and text[i] <= '9' and da < 5) : (i += 1) {
-                a = a * 10 + @as(i64, @intCast(text[i] - '0'));
-                da += 1;
-            }
-            var j = i;
-            while (j < text.len and text[j] == ' ') : (j += 1) {}
-            if (j >= text.len or text[j] != '/') continue;
-            j += 1;
-            while (j < text.len and text[j] == ' ') : (j += 1) {}
-            if (j >= text.len or text[j] < '0' or text[j] > '9') continue;
-            var b: i64 = 0;
-            var db: usize = 0;
-            while (j < text.len and text[j] >= '0' and text[j] <= '9' and db < 4) : (j += 1) {
-                b = b * 10 + @as(i64, @intCast(text[j] - '0'));
-                db += 1;
-            }
-            if (da > 0 and db > 0) return .{ .a = a, .b = b, .end = j };
-        }
-        return null;
-    }
-
-    /// 体力分数解析（区域与口径借鉴达芬奇工房终端 HUD，MIT）：优先带标签的分数，
-    /// 上限 20..400 过滤掉同条上的风暴罐分数（上限 <=9）。
-    /// 无斜杠数字串拆分回退（如 OCR 把 21/140 粘成 22140）：收集标签后数字，
-    /// 按 cur<=cap 与 cap 范围找拆分点，唯一解才采用。
-    fn digitSplit(text: []const u8, start: usize, cap_min: i64, cap_max: i64) ?[2]i64 {
-        var buf: [10]u8 = undefined;
-        var n: usize = 0;
-        var i: usize = start;
-        while (i < text.len and n < buf.len) : (i += 1) {
-            const c = text[i];
-            if (c >= '0' and c <= '9') {
-                buf[n] = c;
-                n += 1;
-            } else if (n > 0 and c >= 0x80) {
-                break;
-            }
-        }
-        if (n < 4) return null;
-        var found: ?[2]i64 = null;
-        var count: usize = 0;
-        var split: usize = 1;
-        while (split < n) : (split += 1) {
-            var cur: i64 = 0;
-            for (buf[0..split]) |c| cur = cur * 10 + @as(i64, @intCast(c - '0'));
-            var cap: i64 = 0;
-            for (buf[split..n]) |c| cap = cap * 10 + @as(i64, @intCast(c - '0'));
-            if (cap < cap_min or cap > cap_max) continue;
-            if (cur > cap) continue;
-            found = .{ cur, cap };
-            count += 1;
-        }
-        if (count == 1) return found;
-        return null;
-    }
-
-    fn parseApFraction(text: []const u8) ?[2]i64 {
-        const labels = [_][]const u8{ "行动力", "AP", "ap", "体力" };
-        for (labels) |lab| {
-            var from: usize = 0;
-            while (std.mem.indexOf(u8, text[from..], lab)) |hit| {
-                const at = from + hit + lab.len;
-                if (fractionAfter(text, at)) |f| {
-                    if (f.b >= 20 and f.b <= 400) return .{ f.a, f.b };
-                }
-                from = at;
-            }
-        }
-        var from: usize = 0;
-        while (fractionAfter(text, from)) |f| {
-            if (f.b >= 20 and f.b <= 400) return .{ f.a, f.b };
-            from = f.end;
-        }
-        for ([_][]const u8{ "行动力", "AP", "ap", "体力" }) |lab| {
-            var f2: usize = 0;
-            while (std.mem.indexOf(u8, text[f2..], lab)) |hit| {
-                const at = f2 + hit + lab.len;
-                if (digitSplit(text, at, 20, 400)) |f| return f;
-                f2 = at;
-            }
-        }
-        return null;
-    }
-
-    fn levelFractionOk(f: [2]i64) bool {
-        return f[1] >= 100 and f[1] <= 300 and f[0] >= 1 and f[0] <= f[1];
-    }
-
-    fn parseLevelFraction(text: []const u8) ?[2]i64 {
-        const labels = [_][]const u8{ "等级", "Lv", "LV" };
-        for (labels) |lab| {
-            var from: usize = 0;
-            while (std.mem.indexOf(u8, text[from..], lab)) |hit| {
-                const at = from + hit + lab.len;
-                if (fractionAfter(text, at)) |f| {
-                    const pair = [2]i64{ f.a, f.b };
-                    if (levelFractionOk(pair)) return pair;
-                }
-                from = at;
-            }
-        }
-        var from: usize = 0;
-        while (fractionAfter(text, from)) |f| {
-            const pair = [2]i64{ f.a, f.b };
-            if (levelFractionOk(pair)) return pair;
-            from = f.end;
-        }
-        for ([_][]const u8{ "等级", "Lv", "LV" }) |lab| {
-            var f2: usize = 0;
-            while (std.mem.indexOf(u8, text[f2..], lab)) |hit| {
-                const at = f2 + hit + lab.len;
-                if (digitSplit(text, at, 100, 300)) |f| {
-                    if (f[0] >= 1) return f;
-                }
-                f2 = at;
-            }
-        }
-        return null;
-    }
-
-    fn ocrUpscaled(ctx: *context_mod.Context, frame: *const vision_mod.RgbaImage, r: vision_mod.Rect, scale: u32) ?[]const u8 {
-        const alloc = ctx.deps.allocator;
-        const verbose = ctx.recogLogEnabled();
-        var cropped = vision_mod.crop(alloc, frame, r) catch |e| {
-            if (verbose) {
-                var bbuf: [128]u8 = undefined;
-                const m = std.fmt.bufPrint(&bbuf, "HUD crop fail {s}", .{@errorName(e)}) catch "HUD crop fail";
-                ctx.log("debug", m);
-            }
-            return null;
-        };
-        defer cropped.deinit(alloc);
-        const shim_api = opencv_shim.load(ctx.deps.io, alloc, null) catch |e| {
-            if (verbose) {
-                var bbuf: [128]u8 = undefined;
-                const m = std.fmt.bufPrint(&bbuf, "HUD shim load fail {s}", .{@errorName(e)}) catch "HUD shim load fail";
-                ctx.log("debug", m);
-            }
-            return null;
-        };
-        var big = vision_mod.RgbaImage{ .width = 0, .height = 0, .pix = &.{} };
-        opencv_shim.resizeRgbaInto(shim_api, alloc, &cropped, cropped.width * scale, cropped.height * scale, &big) catch |e| {
-            if (verbose) {
-                var bbuf: [128]u8 = undefined;
-                const m = std.fmt.bufPrint(&bbuf, "HUD resize fail {s}", .{@errorName(e)}) catch "HUD resize fail";
-                ctx.log("debug", m);
-            }
-            return null;
-        };
-        defer big.deinit(alloc);
-        const ocr_iface = ctx.deps.ocr orelse {
-            if (verbose) ctx.log("debug", "HUD ocr unavailable");
-            return null;
-        };
-        const res = ocr_iface.text(alloc, &big, .{ .x = 0, .y = 0, .w = @intCast(big.width), .h = @intCast(big.height) }) catch |e| {
-            if (verbose) {
-                var bbuf: [128]u8 = undefined;
-                const m = std.fmt.bufPrint(&bbuf, "HUD ocr fail {s}", .{@errorName(e)}) catch "HUD ocr fail";
-                ctx.log("debug", m);
-            }
-            return null;
-        };
-        return res.text;
-    }
-    fn logHudDebug(self: *Engine, tag: []const u8, txt: []const u8) void {
-        if (std.fmt.allocPrint(self.allocator, "{s}: {s}", .{ tag, txt })) |m| {
-            defer self.allocator.free(m);
-            self.publishTechLog("debug", m);
-        } else |_| {}
-    }
-
-    /// 终端 HUD 探测：左下角体力条读「当前/上限」、上方读御主等级分数（区域按达芬奇工房
-    /// cn_terminal_hud 比例换算并收窄至体力段；小字区域裁剪后放大再 OCR，达芬奇同法）。
-    /// 仅当读到合法分数才更新缓存（fail-closed）。
-    /// 等待在途 HUD 探测线程收尾（设备切换/任务启动/引擎释放前调用，防探测线程使用已释放的旧设备指针）。
-    fn waitHudProbeIdle(self: *Engine) void {
-        var waited_ms: usize = 0;
-        while (self.hud_probe_running.load(.acquire)) {
-            if (waited_ms >= 30_000) break;
-            self.io.sleep(.fromMilliseconds(50), .awake) catch break;
-            waited_ms += 50;
-        }
-    }
-
-    /// 手动/前端主动探测：保留 3 轮补缺重试。
-    pub fn probeTerminalHud(self: *Engine) void {
-        self.probeTerminalHudRounds(3);
-    }
-
-    fn probeTerminalHudRounds(self: *Engine, max_rounds: usize) void {
-        {
-            self.mutex.lockUncancelable(self.io);
-            const has_dev = self.device_obj != null;
-            self.mutex.unlock(self.io);
-            if (!has_dev) return;
-        }
-        var ctx = self.createContext();
-        defer ctx.deinit();
-        const verbose = ctx.recogLogEnabled();
-        ctx.log("debug", "HUD probe start");
-        var frame = ctx.refresh() catch |e| {
-            var bbuf: [128]u8 = undefined;
-            const m = std.fmt.bufPrint(&bbuf, "HUD refresh fail {s}", .{@errorName(e)}) catch "HUD refresh fail";
-            ctx.log("debug", m);
-            return;
-        };
-        var ap_cur: i64 = -1;
-        var ap_max: i64 = -1;
-        var lvl: i64 = -1;
-        // 小字 OCR 单次检测有波动：手动探测可多轮补缺（每轮重取帧，只重试未命中的那段）；
-        // 自动探测（连接/任务结束）只跑 1 轮，避免非终端页重复 24 次无效 OCR。
-        var round: usize = 0;
-        while (round < max_rounds and (ap_cur < 0 or lvl < 0)) : (round += 1) {
-            {
-                // 任务已启动则立即放弃本轮探测，避免与任务线程并发抓帧互踩。
-                self.mutex.lockUncancelable(self.io);
-                const busy = self.task_id.len > 0;
-                self.mutex.unlock(self.io);
-                if (busy) return;
-            }
-            if (round > 0) frame = ctx.refresh() catch break;
-            if (ap_cur < 0) {
-                const bar_rects = [_]struct { r: vision_mod.Rect, scale: u32 }{
-                    .{ .r = .{ .x = 88, .y = 648, .w = 262, .h = 44 }, .scale = 3 },
-                    .{ .r = .{ .x = 88, .y = 648, .w = 262, .h = 44 }, .scale = 2 },
-                    .{ .r = .{ .x = 88, .y = 648, .w = 262, .h = 44 }, .scale = 4 },
-                    .{ .r = .{ .x = 166, .y = 644, .w = 256, .h = 54 }, .scale = 1 },
-                };
-                for (bar_rects) |att| {
-                    if (ap_cur >= 0) break;
-                    const txt: ?[]const u8 = if (att.scale == 1)
-                        (ctx.ocrText(att.r) catch null)
-                    else
-                        ocrUpscaled(&ctx, frame, att.r, att.scale);
-                    if (txt) |t| {
-                        defer ctx.deps.allocator.free(t);
-                        if (parseApFraction(t)) |f| {
-                            ap_cur = f[0];
-                            ap_max = f[1];
-                        } else if (verbose) {
-                            self.logHudDebug("HUD bar ocr 未解析", t);
-                        }
-                    }
-                }
-            }
-            if (lvl < 0) {
-                const lvl_rects = [_]struct { r: vision_mod.Rect, scale: u32 }{
-                    .{ .r = .{ .x = 205, .y = 601, .w = 192, .h = 49 }, .scale = 1 },
-                    .{ .r = .{ .x = 140, .y = 602, .w = 190, .h = 44 }, .scale = 2 },
-                    .{ .r = .{ .x = 120, .y = 595, .w = 230, .h = 56 }, .scale = 3 },
-                    .{ .r = .{ .x = 80, .y = 590, .w = 340, .h = 110 }, .scale = 2 },
-                };
-                for (lvl_rects) |att| {
-                    if (lvl >= 0) break;
-                    const txt: ?[]const u8 = if (att.scale == 1)
-                        (ctx.ocrText(att.r) catch null)
-                    else
-                        ocrUpscaled(&ctx, frame, att.r, att.scale);
-                    if (txt) |t| {
-                        defer ctx.deps.allocator.free(t);
-                        if (parseLevelFraction(t)) |f| {
-                            lvl = f[0];
-                        } else if (verbose) {
-                            self.logHudDebug("HUD level ocr 未解析", t);
-                        }
-                    }
-                }
-            }
-        }
-        if (ap_cur < 0 and lvl < 0) return;
-        {
-            self.mutex.lockUncancelable(self.io);
-            if (ap_cur >= 0) {
-                self.ap_current = ap_cur;
-                self.ap_max = ap_max;
-            }
-            if (lvl >= 0) self.master_level = lvl;
-            self.mutex.unlock(self.io);
-        }
-        if (ap_cur >= 0) {
-            if (std.fmt.allocPrint(self.allocator, "终端体力 AP {d}/{d}", .{ ap_cur, ap_max })) |m| {
-                defer self.allocator.free(m);
-                self.publishLog("info", m);
-            } else |_| {}
-        }
-        if (lvl >= 0) {
-            if (std.fmt.allocPrint(self.allocator, "御主等级 {d}", .{lvl})) |m| {
-                defer self.allocator.free(m);
-                self.publishLog("info", m);
-            } else |_| {}
-        }
-        self.publishStatus();
-    }
-
-    fn spawnHudProbe(self: *Engine) void {
-        if (self.engine_shutting_down.load(.acquire) or self.hud_probe_blocked.load(.acquire)) return;
-        // 任务运行中不启动 HUD 探测：探测线程与任务线程并发抓帧/OCR 会互相踩共享帧缓冲。
-        self.mutex.lockUncancelable(self.io);
-        const busy = self.task_id.len > 0 or self.running;
-        self.mutex.unlock(self.io);
-        if (busy) return;
-        if (self.hud_probe_running.swap(true, .acq_rel)) return;
-        const th = std.Thread.spawn(worker_spawn, probeHudThread, .{self}) catch {
-            _ = self.hud_probe_running.store(false, .release);
-            return;
-        };
-        th.detach();
-    }
-
-    fn probeHudThread(self: *Engine) void {
-        defer _ = self.hud_probe_running.store(false, .release);
-        self.probeTerminalHudRounds(1);
-    }
     fn previewNowMs(self: *Engine) i64 {
         return @intCast(@divTrunc(std.Io.Timestamp.now(self.io, .awake).toNanoseconds(), 1_000_000));
     }
@@ -1003,13 +755,6 @@ pub const Engine = struct {
         self.commitPreviewFrame(jpg);
     }
 
-    fn teamAdapter(ptr: *anyopaque, profile: *const context_mod.TeamProfile) void {
-        const eng: *Engine = @ptrCast(@alignCast(ptr));
-        eng.mutex.lockUncancelable(eng.io);
-        defer eng.mutex.unlock(eng.io);
-        eng.last_team = profile.*;
-    }
-
     /// 实时画面观看者订阅/退订；0→1 时重置到期时间，让首帧尽快到达。
     pub fn addFrameConsumer(self: *Engine) void {
         const prev = self.frame_consumers.fetchAdd(1, .monotonic);
@@ -1070,13 +815,6 @@ pub const Engine = struct {
             .stage = self.stage,
             .turn = self.turn,
             .progress = self.progress,
-            .ap_current = self.ap_current,
-            .ap_max = self.ap_max,
-            .master_level = self.master_level,
-            .apples_gold = self.apples[0],
-            .apples_silver = self.apples[1],
-            .apples_copper = self.apples[2],
-            .apples_blue = self.apples[3],
         };
     }
 
@@ -1102,11 +840,45 @@ pub const Engine = struct {
         try api.writeJsonStringContent(w, self.stage);
         try w.print("\",\"turn\":{d},\"progress\":\"", .{self.turn});
         try api.writeJsonStringContent(w, self.progress);
-        try w.print("\",\"ap_current\":{d},\"ap_max\":{d},\"master_level\":{d},\"apples_gold\":{d},\"apples_silver\":{d},\"apples_copper\":{d},\"apples_blue\":{d}", .{ self.ap_current, self.ap_max, self.master_level, self.apples[0], self.apples[1], self.apples[2], self.apples[3] });
-        try w.writeAll(",\"updated_at\":\"");
+        try w.writeAll("\",\"updated_at\":\"");
         try w.writeAll(now);
-        try w.writeAll("\"}");
+        try w.writeAll("\",\"game\":{\"id\":\"");
+        try api.writeJsonStringContent(w, self.game_id);
+        try w.writeAll("\",\"state\":");
+        if (self.status_provider) |sp| {
+            sp.write(sp.ptr, alloc, w) catch {
+                try w.writeAll("{}");
+            };
+        } else {
+            try w.writeAll("{}");
+        }
+        try w.writeAll("}}");
         return aw.toOwnedSlice();
+    }
+
+    /// GET /api/game：游戏标识、能力与事件目录（供 UI / MCP 发现）。
+    pub fn gameJson(self: *Engine, alloc: std.mem.Allocator) ![]u8 {
+        var aw = std.Io.Writer.Allocating.init(alloc);
+        errdefer aw.deinit();
+        const w = &aw.writer;
+        try w.writeAll("{\"id\":\"");
+        try api.writeJsonStringContent(w, self.game_id);
+        try w.writeAll("\",\"displayName\":\"");
+        try api.writeJsonStringContent(w, self.game_display_name);
+        try w.writeAll("\",\"capabilities\":");
+        try self.capabilities.writeListJson(w);
+        try w.writeAll(",\"events\":");
+        try self.event_kinds.writeListJson(w);
+        try w.writeAll("}");
+        return aw.toOwnedSlice();
+    }
+
+    /// 调用命名能力；返回 false 表示未找到。错误向上返回由传输层映射。
+    pub fn invokeCapability(self: *Engine, alloc: std.mem.Allocator, cap_id: []const u8, args_json: []const u8, out: *std.Io.Writer) !bool {
+        const cap = self.capabilities.find(cap_id) orelse return false;
+        const ctx_ptr: *anyopaque = if (self.game_data) |p| p else @ptrCast(self);
+        try cap.handler(ctx_ptr, alloc, args_json, out);
+        return true;
     }
 
     /// SSE 首帧的 status 事件 data。
@@ -1292,10 +1064,8 @@ pub const Engine = struct {
         self.writeLogFile(level, now, message);
 
         // 通知投递在持锁之前，避免通知中枢回调 Engine 时死锁。
-        if (std.mem.eql(u8, level, "error")) self.notifyEvent(.failure, message);
-        if (std.mem.indexOf(u8, message, "AP") != null or std.mem.indexOf(u8, message, "体力") != null) {
-            self.notifyEvent(.ap, message);
-        }
+        if (std.mem.eql(u8, level, "error")) self.notifyEvent("error", message);
+        if (self.log_observer) |obs| obs.on_log(obs.ptr, level, message);
 
         var aw = std.Io.Writer.Allocating.init(self.allocator);
         errdefer aw.deinit();
@@ -1415,15 +1185,21 @@ pub const Engine = struct {
     }
 
     /// 把任务事件投递给通知中枢（空指针=未配置，零开销）。
-    fn notifyEvent(self: *Engine, kind: notify_mod.EventKind, text: []const u8) void {
+    fn notifyEvent(self: *Engine, kind: []const u8, text: []const u8) void {
         const hub = self.notify_hub orelse return;
         var buf: [32]u8 = undefined;
         hub.publish(.{
             .kind = kind,
-            .title = if (self.task_name.len > 0) self.task_name else "fgo-next",
+            .label = self.event_kinds.labelFor(kind),
+            .title = if (self.task_name.len > 0) self.task_name else "automation",
             .text = text,
             .time = self.nowRfc(&buf),
         });
+    }
+
+    /// 游戏扩展主动发出命名事件（例如从日志观察器派发）。
+    pub fn emitGameEvent(self: *Engine, kind: []const u8, text: []const u8) void {
+        self.notifyEvent(kind, text);
     }
 
     fn eventAfterLocked(self: *Engine, cursor: u64, alloc: std.mem.Allocator) !?EventCopy {
@@ -1496,13 +1272,13 @@ pub const Engine = struct {
     }
 
     /// 校验并重载特殊关卡攻略库 JSON（支持自定义路径或由游戏加载器自动探测默认库）。
-    pub fn reloadStrategies(self: *Engine, custom_path: []const u8) !usize {
+    pub fn reloadStrategies(self: *Engine, alloc: std.mem.Allocator, custom_path: []const u8) !task_registry.StrategyReload {
         const loader = self.strategy_loader orelse return error.StrategyLoaderUnavailable;
-        const n = try loader(self.allocator, self.io, custom_path, self.templates.dir);
+        const res = try loader(alloc, self.io, custom_path, self.templates.dir);
         var buf: [128]u8 = undefined;
-        const msg = std.fmt.bufPrint(&buf, "关卡攻略 JSON 重载校验通过: {d} 条", .{n}) catch "关卡攻略 JSON 重载校验通过";
+        const msg = std.fmt.bufPrint(&buf, "关卡攻略 JSON 重载校验通过: {d} 条", .{res.count}) catch "关卡攻略 JSON 重载校验通过";
         self.publishLog("info", msg);
-        return n;
+        return res;
     }
 
     /// 把底层设备错误翻译成给用户看的原因（友好化 unauthorized/offline 等）。
@@ -1638,12 +1414,12 @@ pub const Engine = struct {
                 return error.DeviceUnavailable;
             }
         }
-        if (self.hud_probe_blocked.swap(true, .acq_rel)) {
+        if (self.bg_blocked.swap(true, .acq_rel)) {
             self.setLastErrorCopy("正在进行设备切换或任务启动，稍后再试");
             return error.DeviceUnavailable;
         }
-        errdefer _ = self.hud_probe_blocked.store(false, .release);
-        self.waitHudProbeIdle();
+        errdefer _ = self.bg_blocked.store(false, .release);
+        self.waitBackgroundIdle();
 
         var serial: []u8 = undefined;
         if (serial_req.len == 0) {
@@ -1704,7 +1480,7 @@ pub const Engine = struct {
                 return error.DeviceUnavailable;
             };
             var paths = (device_mumu.findMuMuPaths(self.allocator, self.io) catch null) orelse {
-                self.setLastErrorCopy("未找到 MuMu 安装（可设置环境变量 FGO_MUMU_PATH 指向安装目录）");
+                self.setLastErrorCopy("未找到 MuMu 安装（可设置环境变量 AUTOMATION_MUMU_PATH 指向安装目录）");
                 return error.DeviceUnavailable;
             };
             defer paths.deinit(self.allocator);
@@ -1761,8 +1537,6 @@ pub const Engine = struct {
         self.connected = true;
         self.stage = "已连接";
         self.frame_seq += 1;
-        // 切换设备/账号后重置战斗菜单校验标记，确保新设备首战自动核对加速配置。
-        self.last_team.battle_settings_ok = false;
         committed = true;
         self.mutex.unlock(self.io);
 
@@ -1771,9 +1545,11 @@ pub const Engine = struct {
         if (old_serial.len > 0) self.allocator.free(old_serial);
         if (old_jpeg.len > 0) self.allocator.free(old_jpeg);
 
-        _ = self.hud_probe_blocked.store(false, .release);
+        _ = self.bg_blocked.store(false, .release);
         std.debug.print("[info] 已连接设备 {s} ({d}x{d})\n", .{ serial, img.width, img.height });
-        self.spawnHudProbe();
+        if (self.lifecycle) |lc| {
+            if (lc.on_connected) |f| f(lc.ptr);
+        }
     }
 
     // ------------------------------------------------------------ 任务循环
@@ -1862,36 +1638,31 @@ pub const Engine = struct {
             if (!is_connected) self.connect("") catch |err| return err;
         }
 
-        // 任务启动前预热常用模板（ok-ww warm_up 思路，共享 TemplateStore 只解码一次）。
-        const preload_names = [_][]const u8{
-            "attack",          "menu",  "summon/back", "battle/speed_2",
-            "battle/menu_btn", "still", "support",     "weak",
-            "resist",          "arts",  "quick",       "buster",
-        };
-        for (preload_names) |nm| {
+        // 任务启动前预热游戏包声明的常用模板（共享 TemplateStore 只解码一次）。
+        for (self.preload_templates) |nm| {
             _ = self.templates.load(nm) catch continue;
         }
 
-        // 等在途 HUD 探测退出再启动任务线程，避免两者并发抓帧/共用设备（探测线程可能仍持旧设备指针）。
-        if (self.hud_probe_blocked.swap(true, .acq_rel)) {
+        // 等在途后台 worker 退出再启动任务线程，避免两者并发抓帧/共用设备。
+        if (self.bg_blocked.swap(true, .acq_rel)) {
             self.setLastErrorCopy("正在进行设备切换，稍后再启动任务");
             return error.DeviceUnavailable;
         }
-        errdefer _ = self.hud_probe_blocked.store(false, .release);
-        self.waitHudProbeIdle();
+        errdefer _ = self.bg_blocked.store(false, .release);
+        self.waitBackgroundIdle();
 
         self.perf_counters = .{};
         var owned_flow_id: []u8 = &.{};
         if (is_flow) {
             owned_flow_id = self.allocator.dupe(u8, task_id) catch {
-                _ = self.hud_probe_blocked.store(false, .release);
+                _ = self.bg_blocked.store(false, .release);
                 self.setLastErrorCopy("流程任务 id 复制失败");
                 return error.DeviceUnavailable;
             };
         }
         const opts_owned = self.allocator.dupe(u8, if (opts_json.len > 0) opts_json else "{}") catch {
             if (owned_flow_id.len > 0) self.allocator.free(owned_flow_id);
-            _ = self.hud_probe_blocked.store(false, .release);
+            _ = self.bg_blocked.store(false, .release);
             self.setLastErrorCopy("任务选项复制失败");
             return error.DeviceUnavailable;
         };
@@ -1916,7 +1687,7 @@ pub const Engine = struct {
         if (std.fmt.allocPrint(self.allocator, "开始任务 {s}", .{def.name})) |m| {
             defer self.allocator.free(m);
             self.publishLog("info", m);
-            self.notifyEvent(.start, m);
+            self.notifyEvent("start", m);
         } else |_| {}
 
         const th = (if (is_flow)
@@ -1940,7 +1711,7 @@ pub const Engine = struct {
         self.mutex.lockUncancelable(self.io);
         self.task_thread = th;
         self.mutex.unlock(self.io);
-        _ = self.hud_probe_blocked.store(false, .release);
+        _ = self.bg_blocked.store(false, .release);
     }
 
     /// 停止当前任务并等线程退出（无任务时无操作）。
@@ -1973,7 +1744,7 @@ pub const Engine = struct {
             std.fmt.allocPrint(self.allocator, "{s} · {d}", .{ stage, turn_count });
         if (msg) |m| {
             defer self.allocator.free(m);
-            self.notifyEvent(.progress, m);
+            self.notifyEvent("progress", m);
         } else |_| {}
     }
 
@@ -2083,10 +1854,14 @@ pub const Engine = struct {
         if (std.fmt.allocPrint(self.allocator, "任务 {s} 结束", .{name})) |m| {
             defer self.allocator.free(m);
             self.publishLog("info", m);
-            self.notifyEvent(.stop, m);
+            self.notifyEvent("stop", m);
         } else |_| {}
         self.publishStatus();
-        if (was_connected) self.spawnHudProbe();
+        if (was_connected) {
+            if (self.lifecycle) |lc| {
+                if (lc.on_task_finished) |f| f(lc.ptr);
+            }
+        }
     }
 
     /// 骨架桩任务体：告警尚未实现后立即收尾（任务位已在注册表与 core 模块中定好）。
@@ -2287,7 +2062,7 @@ test "时间格式化" {
 
 test "未连设备时 captureFresh 报 DeviceUnavailable 并留错误信息" {
     const testing = std.testing;
-    var eng = Engine.init(testing.allocator, testing.io, "adb", "games/fgo/templates");
+    var eng = Engine.init(testing.allocator, testing.io, "adb", "test-fixtures/templates");
     defer eng.deinit();
     var seq: u64 = 0;
     try testing.expectError(error.DeviceUnavailable, eng.captureFresh(&seq));
@@ -2298,7 +2073,7 @@ test "未连设备时 captureFresh 报 DeviceUnavailable 并留错误信息" {
 
 test "连不存在的序列号给出可读错误" {
     const testing = std.testing;
-    var eng = Engine.init(testing.allocator, testing.io, "adb", "games/fgo/templates");
+    var eng = Engine.init(testing.allocator, testing.io, "adb", "test-fixtures/templates");
     defer eng.deinit();
     // 该序列号不存在，连接必然失败（adb 缺失时亦然）；不强求具体错误码，只断言错误信息可读。
     eng.connect("127.0.0.1:1") catch {};
@@ -2310,7 +2085,7 @@ test "连不存在的序列号给出可读错误" {
 
 test "连不存在的 MuMu 实例给出可读错误" {
     const testing = std.testing;
-    var eng = Engine.init(testing.allocator, testing.io, "adb", "games/fgo/templates");
+    var eng = Engine.init(testing.allocator, testing.io, "adb", "test-fixtures/templates");
     defer eng.deinit();
     // 实例 9999 不存在（本机无 MuMu 时为未找到安装），必然失败但错误须可读。
     eng.connect("mumu:9999") catch {};
@@ -2322,7 +2097,7 @@ test "连不存在的 MuMu 实例给出可读错误" {
 
 test "MuMu 序列号格式错误被拒" {
     const testing = std.testing;
-    var eng = Engine.init(testing.allocator, testing.io, "adb", "games/fgo/templates");
+    var eng = Engine.init(testing.allocator, testing.io, "adb", "test-fixtures/templates");
     defer eng.deinit();
     eng.connect("mumu:abc") catch {};
     try testing.expect(!eng.snapshot().connected);
@@ -2333,7 +2108,7 @@ test "MuMu 序列号格式错误被拒" {
 
 test "事件枢纽序号递增与补发游标" {
     const testing = std.testing;
-    var eng = Engine.init(testing.allocator, testing.io, "adb", "games/fgo/templates");
+    var eng = Engine.init(testing.allocator, testing.io, "adb", "test-fixtures/templates");
     defer eng.deinit();
 
     eng.publishLog("info", "hello");
@@ -2360,7 +2135,7 @@ test "事件枢纽序号递增与补发游标" {
 
 test "事件环形缓冲淘汰最旧（512 条上限）" {
     const testing = std.testing;
-    var eng = Engine.init(testing.allocator, testing.io, "adb", "games/fgo/templates");
+    var eng = Engine.init(testing.allocator, testing.io, "adb", "test-fixtures/templates");
     defer eng.deinit();
     for (0..520) |_| eng.publishLog("info", "x");
     try testing.expectEqual(@as(u64, 520), eng.lastEventId());
@@ -2372,7 +2147,7 @@ test "事件环形缓冲淘汰最旧（512 条上限）" {
 
 test "captureNow 不复用缓存帧（未连设备时也不返回注入的假帧）" {
     const testing = std.testing;
-    var eng = Engine.init(testing.allocator, testing.io, "adb", "games/fgo/templates");
+    var eng = Engine.init(testing.allocator, testing.io, "adb", "test-fixtures/templates");
     defer eng.deinit();
     eng.latest_jpeg = try testing.allocator.dupe(u8, "\xFF\xD8fakejpeg");
     eng.frame_seq = 7;
@@ -2384,7 +2159,7 @@ test "captureNow 不复用缓存帧（未连设备时也不返回注入的假帧
 
 test "运行中 captureFresh 直接发缓存帧" {
     const testing = std.testing;
-    var eng = Engine.init(testing.allocator, testing.io, "adb", "games/fgo/templates");
+    var eng = Engine.init(testing.allocator, testing.io, "adb", "test-fixtures/templates");
     defer eng.deinit();
     eng.latest_jpeg = try testing.allocator.dupe(u8, "\xFF\xD8fakejpeg");
     eng.frame_seq = 7;
@@ -2398,7 +2173,7 @@ test "运行中 captureFresh 直接发缓存帧" {
 
 test "未知任务与重复启动被拒" {
     const testing = std.testing;
-    var eng = Engine.init(testing.allocator, testing.io, "adb", "games/fgo/templates");
+    var eng = Engine.init(testing.allocator, testing.io, "adb", "test-fixtures/templates");
     defer eng.deinit();
 
     try testing.expectError(error.DeviceUnavailable, eng.startTask("nope", 300));
@@ -2422,7 +2197,7 @@ test "未知任务与重复启动被拒" {
 
 test "tasksJson 含注册表条目" {
     const testing = std.testing;
-    var eng = Engine.init(testing.allocator, testing.io, "adb", "games/fgo/templates");
+    var eng = Engine.init(testing.allocator, testing.io, "adb", "test-fixtures/templates");
     defer eng.deinit();
     eng.registerTask(.{ .def = .{ .id = "lottery", .name = "抽奖", .group = "测试" } });
     eng.registerTask(.{ .def = .{ .id = "infinity-pool", .name = "无限池", .group = "测试" } });
@@ -2435,7 +2210,7 @@ test "tasksJson 含注册表条目" {
 
 test "createContext 接线取消令牌与日志适配" {
     const testing = std.testing;
-    var eng = Engine.init(testing.allocator, testing.io, "adb", "games/fgo/templates");
+    var eng = Engine.init(testing.allocator, testing.io, "adb", "test-fixtures/templates");
     defer eng.deinit();
 
     var ctx = eng.createContext();

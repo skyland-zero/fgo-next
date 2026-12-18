@@ -22,7 +22,7 @@ Upgrade: websocket
 Connection: Upgrade
 Sec-WebSocket-Version: 13
 Sec-WebSocket-Key: ...
-X-Fgo-Token: <后端 token，可空>
+X-Api-Token: <后端 token，可空>
 ```
 
 - 复用 60715；`ui/nsh.json` 当前已授权 `127.0.0.1:60715`，WebSocket 握手按 HTTP 授权检查（实测确认）。
@@ -37,7 +37,7 @@ X-Fgo-Token: <后端 token，可空>
 首次连接：
 
 ```json
-{"v":1,"type":"hello","protocol":1,"server":"fgo-next","seq":123}
+{"v":1,"type":"hello","protocol":2,"server":"automation","seq":123}
 {"v":1,"type":"snapshot","status":{...},"tasks":[...],"seq":123}
 ```
 
@@ -79,7 +79,7 @@ X-Fgo-Token: <后端 token，可空>
 - `stop` 可随时发送，服务端应尽快处理；
 - `set_preview` 按会话订阅/退订实时画面（默认关闭）：`enabled` 为布尔值，`interval_ms` 可选（默认 5000，范围 500~60000，约 5 秒/帧）。未订阅的会话不接收二进制帧与 frame 事件，也不计入引擎帧消费者计数；断线自动退订。另：`/api/events` 的 SSE 默认不再订阅帧事件，需要时显式带 `?frames=1`。
 - `set_log` 按会话订阅/退订 **UI 日志事件**（默认开启）：`enabled` 为布尔值，`limit` 可选（默认 200，范围 0~500）。关闭后该会话不再收到 `log` 事件（仍可收到 status/frame），开启时 result 的 data 附带 `logs` 数组（最近 limit 条 UI 日志，含 `id/time/level/message`），随后继续实时推送；断线自动失效。UI 隐藏/最小化时发送 `enabled:false`，重新显示时发送 `enabled:true,limit:200` 拉取最新 200 条并按 id 去重合并。
-- **日志通道**：WS/SSE/事件环只包含 UI 通道日志（任务进度、成功/失败、可操作警告），不再包含 debug、`[perf]`、点坐标/识别分数/决策 trace 等技术日志；技术日志（以及全部日志的完整副本）写入日志文件 `logs/fgo-server.log`（默认单文件 10MB，按大小轮转保留 `*.1`~`*.3`，可用 `-log-file` 覆盖；fgo-mcp 默认 `logs/fgo-mcp.log`）。
+- **日志通道**：WS/SSE/事件环只包含 UI 通道日志（任务进度、成功/失败、可操作警告），不再包含 debug、`[perf]`、点坐标/识别分数/决策 trace 等技术日志；技术日志（以及全部日志的完整副本）写入日志文件 `logs/automation-server.log`（默认单文件 10MB，按大小轮转保留 `*.1`~`*.3`，可用 `-log-file` 覆盖；automation-mcp 默认 `logs/automation-mcp.log`）。
 
 ### 2.3 二进制帧
 
@@ -164,7 +164,7 @@ byte 9..end  = JPEG 字节
 
 文件：`ui/src/api.ts`、`ui/src/types.ts`（新增 `UiSocket`/协议类型）
 
-- 使用 `nsh/websocket.connect(url, { headers: { "X-Fgo-Token": token } })`，不要用全局 `WebSocket`（后者不能带 token 握手头）；
+- 使用 `nsh/websocket.connect(url, { headers: { "X-Api-Token": token } })`，不要用全局 `WebSocket`（后者不能带 token 握手头）；
 - `ws://127.0.0.1:60715/ws/ui?last_seq=...`；
 - 文本 JSON 解析；二进制 `Uint8Array` 按 `[1][u64 seq][jpeg]` 解析；
 - 断线指数退避重连（1s → 2s → 4s，上限 15s），带 `last_seq`；
@@ -245,7 +245,7 @@ byte 9..end  = JPEG 字节
 
 ## 8. 验证记录（2026-12-15）
 
-- 后端：`zig build --prefix <临时目录>` 通过（默认 `zig-out/bin/fgo-mcp.exe` 被运行中进程占用，使用临时 prefix）。
+- 后端：`zig build --prefix <临时目录>` 通过（默认 `zig-out/bin/automation-mcp.exe` 被运行中进程占用，使用临时 prefix）。
 - WebSocket 握手：Node 全局 WebSocket 连接 `ws://127.0.0.1:60726/ws/ui?last_seq=0`，收到 `hello`、`snapshot`、历史 `log` 事件；`status` / `stop` / `reload` 返回正确；未知任务 `start` 返回 `ok:false`。
 - 二进制帧：`capture` 返回 binary，首字节 `1`、大端 u64 `seq`、JPEG magic `FF D8`。
 - SSE：改造后在 `/api/events` 首次连接仍立即收到 `status` 帧。

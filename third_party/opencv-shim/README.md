@@ -13,8 +13,8 @@
 
 | 文件 | 说明 |
 |---|---|
-| `fgo_opencv_shim.dll` | 5.42 MB。静态 CRT + 裁剪静态 OpenCV，运行时零 OpenCV 依赖（不需要 `OPENCV_DIR`、不需要任何其它 OpenCV DLL） |
-| `fgo_opencv_shim.lib` | 导入库（当前 Zig 侧走动态加载，链接期不需要它，留作备用） |
+| `automation_opencv_shim.dll` | 5.42 MB。静态 CRT + 裁剪静态 OpenCV，运行时零 OpenCV 依赖（不需要 `OPENCV_DIR`、不需要任何其它 OpenCV DLL） |
+| `automation_opencv_shim.lib` | 导入库（当前 Zig 侧走动态加载，链接期不需要它，留作备用） |
 | `LICENSE-OpenCV.txt` | OpenCV Apache-2.0 许可证（分发时须保留） |
 
 对比：官方全量 `opencv_world510.dll` 为 79.5 MB；裁剪共享库形态
@@ -28,7 +28,7 @@ pwsh -File third_party/opencv-shim/build_opencv_shim.ps1
 ```
 
 脚本流程：下载 OpenCV 5.1.0 源码 → CMake 配置裁剪静态构建 → 编译
-`opencv_imgproc` → 用 `shim.cpp` 链接出 `prebuilt/fgo_opencv_shim.dll`。
+`opencv_imgproc` → 用 `shim.cpp` 链接出 `prebuilt/automation_opencv_shim.dll`。
 依赖：CMake、VS2022 BuildTools（vcvars64.bat）。已有源码/构建目录时可用
 `-SourceDir` / `-BuildDir` 复用（静态库存在即跳过配置与构建）。
 中间产物在 `work/`（已被 `.gitignore` 忽略）。
@@ -95,7 +95,7 @@ void  ocv_destroy(void* handle);
 ## 构建开关
 
 ```powershell
-zig build                 # 默认（-Dopencv=true）把 fgo_opencv_shim.dll 装进 zig-out/bin
+zig build                 # 默认（-Dopencv=true）把 automation_opencv_shim.dll 装进 zig-out/bin
 zig build -Dopencv=false  # 仅用于无识别构建：不装 DLL
 ```
 

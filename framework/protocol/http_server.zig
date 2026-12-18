@@ -29,13 +29,13 @@ pub const ConnectionContext = struct {
 };
 
 const version_body =
-    "{\"impl\":\"zig\",\"protocol\":1,\"version\":\"0.1.0\"}\n";
+    "{\"impl\":\"zig\",\"protocol\":2,\"version\":\"0.1.0\"}\n";
 
 fn jsonResponse(req: *std.http.Server.Request, status: std.http.Status, body: []const u8) void {
     const headers = [_]std.http.Header{
         .{ .name = "content-type", .value = "application/json" },
         .{ .name = "access-control-allow-origin", .value = "*" },
-        .{ .name = "access-control-allow-headers", .value = "X-Fgo-Token, Content-Type" },
+        .{ .name = "access-control-allow-headers", .value = "X-Api-Token, Content-Type" },
     };
     req.respond(body, .{
         .status = status,
@@ -165,7 +165,7 @@ fn tokenOk(req: *std.http.Server.Request, token: []const u8) bool {
     if (token.len == 0) return true;
     var it = req.iterateHeaders();
     while (it.next()) |h| {
-        if (std.ascii.eqlIgnoreCase(h.name, "x-fgo-token")) {
+        if (std.ascii.eqlIgnoreCase(h.name, "x-api-token")) {
             return std.mem.eql(u8, h.value, token);
         }
     }
@@ -354,6 +354,13 @@ pub fn handleConnection(ctx: *ConnectionContext) void {
 
     if (method == .GET and std.mem.eql(u8, path, api.version_route)) {
         jsonResponse(&req, .ok, version_body);
+    } else if (method == .GET and std.mem.eql(u8, path, api.game_route)) {
+        const body = ctx.cfg.engine.gameJson(alloc) catch {
+            jsonResponse(&req, .internal_server_error, errorBody(alloc, "game unavailable"));
+            return;
+        };
+        defer alloc.free(body);
+        jsonResponse(&req, .ok, body);
     } else if (method == .GET and std.mem.eql(u8, path, api.status_route)) {
         const body = ctx.cfg.engine.statusJson(alloc) catch {
             jsonResponse(&req, .internal_server_error, errorBody(alloc, "status unavailable"));
@@ -433,16 +440,21 @@ pub fn handleConnection(ctx: *ConnectionContext) void {
             respondError(&req, alloc, .internal_server_error, "模板重载失败");
             return;
         };
-        const sn = ctx.cfg.engine.reloadStrategies("") catch {
+        const sr = ctx.cfg.engine.reloadStrategies(alloc, "") catch {
             respondError(&req, alloc, .bad_request, "关卡攻略 JSON 校验失败");
             return;
         };
-        const resp = std.fmt.allocPrint(alloc, "{{\"ok\":true,\"templates\":true,\"count\":{d},\"interlude_strategies\":{d},\"quest_strategies\":{d}}}\n", .{ n, sn, sn }) catch {
+        defer if (sr.extra_json.len > 0) alloc.free(sr.extra_json);
+        var raw_aw = std.Io.Writer.Allocating.init(alloc);
+        defer raw_aw.deinit();
+        const rw = &raw_aw.writer;
+        rw.print("{{\"ok\":true,\"templates\":true,\"count\":{d},\"strategies\":{d},\"game\":", .{ n, sr.count }) catch {
             jsonResponse(&req, .ok, "{\"ok\":true,\"templates\":true}\n");
             return;
         };
-        defer alloc.free(resp);
-        jsonResponse(&req, .ok, resp);
+        rw.writeAll(if (sr.extra_json.len > 0) sr.extra_json else "{}") catch {};
+        rw.writeAll("}\n") catch {};
+        jsonResponse(&req, .ok, rw.buffered());
     } else if (method == .POST and std.mem.eql(u8, path, api.connect_route)) {
         const body = readRequestBody(&req, alloc) catch {
             respondError(&req, alloc, .bad_request, "请求体读取失败");
@@ -588,6 +600,7 @@ pub fn handleConnection(ctx: *ConnectionContext) void {
             jsonResponse(&req, .not_found, errorBody(alloc, "not found"));
         }
     } else if (std.mem.eql(u8, path, api.version_route) or
+        std.mem.eql(u8, path, api.game_route) or
         std.mem.eql(u8, path, api.status_route) or
         std.mem.eql(u8, path, api.devices_route) or
         std.mem.eql(u8, path, api.tasks_route) or
