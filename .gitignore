@@ -1,6 +1,7 @@
 zig-out/
 .zig-cache/
 dist/
+!games/fgo/strategies/dist/
 debug/
 *.log
 third_party/opencv-shim/work/

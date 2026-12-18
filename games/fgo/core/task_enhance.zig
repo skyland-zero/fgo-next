@@ -597,8 +597,7 @@ fn selectServant(ctx: *context.Context, catalog: []const tables.ServantListRow, 
                     var cell_best_i: usize = 0;
                     for (stem_feats[0..stem_count], 0..) |feat, si| {
                         if (feat.len == 0) continue;
-                        var dot: f32 = 0;
-                        for (feat_scratch, feat) |a, b| dot += a * b;
+                        const dot = servant_face.cosine(feat_scratch, feat);
                         if (dot > cell_best) {
                             cell_best = dot;
                             cell_best_i = si;
@@ -627,8 +626,7 @@ fn selectServant(ctx: *context.Context, catalog: []const tables.ServantListRow, 
                 if (!servant_face.fillCellEyeFeature(fimg, cx, @floatFromInt(ry), dense_cell, dense_cell, feat_scratch)) continue;
                 for (stem_feats[0..stem_count], 0..) |feat, si| {
                     if (feat.len == 0) continue;
-                    var dot: f32 = 0;
-                    for (feat_scratch, feat) |a, b| dot += a * b;
+                    const dot = servant_face.cosine(feat_scratch, feat);
                     if (@as(f64, dot) > best_score) {
                         best_score = dot;
                         hit_stem = si;
@@ -1237,19 +1235,16 @@ fn runSkillLike(ctx: *context.Context, opts: task_farm.FarmOptions, progress: ta
 }
 
 fn runEnhance(ctx: *context.Context, opts: task_farm.FarmOptions, progress: task_farm.Progress) bool {
-    var catalog: []tables.ServantListRow = &.{};
-    // defer 必须在函数作用域：若写在 if 块内，块退出即释放 catalog，选人时会读已释放内存（实测 0xAA 毒化）。
-    defer {
-        if (catalog.len > 0) ctx.deps.allocator.free(catalog);
-    }
+    var catalog: []const tables.ServantListRow = &.{};
     var row: ?*const tables.ServantListRow = null;
     const need_catalog = opts.enhance_servant_id.len > 0 or opts.enhance_servant_mode != .current;
     if (need_catalog) {
-        catalog = tables.loadServantList(ctx.deps.allocator) catch {
+        catalog = tables.getServantList();
+        if (catalog.len == 0) {
             ctx.log("error", "从者图鉴表加载失败，停机");
             return false;
-        };
-        if (opts.enhance_servant_id.len > 0) row = tables.findServantListById(catalog, opts.enhance_servant_id);
+        }
+        if (opts.enhance_servant_id.len > 0) row = tables.lookupServantListById(opts.enhance_servant_id);
     }
     const use_id = opts.enhance_servant_mode != .current and opts.enhance_servant_id.len > 0;
     if (!refreshOk(ctx)) return false;

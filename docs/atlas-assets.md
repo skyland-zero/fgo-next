@@ -38,7 +38,7 @@ Atlas 的数据由游戏文件提取，区服选 `CN`（国服），避免混用
 `dev/game_assets.zig`，可执行文件 `automation-assets.exe`：
 
 ```powershell
-pwsh -NoProfile -File dev/devbuild.ps1 -Target assets   # 增量编译（Debug）
+pwsh -NoProfile -File dev/devbuild.ps1 -Target assets   # 编译 automation-assets（ReleaseFast）
 
 zig-out\bin\automation-assets.exe manifest                    # 生成 URL 清单（不提交）
 zig-out\bin\automation-assets.exe servant-face                # 抓 Faces → servant_face_cn/

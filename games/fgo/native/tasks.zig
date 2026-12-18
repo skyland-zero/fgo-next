@@ -28,10 +28,10 @@ pub fn reloadStrategies(
     custom_path: []const u8,
     templates_dir: []const u8,
 ) anyerror!fgo.task_registry.StrategyReload {
-    var loaded = try core.interlude_strategy.loadBest(allocator, io, custom_path, templates_dir);
-    const n = loaded.rules.len;
+    var loaded = try core.strategy_runtime.loadFresh(allocator, io, custom_path, templates_dir);
+    const n = loaded.count();
     loaded.deinit();
-    const extra = try std.fmt.allocPrint(allocator, "{{\"interlude_strategies\":{d},\"quest_strategies\":{d}}}", .{ n, n });
+    const extra = try std.fmt.allocPrint(allocator, "{{\"interlude_strategies\":{d},\"quest_strategies\":{d},\"strategies\":{d}}}", .{ n, n, n });
     return .{ .count = n, .extra_json = extra };
 }
 
@@ -122,7 +122,7 @@ fn oStr(o: *const Map, key: []const u8, fallback: []const u8) []const u8 {
     return if (o.get(key)) |v| valString(v, fallback) else fallback;
 }
 
-fn parseFarmOptions(arena: std.mem.Allocator, opts_json: []const u8) !core.task_farm.FarmOptions {
+pub fn parseFarmOptions(arena: std.mem.Allocator, opts_json: []const u8) !core.task_farm.FarmOptions {
     const text = if (std.mem.trim(u8, opts_json, " \t\r\n").len == 0) "{}" else opts_json;
     const parsed = std.json.parseFromSlice(std.json.Value, arena, text, .{}) catch return error.InvalidTaskOptions;
     if (parsed.value != .object) return error.InvalidTaskOptions;

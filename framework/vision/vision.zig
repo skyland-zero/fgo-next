@@ -104,6 +104,13 @@ pub const MatchResult = struct {
     y: i32 = 0,
 };
 
+/// 多目标匹配单点（x/y 为模板左上角，全图坐标系）。
+pub const MatchBox = struct {
+    score: f64 = 1.0,
+    x: i32 = 0,
+    y: i32 = 0,
+};
+
 fn clampRegion(hayW: i32, hayH: i32, region: Rect) ?Rect {
     const x0: i32 = @max(region.x, 0);
     const y0: i32 = @max(region.y, 0);

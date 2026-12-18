@@ -10,30 +10,49 @@ export interface FrameInfo {
 }
 
 export interface Hit {
-  /** Opaque token returned by match; only tapHit() may consume it. */
+  /** Opaque token returned by match/matchAll; only tapHit() may consume it. */
   readonly id: number;
   readonly name: string;
   readonly score: number;
   /** Hit center in 1280x720 standard coordinates. */
   readonly x: number;
   readonly y: number;
+  /** Template width/height in 1280x720 standard coordinates. */
+  readonly w: number;
+  readonly h: number;
+}
+
+export interface ImageStats {
+  readonly meanLuma: number;
+  readonly medianLuma: number;
+  readonly meanSat: number;
+  readonly medianSat: number;
+  readonly meanVal: number;
+  readonly medianVal: number;
 }
 
 export type LogLevel = "debug" | "info" | "warn" | "error";
 
 export type NativeTaskId =
-  | "fgo.login"  | "fgo.daily-fp"  | "fgo.battle-once";
+  | "fgo.login"  | "fgo.daily-fp"  | "fgo.battle-once"  | "fgo.rankup-battle";
 
 export interface FlowContext {
   readonly runId: number;
+  /** Options passed to start_task (JSON object; defaults merged by the flow). */
+  readonly options: Record<string, unknown>;
 
   log(level: LogLevel, message: string): void;
   sleep(ms: number): void;
   refresh(): FrameInfo;
-  match(name: string, threshold?: number): Hit | null;
-  matchAny(names: string[], threshold?: number): Hit | null;
-  waitFor(names: string[], opts?: { timeout?: number; interval?: number; threshold?: number }): Hit | null;
+  match(name: string, threshold?: number, roi?: Rect): Hit | null;
+  matchAny(names: string[], threshold?: number, roi?: Rect): Hit | null;
+  matchAll(name: string, threshold?: number, roi?: Rect, limit?: number): Hit[];
+  waitFor(names: string[], opts?: { timeout?: number; interval?: number; threshold?: number; roi?: Rect }): Hit | null;
   tapHit(hit: Hit): void;
+  ocr(roi: Rect): string;
+  imageStats(roi: Rect): ImageStats;
+  imageFingerprint(roi: Rect): string;
+  swipe(x1: number, y1: number, x2: number, y2: number, ms: number, holdMs?: number): void;
   cancelled(): boolean;
   fail(message: string): never;
   runNative(taskId: NativeTaskId | string, argsJson?: string): void;
@@ -81,4 +100,5 @@ export const nativeTasks: readonly { id: NativeTaskId; title: string; descriptio
   { id: "fgo.login", title: "登录", description: "启动游戏并推进公告/更新到主界面；argsJson 可选 {pkg,timeout_ms}" },
   { id: "fgo.daily-fp", title: "每日免费友情池", description: "执行每日免费友情池抽卡（复用 task_daily.runFp）" },
   { id: "fgo.battle-once", title: "单场战斗", description: "从当前战斗界面打完一场（复用 task_farm.fightOnceFull）；每回合开始前调用流程 hooks.onTurn，argsJson 可选 {strategy,max_turns,profile}" },
+  { id: "fgo.rankup-battle", title: "强化任务编队战斗", description: "从当前画面完成 AP/苹果、助战、编队、开战并执行 Zig 自动战斗，战斗结束到达结算画面立即返回（不结算）；argsJson 兼容 farm/interlude 选项，可带 quest_title 用于 TS 策略匹配" },
 ];

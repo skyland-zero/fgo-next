@@ -295,11 +295,9 @@ fn finalizeTeamProfile(
 
 /// 从「队伍确认」界面读取全队构成与需求画像，同步到 Context 与 Engine 缓存。
 pub fn cacheFormation(ctx: *context.Context, detect: *detect_mod.Detect) void {
-    const alloc = ctx.deps.allocator;
-    const srows = tables_mod.loadServantData(alloc) catch return;
-    defer alloc.free(srows);
-    const mrows = tables_mod.loadServantMeta(alloc) catch &.{};
-    defer if (mrows.len > 0) alloc.free(mrows);
+    const srows = tables_mod.getServantData();
+    if (srows.len == 0) return;
+    const mrows = tables_mod.getServantMeta();
 
     const slots = detect.readFormationSlots(srows);
     const keep_battle = team_mod.cache(ctx).valid and team_mod.cache(ctx).from_battle;
@@ -490,43 +488,7 @@ fn classIdFromStr(cls_str: []const u8) i32 {
 }
 
 fn normalizeName(alloc: std.mem.Allocator, raw: []const u8) ![]u8 {
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(alloc);
-    var i: usize = 0;
-    while (i < raw.len) {
-        const b = raw[i];
-        if (b <= ' ' or b == '-' or b == '.') {
-            i += 1;
-            continue;
-        }
-        if (b == 0xC2 and i + 1 < raw.len and raw[i + 1] == 0xB7) { // ·
-            i += 2;
-            continue;
-        }
-        if (b == 0xE3 and i + 2 < raw.len and raw[i + 1] == 0x83 and raw[i + 2] == 0xBB) { // ・
-            i += 3;
-            continue;
-        }
-        if (b == 0xEF and i + 2 < raw.len) {
-            if (raw[i + 1] == 0xBC and raw[i + 2] >= 0x81 and raw[i + 2] <= 0xBF) {
-                const c = raw[i + 2] - 0x60;
-                try out.append(alloc, if (c >= 'A' and c <= 'Z') c + 32 else c);
-                i += 3;
-                continue;
-            }
-            if (raw[i + 1] == 0xBC and (raw[i + 2] == 0x8D or raw[i + 2] == 0x9A)) {
-                i += 3;
-                continue;
-            }
-        }
-        if (b >= 'A' and b <= 'Z') {
-            try out.append(alloc, b + 32);
-        } else {
-            try out.append(alloc, b);
-        }
-        i += 1;
-    }
-    return out.toOwnedSlice(alloc);
+    return tables_mod.normalizeNameAlloc(alloc, raw);
 }
 
 fn parseNpLv(np_text: []const u8) i32 {
@@ -632,11 +594,20 @@ fn resolveRowServant(
     defer alloc.free(clean_ocr);
     if (clean_ocr.len < 4) return null;
 
+    const norm_names = tables_mod.getNormalizedServantNames();
+    const use_cached_norms = norm_names.len == lrows.len;
     var best_row: ?*const tables_mod.ServantListRow = null;
     var best_rank: i32 = 0;
-    for (lrows) |*lr| {
-        const clean_target = normalizeName(alloc, lr.name) catch continue;
-        defer alloc.free(clean_target);
+    for (lrows, 0..) |*lr, idx| {
+        var owned_target: ?[]u8 = null;
+        defer if (owned_target) |ot| alloc.free(ot);
+        const clean_target: []const u8 = if (use_cached_norms)
+            norm_names[idx]
+        else blk: {
+            const t = normalizeName(alloc, lr.name) catch continue;
+            owned_target = t;
+            break :blk t;
+        };
         if (clean_target.len < 4) continue;
 
         var rank: i32 = 0;
@@ -849,6 +820,95 @@ fn scoreServantCandidate(
     return score;
 }
 
+const CeTemplateStats = struct {
+    cnt: f64,
+    sum_t: [3]u64,
+    t_sq: [3]f64,
+};
+
+fn computeCeTemplateStats(tmpl: *const vision.Template, stride: i32) ?CeTemplateStats {
+    if (tmpl.width < 114 or tmpl.height < 40) return null;
+    var sum_t = [3]u64{ 0, 0, 0 };
+    var sum_t2 = [3]u64{ 0, 0, 0 };
+    var cnt_u: u64 = 0;
+    var y: i32 = 2;
+    while (y < 38) : (y += stride) {
+        const trow = tmpl.rgb[@as(usize, @intCast(y)) * tmpl.width * 3 ..];
+        var x: i32 = 2;
+        while (x < 114) : (x += stride) {
+            const ti = @as(usize, @intCast(x)) * 3;
+            inline for (0..3) |c| {
+                const tv: u64 = trow[ti + c];
+                sum_t[c] += tv;
+                sum_t2[c] += tv * tv;
+            }
+            cnt_u += 1;
+        }
+    }
+    if (cnt_u == 0) return null;
+    const cnt: f64 = @floatFromInt(cnt_u);
+    var t_sq = [3]f64{ 0, 0, 0 };
+    var tot_t_sq: f64 = 0;
+    inline for (0..3) |c| {
+        const st: f64 = @floatFromInt(sum_t[c]);
+        const st2: f64 = @floatFromInt(sum_t2[c]);
+        const mt = st / cnt;
+        t_sq[c] = st2 - cnt * mt * mt;
+        tot_t_sq += t_sq[c];
+    }
+    if (tot_t_sq <= 1e-6) return null;
+    return .{ .cnt = cnt, .sum_t = sum_t, .t_sq = t_sq };
+}
+
+fn ceStripeNccWithStats(
+    img: *const vision.RgbaImage,
+    tmpl: *const vision.Template,
+    tstats: *const CeTemplateStats,
+    fx0: i32,
+    fy0: i32,
+    stride: i32,
+) f64 {
+    if (fx0 < 0 or fy0 < 0 or fx0 + 114 > @as(i32, @intCast(img.width)) or fy0 + 40 > @as(i32, @intCast(img.height))) return -1;
+    // 内层全部走精确 u64 整数累计（模板统计已预先算出），彻底省去逐像素 u8->f64 转换。
+    var sum_i = [3]u64{ 0, 0, 0 };
+    var sum_i2 = [3]u64{ 0, 0, 0 };
+    var sum_ti = [3]u64{ 0, 0, 0 };
+    var y: i32 = 2;
+    while (y < 38) : (y += stride) {
+        const trow = tmpl.rgb[@as(usize, @intCast(y)) * tmpl.width * 3 ..];
+        const irow = img.pix[(@as(usize, @intCast(fy0 + y)) * img.width + @as(usize, @intCast(fx0))) * 4 ..];
+        var x: i32 = 2;
+        while (x < 114) : (x += stride) {
+            const ux: usize = @intCast(x);
+            const ti = ux * 3;
+            const ii = ux * 4;
+            inline for (0..3) |c| {
+                const tv: u64 = trow[ti + c];
+                const iv: u64 = irow[ii + c];
+                sum_i[c] += iv;
+                sum_i2[c] += iv * iv;
+                sum_ti[c] += tv * iv;
+            }
+        }
+    }
+    const cnt = tstats.cnt;
+    var cov: f64 = 0;
+    var t_sq: f64 = 0;
+    var i_sq: f64 = 0;
+    inline for (0..3) |c| {
+        const mt = @as(f64, @floatFromInt(tstats.sum_t[c])) / cnt;
+        const si: f64 = @floatFromInt(sum_i[c]);
+        const si2: f64 = @floatFromInt(sum_i2[c]);
+        const sti: f64 = @floatFromInt(sum_ti[c]);
+        const mi = si / cnt;
+        cov += sti - cnt * mt * mi;
+        t_sq += tstats.t_sq[c];
+        i_sq += si2 - cnt * mi * mi;
+    }
+    if (t_sq <= 1e-6 or i_sq <= 1e-6) return -1;
+    return cov / @sqrt(t_sq * i_sq);
+}
+
 fn ceStripeNcc(
     img: *const vision.RgbaImage,
     tmpl: *const vision.Template,
@@ -856,47 +916,8 @@ fn ceStripeNcc(
     fy0: i32,
     stride: i32,
 ) f64 {
-    if (tmpl.width < 114 or tmpl.height < 40) return -1;
-    if (fx0 < 0 or fy0 < 0 or fx0 + 114 > @as(i32, @intCast(img.width)) or fy0 + 40 > @as(i32, @intCast(img.height))) return -1;
-    // 单趟累计原始和/平方和/交叉和，再按协方差公式换算；与原两趟逐项差值等价，
-    // 省掉一次模板+图像采样遍历（礼装目录 22 项 × 每张卡 25 个粗位移会用很多次）。
-    var sum_t = [3]f64{ 0, 0, 0 };
-    var sum_i = [3]f64{ 0, 0, 0 };
-    var sum_t2 = [3]f64{ 0, 0, 0 };
-    var sum_i2 = [3]f64{ 0, 0, 0 };
-    var sum_ti = [3]f64{ 0, 0, 0 };
-    var cnt: f64 = 0;
-    var y: i32 = 2;
-    while (y < 38) : (y += stride) {
-        var x: i32 = 2;
-        while (x < 114) : (x += stride) {
-            const ti = (@as(usize, @intCast(y)) * tmpl.width + @as(usize, @intCast(x))) * 3;
-            const ii = (@as(usize, @intCast(fy0 + y)) * img.width + @as(usize, @intCast(fx0 + x))) * 4;
-            for (0..3) |c| {
-                const tv = @as(f64, @floatFromInt(tmpl.rgb[ti + c]));
-                const iv = @as(f64, @floatFromInt(img.pix[ii + c]));
-                sum_t[c] += tv;
-                sum_i[c] += iv;
-                sum_t2[c] += tv * tv;
-                sum_i2[c] += iv * iv;
-                sum_ti[c] += tv * iv;
-            }
-            cnt += 1;
-        }
-    }
-    if (cnt <= 0) return -1;
-    var cov: f64 = 0;
-    var t_sq: f64 = 0;
-    var i_sq: f64 = 0;
-    for (0..3) |c| {
-        const mt = sum_t[c] / cnt;
-        const mi = sum_i[c] / cnt;
-        cov += sum_ti[c] - cnt * mt * mi;
-        t_sq += sum_t2[c] - cnt * mt * mt;
-        i_sq += sum_i2[c] - cnt * mi * mi;
-    }
-    if (t_sq <= 1e-6 or i_sq <= 1e-6) return -1;
-    return cov / @sqrt(t_sq * i_sq);
+    const ts = computeCeTemplateStats(tmpl, stride) orelse return -1;
+    return ceStripeNccWithStats(img, tmpl, &ts, fx0, fy0, stride);
 }
 
 fn detectCeMlbStar(img: *const vision.RgbaImage, hit_y: i32) bool {
@@ -936,6 +957,7 @@ fn scanCardCraftEssence(ctx: *const context.Context, card: *ScannedCard) void {
     var best_spec: ?SupportCeSpec = null;
     for (support_ce_catalog) |spec| {
         const tmpl = store.loadPinned(spec.tmpl) catch continue;
+        const coarse_stats = computeCeTemplateStats(tmpl, 4) orelse continue;
         var coarse_best: f64 = -1;
         var best_fx: i32 = 55;
         var best_fy: i32 = card.hit.y + 89;
@@ -943,7 +965,7 @@ fn scanCardCraftEssence(ctx: *const context.Context, card: *ScannedCard) void {
         while (dy <= 94) : (dy += 2) {
             var fx: i32 = 54;
             while (fx <= 62) : (fx += 2) {
-                const s = ceStripeNcc(img, tmpl, fx, card.hit.y + dy, 4);
+                const s = ceStripeNccWithStats(img, tmpl, &coarse_stats, fx, card.hit.y + dy, 4);
                 if (s > coarse_best) {
                     coarse_best = s;
                     best_fx = fx;
@@ -952,11 +974,12 @@ fn scanCardCraftEssence(ctx: *const context.Context, card: *ScannedCard) void {
             }
         }
         if (coarse_best < 0.54) continue;
+        const fine_stats = computeCeTemplateStats(tmpl, 2) orelse continue;
         var ox: i32 = best_fx - 1;
         while (ox <= best_fx + 1) : (ox += 1) {
             var oy: i32 = best_fy - 1;
             while (oy <= best_fy + 1) : (oy += 1) {
-                const fine = ceStripeNcc(img, tmpl, ox, oy, 2);
+                const fine = ceStripeNccWithStats(img, tmpl, &fine_stats, ox, oy, 2);
                 if (fine > best_score) {
                     best_score = fine;
                     best_spec = spec;
@@ -1358,13 +1381,9 @@ fn findGuestNpcCard(ctx: *const context.Context) ?vision.Rect {
 
 pub fn choose(ctx: *context.Context, detect: *detect_mod.Detect, cfg: *const Config, timeout_ms: i64) bool {
     const start = suptNowMs(ctx);
-    const alloc = ctx.deps.allocator;
-    const lrows = tables_mod.loadServantList(alloc) catch &.{};
-    defer if (lrows.len > 0) alloc.free(lrows);
-    const srows = tables_mod.loadServantData(alloc) catch &.{};
-    defer if (srows.len > 0) alloc.free(srows);
-    const mrows = tables_mod.loadServantMeta(alloc) catch &.{};
-    defer if (mrows.len > 0) alloc.free(mrows);
+    const lrows = tables_mod.getServantList();
+    const srows = tables_mod.getServantData();
+    const mrows = tables_mod.getServantMeta();
 
     var peeked = false;
     var refreshes: u32 = 0;

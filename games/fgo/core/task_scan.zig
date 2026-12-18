@@ -153,18 +153,39 @@ fn normalizedVector(ctx: *context.Context, img: *const vision.RgbaImage, w: u32,
     return v;
 }
 
-fn dot(a: []const f32, b: []const f32) f64 {
-    var s: f64 = 0;
-    for (a, b) |x, y| s += @as(f64, x) * y;
-    return s;
+fn normalizedVectorF16(ctx: *context.Context, img: *const vision.RgbaImage, w: u32, h: u32, gray: bool) ![]f16 {
+    const alloc = ctx.deps.allocator;
+    const f32_vec = try normalizedVector(ctx, img, w, h, gray);
+    defer alloc.free(f32_vec);
+    const out = try alloc.alloc(f16, f32_vec.len);
+    for (f32_vec, 0..) |x, i| out[i] = @floatCast(x);
+    return out;
+}
+
+fn dotF16(a: []const f32, b: []const f16) f64 {
+    std.debug.assert(a.len == b.len);
+    const vec_len = 8;
+    var acc: @Vector(vec_len, f32) = @splat(0);
+    var i: usize = 0;
+    while (i + vec_len <= a.len) : (i += vec_len) {
+        const va: @Vector(vec_len, f32) = a[i..][0..vec_len].*;
+        const vb16: @Vector(vec_len, f16) = b[i..][0..vec_len].*;
+        const vb: @Vector(vec_len, f32) = @floatCast(vb16);
+        acc += va * vb;
+    }
+    var sum: f32 = @reduce(.Add, acc);
+    while (i < a.len) : (i += 1) {
+        sum += a[i] * @as(f32, @floatCast(b[i]));
+    }
+    return @as(f64, sum);
 }
 
 const Variant = struct {
     id: []const u8,
     template: []const u8,
     region: usize,
-    fine: []f32,
-    coarse: []f32,
+    fine: []f16,
+    coarse: []f16,
 };
 
 const Db = struct {
@@ -215,8 +236,8 @@ fn initDb(ctx: *context.Context, catalog: []const tables.ServantListRow) !Db {
                     .h = reg.y2 - reg.y1,
                 });
                 defer crop.deinit(alloc);
-                const fine = normalizedVector(ctx, &crop, feature_w, feature_h, false) catch continue;
-                const coarse = normalizedVector(ctx, &crop, coarse_w, coarse_h, true) catch {
+                const fine = normalizedVectorF16(ctx, &crop, feature_w, feature_h, false) catch continue;
+                const coarse = normalizedVectorF16(ctx, &crop, coarse_w, coarse_h, true) catch {
                     alloc.free(fine);
                     continue;
                 };
@@ -274,10 +295,8 @@ const EquipVariant = struct {
     template: []const u8,
     /// template 的独立副本（names 列表在每行结束后释放）。
     owned_name: []u8,
-    fine: []f32,
-    coarse: []f32,
-    /// 完整 110x42 模板（用于最终 CCOEFF 复核）。
-    full: vision.RgbaImage,
+    fine: []f16,
+    coarse: []f16,
 };
 
 const EquipDb = struct {
@@ -291,10 +310,53 @@ const EquipDb = struct {
             self.alloc.free(v.fine);
             self.alloc.free(v.coarse);
             self.alloc.free(v.owned_name);
-            v.full.deinit(self.alloc);
         }
         self.alloc.free(self.variants);
         self.* = undefined;
+    }
+};
+
+const EquipFullCache = struct {
+    const cap: usize = 24;
+    alloc: std.mem.Allocator,
+    names: [cap][]const u8 = @splat(""),
+    imgs: [cap]vision.RgbaImage = undefined,
+    len: usize = 0,
+    next: usize = 0,
+
+    fn init(alloc: std.mem.Allocator) EquipFullCache {
+        return .{ .alloc = alloc };
+    }
+
+    fn deinit(self: *EquipFullCache) void {
+        for (0..self.len) |i| {
+            self.imgs[i].deinit(self.alloc);
+        }
+        self.len = 0;
+    }
+
+    fn get(self: *EquipFullCache, ctx: *context.Context, stem: []const u8) ?*const vision.RgbaImage {
+        for (0..self.len) |i| {
+            if (std.mem.eql(u8, self.names[i], stem)) return &self.imgs[i];
+        }
+        var name_buf: [96]u8 = undefined;
+        const name = std.fmt.bufPrint(&name_buf, "equipfaces_cn/{s}", .{stem}) catch return null;
+        var raw = ctx.templateImage(name) catch return null;
+        defer raw.deinit(self.alloc);
+        const scaled = ctx.resizeImage(&raw, @intCast(equip_template_size.w), @intCast(equip_template_size.h)) catch return null;
+        if (self.len < cap) {
+            const idx = self.len;
+            self.names[idx] = stem;
+            self.imgs[idx] = scaled;
+            self.len += 1;
+            return &self.imgs[idx];
+        }
+        const idx = self.next;
+        self.next = (self.next + 1) % cap;
+        self.imgs[idx].deinit(self.alloc);
+        self.names[idx] = stem;
+        self.imgs[idx] = scaled;
+        return &self.imgs[idx];
     }
 };
 
@@ -306,7 +368,6 @@ fn initEquipDb(ctx: *context.Context, catalog: []const tables.EquipListRow) !Equ
             alloc.free(v.fine);
             alloc.free(v.coarse);
             alloc.free(v.owned_name);
-            v.full.deinit(alloc);
         }
         list.deinit(alloc);
     }
@@ -338,7 +399,7 @@ fn initEquipDb(ctx: *context.Context, catalog: []const tables.EquipListRow) !Equ
             var img = ctx.templateImage(name) catch continue;
             defer img.deinit(alloc);
             var full = try ctx.resizeImage(&img, equip_template_size.w, equip_template_size.h);
-            errdefer full.deinit(alloc);
+            defer full.deinit(alloc);
             var cut = try ctx.cropImage(&full, .{
                 .x = 0,
                 .y = equip_cut_top,
@@ -346,8 +407,8 @@ fn initEquipDb(ctx: *context.Context, catalog: []const tables.EquipListRow) !Equ
                 .h = equip_template_size.h - equip_cut_top,
             });
             defer cut.deinit(alloc);
-            const fine = normalizedVector(ctx, &cut, equip_feature_w, equip_feature_h, false) catch continue;
-            const coarse = normalizedVector(ctx, &cut, equip_coarse_w, equip_coarse_h, true) catch {
+            const fine = normalizedVectorF16(ctx, &cut, equip_feature_w, equip_feature_h, false) catch continue;
+            const coarse = normalizedVectorF16(ctx, &cut, equip_coarse_w, equip_coarse_h, true) catch {
                 alloc.free(fine);
                 continue;
             };
@@ -357,7 +418,6 @@ fn initEquipDb(ctx: *context.Context, catalog: []const tables.EquipListRow) !Equ
                 .owned_name = try alloc.dupe(u8, stem),
                 .fine = fine,
                 .coarse = coarse,
-                .full = full,
             };
             variant.template = variant.owned_name;
             try list.append(alloc, variant);
@@ -370,42 +430,54 @@ fn initEquipDb(ctx: *context.Context, catalog: []const tables.EquipListRow) !Equ
     return .{ .alloc = alloc, .variants = try list.toOwnedSlice(alloc), .covered = covered, .missing = missing };
 }
 
-/// OpenCV TM_CCOEFF_NORMED（逐通道去均值）的紧凑实现。
+/// OpenCV TM_CCOEFF_NORMED（逐通道去均值）的单趟实现，按行展开避免逐像素取模除法。
 fn ccoeffScore(t: *const vision.RgbaImage, frame: *const vision.RgbaImage, ox: i32, oy: i32) f64 {
     if (ox < 0 or oy < 0 or ox + @as(i32, @intCast(t.width)) > @as(i32, @intCast(frame.width)) or
         oy + @as(i32, @intCast(t.height)) > @as(i32, @intCast(frame.height))) return -1;
+    const tw: usize = t.width;
+    const th: usize = t.height;
+    const n: usize = tw * th;
+    if (n == 0) return -1;
+    const fx0: usize = @intCast(ox);
+    const fy0: usize = @intCast(oy);
     var sum_t = [3]f64{ 0, 0, 0 };
     var sum_i = [3]f64{ 0, 0, 0 };
-    const n: usize = @as(usize, t.width) * t.height;
-    for (0..n) |i| {
-        const px = t.pix[i * 4 ..][0..3];
-        const fx = frame.pix[(@as(usize, @intCast(oy + @as(i32, @intCast(i / t.width)))) * frame.width + @as(usize, @intCast(ox + @as(i32, @intCast(i % t.width))))) * 4 ..][0..3];
-        for (0..3) |c| {
-            sum_t[c] += @floatFromInt(px[c]);
-            sum_i[c] += @floatFromInt(fx[c]);
+    var sum_t2 = [3]f64{ 0, 0, 0 };
+    var sum_i2 = [3]f64{ 0, 0, 0 };
+    var sum_ti = [3]f64{ 0, 0, 0 };
+    for (0..th) |ty| {
+        const trow = t.pix[ty * tw * 4 ..];
+        const frow = frame.pix[((fy0 + ty) * frame.width + fx0) * 4 ..];
+        for (0..tw) |tx| {
+            const p = tx * 4;
+            inline for (0..3) |c| {
+                const tv: f64 = @floatFromInt(trow[p + c]);
+                const iv: f64 = @floatFromInt(frow[p + c]);
+                sum_t[c] += tv;
+                sum_i[c] += iv;
+                sum_t2[c] += tv * tv;
+                sum_i2[c] += iv * iv;
+                sum_ti[c] += tv * iv;
+            }
         }
     }
     const nf: f64 = @floatFromInt(n);
     var cross: f64 = 0;
     var t_sq: f64 = 0;
     var i_sq: f64 = 0;
-    for (0..n) |i| {
-        const px = t.pix[i * 4 ..][0..3];
-        const fx = frame.pix[(@as(usize, @intCast(oy + @as(i32, @intCast(i / t.width)))) * frame.width + @as(usize, @intCast(ox + @as(i32, @intCast(i % t.width))))) * 4 ..][0..3];
-        for (0..3) |c| {
-            const tv = @as(f64, @floatFromInt(px[c])) - sum_t[c] / nf;
-            const iv = @as(f64, @floatFromInt(fx[c])) - sum_i[c] / nf;
-            cross += tv * iv;
-            t_sq += tv * tv;
-            i_sq += iv * iv;
-        }
+    inline for (0..3) |c| {
+        const mt = sum_t[c] / nf;
+        const mi = sum_i[c] / nf;
+        cross += sum_ti[c] - nf * mt * mi;
+        t_sq += sum_t2[c] - nf * mt * mt;
+        i_sq += sum_i2[c] - nf * mi * mi;
     }
     if (t_sq <= 0 or i_sq <= 0) return -1;
     return cross / @sqrt(t_sq * i_sq);
 }
 
-/// 礼装页整页匹配（粗筛 + 完整模板复核），按 id 去重。
-fn equipPageHits(ctx: *context.Context, db: *const EquipDb, origins: []const i32, out: *std.StringHashMap(EquipObserved)) !void {
+/// 礼装页整页匹配（粗筛 + 按需加载完整模板复核），按 id 去重。
+fn equipPageHits(ctx: *context.Context, db: *const EquipDb, full_cache: *EquipFullCache, origins: []const i32, out: *std.StringHashMap(EquipObserved)) !void {
     const alloc = ctx.deps.allocator;
     const frame = ctx.frame() orelse return;
     for (origins) |oy| {
@@ -423,7 +495,7 @@ fn equipPageHits(ctx: *context.Context, db: *const EquipDb, origins: []const i32
             var top_hits: [coarse_candidates]CoarseHit = undefined;
             var top_len: usize = 0;
             for (db.variants, 0..) |v, vi| {
-                const s = dot(coarse, v.coarse);
+                const s = dotF16(coarse, v.coarse);
                 var exists = false;
                 for (top_hits[0..top_len]) |*h| {
                     if (std.mem.eql(u8, h.id, v.id)) {
@@ -451,7 +523,7 @@ fn equipPageHits(ctx: *context.Context, db: *const EquipDb, origins: []const i32
             var second: f64 = -1;
             for (top_hits[0..top_len]) |h| {
                 const v = db.variants[h.variant];
-                const s = dot(fine, v.fine);
+                const s = dotF16(fine, v.fine);
                 if (best == null or s > best.?.score) {
                     if (best) |old| second = old.score;
                     best = .{ .score = s, .v = v };
@@ -460,7 +532,8 @@ fn equipPageHits(ctx: *context.Context, db: *const EquipDb, origins: []const i32
             const b = best orelse continue;
             if (b.score < equip_threshold or b.score - second < equip_margin) continue;
 
-            // 完整 110x42 模板在预期位置 ±5px 内做 CCOEFF 复核。
+            // 完整 110x42 模板在预期位置 ±5px 内做 CCOEFF 复核（仅对过线候选按需加载并进有界页缓存）。
+            const full_img = full_cache.get(ctx, b.v.template) orelse continue;
             const cx = face_x + 55;
             const cy = feature_y + 13;
             const expect_x = cx - 55;
@@ -470,7 +543,7 @@ fn equipPageHits(ctx: *context.Context, db: *const EquipDb, origins: []const i32
             while (dy <= equip_direct_radius) : (dy += 1) {
                 var dx: i32 = -equip_direct_radius;
                 while (dx <= equip_direct_radius) : (dx += 1) {
-                    const s = ccoeffScore(&b.v.full, frame, expect_x + dx, expect_y + dy);
+                    const s = ccoeffScore(full_img, frame, expect_x + dx, expect_y + dy);
                     if (s > direct_best) direct_best = s;
                 }
             }
@@ -499,16 +572,18 @@ fn equipPageHits(ctx: *context.Context, db: *const EquipDb, origins: []const i32
 var equip_catalog: []const tables.EquipListRow = &.{};
 
 fn equipStableHits(ctx: *context.Context, db: *const EquipDb, origins: []const i32, alloc: std.mem.Allocator, anchor: *const Anchor) !std.StringHashMap(EquipObserved) {
+    var full_cache = EquipFullCache.init(alloc);
+    defer full_cache.deinit();
     var first: std.StringHashMap(EquipObserved) = .init(alloc);
     errdefer first.deinit();
-    try equipPageHits(ctx, db, origins, &first);
+    try equipPageHits(ctx, db, &full_cache, origins, &first);
     _ = ctx.sleepMs(350);
     if (!refreshOk(ctx)) return first;
     const origins2 = (try rowOrigins(ctx, alloc, anchor)) orelse return first;
     defer alloc.free(origins2);
     var second: std.StringHashMap(EquipObserved) = .init(alloc);
     defer second.deinit();
-    try equipPageHits(ctx, db, origins2, &second);
+    try equipPageHits(ctx, db, &full_cache, origins2, &second);
     var result: std.StringHashMap(EquipObserved) = .init(alloc);
     errdefer result.deinit();
     var it = first.valueIterator();
@@ -752,7 +827,7 @@ fn finerHit(ctx: *context.Context, db: *const Db, frame: *const vision.RgbaImage
     var top_len: usize = 0;
     for (db.variants, 0..) |v, vi| {
         if (v.region != (if (reg.y2 == 76) @as(usize, 0) else 1)) continue;
-        const s = dot(coarse, v.coarse);
+        const s = dotF16(coarse, v.coarse);
         var exists = false;
         for (top_hits[0..top_len]) |*h| {
             if (std.mem.eql(u8, h.id, v.id)) {
@@ -782,7 +857,7 @@ fn finerHit(ctx: *context.Context, db: *const Db, frame: *const vision.RgbaImage
     var second: f64 = -1;
     for (top_hits[0..top_len]) |h| {
         const v = db.variants[h.variant];
-        const s = dot(fine, v.fine);
+        const s = dotF16(fine, v.fine);
         if (best == null or s > best.?.score) {
             if (best) |old| second = old.score;
             best = .{ .score = s, .v = v };
@@ -2446,11 +2521,11 @@ fn scanRosterServants(ctx: *context.Context, db: *const Db, anchor: *const Ancho
 
 pub fn runRoster(ctx: *context.Context, opts: task_farm.FarmOptions, progress: task_farm.Progress) bool {
     const alloc = ctx.deps.allocator;
-    const servant_rows = tables.loadServantList(alloc) catch {
+    const servant_rows = tables.getServantList();
+    if (servant_rows.len == 0) {
         ctx.log("error", "从者图鉴表加载失败，停机");
         return false;
-    };
-    defer alloc.free(servant_rows);
+    }
     ctx_catalog = servant_rows;
     defer ctx_catalog = &.{};
     var db = initDb(ctx, servant_rows) catch |err| {
@@ -2502,15 +2577,15 @@ pub fn run(ctx: *context.Context, opts: task_farm.FarmOptions, progress: task_fa
         return false;
     }
 
-    var servant_rows: []tables.ServantListRow = &.{};
-    defer if (servant_rows.len > 0) alloc.free(servant_rows);
+    var servant_rows: []const tables.ServantListRow = &.{};
     var db: ?Db = null;
     defer if (db) |*d| d.deinit();
     if (do_servants) {
-        servant_rows = tables.loadServantList(alloc) catch {
+        servant_rows = tables.getServantList();
+        if (servant_rows.len == 0) {
             ctx.log("error", "从者图鉴表加载失败，停机");
             return false;
-        };
+        }
         ctx_catalog = servant_rows;
         db = initDb(ctx, servant_rows) catch |err| {
             ctx.logf("error", "头像特征库构建失败（{s}）：请确认 -templates-fallback 指向已登记的 servant_face 模板", .{@errorName(err)});
@@ -2519,15 +2594,15 @@ pub fn run(ctx: *context.Context, opts: task_farm.FarmOptions, progress: task_fa
     }
     defer ctx_catalog = &.{};
 
-    var equip_rows: []tables.EquipListRow = &.{};
-    defer if (equip_rows.len > 0) alloc.free(equip_rows);
+    var equip_rows: []const tables.EquipListRow = &.{};
     var equip_db: ?EquipDb = null;
     defer if (equip_db) |*d| d.deinit();
     if (do_equips) {
-        equip_rows = tables.loadEquipList(alloc) catch {
+        equip_rows = tables.getEquipList();
+        if (equip_rows.len == 0) {
             ctx.log("error", "礼装图鉴表加载失败，停机");
             return false;
-        };
+        }
         equip_catalog = equip_rows;
         equip_db = initEquipDb(ctx, equip_rows) catch |err| {
             ctx.logf("error", "礼装特征库构建失败（{s}）：请确认 -templates-fallback 指向 EquipFaces/list 模板", .{@errorName(err)});

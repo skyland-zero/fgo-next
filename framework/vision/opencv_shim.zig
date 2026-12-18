@@ -49,6 +49,7 @@ const FnTmplCreate = *const fn ([*]const u8, [*]const u8, i32, i32) callconv(.c)
 const FnTmplDestroy = *const fn (*anyopaque) callconv(.c) void;
 const FnMatchTmpl = *const fn (*anyopaque, *anyopaque, i32, i32, i32, i32, *f64, *i32, *i32) callconv(.c) i32;
 const FnCountComponents = *const fn (*anyopaque, *anyopaque, i32, i32, i32, i32, f64, *i32) callconv(.c) i32;
+const FnMatchAll = *const fn (*anyopaque, *anyopaque, i32, i32, i32, i32, f64, i32, [*]f64, [*]i32, [*]i32, *i32) callconv(.c) i32;
 const FnSetThreads = *const fn (i32) callconv(.c) i32;
 
 pub const Api = struct {
@@ -67,6 +68,8 @@ pub const Api = struct {
     match_tmpl: ?FnMatchTmpl = null,
     /// ABI v4 新增；旧 DLL 为空，调用方回退逐点匹配路径。
     count_components: ?FnCountComponents = null,
+    /// ABI v7 新增：多目标模板匹配（带 NMS）；旧 DLL 为空。
+    match_all: ?FnMatchAll = null,
     /// ABI v6 新增；旧 DLL 为空，保持旧行为。
     set_threads: ?FnSetThreads = null,
 };
@@ -96,6 +99,7 @@ fn tryLoad(allocator: std.mem.Allocator, lib_path: []const u8) ?Api {
     const tmpl_destroy_addr = GetProcAddress(hexec, "ocv_tmpl_destroy");
     const match_tmpl_addr = GetProcAddress(hexec, "ocv_match_tmpl");
     const count_components_addr = GetProcAddress(hexec, "ocv_count_components");
+    const match_all_addr = GetProcAddress(hexec, "ocv_match_all");
     const set_threads_addr = GetProcAddress(hexec, "ocv_set_threads");
     var api: Api = .{
         .create = bindFn(FnCreate, GetProcAddress(hexec, "ocv_create")),
@@ -109,6 +113,7 @@ fn tryLoad(allocator: std.mem.Allocator, lib_path: []const u8) ?Api {
         .tmpl_destroy = if (tmpl_destroy_addr != 0) bindFn(FnTmplDestroy, tmpl_destroy_addr) else null,
         .match_tmpl = if (match_tmpl_addr != 0) bindFn(FnMatchTmpl, match_tmpl_addr) else null,
         .count_components = if (count_components_addr != 0) bindFn(FnCountComponents, count_components_addr) else null,
+        .match_all = if (match_all_addr != 0) bindFn(FnMatchAll, match_all_addr) else null,
     };
     if (set_threads_addr != 0) {
         api.set_threads = bindFn(FnSetThreads, set_threads_addr);
@@ -276,6 +281,37 @@ pub const Matcher = struct {
         const rc = f(self.handle, ph, region.x, region.y, region.w, region.h, threshold, &count);
         if (rc != 0 or count < 0) return null;
         return @intCast(count);
+    }
+
+    /// 多目标匹配（ABI v7）：返回阈值内按 y/x 排序的命中，同模板尺寸范围内做 NMS。
+    /// 旧 DLL 无 match_all 或参数越界返回 null。
+    pub fn matchAll(self: *Matcher, tmpl: *const vision.Template, region: vision.Rect, threshold: f64, out: []vision.MatchBox) ?usize {
+        if (tmpl.width == 0 or tmpl.height == 0) return null;
+        const f = self.api.match_all orelse return null;
+        if (!(threshold > 0) or !std.math.isFinite(threshold)) return null;
+        const x0: i32 = @max(region.x, 0);
+        const y0: i32 = @max(region.y, 0);
+        const x1: i32 = @intCast(@min(@as(i64, region.x) + region.w, @as(i64, self.hay_w)));
+        const y1: i32 = @intCast(@min(@as(i64, region.y) + region.h, @as(i64, self.hay_h)));
+        const rw: i32 = x1 - x0;
+        const rh: i32 = y1 - y0;
+        if (rw < @as(i32, @intCast(tmpl.width)) or rh < @as(i32, @intCast(tmpl.height))) return 0;
+        if (out.len == 0) return 0;
+        const cap: usize = @min(out.len, 256);
+        var scores: [256]f64 = undefined;
+        var xs: [256]i32 = undefined;
+        var ys: [256]i32 = undefined;
+        var count: i32 = 0;
+        self.prepareTemplate(tmpl);
+        const ph = tmpl.prepared orelse return null;
+        const rc = f(self.handle, ph, x0, y0, rw, rh, threshold, @intCast(cap), &scores, &xs, &ys, &count);
+        if (rc != 0 or count < 0) return null;
+        const n: usize = @min(@as(usize, @intCast(count)), cap);
+        var i: usize = 0;
+        while (i < n) : (i += 1) {
+            out[i] = .{ .score = scores[i], .x = xs[i], .y = ys[i] };
+        }
+        return n;
     }
 
     fn ensureScratch(self: *Matcher, needed: usize) ShimError!void {

@@ -27,6 +27,6 @@ description: Choose and run verification for automation task changes - boundary 
 
 ## 单元测试与构建纪律
 
-- **项目纪律（2026-12-13）**：除非用户明确要求，不运行 `zig build test`；日常只做 `zig build` / `dev/devbuild.ps1` 编译与 MCP 实机验证。
+- **项目纪律（2026-12-13；2026-12-18 补：本地构建统一 ReleaseFast）**：除非用户明确要求，不运行 `zig build test`；日常只做 `dev/devbuild.ps1`（ReleaseFast）编译与 MCP 实机验证；TS 流程/策略改动走热重载。
 - 如需补充单测，仍可写测试代码随源码编译检查，但不要擅自执行 test runner。
 - 不引入 LLM 调用到运行时；不在任务里写临时探针分支绕过识别纪律。

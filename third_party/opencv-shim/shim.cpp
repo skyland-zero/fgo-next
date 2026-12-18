@@ -33,8 +33,10 @@
 //   int ocv_set_threads(int threads)   // ABI v6：启动即设全局 OpenCV 线程数
 //   void ocv_destroy(void* handle)
 #include <opencv2/imgproc.hpp>
+#include <algorithm>
 #include <cstdint>
 #include <cmath>
+#include <cstring>
 #include <vector>
 
 struct Hay { cv::Mat img3; };
@@ -62,7 +64,7 @@ static int findMinFinite(const cv::Mat& result, int rx, int ry,
 
 extern "C" {
 
-int ocv_abi_version() { return 6; }
+int ocv_abi_version() { return 7; }
 
 // 在首次 resize/匹配前就把 OpenCV 全局线程数设好：默认 12 线程的并行 backend
 // 一旦在 ocv_create 之前被 resize 触发就会常驻一批空闲 worker；调用方 load 后
@@ -172,6 +174,63 @@ int ocv_count_components(void* handle, void* tmpl_handle, int rx, int ry, int rw
     return 0;
 }
 
+int ocv_match_all(void* handle, void* tmpl_handle, int rx, int ry, int rw, int rh,
+                  double threshold, int max_count,
+                  double* outScores, int* outX, int* outY, int* outCount) {
+    if (outCount) *outCount = 0;
+    if (handle == nullptr || tmpl_handle == nullptr || outCount == nullptr) return 1;
+    if (max_count < 0 || max_count > 256) return 2;
+    if (max_count > 0 && (outScores == nullptr || outX == nullptr || outY == nullptr)) return 1;
+    if (!(threshold > 0.0) || !std::isfinite(threshold)) return 2;
+    Hay* hay = static_cast<Hay*>(handle);
+    Tmpl* t = static_cast<Tmpl*>(tmpl_handle);
+    if (rx < 0 || ry < 0 || rw <= 0 || rh <= 0 ||
+        rx + rw > hay->img3.cols || ry + rh > hay->img3.rows ||
+        t->img3.cols > rw || t->img3.rows > rh) return 2;
+    if (max_count == 0) return 0;
+    cv::Mat roi = hay->img3(cv::Rect(rx, ry, rw, rh));
+    cv::Mat result;
+    if (t->mask.empty()) cv::matchTemplate(roi, t->img3, result, cv::TM_SQDIFF_NORMED);
+    else cv::matchTemplate(roi, t->img3, result, cv::TM_SQDIFF_NORMED, t->mask);
+    struct Cand { float v; int x; int y; };
+    std::vector<Cand> cands;
+    for (int y = 0; y < result.rows; ++y) {
+        const float* row = result.ptr<float>(y);
+        for (int x = 0; x < result.cols; ++x) {
+            const float v = row[x];
+            if (std::isfinite(v) && (double)v < threshold) cands.push_back({v, x, y});
+        }
+    }
+    std::stable_sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) {
+        if (a.v != b.v) return a.v < b.v;
+        if (a.y != b.y) return a.y < b.y;
+        return a.x < b.x;
+    });
+    std::vector<Cand> chosen;
+    chosen.reserve((size_t)max_count);
+    const int tw = t->img3.cols, th = t->img3.rows;
+    for (const Cand& c : cands) {
+        bool overlap = false;
+        for (const Cand& s : chosen) {
+            if (std::abs(c.x - s.x) < tw && std::abs(c.y - s.y) < th) { overlap = true; break; }
+        }
+        if (overlap) continue;
+        chosen.push_back(c);
+        if ((int)chosen.size() >= max_count) break;
+    }
+    std::sort(chosen.begin(), chosen.end(), [](const Cand& a, const Cand& b) {
+        if (a.y != b.y) return a.y < b.y;
+        return a.x < b.x;
+    });
+    for (size_t i = 0; i < chosen.size(); ++i) {
+        outScores[i] = (double)chosen[i].v;
+        outX[i] = rx + chosen[i].x;
+        outY[i] = ry + chosen[i].y;
+    }
+    *outCount = (int)chosen.size();
+    return 0;
+}
+
 int ocv_match(void* handle, const unsigned char* templRgba, int tw, int th,
               int rx, int ry, int rw, int rh, double* outScore, int* outX, int* outY) {
     if (handle == nullptr || templRgba == nullptr) return 1;
@@ -197,31 +256,55 @@ int ocv_match(void* handle, const unsigned char* templRgba, int tw, int th,
 int ocv_resize(const unsigned char* rgba, int w, int h, int nw, int nh,
                unsigned char* out) {
     if (rgba == nullptr || out == nullptr || w <= 0 || h <= 0 || nw <= 0 || nh <= 0) return 1;
+    if (w == nw && h == nh) {
+        if (rgba != out) std::memcpy(out, rgba, (size_t)w * (size_t)h * 4);
+        return 0;
+    }
     cv::Mat src(h, w, CV_8UC4, const_cast<unsigned char*>(rgba));
     cv::Mat dst(nh, nw, CV_8UC4, out);
     cv::resize(src, dst, dst.size(), 0, 0, cv::INTER_CUBIC);
     return 0;
 }
 
-// 输入是设备原始倒置帧（MuMu capture_display 为 bottom-up）：直接缩放后原地翻转
-// 目标行，避免先复制/翻转 14.7 MB 全分辨率源帧；输出与 flipRows + ocv_resize 等价。
+static void swapRowsInPlace(unsigned char* buf, int w, int h) {
+    const size_t row_bytes = (size_t)w * 4;
+    unsigned char tmp[4096];
+    for (int y = 0; y < h / 2; ++y) {
+        unsigned char* a = buf + (size_t)y * row_bytes;
+        unsigned char* b = buf + (size_t)(h - 1 - y) * row_bytes;
+        size_t off = 0;
+        while (off < row_bytes) {
+            const size_t chunk = (row_bytes - off) < sizeof(tmp) ? (row_bytes - off) : sizeof(tmp);
+            std::memcpy(tmp, a + off, chunk);
+            std::memcpy(a + off, b + off, chunk);
+            std::memcpy(b + off, tmp, chunk);
+            off += chunk;
+        }
+    }
+}
+
+// 输入是设备原始倒置帧（MuMu capture_display 为 bottom-up）：同尺寸直接按行逆序拷贝，
+// 否则直接缩放后翻转目标行，避免先复制/翻转 14.7 MB 全分辨率源帧；输出与 flipRows + ocv_resize 等价。
 int ocv_resize_flipped(const unsigned char* rgba, int w, int h, int nw, int nh,
                        unsigned char* out) {
     if (rgba == nullptr || out == nullptr || w <= 0 || h <= 0 || nw <= 0 || nh <= 0) return 1;
+    if (w == nw && h == nh) {
+        if (rgba == out) {
+            swapRowsInPlace(out, nw, nh);
+            return 0;
+        }
+        const size_t row_bytes = (size_t)nw * 4;
+        for (int y = 0; y < nh; ++y) {
+            std::memcpy(out + (size_t)y * row_bytes,
+                        rgba + (size_t)(h - 1 - y) * row_bytes,
+                        row_bytes);
+        }
+        return 0;
+    }
     cv::Mat src(h, w, CV_8UC4, const_cast<unsigned char*>(rgba));
     cv::Mat dst(nh, nw, CV_8UC4, out);
     cv::resize(src, dst, dst.size(), 0, 0, cv::INTER_CUBIC);
-    for (int y = 0; y < nh / 2; ++y) {
-        unsigned char* a = out + (size_t)y * (size_t)nw * 4;
-        unsigned char* b = out + (size_t)(nh - 1 - y) * (size_t)nw * 4;
-        for (int x = 0; x < nw; ++x) {
-            unsigned char* pa = a + (size_t)x * 4;
-            unsigned char* pb = b + (size_t)x * 4;
-            const unsigned char r = pa[0], g = pa[1], bl = pa[2], al = pa[3];
-            pa[0] = pb[0]; pa[1] = pb[1]; pa[2] = pb[2]; pa[3] = pb[3];
-            pb[0] = r; pb[1] = g; pb[2] = bl; pb[3] = al;
-        }
-    }
+    swapRowsInPlace(out, nw, nh);
     return 0;
 }
 

@@ -666,19 +666,131 @@ fn matchCropFeatures(ctx: *context.Context, crop: Rect, feats: *const FeatList) 
 }
 
 fn servantSlotScore(ctx: *context.Context, alloc: std.mem.Allocator, slot: Rect, servant_id: []const u8, srows: []const tables.ServantListRow) f32 {
-    const row = tables.findServantListById(srows, servant_id) orelse return -1;
-    var feats = FeatList.init(alloc);
-    defer feats.deinit();
-    if (feats.addStems(ctx, "NarrowFigures/", row.id, row.images_raw) == 0) return -1;
-    return matchCropFeatures(ctx, servantFeatureCrop(slot), &feats).score;
+    const row = tables.lookupServantListById(servant_id) orelse tables.findServantListById(srows, servant_id) orelse return -1;
+    return cached_slot_feat(ctx, alloc, "NarrowFigures/", row.id, row.images_raw, servantFeatureCrop(slot));
 }
 
 fn equipSlotScore(ctx: *context.Context, alloc: std.mem.Allocator, slot: Rect, equip_id: []const u8, erows: []const tables.EquipListRow) f32 {
-    const row = tables.findEquipListById(erows, equip_id) orelse return -1;
-    var feats = FeatList.init(alloc);
-    defer feats.deinit();
-    if (feats.addStems(ctx, "equipfaces_cn/", row.id, row.images_raw) == 0) return -1;
-    return matchCropFeatures(ctx, equipFeatureCrop(slot), &feats).score;
+    const row = tables.lookupEquipListById(equip_id) orelse tables.findEquipListById(erows, equip_id) orelse return -1;
+    return cached_slot_feat(ctx, alloc, "equipfaces_cn/", row.id, row.images_raw, equipFeatureCrop(slot));
+}
+
+const slot_feat_cache_cap: usize = 64;
+const SlotFeatEntry = struct {
+    key: []u8,
+    feat: ColorFeat,
+    last_used: u64,
+};
+var slot_feat_lock = std.atomic.Value(u8).init(0);
+var slot_feat_store: usize = 0;
+var slot_feat_epoch: u64 = 0;
+var slot_feat_clock: u64 = 0;
+var slot_feat_items: [slot_feat_cache_cap]?SlotFeatEntry = @splat(null);
+
+fn lockSlotFeat() void {
+    while (slot_feat_lock.cmpxchgWeak(0, 1, .acquire, .monotonic) != null) {
+        std.atomic.spinLoopHint();
+    }
+}
+
+fn unlockSlotFeat() void {
+    slot_feat_lock.store(0, .release);
+}
+
+fn clearSlotFeatCacheLocked() void {
+    const cache_alloc = std.heap.smp_allocator;
+    for (&slot_feat_items) |*slot| {
+        if (slot.*) |e| {
+            cache_alloc.free(e.key);
+            slot.* = null;
+        }
+    }
+}
+
+fn cached_slot_feat(ctx: *context.Context, alloc: std.mem.Allocator, prefix: []const u8, id: []const u8, images_raw: []const u8, crop: Rect) f32 {
+    _ = id;
+    const img = ctx.frame() orelse return -1;
+    var live: ColorFeat = undefined;
+    if (!equip_face.fillRegionFeature(img, crop, live[0..])) return -1;
+
+    const store = ctx.deps.templates orelse return -1;
+    const store_ptr = @intFromPtr(store);
+    const ep = store.evictionEpoch();
+    const cache_alloc = std.heap.smp_allocator;
+
+    var best: f32 = -1;
+    var it = std.mem.splitScalar(u8, images_raw, ',');
+    while (it.next()) |stem| {
+        if (stem.len == 0) continue;
+        var key_buf: [128]u8 = undefined;
+        const name = std.fmt.bufPrint(&key_buf, "{s}{s}", .{ prefix, stem }) catch continue;
+
+        var cached_vec: ?ColorFeat = null;
+        lockSlotFeat();
+        if (slot_feat_store != store_ptr or slot_feat_epoch != ep) {
+            clearSlotFeatCacheLocked();
+            slot_feat_store = store_ptr;
+            slot_feat_epoch = ep;
+        }
+        for (&slot_feat_items) |*item| {
+            if (item.*) |*e| {
+                if (std.mem.eql(u8, e.key, name)) {
+                    slot_feat_clock += 1;
+                    e.last_used = slot_feat_clock;
+                    cached_vec = e.feat;
+                    break;
+                }
+            }
+        }
+        unlockSlotFeat();
+
+        if (cached_vec == null) {
+            var tmp: ColorFeat = undefined;
+            if (!equip_face.templateFeature(ctx, alloc, name, tmp[0..])) continue;
+            lockSlotFeat();
+            var victim_idx: usize = 0;
+            var empty_idx: ?usize = null;
+            var oldest_tick: u64 = std.math.maxInt(u64);
+            var already = false;
+            for (&slot_feat_items, 0..) |*item, idx| {
+                if (item.*) |*e| {
+                    if (std.mem.eql(u8, e.key, name)) {
+                        slot_feat_clock += 1;
+                        e.last_used = slot_feat_clock;
+                        cached_vec = e.feat;
+                        already = true;
+                        break;
+                    }
+                    if (e.last_used < oldest_tick) {
+                        oldest_tick = e.last_used;
+                        victim_idx = idx;
+                    }
+                } else if (empty_idx == null) {
+                    empty_idx = idx;
+                }
+            }
+            if (!already) {
+                const target_idx = empty_idx orelse victim_idx;
+                if (slot_feat_items[target_idx]) |old| {
+                    cache_alloc.free(old.key);
+                    slot_feat_items[target_idx] = null;
+                }
+                if (cache_alloc.dupe(u8, name)) |key_dup| {
+                    slot_feat_clock += 1;
+                    slot_feat_items[target_idx] = .{
+                        .key = key_dup,
+                        .feat = tmp,
+                        .last_used = slot_feat_clock,
+                    };
+                } else |_| {}
+                cached_vec = tmp;
+            }
+            unlockSlotFeat();
+        }
+        const c = equip_face.cosine(live[0..], cached_vec.?[0..]);
+        if (c > best) best = c;
+    }
+    return best;
 }
 
 fn switchTabVerified(ctx: *context.Context, detect: *detect_mod.Detect, slot: u8) bool {
@@ -749,12 +861,8 @@ pub fn importFromGame(ctx: *context.Context, cfg_out: *formations.Config) bool {
     if (!inv.equips_ready) {
         ctx.log("warn", "本地礼装库存未就绪（servant_inventory_equips.json），本次读取仅识别从者，礼装留空");
     }
-    const srows_opt = tables.loadServantList(alloc) catch null;
-    defer if (srows_opt) |rows| alloc.free(rows);
-    const srows: []const tables.ServantListRow = if (srows_opt) |rows| rows else &.{};
-    const erows_opt = tables.loadEquipList(alloc) catch null;
-    defer if (erows_opt) |rows| alloc.free(rows);
-    const erows: []const tables.EquipListRow = if (erows_opt) |rows| rows else &.{};
+    const srows = tables.getServantList();
+    const erows = tables.getEquipList();
 
     var serv_feats = FeatList.init(alloc);
     defer serv_feats.deinit();
@@ -1187,12 +1295,8 @@ pub fn applyLineup(ctx: *context.Context, game_slot: u8, lineup: *const formatio
     }
 
     const alloc = ctx.deps.allocator;
-    const srows_opt = tables.loadServantList(alloc) catch null;
-    defer if (srows_opt) |rows| alloc.free(rows);
-    const srows: []const tables.ServantListRow = if (srows_opt) |rows| rows else &.{};
-    const erows_opt = tables.loadEquipList(alloc) catch null;
-    defer if (erows_opt) |rows| alloc.free(rows);
-    const erows: []const tables.EquipListRow = if (erows_opt) |rows| rows else &.{};
+    const srows = tables.getServantList();
+    const erows = tables.getEquipList();
     if (currentTabMatches(ctx, lineup, srows, erows)) {
         ctx.logf("info", "编队栏 {d} 已是目标编队「{s}」，跳过写入", .{ game_slot, lineup.nameSlice() });
         return;

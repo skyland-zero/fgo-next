@@ -59,6 +59,9 @@ pub const auto_formation_button = Rect{ .x = 830, .y = 575, .w = 190, .h = 45 };
 pub const story_dialogue_box = Rect{ .x = 420, .y = 570, .w = 340, .h = 85 };
 /// 通关奖励/解锁结算「请点击游戏界面」横幅与顶部标题（「任务完成 获得报酬」/「从者强化」等）。
 pub const tap_hint = Rect{ .x = 350, .y = 580, .w = 580, .h = 120 };
+/// 「请点击游戏界面」字芯模板的固定出现区域（实拍命中中心 x=642，y 在 649~674 间变化）；
+/// 窄 ROI + 对比度门控排除白屏/公告/地图等以同色块误命中同模板。
+pub const tap_hint_search = Rect{ .x = 489, .y = 600, .w = 306, .h = 110 };
 /// 底部收紧文字带（宝具/技能强化亮背景横幅避开上方立绘边缘干扰，2026-12-14 实机校准）。
 pub const tap_hint_low = Rect{ .x = 440, .y = 635, .w = 400, .h = 85 };
 pub const reward_title = Rect{ .x = 120, .y = 45, .w = 1040, .h = 140 };
@@ -1036,7 +1039,45 @@ pub fn hasInventoryFull(ctx: *const context.Context) bool {
 /// 奖励/强化/解锁全屏横幅底部「请点击游戏界面」：字芯 mask 模板，不再用 OCR。
 /// 拆分出来供战斗动画帧低频探测（只查底部提示，不做标题模板）。
 pub fn hasTapHintBottom(ctx: *const context.Context) bool {
-    return ctx.match("settle/tap_hint_core", tap_hint, 0.10).found;
+    const hit = ctx.match("settle/tap_hint_core", tap_hint_search, 0.10);
+    if (!hit.found) return false;
+    return hasTapHintContrast(ctx, hit.x, hit.y);
+}
+
+/// 真提示为青色描边白字（实测暗底 3%~22%、亮字 38%~88%、青像素 45%~69%）；
+/// 白屏/纯色公告页命中时暗底≈0 或整块高亮，直接拒绝。
+fn hasTapHintContrast(ctx: *const context.Context, cx: i32, cy: i32) bool {
+    const img = ctx.frame() orelse return false;
+    const box = Rect{ .x = cx - 140, .y = cy - 24, .w = 280, .h = 48 };
+    const x0 = @max(@as(i32, 0), box.x);
+    const y0 = @max(@as(i32, 0), box.y);
+    const x1 = @min(@as(i32, @intCast(img.width)), box.x + box.w);
+    const y1 = @min(@as(i32, @intCast(img.height)), box.y + box.h);
+    if (x0 >= x1 or y0 >= y1) return false;
+    var dark: usize = 0;
+    var bright: usize = 0;
+    var cyan: usize = 0;
+    var tot: usize = 0;
+    var y: i32 = y0;
+    while (y < y1) : (y += 1) {
+        var x: i32 = x0;
+        while (x < x1) : (x += 1) {
+            const p = pixel(img, x, y);
+            const r = @as(u32, p[0]);
+            const g = @as(u32, p[1]);
+            const b = @as(u32, p[2]);
+            const l = (r + g + b) / 3;
+            if (l < 110) dark += 1;
+            if (l > 180) bright += 1;
+            if (b > r + 20 and g > r + 10 and l > 140) cyan += 1;
+            tot += 1;
+        }
+    }
+    if (tot == 0) return false;
+    const dark_r = @as(f64, @floatFromInt(dark)) / @as(f64, @floatFromInt(tot));
+    const bright_r = @as(f64, @floatFromInt(bright)) / @as(f64, @floatFromInt(tot));
+    const cyan_r = @as(f64, @floatFromInt(cyan)) / @as(f64, @floatFromInt(tot));
+    return dark_r >= 0.008 and bright_r >= 0.20 and bright_r <= 0.95 and cyan_r >= 0.30;
 }
 
 /// 奖励/强化/解锁全屏横幅「请点击游戏界面」（底部提示 + 标题字芯模板，双证据，无 OCR）。
@@ -1048,13 +1089,19 @@ pub fn hasTapHint(ctx: *const context.Context) bool {
     if (hasBack(ctx) or isInterludeList(ctx)) return false;
     if (ctx.match("battlebegin", .{ .x = 1070, .y = 632, .w = 200, .h = 78 }, 0.05).found) return false;
     if (hasTapHintBottom(ctx)) return true;
+    // 战斗界面（含进场动画/遮罩）绝不能用标题兜底：实测 settle/level_up_title 在普通战斗帧
+    // 可误命中 0.089（旧阈值 0.10），触发点击 (640,640) 从者 HUD 打开状态弹窗并卡死。
+    if (ctx.match("attack", .{ .x = 1155, .y = 635, .w = 55, .h = 47 }, 0.05).found) return false;
+    if (ctx.match("battle/menu_btn", .{ .x = 1130, .y = 150, .w = 125, .h = 100 }, 0.12).found) return false;
     const left_roi = Rect{ .x = 150, .y = 40, .w = 450, .h = 150 };
     const right_roi = Rect{ .x = 680, .y = 40, .w = 470, .h = 150 };
     const center_roi = Rect{ .x = 470, .y = 50, .w = 570, .h = 160 };
-    const title_hit = ctx.match("settle/quest_done_title", left_roi, 0.10).found or
-        ctx.match("settle/reward_got_title", right_roi, 0.10).found or
-        ctx.match("settle/bond_level_up_title", center_roi, 0.10).found or
-        ctx.match("settle/level_up_title", center_roi, 0.10).found;
+    // 标题模板实拍正样本 <=0.004（任务完成/获得报酬 0.000，牵绊提升 0.002~0.004）；
+    // 非结算负样本最低 0.023（地图天空/公告白底），故收紧到 0.02。
+    const title_hit = ctx.match("settle/quest_done_title", left_roi, 0.02).found or
+        ctx.match("settle/reward_got_title", right_roi, 0.02).found or
+        ctx.match("settle/bond_level_up_title", center_roi, 0.02).found or
+        ctx.match("settle/level_up_title", center_roi, 0.02).found;
     return title_hit and !isInterludeList(ctx) and !hasBack(ctx);
 }
 

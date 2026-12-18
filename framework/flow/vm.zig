@@ -31,7 +31,10 @@ pub const HitSlot = struct {
     id: u64 = 0,
     x: i32 = 0,
     y: i32 = 0,
+    w: i32 = 0,
+    h: i32 = 0,
     score: f64 = 2.0,
+    frame_gen: u64 = 0,
     name_buf: [128]u8 = undefined,
     name_len: u16 = 0,
     valid: bool = false,
@@ -46,6 +49,8 @@ pub const Hit = struct {
     score: f64,
     x: i32,
     y: i32,
+    w: i32,
+    h: i32,
 };
 
 pub const Vm = struct {
@@ -64,6 +69,8 @@ pub const Vm = struct {
     allowed_templates: []const []const u8 = &.{},
     /// 当前流程 manifest 允许调用的 native 任务/操作（精确匹配）。
     allowed_native_tasks: []const []const u8 = &.{},
+    /// 当前流程 manifest 是否允许 ctx.ocr（动态文本才允许）。
+    allowed_ocr: bool = false,
     reload_check_fn: ?ReloadCheckFn = null,
     reload_check_ptr: ?*anyopaque = null,
     pending_checkpoint: ?[]u8 = null,
@@ -78,6 +85,8 @@ pub const Vm = struct {
         limits: Limits,
         allowed_templates: []const []const u8,
         allowed_native_tasks: []const []const u8,
+        allowed_ocr: bool,
+        options_json: []const u8,
         reload_check_fn: ?ReloadCheckFn,
         reload_check_ptr: ?*anyopaque,
     ) !void {
@@ -91,11 +100,13 @@ pub const Vm = struct {
             .api = api,
             .allowed_templates = allowed_templates,
             .allowed_native_tasks = allowed_native_tasks,
+            .allowed_ocr = allowed_ocr,
             .reload_check_fn = reload_check_fn,
             .reload_check_ptr = reload_check_ptr,
         };
         self.host = bindings.hostVtable(self);
-        const handle = api.vm_new(&self.host, run_id, limits.memory_bytes, limits.stack_bytes, limits.run_timeout_ms, limits.checkpoint_bytes);
+        const opts: []const u8 = if (options_json.len > 0) options_json else "{}";
+        const handle = api.vm_new(&self.host, run_id, limits.memory_bytes, limits.stack_bytes, limits.run_timeout_ms, limits.checkpoint_bytes, opts.ptr, opts.len);
         if (handle == null) return error.QuickJsInitFailed;
         self.handle = handle.?;
     }
@@ -198,36 +209,91 @@ pub const Vm = struct {
         return false;
     }
 
-    pub fn hostMatch(self: *Vm, name: []const u8, threshold: f64) !?Hit {
-        if (name.len == 0 or name.len > 127) return error.InvalidTemplateName;
-        if (!self.templateAllowed(name)) return error.TemplateNotAllowed;
-        const store = self.ctx.deps.templates orelse return error.TemplateStoreUnavailable;
+    fn resolveThreshold(name: []const u8, threshold: f64, store: *@import("../vision/templates.zig").TemplateStore) !f64 {
         // 流程 API 阈值优先级：调用参数 > 模板 meta.json > fail-closed（不隐式回退 0.05）。
-        const thr: f64 = if (threshold > 0) threshold else blk: {
-            const meta_thr = store.metaThreshold(name) catch |err| switch (err) {
-                error.InvalidMeta => return error.InvalidTemplateMeta,
-                error.OutOfMemory => return error.OutOfMemory,
-            };
-            break :blk meta_thr orelse return error.MissingTemplateThreshold;
+        if (threshold > 0) return threshold;
+        const meta_thr = store.metaThreshold(name) catch |err| switch (err) {
+            error.InvalidMeta => return error.InvalidTemplateMeta,
+            error.OutOfMemory => return error.OutOfMemory,
         };
-        // 模板缺失/解码失败/空 mask 一律 fail-closed（不当作未命中）。
-        _ = store.load(name) catch return error.TemplateUnavailable;
-        const info = self.ctx.matchInfo(name, vision.default_rect, thr);
-        if (!info.hit.found) return null;
+        return meta_thr orelse error.MissingTemplateThreshold;
+    }
+
+    fn resolveRegion(rx: i32, ry: i32, rw: i32, rh: i32, allow_default: bool) !vision.Rect {
+        if (rw == 0 and rh == 0) {
+            if (allow_default) return vision.default_rect;
+            return error.InvalidRoi;
+        }
+        if (rx < 0 or ry < 0 or rw <= 0 or rh <= 0) return error.InvalidRoi;
+        const x1 = @as(i64, rx) + rw;
+        const y1 = @as(i64, ry) + rh;
+        if (x1 > @as(i64, vision.standard_width) or y1 > @as(i64, vision.standard_height)) return error.InvalidRoi;
+        return .{ .x = rx, .y = ry, .w = rw, .h = rh };
+    }
+
+    fn storeHit(self: *Vm, name: []const u8, id: u64, score: f64, x: i32, y: i32, w: i32, h: i32) void {
         const slot = &self.hits[self.hit_next];
         self.hit_next = (self.hit_next + 1) % self.hits.len;
-        const id = self.hit_seq;
-        self.hit_seq += 1;
         slot.* = .{
             .id = id,
-            .x = info.hit.x,
-            .y = info.hit.y,
-            .score = info.score,
+            .x = x,
+            .y = y,
+            .w = w,
+            .h = h,
+            .score = score,
+            .frame_gen = self.ctx.frameGeneration(),
             .name_len = @intCast(name.len),
             .valid = true,
         };
         @memcpy(slot.name_buf[0..name.len], name);
-        return .{ .id = id, .score = info.score, .x = info.hit.x, .y = info.hit.y };
+    }
+
+    pub fn hostMatch(self: *Vm, name: []const u8, threshold: f64, rx: i32, ry: i32, rw: i32, rh: i32) !?Hit {
+        if (name.len == 0 or name.len > 127) return error.InvalidTemplateName;
+        if (!self.templateAllowed(name)) return error.TemplateNotAllowed;
+        const store = self.ctx.deps.templates orelse return error.TemplateStoreUnavailable;
+        const thr = try resolveThreshold(name, threshold, store);
+        const region = resolveRegion(rx, ry, rw, rh, true) catch return error.InvalidRoi;
+        // 模板缺失/解码失败/空 mask 一律 fail-closed（不当作未命中）。
+        const tmpl = store.load(name) catch return error.TemplateUnavailable;
+        const info = self.ctx.matchInfo(name, region, thr);
+        if (!info.hit.found) return null;
+        const id = self.hit_seq;
+        self.hit_seq += 1;
+        const tw: i32 = @intCast(tmpl.width);
+        const th: i32 = @intCast(tmpl.height);
+        self.storeHit(name, id, info.score, info.hit.x, info.hit.y, tw, th);
+        return .{ .id = id, .score = info.score, .x = info.hit.x, .y = info.hit.y, .w = tw, .h = th };
+    }
+
+    pub fn hostMatchAll(self: *Vm, name: []const u8, threshold: f64, rx: i32, ry: i32, rw: i32, rh: i32, max_count: usize, out: []Hit) !usize {
+        if (name.len == 0 or name.len > 127) return error.InvalidTemplateName;
+        if (!self.templateAllowed(name)) return error.TemplateNotAllowed;
+        const store = self.ctx.deps.templates orelse return error.TemplateStoreUnavailable;
+        const thr = try resolveThreshold(name, threshold, store);
+        const region = resolveRegion(rx, ry, rw, rh, true) catch return error.InvalidRoi;
+        const tmpl = store.load(name) catch return error.TemplateUnavailable;
+        var boxes: [64]vision.MatchBox = undefined;
+        const cap = @min(@min(max_count, out.len), boxes.len);
+        if (cap == 0) return 0;
+        const n = self.ctx.matchAll(name, region, thr, boxes[0..cap]) catch |err| switch (err) {
+            error.NoFrame => return error.NoFrame,
+            error.TemplateUnavailable => return error.TemplateUnavailable,
+            error.OpenCvUnavailable, error.MatchAllUnavailable => return error.MatchAllUnavailable,
+        };
+        const tw: i32 = @intCast(tmpl.width);
+        const th: i32 = @intCast(tmpl.height);
+        var i: usize = 0;
+        while (i < n) : (i += 1) {
+            const box = boxes[i];
+            const id = self.hit_seq;
+            self.hit_seq += 1;
+            const cx = box.x + @divTrunc(tw, 2);
+            const cy = box.y + @divTrunc(th, 2);
+            self.storeHit(name, id, box.score, cx, cy, tw, th);
+            out[i] = .{ .id = id, .score = box.score, .x = cx, .y = cy, .w = tw, .h = th };
+        }
+        return n;
     }
 
     fn lookupHit(self: *Vm, id: u64) ?*HitSlot {
@@ -239,8 +305,47 @@ pub const Vm = struct {
 
     pub fn hostTapHit(self: *Vm, id: u64) !void {
         const h = self.lookupHit(id) orelse return error.InvalidHitToken;
-        self.ctx.tap(@floatFromInt(h.x), @floatFromInt(h.y)) catch return error.TapFailed;
+        if (h.frame_gen != self.ctx.frameGeneration()) {
+            h.valid = false;
+            return error.InvalidHitToken;
+        }
+        const n = vision.toNormalized(h.x, h.y);
+        self.ctx.tap(n.x, n.y) catch return error.TapFailed;
         h.valid = false;
+    }
+
+    pub fn hostOcr(self: *Vm, rx: i32, ry: i32, rw: i32, rh: i32, out_buf: []u8) !usize {
+        if (!self.allowed_ocr) return error.OcrNotAllowed;
+        const region = resolveRegion(rx, ry, rw, rh, false) catch return error.InvalidRoi;
+        _ = self.ctx.frame() orelse return error.NoFrame;
+        const text = self.ctx.ocrText(region) catch return error.OcrUnavailable;
+        defer self.allocator.free(text);
+        if (text.len > out_buf.len) return error.OcrTooLarge;
+        @memcpy(out_buf[0..text.len], text);
+        return text.len;
+    }
+
+    pub fn hostImageStats(self: *Vm, rx: i32, ry: i32, rw: i32, rh: i32) !core.ImageStats {
+        const region = resolveRegion(rx, ry, rw, rh, false) catch return error.InvalidRoi;
+        return self.ctx.imageStats(region) orelse error.NoFrame;
+    }
+
+    pub fn hostImageFingerprint(self: *Vm, rx: i32, ry: i32, rw: i32, rh: i32) !u64 {
+        const region = resolveRegion(rx, ry, rw, rh, false) catch return error.InvalidRoi;
+        return self.ctx.imageFingerprint(region) orelse error.NoFrame;
+    }
+
+    pub fn hostSwipe(self: *Vm, x1: f64, y1: f64, x2: f64, y2: f64, ms: i32, hold_ms: i32) !void {
+        const vals = [_]f64{ x1, y1, x2, y2 };
+        for (vals) |v| {
+            if (!std.math.isFinite(v) or v < 0 or v > 1) return error.InvalidSwipeArgs;
+        }
+        if (ms < 1 or ms > 60_000 or hold_ms < 0 or hold_ms > 60_000) return error.InvalidSwipeArgs;
+        if (hold_ms > 0) {
+            self.ctx.swipeHold(x1, y1, x2, y2, ms, hold_ms) catch return error.SwipeFailed;
+        } else {
+            self.ctx.swipe(x1, y1, x2, y2, ms) catch return error.SwipeFailed;
+        }
     }
 
     fn nativeTaskAllowed(self: *const Vm, task_id: []const u8) bool {

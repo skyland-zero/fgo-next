@@ -24,6 +24,8 @@ pub const SmartSpec = struct {
     equips: []const []const u8 = &.{},
     /// 受限/单挑/强制编队关卡：跳过所有编队写入，沿用游戏处理。
     skip: bool = false,
+    /// 不可使用支援从者的关卡（进阶关卡等）：保留助战位但留空，不依赖支援。
+    no_support: bool = false,
 };
 
 const Mode = enum { specified, auto, smart, builtin };
@@ -454,12 +456,8 @@ pub fn prepareAtFormationPage(
     const cfg = formations.loadConfig(alloc, ctx.deps.io, null);
     var inv = formations.loadInventory(alloc, ctx.deps.io);
     defer inv.deinit();
-    const srows_opt = tables.loadServantList(alloc) catch null;
-    defer if (srows_opt) |rows| alloc.free(rows);
-    const srows: []const tables.ServantListRow = if (srows_opt) |rows| rows else &.{};
-    const erows_opt = tables.loadEquipList(alloc) catch null;
-    defer if (erows_opt) |rows| alloc.free(rows);
-    const erows: []const tables.EquipListRow = if (erows_opt) |rows| rows else &.{};
+    const srows = tables.getServantList();
+    const erows = tables.getEquipList();
 
     switch (parsed_mode) {
         .specified => {
@@ -472,6 +470,7 @@ pub fn prepareAtFormationPage(
         .smart => {
             // 1) 攻略智能编队（仅在库存就绪且所需从者全部拥有时）
             if (smart) |sp| {
+                if (sp.no_support) ctx.log("info", "当前关卡不可使用支援从者：攻略智能编队仅使用自己的从者，助战位留空");
                 if (sp.servants.len == 0) {
                     ctx.log("info", "当前关卡攻略未提供智能编队，按回退链继续");
                 } else if (!inv.servants_ready) {

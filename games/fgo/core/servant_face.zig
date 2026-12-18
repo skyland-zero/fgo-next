@@ -142,24 +142,97 @@ pub const FaceRegion = struct {
 };
 pub const maafgo_eye_region = FaceRegion{};
 
-fn sampleBilinearRgb(src: []const u8, sw: usize, sh: usize, sx_in: f64, sy_in: f64, out: *[3]f32) void {
-    const x = std.math.clamp(sx_in, 0, @as(f64, @floatFromInt(sw - 1)));
-    const y = std.math.clamp(sy_in, 0, @as(f64, @floatFromInt(sh - 1)));
-    const x0: usize = @intFromFloat(@floor(x));
-    const y0: usize = @intFromFloat(@floor(y));
-    const x1 = @min(x0 + 1, sw - 1);
-    const y1 = @min(y0 + 1, sh - 1);
-    const fx: f32 = @floatCast(x - @as(f64, @floatFromInt(x0)));
-    const fy: f32 = @floatCast(y - @as(f64, @floatFromInt(y0)));
-    const p00 = src[(y0 * sw + x0) * 4 ..][0..3];
-    const p10 = src[(y0 * sw + x1) * 4 ..][0..3];
-    const p01 = src[(y1 * sw + x0) * 4 ..][0..3];
-    const p11 = src[(y1 * sw + x1) * 4 ..][0..3];
-    for (0..3) |c| {
-        const top = @as(f32, @floatFromInt(p00[c])) * (1 - fx) + @as(f32, @floatFromInt(p10[c])) * fx;
-        const bot = @as(f32, @floatFromInt(p01[c])) * (1 - fx) + @as(f32, @floatFromInt(p11[c])) * fx;
-        out[c] = top * (1 - fy) + bot * fy;
+/// 把源图矩形 (rx,ry,rw,rh)（浮点像素坐标）双线性缩到 fw×fh RGB，拼接后减全局均值 + L2 归一化写入 out。
+/// 预计算横坐标采样表并将行参数提到外层，内层减均值/L2/点积走 SIMD 向量化。
+pub fn fillNormalizedRgbFeatureRect(
+    comptime fw: usize,
+    comptime fh: usize,
+    img: *const vision.RgbaImage,
+    rx: f64,
+    ry: f64,
+    rw: f64,
+    rh: f64,
+    out: []f32,
+) bool {
+    const dim = fw * fh * 3;
+    if (out.len < dim or rw <= 0 or rh <= 0 or img.width == 0 or img.height == 0) return false;
+    const sw: usize = img.width;
+    const sh: usize = img.height;
+    const max_sx: f64 = @floatFromInt(sw - 1);
+    const max_sy: f64 = @floatFromInt(sh - 1);
+
+    var x0_arr: [fw]usize = undefined;
+    var x1_arr: [fw]usize = undefined;
+    var fx_arr: [fw]f32 = undefined;
+    const step_x = rw / @as(f64, @floatFromInt(fw));
+    for (0..fw) |i| {
+        const sx = std.math.clamp(rx + ((@as(f64, @floatFromInt(i)) + 0.5) * step_x) - 0.5, 0, max_sx);
+        const x0: usize = @intFromFloat(@floor(sx));
+        x0_arr[i] = x0;
+        x1_arr[i] = @min(x0 + 1, sw - 1);
+        fx_arr[i] = @floatCast(sx - @as(f64, @floatFromInt(x0)));
     }
+
+    var sum: f32 = 0;
+    var idx: usize = 0;
+    const step_y = rh / @as(f64, @floatFromInt(fh));
+    for (0..fh) |j| {
+        const sy = std.math.clamp(ry + ((@as(f64, @floatFromInt(j)) + 0.5) * step_y) - 0.5, 0, max_sy);
+        const y0: usize = @intFromFloat(@floor(sy));
+        const y1 = @min(y0 + 1, sh - 1);
+        const fy: f32 = @floatCast(sy - @as(f64, @floatFromInt(y0)));
+        const omfy = 1.0 - fy;
+        const row0 = img.pix[y0 * sw * 4 ..];
+        const row1 = img.pix[y1 * sw * 4 ..];
+        for (0..fw) |i| {
+            const o0 = x0_arr[i] * 4;
+            const o1 = x1_arr[i] * 4;
+            const fx = fx_arr[i];
+            const omfx = 1.0 - fx;
+            const r_top = @as(f32, @floatFromInt(row0[o0])) * omfx + @as(f32, @floatFromInt(row0[o1])) * fx;
+            const r_bot = @as(f32, @floatFromInt(row1[o0])) * omfx + @as(f32, @floatFromInt(row1[o1])) * fx;
+            const g_top = @as(f32, @floatFromInt(row0[o0 + 1])) * omfx + @as(f32, @floatFromInt(row0[o1 + 1])) * fx;
+            const g_bot = @as(f32, @floatFromInt(row1[o0 + 1])) * omfx + @as(f32, @floatFromInt(row1[o1 + 1])) * fx;
+            const b_top = @as(f32, @floatFromInt(row0[o0 + 2])) * omfx + @as(f32, @floatFromInt(row0[o1 + 2])) * fx;
+            const b_bot = @as(f32, @floatFromInt(row1[o0 + 2])) * omfx + @as(f32, @floatFromInt(row1[o1 + 2])) * fx;
+            const rv = r_top * omfy + r_bot * fy;
+            const gv = g_top * omfy + g_bot * fy;
+            const bv = b_top * omfy + b_bot * fy;
+            out[idx] = rv;
+            out[idx + 1] = gv;
+            out[idx + 2] = bv;
+            sum += rv + gv + bv;
+            idx += 3;
+        }
+    }
+
+    const mean = sum / @as(f32, @floatFromInt(dim));
+    const vec_len = 8;
+    const mean_v: @Vector(vec_len, f32) = @splat(mean);
+    var norm2_v: @Vector(vec_len, f32) = @splat(0);
+    var k: usize = 0;
+    while (k + vec_len <= dim) : (k += vec_len) {
+        const v: @Vector(vec_len, f32) = out[k..][0..vec_len].*;
+        const centered = v - mean_v;
+        out[k..][0..vec_len].* = centered;
+        norm2_v += centered * centered;
+    }
+    var norm2: f32 = @reduce(.Add, norm2_v);
+    while (k < dim) : (k += 1) {
+        const c = out[k] - mean;
+        out[k] = c;
+        norm2 += c * c;
+    }
+    if (norm2 <= 1e-6) return false;
+    const inv = 1.0 / @sqrt(norm2);
+    const inv_v: @Vector(vec_len, f32) = @splat(inv);
+    k = 0;
+    while (k + vec_len <= dim) : (k += vec_len) {
+        const v: @Vector(vec_len, f32) = out[k..][0..vec_len].*;
+        out[k..][0..vec_len].* = v * inv_v;
+    }
+    while (k < dim) : (k += 1) out[k] *= inv;
+    return true;
 }
 
 /// 把源图矩形 (rx,ry,rw,rh)（浮点像素坐标）双线性缩到 48x38，拼接 RGB 后
@@ -173,34 +246,7 @@ pub fn fillColorFeatureRect(
     rh: f64,
     out: []f32,
 ) bool {
-    if (out.len < color_feature_len or rw <= 0 or rh <= 0 or img.width == 0 or img.height == 0) return false;
-    const sw: usize = img.width;
-    const sh: usize = img.height;
-    var idx: usize = 0;
-    for (0..color_feature_h) |j| {
-        const sy = ry + ((@as(f64, @floatFromInt(j)) + 0.5) * rh / @as(f64, color_feature_h)) - 0.5;
-        for (0..color_feature_w) |i| {
-            const sx = rx + ((@as(f64, @floatFromInt(i)) + 0.5) * rw / @as(f64, color_feature_w)) - 0.5;
-            var px: [3]f32 = .{ 0, 0, 0 };
-            sampleBilinearRgb(img.pix, sw, sh, sx, sy, &px);
-            out[idx] = px[0];
-            out[idx + 1] = px[1];
-            out[idx + 2] = px[2];
-            idx += 3;
-        }
-    }
-    var mean: f32 = 0;
-    for (out[0..color_feature_len]) |v| mean += v;
-    mean /= @floatFromInt(color_feature_len);
-    var norm2: f32 = 0;
-    for (out[0..color_feature_len]) |*v| {
-        v.* -= mean;
-        norm2 += v.* * v.*;
-    }
-    if (norm2 <= 1e-6) return false;
-    const inv = 1.0 / @sqrt(norm2);
-    for (out[0..color_feature_len]) |*v| v.* *= inv;
-    return true;
+    return fillNormalizedRgbFeatureRect(color_feature_w, color_feature_h, img, rx, ry, rw, rh, out);
 }
 
 /// 从一帧里的头像格 (cell_x, cell_y, cell_w, cell_h) 提取 MaaFgo 眼部特征。
@@ -270,9 +316,18 @@ pub fn regionFeature(
     );
 }
 
-fn cosine(a: []const f32, b: []const f32) f32 {
-    var dot: f32 = 0;
-    for (a, b) |x, y| dot += x * y;
+pub fn cosine(a: []const f32, b: []const f32) f32 {
+    const n = @min(a.len, b.len);
+    const vec_len = 8;
+    var acc: @Vector(vec_len, f32) = @splat(0);
+    var i: usize = 0;
+    while (i + vec_len <= n) : (i += vec_len) {
+        const va: @Vector(vec_len, f32) = a[i..][0..vec_len].*;
+        const vb: @Vector(vec_len, f32) = b[i..][0..vec_len].*;
+        acc += va * vb;
+    }
+    var dot: f32 = @reduce(.Add, acc);
+    while (i < n) : (i += 1) dot += a[i] * b[i];
     return dot;
 }
 

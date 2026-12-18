@@ -28,7 +28,7 @@ const missing = mcp_ext.missing;
 pub const tools = [_]mcp_ext.Tool{
     .{ .def = .{ .name = "get_formations", .description = "读取后端编队配置（%LOCALAPPDATA%\\automation\\formations.json，同 GET /api/formations；只读，不连设备）", .schema = "{\"type\":\"object\",\"properties\":{}}" }, .handler = getFormationsTool },
     .{ .def = .{ .name = "set_formation", .description = "设置后端保存编队 1-9 中的一个（只改本地 formations.json，不改游戏内编队；编队 10 保留给智能/自动编队）。slots 按游戏第 1/2/4/5/6 号位顺序给出己方槽位，第 3 号位固定为助战空位；指定编队战斗时任务会按该配置应用到游戏", .schema = "{\"type\":\"object\",\"properties\":{\"slot\":{\"type\":\"integer\",\"description\":\"编队槽位 1-9（10 保留给智能/自动编队，不允许修改）\"},\"name\":{\"type\":\"string\",\"description\":\"编队名称，可选；省略则保留当前名称\"},\"slots\":{\"type\":\"array\",\"maxItems\":5,\"description\":\"己方槽位，按游戏第 1、2、4、5、6 号位顺序；每项可给 servant_id/equip_id，空槽留空字符串或省略\",\"items\":{\"type\":\"object\",\"properties\":{\"servant_id\":{\"type\":\"string\",\"description\":\"从者图鉴 ID（纯数字，可空）\"},\"equip_id\":{\"type\":\"string\",\"description\":\"礼装图鉴 ID（纯数字，可空）\"}}}}},\"required\":[\"slot\",\"slots\"]}" }, .handler = setFormationTool },
-    .{ .def = .{ .name = "strategy_match", .description = "按关卡标题查询命中的攻略规则（只读，不启动任务）；返回规则/状态/来源/备注", .schema = "{\"type\":\"object\",\"properties\":{\"primary\":{\"type\":\"string\",\"description\":\"列表/关卡主标题\"},\"secondary\":{\"type\":\"string\",\"description\":\"章节/地图/副标题，可选\"},\"config\":{\"type\":\"string\",\"description\":\"可选攻略 JSON 路径\"}},\"required\":[\"primary\"]}" }, .handler = strategyMatchTool },
+    .{ .def = .{ .name = "strategy_match", .description = "按关卡标题查询命中的攻略规则（只读，不启动任务）；返回规则/状态/来源/备注", .schema = "{\"type\":\"object\",\"properties\":{\"primary\":{\"type\":\"string\",\"description\":\"列表/关卡主标题\"},\"secondary\":{\"type\":\"string\",\"description\":\"章节/地图/副标题，可选\"},\"config\":{\"type\":\"string\",\"description\":\"可选策略包目录/manifest 路径\"}},\"required\":[\"primary\"]}" }, .handler = strategyMatchTool },
     .{ .def = .{ .name = "mystic_code_probe", .description = "在当前帧（建议编队确认页）探测自动识别的御主礼装：返回 id/name/score；用于实机校准", .schema = "{\"type\":\"object\",\"properties\":{}}" }, .handler = mysticCodeProbeTool },
     .{ .def = .{ .name = "master_skill_probe", .description = "探测当前帧御主技能菜单是否展开及 3 个技能 CD 数字（需先打开菜单）；只读", .schema = "{\"type\":\"object\",\"properties\":{}}" }, .handler = masterSkillProbeTool },
     .{ .def = .{ .name = "enemy_target_probe", .description = "探测当前帧敌方目标蓝框选中态（职阶框上尖/左尖蓝边颜色匹配）：返回阵型、各敌位命中像素数与 targeted；只读，用于校准", .schema = "{\"type\":\"object\",\"properties\":{\"grid\":{\"type\":\"integer\",\"description\":\"可选：0=单排3敌，2=双排6敌；不传则自动判阵型\"}}}" }, .handler = enemyTargetProbeTool },
@@ -197,9 +197,9 @@ fn strategyMatchTool(tctx: *mcp_ext.ToolContext, args: mcp_ext.Value) !mcp_ext.V
     const primary = getStr(args, "primary") orelse return missing(a, "primary");
     const secondary = getStr(args, "secondary") orelse "";
     const custom = getStr(args, "config") orelse "";
-    var loaded = core.interlude_strategy.loadBest(tctx.engine.allocator, tctx.engine.io, custom, tctx.engine.templates.dir) catch |err| {
+    var loaded = core.strategy_runtime.loadFresh(tctx.engine.allocator, tctx.engine.io, custom, tctx.engine.templates.dir) catch |err| {
         var msg_buf: [256]u8 = undefined;
-        const msg = std.fmt.bufPrint(&msg_buf, "关卡攻略库读取/解析失败: {s}", .{@errorName(err)}) catch "关卡攻略库读取/解析失败";
+        const msg = std.fmt.bufPrint(&msg_buf, "关卡策略包读取/校验失败: {s}", .{@errorName(err)}) catch "关卡策略包读取/校验失败";
         return failText(a, msg);
     };
     defer loaded.deinit();
@@ -207,8 +207,8 @@ fn strategyMatchTool(tctx: *mcp_ext.ToolContext, args: mcp_ext.Value) !mcp_ext.V
     var r: Obj = .empty;
     try putString(&r, a, "primary", primary);
     try putString(&r, a, "secondary", secondary);
-    try putString(&r, a, "source_file", loaded.source_path);
-    try putInt(&r, a, "rule_count", @intCast(loaded.rules.len));
+    try putString(&r, a, "source_file", loaded.sourcePath());
+    try putInt(&r, a, "rule_count", @intCast(loaded.count()));
     if (rule_opt) |rule| {
         r.put(a, "matched", .{ .bool = true }) catch {};
         try putString(&r, a, "name", rule.name);
@@ -327,8 +327,8 @@ fn identifyServantTool(tctx: *mcp_ext.ToolContext, args: mcp_ext.Value) !mcp_ext
     const region = vision.Rect{ .x = x, .y = y, .w = w, .h = h };
 
     const tables_mod = core.tables;
-    const all_rows = tables_mod.loadServantList(a) catch return failText(a, "图鉴表加载失败");
-    defer a.free(all_rows);
+    const all_rows = tables_mod.getServantList();
+    if (all_rows.len == 0) return failText(a, "图鉴表加载失败");
     // 按 class / rarity / id 过滤候选（参考项目先缩小候选范围的做法）。
     var rows: std.ArrayList(tables_mod.ServantListRow) = .empty;
     defer rows.deinit(a);
@@ -473,8 +473,8 @@ fn identifyEquipTool(tctx: *mcp_ext.ToolContext, args: mcp_ext.Value) !mcp_ext.V
     const h = @as(i32, @intCast(getInt(args, "h", 720)));
     const region = vision.Rect{ .x = x, .y = y, .w = w, .h = h };
     const tables_mod = core.tables;
-    const all_rows = tables_mod.loadEquipList(a) catch return failText(a, "礼装图鉴表读取失败");
-    defer a.free(all_rows);
+    const all_rows = tables_mod.getEquipList();
+    if (all_rows.len == 0) return failText(a, "礼装图鉴表读取失败");
     var rows: std.ArrayList(tables_mod.EquipListRow) = .empty;
     defer rows.deinit(a);
     const id_filter = getStr(args, "id");

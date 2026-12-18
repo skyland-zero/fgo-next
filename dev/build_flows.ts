@@ -61,8 +61,8 @@ for (const name of readdirSync(flowsRoot)) {
       `  function __wrap(ctx) {\n` +
       `    var wrapped = Object.create(ctx);\n` +
       `    wrapped.fail = function (msg) { throw new Error(String(msg)); };\n` +
-      `    wrapped.matchAny = function (names, threshold) {\n` +
-      `      for (var i = 0; i < names.length; i++) { var h = ctx.match(names[i], threshold); if (h) return h; }\n` +
+      `    wrapped.matchAny = function (names, threshold, roi) {\n` +
+      `      for (var i = 0; i < names.length; i++) { var h = ctx.match(names[i], threshold, roi); if (h) return h; }\n` +
       `      return null;\n` +
       `    };\n` +
       `    wrapped.waitFor = function (names, opts) {\n` +
@@ -72,7 +72,7 @@ for (const name of readdirSync(flowsRoot)) {
       `      var deadline = Date.now() + timeout;\n` +
       `      for (;;) {\n` +
       `        ctx.refresh();\n` +
-      `        var hit = wrapped.matchAny(names, opts.threshold);\n` +
+      `        var hit = wrapped.matchAny(names, opts.threshold, opts.roi);\n` +
       `        if (hit) return hit;\n` +
       `        if (ctx.cancelled()) throw new Error("flow cancelled");\n` +
       `        if (Date.now() >= deadline) return null;\n` +

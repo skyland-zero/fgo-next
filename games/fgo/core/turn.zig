@@ -17,7 +17,8 @@ const tables = @import("tables.zig");
 const vision = @import("fgo_next").vision;
 const plan_mod = @import("plan.zig");
 const support_mod = @import("support.zig");
-const interlude_strategy = @import("interlude_strategy.zig");
+const strategy_types = @import("strategy_types.zig");
+const strategy_runtime = @import("strategy_runtime.zig");
 const battle_belief = @import("battle_belief.zig");
 const battle_planner = @import("battle_planner.zig");
 const battlemeta = @import("battlemeta.zig");
@@ -47,10 +48,10 @@ fn tapAttack(ctx: *context.Context, detect: *detect_mod.Detect) void {
     }
 }
 
-/// 关闭敌方「状态变化详细」弹窗（OCR 标题确认 + 右上叉号模板中心）。返回是否实际关闭。
+/// 关闭状态弹窗（敌方「状态变化详细」/ 从者「状态数值·状态变化」，OCR 标题确认 + 右上叉号模板中心）。返回是否实际关闭。
 fn closeEnemyStatusPopup(ctx: *context.Context, detect: *detect_mod.Detect) bool {
     if (detect.findEnemyStatusClose()) |xp| {
-        ctx.techLog("warn", "检测到敌方状态变化详细弹窗，点击识别叉号关闭");
+        ctx.techLog("warn", "检测到状态弹窗（敌方状态变化/从者状态），点击识别叉号关闭");
         tapPoint(ctx, xp);
         _ = ctx.sleepMs(120);
         return true;
@@ -105,6 +106,10 @@ fn ensureEnemyTargeted(ctx: *context.Context, detect: *detect_mod.Detect, pos: u
 
 /// 技能选人目标点击：按识别列组中心点纵带中心行；无列返回 false 不点。
 fn tapSkillTarget(ctx: *context.Context, detect: *detect_mod.Detect, col_idx: usize) bool {
+    if (!detect.hasSkillSelectionOverlay()) {
+        ctx.techLog("warn", "技能选目标未检测到「请选择对象」覆盖层，放弃点击（fail-closed）");
+        return false;
+    }
     var centers: [16]i32 = undefined;
     const n = detect.getSkillTargetColumns(&centers);
     if (n == 0) return false;
@@ -112,6 +117,7 @@ fn tapSkillTarget(ctx: *context.Context, detect: *detect_mod.Detect, col_idx: us
     const cx = centers[@min(n - 1, col_idx)];
     const cy = band.y + @divTrunc(band.h, 2);
     const p = vision.toNormalized(cx, cy);
+    ctx.techLogf("debug", "技能选目标点击 列{d}/{d} 屏幕({d},{d})", .{ col_idx + 1, n, cx, cy });
     ctx.tap(p.x, p.y) catch {};
     return true;
 }
@@ -359,7 +365,7 @@ fn waitTurnBeginFast(ctx: *context.Context, detect: *detect_mod.Detect, profile:
             continue;
         }
         if (detect.findEnemyStatusClose()) |xp| {
-            ctx.techLog("warn", "等待回合界面期间检测到敌方状态变化详细弹窗，点击叉号关闭");
+            ctx.techLog("warn", "等待回合界面期间检测到状态弹窗（敌方状态变化/从者状态），点击叉号关闭");
             tapPoint(ctx, xp);
             _ = ctx.sleepMs(110);
             continue;
@@ -396,7 +402,7 @@ fn waitCommandCardsWithTries(ctx: *context.Context, detect: *detect_mod.Detect, 
         // 每隔几次轮询检查并关闭，避免白等约 20s。
         if (tries % 4 == 0) {
             if (detect.findEnemyStatusClose()) |xp| {
-                ctx.techLog("warn", "检测到敌方状态变化详细弹窗，关闭后继续等选卡");
+                ctx.techLog("warn", "检测到状态弹窗（敌方状态变化/从者状态），关闭后继续等选卡");
                 tapPoint(ctx, xp);
                 _ = ctx.sleepMs(120);
                 continue;
@@ -1164,8 +1170,8 @@ fn singleScore(colors: [5]u8, resists: [8]u8, crits: [5]u8, sealed: [5]bool, idx
 pub const Turn = struct {
     detect: detect_mod.Detect,
     profile: card.BattleProfile = .fast,
-    rows: []tables.ServantRow = &.{},
-    meta_rows: []tables.ServantMetaRow = &.{},
+    rows: []const tables.ServantRow = &.{},
+    meta_rows: []const tables.ServantMetaRow = &.{},
     servant_id: [3]i32 = .{ 0, 0, 0 },
     servant_class: [3]i32 = .{ -1, -1, -1 },
     servant_np_lv: [3]u8 = .{ 1, 1, 1 },
@@ -1185,20 +1191,25 @@ pub const Turn = struct {
     total_turn: i64 = 0,
     /// 已套用波次覆盖的 stage（0=未套用），避免每回合重复打日志。
     override_applied_stage: i64 = 0,
-    directive: interlude_strategy.BattleDirective = .{},
+    directive: strategy_types.BattleDirective = .{},
     prev_enemy_hp: [6]i64 = @splat(0),
     immortal_mask: [6]bool = @splat(false),
     immortal_zero_streak: [6]u8 = @splat(0),
     last_target_damage_check: ?usize = null,
     /// 基础攻略指令（阶段覆盖前）；波次切换时从它恢复，避免覆盖字段跨波次泄漏。
-    base_directive: interlude_strategy.BattleDirective = .{},
+    base_directive: strategy_types.BattleDirective = .{},
     directive_initialized: bool = false,
     variant_resolved: bool = false,
+    /// TS 策略运行时（仅命中策略时设置；无 hook 的策略不会触发 JS 调用）。
+    strategy: ?*strategy_runtime.Runtime = null,
+    /// 当前波次 onWaveStart 返回的 patch（重放到本波次结束；切片由 Runtime arena 持有）。
+    wave_patch: ?strategy_types.DirectivePatch = null,
+    wave_patch_stage: i64 = -1,
     /// 单/双骑限编自适应：需跨回合保留，不能被波次覆盖重置丢失。
     limited_adaptive: bool = false,
     belief: battle_belief.BattleBelief = .{},
-    battle_rows: []battlemeta.ServantBattleMeta = &.{},
-    mc_rows: []battlemeta.MysticCodeMeta = &.{},
+    battle_rows: []const battlemeta.ServantBattleMeta = &.{},
+    mc_rows: []const battlemeta.MysticCodeMeta = &.{},
     master_used_turn: [3]i64 = .{ -1, -1, -1 },
     order_changed: bool = false,
 
@@ -1253,49 +1264,36 @@ pub const Turn = struct {
     }
 
     pub fn deinit(self: *Turn) void {
-        if (self.rows.len > 0) self.detect.ctx.deps.allocator.free(self.rows);
-        if (self.meta_rows.len > 0) self.detect.ctx.deps.allocator.free(self.meta_rows);
-        if (self.battle_rows.len > 0) self.detect.ctx.deps.allocator.free(self.battle_rows);
-        if (self.mc_rows.len > 0) self.detect.ctx.deps.allocator.free(self.mc_rows);
         self.detect.deinit();
     }
 
     fn ensureRows(self: *Turn) void {
-        const alloc = self.detect.ctx.deps.allocator;
-        if (self.rows.len == 0) {
-            self.rows = tables.loadServantData(alloc) catch &.{};
-        }
-        if (self.meta_rows.len == 0) {
-            self.meta_rows = tables.loadServantMeta(alloc) catch &.{};
-        }
-        if (self.battle_rows.len == 0) {
-            self.battle_rows = battlemeta.loadBattleMeta(alloc) catch &.{};
-        }
-        if (self.mc_rows.len == 0) {
-            self.mc_rows = battlemeta.loadMysticCodes(alloc) catch &.{};
-        }
+        if (self.rows.len == 0) self.rows = tables.getServantData();
+        if (self.meta_rows.len == 0) self.meta_rows = tables.getServantMeta();
+        if (self.battle_rows.len == 0) self.battle_rows = battlemeta.getBattleMeta();
+        if (self.mc_rows.len == 0) self.mc_rows = battlemeta.getMysticCodes();
     }
 
     fn rowOf(self: *const Turn, pos: usize) ?*const tables.ServantRow {
         if (self.servant_id[pos] == 0) return null;
-        return tables.findServant(self.rows, self.servant_id[pos]);
+        return tables.lookupServant(self.servant_id[pos]);
     }
 
     fn metaOf(self: *const Turn, pos: usize) ?*const tables.ServantMetaRow {
         if (self.servant_id[pos] == 0) return null;
-        return tables.findServantMeta(self.meta_rows, self.servant_id[pos]);
+        return tables.lookupServantMeta(self.servant_id[pos]);
     }
 
     fn battleMetaOf(self: *const Turn, pos: usize) ?*const battlemeta.ServantBattleMeta {
         if (self.servant_id[pos] == 0 or self.battle_rows.len == 0) return null;
-        return battlemeta.findBattleMeta(self.battle_rows, self.servant_id[pos]);
+        return battlemeta.lookupBattleMeta(self.servant_id[pos]);
     }
 
     fn currentMysticCode(self: *const Turn) ?*const battlemeta.MysticCodeMeta {
         if (std.mem.eql(u8, self.directive.limited_mystic_code, "ares")) return &battlemeta.ares_mystic_code;
         const mc_id = team_mod.cache(self.detect.ctx).mystic_code_id;
         if (mc_id <= 0 or self.mc_rows.len == 0) return null;
-        return battlemeta.findMysticCode(self.mc_rows, mc_id);
+        return battlemeta.lookupMysticCode(mc_id);
     }
 
     /// 把逻辑槽位（0..2）映射为当前实际可点击的友方目标列下标。
@@ -1375,6 +1373,10 @@ pub const Turn = struct {
                 self.directive.focus_danger_np = true;
             }
         }
+        // TS 波次 hook 覆盖静态规则/阶段覆盖，重放到本波次结束。
+        if (self.wave_patch) |wp| {
+            if (self.wave_patch_stage == self.stage) _ = strategy_types.applyPatch(&self.directive, wp);
+        }
         if (self.override_applied_stage != self.stage) {
             self.override_applied_stage = self.stage;
             if (applied) {
@@ -1385,7 +1387,7 @@ pub const Turn = struct {
         }
     }
 
-    fn applyVariantOverrides(self: *Turn, v: interlude_strategy.RuleVariant) void {
+    fn applyVariantOverrides(self: *Turn, v: strategy_types.RuleVariant) void {
         if (v.target_mode) |x| self.base_directive.target_mode = x;
         if (v.force_safe) |x| self.base_directive.force_safe = x;
         if (v.prefer_arts_charge) |x| self.base_directive.prefer_arts_charge = x;
@@ -1428,18 +1430,30 @@ pub const Turn = struct {
             return;
         }
         const max_slots: usize = if (self.detect.enemy_grid == 2) 6 else 3;
+        var rois: [6]vision.Rect = undefined;
+        var slots: [6]usize = undefined;
+        var count: usize = 0;
         for (0..max_slots) |pos| {
             if (self.enemy_hp[pos] <= 0) {
                 self.enemy_name_len[pos] = 0;
                 continue;
             }
-            const roi = self.enemyNameSlotRoi(pos);
-            const txt = ctx.ocrText(roi) catch {
-                self.enemy_name_len[pos] = 0;
-                continue;
-            };
-            defer if (txt.len > 0) ctx.deps.allocator.free(txt);
-            const trimmed = std.mem.trim(u8, txt, " \t\r\n");
+            rois[count] = self.enemyNameSlotRoi(pos);
+            slots[count] = pos;
+            count += 1;
+        }
+        if (count == 0) return;
+        const alloc = ctx.deps.allocator;
+        const texts = ctx.ocrTextBatch(rois[0..count]) catch {
+            for (slots[0..count]) |pos| self.enemy_name_len[pos] = 0;
+            return;
+        };
+        defer {
+            for (texts) |t| alloc.free(t);
+            alloc.free(texts);
+        }
+        for (slots[0..count], 0..) |pos, k| {
+            const trimmed = std.mem.trim(u8, texts[k], " \t\r\n");
             if (trimmed.len == 0) {
                 self.enemy_name_len[pos] = 0;
                 continue;
@@ -1450,6 +1464,7 @@ pub const Turn = struct {
             if (changed) {
                 @memcpy(self.enemy_name_buf[pos][0..n], trimmed[0..n]);
                 self.enemy_name_len[pos] = n;
+                const roi = rois[k];
                 ctx.techLogf("info", "敌方名字: 位{d} '{s}' (roi={d},{d},{d},{d})", .{ pos + 1, self.enemy_name_buf[pos][0..n], roi.x, roi.y, roi.w, roi.h });
             }
         }
@@ -1496,6 +1511,74 @@ pub const Turn = struct {
             });
             return;
         }
+    }
+
+    fn buildHookStateJson(self: *Turn, st: *const TurnState, a: std.mem.Allocator) ![]u8 {
+        var obj: std.json.ObjectMap = .empty;
+        try obj.put(a, "turn", .{ .integer = self.total_turn });
+        try obj.put(a, "stage", .{ .integer = self.stage });
+        try obj.put(a, "stage_turn", .{ .integer = self.stage_turn });
+        if (self.stage_total > 0) try obj.put(a, "stage_total", .{ .integer = self.stage_total });
+        try obj.put(a, "is_final_wave", .{ .bool = st.is_final_wave });
+        var party: std.json.Array = .init(a);
+        for (0..3) |i| {
+            var po: std.json.ObjectMap = .empty;
+            try po.put(a, "slot", .{ .integer = @intCast(i + 1) });
+            try po.put(a, "alive", .{ .bool = self.slotActive(i) });
+            try po.put(a, "np", .{ .integer = st.np[i] });
+            if (st.hp_scanned) try po.put(a, "hp", .{ .integer = st.hp[i] });
+            try party.append(.{ .object = po });
+        }
+        try obj.put(a, "party", .{ .array = party });
+        var enemies: std.json.Array = .init(a);
+        const max_slots: usize = if (self.detect.enemy_grid == 2) 6 else 3;
+        for (0..max_slots) |i| {
+            var eo: std.json.ObjectMap = .empty;
+            try eo.put(a, "slot", .{ .integer = @intCast(i + 1) });
+            try eo.put(a, "hp", .{ .integer = self.enemy_hp[i] });
+            try eo.put(a, "alive", .{ .bool = self.enemy_hp[i] > 0 });
+            if (self.enemy_class[i] >= 0) try eo.put(a, "cls", .{ .integer = self.enemy_class[i] });
+            if (self.enemy_name_len[i] > 0) {
+                try eo.put(a, "name", .{ .string = self.enemy_name_buf[i][0..self.enemy_name_len[i]] });
+            }
+            try enemies.append(.{ .object = eo });
+        }
+        try obj.put(a, "enemies", .{ .array = enemies });
+        return std.json.Stringify.valueAlloc(a, std.json.Value{ .object = obj }, .{});
+    }
+
+    fn anyAliveEnemyNamed(self: *const Turn) bool {
+        const max_slots: usize = if (self.detect.enemy_grid == 2) 6 else 3;
+        for (0..max_slots) |i| {
+            if (self.enemy_hp[i] > 0 and self.enemy_name_len[i] > 0) return true;
+        }
+        return false;
+    }
+
+    /// TS 策略 hook：波次开始/回合开始（仅命中带对应 hook 的策略时构建状态并调用 JS）。
+    fn runStrategyHooks(self: *Turn, st: *const TurnState) void {
+        const rt = self.strategy orelse return;
+        if (!rt.hasOnWaveStart() and !rt.hasOnTurn()) return;
+        const ctx = self.detect.ctx;
+        var arena = std.heap.ArenaAllocator.init(ctx.deps.allocator);
+        defer arena.deinit();
+        const state_json = self.buildHookStateJson(st, arena.allocator()) catch |err| {
+            ctx.techLogf("error", "[TS] 构建策略 hook 状态失败: {s}", .{@errorName(err)});
+            return;
+        };
+        if (self.stage_turn == 1) {
+            self.wave_patch = null;
+            self.wave_patch_stage = self.stage;
+            if (rt.hasOnWaveStart()) {
+                if (rt.invokeWaveStart(ctx, state_json, &self.directive)) |patch| {
+                    self.wave_patch = patch;
+                    self.wave_patch_stage = self.stage;
+                }
+            }
+        }
+        if (rt.hasOnTurn()) rt.applyTurn(ctx, state_json, &self.directive);
+        // onTurn patch 可能首次设置 name_priority（如机关人偶阵型按回合集火）：补一次敌方名字 OCR。
+        if (self.directive.name_priority.len > 0 and !self.anyAliveEnemyNamed()) self.refreshEnemyNames();
     }
 
     pub fn runTurn(self: *Turn, turn_no: i64) void {
@@ -1605,6 +1688,7 @@ pub const Turn = struct {
         }
         var st = self.captureTurnState();
         self.updateTeamPlan(&st);
+        self.runStrategyHooks(&st);
         const t_perceive1 = ctx.monoMs();
         ctx.techLogf(
             "info",
@@ -2772,6 +2856,8 @@ pub const Turn = struct {
                 _ = tapSkillTarget(ctx, &self.detect, col);
                 _ = ctx.sleepMs(if (self.profile == .fast) 60 else 150);
                 ctx.logf("debug", "友方目标技能 {d}-{d} 槽位{d} -> 目标列{d}/{d}", .{ pos + 1, skill + 1, target_slot + 1, col + 1, n });
+            } else {
+                ctx.techLogf("debug", "友方目标技能 {d}-{d} 未检测到选人覆盖层，跳过目标点击（fail-closed）", .{ pos + 1, skill + 1 });
             }
         } else {
             const n_targets = self.detect.getSkillTargetCount();
@@ -2779,6 +2865,7 @@ pub const Turn = struct {
                 const col = @min(n_targets - 1, self.allyTargetColumn(target_slot));
                 _ = tapSkillTarget(ctx, &self.detect, col);
                 _ = ctx.sleepMs(if (self.profile == .fast) 60 else 150);
+                ctx.logf("debug", "技能 {d}-{d} 出现选人覆盖层 -> 目标列{d}/{d}", .{ pos + 1, skill + 1, col + 1, n_targets });
             } else if (!untargeted_known) {
                 // 仅在未知是否无选人框时留短缓冲防止动画还没进
             }

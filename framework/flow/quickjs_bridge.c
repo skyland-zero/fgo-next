@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 
 #if defined(_WIN32)
 #define FLOW_BRIDGE_EXPORT __declspec(dllexport)
@@ -15,7 +16,7 @@
 #define FLOW_BRIDGE_EXPORT __attribute__((visibility("default")))
 #endif
 
-FLOW_BRIDGE_EXPORT uint32_t flow_bridge_abi_version(void) { return 4; }
+FLOW_BRIDGE_EXPORT uint32_t flow_bridge_abi_version(void) { return 6; }
 
 typedef struct FlowBridgeHost {
     void *opaque;
@@ -24,13 +25,28 @@ typedef struct FlowBridgeHost {
     int (*sleep_fn)(void *opaque, uint64_t ms);
     int (*refresh_fn)(void *opaque, uint64_t *seq, uint32_t *w, uint32_t *h);
     int (*match_fn)(void *opaque, const char *name, size_t name_len, double threshold,
-                    uint64_t *hit_id, double *score, int32_t *x, int32_t *y);
+                    int32_t rx, int32_t ry, int32_t rw, int32_t rh,
+                    uint64_t *hit_id, double *score, int32_t *x, int32_t *y,
+                    int32_t *w, int32_t *h);
     int (*tap_hit_fn)(void *opaque, uint64_t hit_id);
     int (*cancelled_fn)(void *opaque);
     uint64_t (*now_ms_fn)(void *opaque);
     int (*run_native_fn)(void *opaque, const char *task_id, size_t task_id_len,
                          const char *args, size_t args_len);
     int (*checkpoint_fn)(void *opaque, const char *state_json, size_t state_len);
+    int (*match_all_fn)(void *opaque, const char *name, size_t name_len, double threshold,
+                        int32_t rx, int32_t ry, int32_t rw, int32_t rh, int32_t max_count,
+                        uint64_t *out_ids, double *out_scores, int32_t *out_x, int32_t *out_y,
+                        int32_t *out_w, int32_t *out_h, int32_t *out_count);
+    int (*ocr_fn)(void *opaque, int32_t rx, int32_t ry, int32_t rw, int32_t rh,
+                  char *out_buf, size_t out_cap, size_t *out_len);
+    int (*image_stats_fn)(void *opaque, int32_t rx, int32_t ry, int32_t rw, int32_t rh,
+                          double *mean_luma, double *median_luma, double *mean_sat,
+                          double *median_sat, double *mean_val, double *median_val);
+    int (*image_fingerprint_fn)(void *opaque, int32_t rx, int32_t ry, int32_t rw, int32_t rh,
+                                uint64_t *out_hash);
+    int (*swipe_fn)(void *opaque, double x1, double y1, double x2, double y2,
+                    int32_t ms, int32_t hold_ms);
 } FlowBridgeHost;
 
 typedef struct FlowBridgeVm {
@@ -46,6 +62,9 @@ typedef struct FlowBridgeVm {
     size_t checkpoint_bytes;
     int reload_requested;
     int hook_depth;
+    char *options_json;
+    size_t options_len;
+    JSValue cached_ctx;
     char err[2048];
 } FlowBridgeVm;
 
@@ -226,13 +245,71 @@ static JSValue js_refresh(JSContext *ctx, JSValueConst this_val, int argc,
     return obj;
 }
 
+static int parse_roi(JSContext *ctx, JSValueConst v, int32_t *rx, int32_t *ry,
+                     int32_t *rw, int32_t *rh) {
+    *rx = 0;
+    *ry = 0;
+    *rw = 0;
+    *rh = 0;
+    if (JS_IsUndefined(v) || JS_IsNull(v)) return 0;
+    if (!JS_IsObject(v)) return -1;
+    const char *names[4] = {"x", "y", "w", "h"};
+    int32_t *outs[4] = {rx, ry, rw, rh};
+    for (int i = 0; i < 4; i++) {
+        JSValue p = JS_GetPropertyStr(ctx, v, names[i]);
+        if (JS_IsException(p)) return -2;
+        double d = 0;
+        if (JS_ToFloat64(ctx, &d, p) != 0) {
+            JS_FreeValue(ctx, p);
+            return -1;
+        }
+        JS_FreeValue(ctx, p);
+        if (!isfinite(d) || d < -100000.0 || d > 100000.0) return -1;
+        *outs[i] = (int32_t)llround(d);
+    }
+    if (*rx < 0 || *ry < 0 || *rw <= 0 || *rh <= 0) return -1;
+    return 0;
+}
+
+static JSValue make_hit_obj(JSContext *ctx, const char *name, size_t nlen,
+                            uint64_t hit_id, double score,
+                            int32_t x, int32_t y, int32_t w, int32_t h) {
+    JSValue obj = JS_NewObject(ctx);
+    if (JS_IsException(obj)) return JS_EXCEPTION;
+    if (!set_prop_number(ctx, obj, "id", (double)hit_id) ||
+        !set_prop_string(ctx, obj, "name", name, nlen) ||
+        !set_prop_number(ctx, obj, "score", score) ||
+        !set_prop_number(ctx, obj, "x", (double)x) ||
+        !set_prop_number(ctx, obj, "y", (double)y) ||
+        !set_prop_number(ctx, obj, "w", (double)w) ||
+        !set_prop_number(ctx, obj, "h", (double)h)) {
+        JS_FreeValue(ctx, obj);
+        return JS_EXCEPTION;
+    }
+    return obj;
+}
+
+static JSValue throw_match_rc(JSContext *ctx, int rc) {
+    switch (rc) {
+    case -1: return throw_text(ctx, "invalid template name or roi");
+    case -2: return throw_text(ctx, "template threshold missing or invalid; pass threshold or add .meta.json");
+    case -3: return throw_text(ctx, "template unavailable or failed to load");
+    case -4: return throw_text(ctx, "template store unavailable");
+    case -5: return throw_text(ctx, "out of memory");
+    case -6: return throw_text(ctx, "template not allowed by flow capabilities");
+    case -7: return throw_text(ctx, "matchAll unavailable (opencv shim ABI v7 required)");
+    case -8: return throw_text(ctx, "invalid roi for current frame");
+    default: return throw_text(ctx, "match failed");
+    }
+}
+
 static JSValue js_match(JSContext *ctx, JSValueConst this_val, int argc,
                         JSValueConst *argv, int magic) {
     (void)this_val;
     (void)magic;
     FlowBridgeVm *vm = JS_GetContextOpaque(ctx);
     if (!vm) return throw_text(ctx, "flow vm is not attached");
-    if (argc < 1 || !argv) return throw_text(ctx, "ctx.match(name, threshold?) needs template name");
+    if (argc < 1 || !argv) return throw_text(ctx, "ctx.match(name, threshold?, roi?) needs template name");
     size_t nlen = 0;
     const char *name = JS_ToCStringLen2(ctx, &nlen, argv[0], false);
     if (!name) return JS_EXCEPTION;
@@ -247,45 +324,239 @@ static JSValue js_match(JSContext *ctx, JSValueConst this_val, int argc,
             return throw_text(ctx, "ctx.match threshold must be in 0..1");
         }
     }
+    int32_t rx = 0, ry = 0, rw = 0, rh = 0;
+    if (argc >= 3) {
+        int pr = parse_roi(ctx, argv[2], &rx, &ry, &rw, &rh);
+        if (pr == -2) {
+            JS_FreeCString(ctx, name);
+            return JS_EXCEPTION;
+        }
+        if (pr != 0) {
+            JS_FreeCString(ctx, name);
+            return throw_text(ctx, "ctx.match roi must be {x, y, w, h}");
+        }
+    }
     uint64_t hit_id = 0;
     double score = 2.0;
-    int32_t x = 0, y = 0;
+    int32_t x = 0, y = 0, w = 0, h = 0;
     int rc = vm->host.match_fn
                  ? vm->host.match_fn(vm->host.opaque, name, nlen, threshold,
-                                     &hit_id, &score, &x, &y)
+                                     rx, ry, rw, rh, &hit_id, &score, &x, &y, &w, &h)
                  : -1;
     if (rc < 0) {
         JS_FreeCString(ctx, name);
-        switch (rc) {
-        case -1: return throw_text(ctx, "invalid template name");
-        case -2: return throw_text(ctx, "template threshold missing or invalid; pass threshold or add .meta.json");
-        case -3: return throw_text(ctx, "template unavailable or failed to load");
-        case -4: return throw_text(ctx, "template store unavailable");
-        case -5: return throw_text(ctx, "out of memory");
-        case -6: return throw_text(ctx, "template not allowed by flow capabilities");
-        default: return throw_text(ctx, "match failed");
-        }
+        return throw_match_rc(ctx, rc);
     }
     if (rc == 0) {
         JS_FreeCString(ctx, name);
         return JS_NULL;
     }
-    JSValue obj = JS_NewObject(ctx);
-    if (JS_IsException(obj)) {
+    JSValue obj = make_hit_obj(ctx, name, nlen, hit_id, score, x, y, w, h);
+    JS_FreeCString(ctx, name);
+    return obj;
+}
+
+static JSValue js_match_all(JSContext *ctx, JSValueConst this_val, int argc,
+                            JSValueConst *argv, int magic) {
+    (void)this_val;
+    (void)magic;
+    FlowBridgeVm *vm = JS_GetContextOpaque(ctx);
+    if (!vm) return throw_text(ctx, "flow vm is not attached");
+    if (argc < 1 || !argv) return throw_text(ctx, "ctx.matchAll(name, threshold?, roi?, limit?) needs template name");
+    size_t nlen = 0;
+    const char *name = JS_ToCStringLen2(ctx, &nlen, argv[0], false);
+    if (!name) return JS_EXCEPTION;
+    double threshold = 0.0;
+    if (argc >= 2 && !JS_IsUndefined(argv[1]) && !JS_IsNull(argv[1])) {
+        if (JS_ToFloat64(ctx, &threshold, argv[1]) != 0) {
+            JS_FreeCString(ctx, name);
+            return JS_EXCEPTION;
+        }
+        if (!(threshold >= 0.0 && threshold <= 1.0)) {
+            JS_FreeCString(ctx, name);
+            return throw_text(ctx, "ctx.matchAll threshold must be in 0..1");
+        }
+    }
+    int32_t rx = 0, ry = 0, rw = 0, rh = 0;
+    if (argc >= 3) {
+        int pr = parse_roi(ctx, argv[2], &rx, &ry, &rw, &rh);
+        if (pr == -2) {
+            JS_FreeCString(ctx, name);
+            return JS_EXCEPTION;
+        }
+        if (pr != 0) {
+            JS_FreeCString(ctx, name);
+            return throw_text(ctx, "ctx.matchAll roi must be {x, y, w, h}");
+        }
+    }
+    int32_t limit = 16;
+    if (argc >= 4 && !JS_IsUndefined(argv[3]) && !JS_IsNull(argv[3])) {
+        double lim = 0;
+        if (JS_ToFloat64(ctx, &lim, argv[3]) != 0) {
+            JS_FreeCString(ctx, name);
+            return JS_EXCEPTION;
+        }
+        if (!(lim >= 1 && lim <= 64)) {
+            JS_FreeCString(ctx, name);
+            return throw_text(ctx, "ctx.matchAll limit must be 1..64");
+        }
+        limit = (int32_t)lim;
+    }
+    uint64_t ids[64];
+    double scores[64];
+    int32_t xs[64], ys[64], ws[64], hs[64];
+    int32_t count = 0;
+    int rc = vm->host.match_all_fn
+                 ? vm->host.match_all_fn(vm->host.opaque, name, nlen, threshold,
+                                         rx, ry, rw, rh, limit,
+                                         ids, scores, xs, ys, ws, hs, &count)
+                 : -7;
+    if (rc < 0) {
+        JS_FreeCString(ctx, name);
+        return throw_match_rc(ctx, rc);
+    }
+    if (count < 0) count = 0;
+    if (count > limit) count = limit;
+    JSValue arr = JS_NewArray(ctx);
+    if (JS_IsException(arr)) {
         JS_FreeCString(ctx, name);
         return JS_EXCEPTION;
     }
-    if (!set_prop_number(ctx, obj, "id", (double)hit_id) ||
-        !set_prop_string(ctx, obj, "name", name, nlen) ||
-        !set_prop_number(ctx, obj, "score", score) ||
-        !set_prop_number(ctx, obj, "x", (double)x) ||
-        !set_prop_number(ctx, obj, "y", (double)y)) {
-        JS_FreeCString(ctx, name);
+    for (int32_t i = 0; i < count; i++) {
+        JSValue obj = make_hit_obj(ctx, name, nlen, ids[i], scores[i], xs[i], ys[i], ws[i], hs[i]);
+        if (JS_IsException(obj)) {
+            JS_FreeCString(ctx, name);
+            JS_FreeValue(ctx, arr);
+            return JS_EXCEPTION;
+        }
+        if (JS_SetPropertyUint32(ctx, arr, (uint32_t)i, obj) < 0) {
+            JS_FreeCString(ctx, name);
+            JS_FreeValue(ctx, arr);
+            return JS_EXCEPTION;
+        }
+    }
+    JS_FreeCString(ctx, name);
+    return arr;
+}
+
+static JSValue js_ocr(JSContext *ctx, JSValueConst this_val, int argc,
+                      JSValueConst *argv, int magic) {
+    (void)this_val;
+    (void)magic;
+    FlowBridgeVm *vm = JS_GetContextOpaque(ctx);
+    if (!vm) return throw_text(ctx, "flow vm is not attached");
+    if (argc < 1 || !argv) return throw_text(ctx, "ctx.ocr(roi) needs roi {x,y,w,h}");
+    int32_t rx = 0, ry = 0, rw = 0, rh = 0;
+    int pr = parse_roi(ctx, argv[0], &rx, &ry, &rw, &rh);
+    if (pr == -2) return JS_EXCEPTION;
+    if (pr != 0 || rw <= 0 || rh <= 0) return throw_text(ctx, "ctx.ocr roi must be {x, y, w, h}");
+    char buf[4096];
+    size_t out_len = 0;
+    buf[0] = '\0';
+    int rc = vm->host.ocr_fn
+                 ? vm->host.ocr_fn(vm->host.opaque, rx, ry, rw, rh, buf, sizeof(buf), &out_len)
+                 : -3;
+    switch (rc) {
+    case 0: break;
+    case -1: return throw_text(ctx, "invalid roi for current frame");
+    case -2: return throw_text(ctx, "no frame available (refresh first)");
+    case -3: return throw_text(ctx, "ocr unavailable");
+    case -4: return throw_text(ctx, "ocr not allowed by flow capabilities");
+    case -5: return throw_text(ctx, "ocr result too large");
+    default: return throw_text(ctx, "ocr failed");
+    }
+    if (out_len > sizeof(buf)) out_len = sizeof(buf);
+    return JS_NewStringLen(ctx, buf, out_len);
+}
+
+static JSValue js_image_stats(JSContext *ctx, JSValueConst this_val, int argc,
+                              JSValueConst *argv, int magic) {
+    (void)this_val;
+    (void)magic;
+    FlowBridgeVm *vm = JS_GetContextOpaque(ctx);
+    if (!vm) return throw_text(ctx, "flow vm is not attached");
+    if (argc < 1 || !argv) return throw_text(ctx, "ctx.imageStats(roi) needs roi {x,y,w,h}");
+    int32_t rx = 0, ry = 0, rw = 0, rh = 0;
+    int pr = parse_roi(ctx, argv[0], &rx, &ry, &rw, &rh);
+    if (pr == -2) return JS_EXCEPTION;
+    if (pr != 0 || rw <= 0 || rh <= 0) return throw_text(ctx, "ctx.imageStats roi must be {x, y, w, h}");
+    double mean_luma = 0, median_luma = 0, mean_sat = 0, median_sat = 0, mean_val = 0, median_val = 0;
+    int rc = vm->host.image_stats_fn
+                 ? vm->host.image_stats_fn(vm->host.opaque, rx, ry, rw, rh,
+                                           &mean_luma, &median_luma, &mean_sat,
+                                           &median_sat, &mean_val, &median_val)
+                 : -2;
+    switch (rc) {
+    case 0: break;
+    case -1: return throw_text(ctx, "invalid roi for current frame");
+    case -2: return throw_text(ctx, "no frame available (refresh first)");
+    default: return throw_text(ctx, "imageStats failed");
+    }
+    JSValue obj = JS_NewObject(ctx);
+    if (JS_IsException(obj)) return JS_EXCEPTION;
+    if (!set_prop_number(ctx, obj, "meanLuma", mean_luma) ||
+        !set_prop_number(ctx, obj, "medianLuma", median_luma) ||
+        !set_prop_number(ctx, obj, "meanSat", mean_sat) ||
+        !set_prop_number(ctx, obj, "medianSat", median_sat) ||
+        !set_prop_number(ctx, obj, "meanVal", mean_val) ||
+        !set_prop_number(ctx, obj, "medianVal", median_val)) {
         JS_FreeValue(ctx, obj);
         return JS_EXCEPTION;
     }
-    JS_FreeCString(ctx, name);
     return obj;
+}
+
+static JSValue js_image_fingerprint(JSContext *ctx, JSValueConst this_val, int argc,
+                                    JSValueConst *argv, int magic) {
+    (void)this_val;
+    (void)magic;
+    FlowBridgeVm *vm = JS_GetContextOpaque(ctx);
+    if (!vm) return throw_text(ctx, "flow vm is not attached");
+    if (argc < 1 || !argv) return throw_text(ctx, "ctx.imageFingerprint(roi) needs roi {x,y,w,h}");
+    int32_t rx = 0, ry = 0, rw = 0, rh = 0;
+    int pr = parse_roi(ctx, argv[0], &rx, &ry, &rw, &rh);
+    if (pr == -2) return JS_EXCEPTION;
+    if (pr != 0 || rw <= 0 || rh <= 0) return throw_text(ctx, "ctx.imageFingerprint roi must be {x, y, w, h}");
+    uint64_t hash = 0;
+    int rc = vm->host.image_fingerprint_fn
+                 ? vm->host.image_fingerprint_fn(vm->host.opaque, rx, ry, rw, rh, &hash)
+                 : -2;
+    if (rc == -1) return throw_text(ctx, "invalid roi for current frame");
+    if (rc != 0) return throw_text(ctx, "no frame available (refresh first)");
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%016llx", (unsigned long long)hash);
+    return JS_NewString(ctx, buf);
+}
+
+static JSValue js_swipe(JSContext *ctx, JSValueConst this_val, int argc,
+                        JSValueConst *argv, int magic) {
+    (void)this_val;
+    (void)magic;
+    FlowBridgeVm *vm = JS_GetContextOpaque(ctx);
+    if (!vm) return throw_text(ctx, "flow vm is not attached");
+    if (argc < 5 || !argv) return throw_text(ctx, "ctx.swipe(x1, y1, x2, y2, ms, holdMs?) needs 5 arguments");
+    double vals[4] = {0, 0, 0, 0};
+    for (int i = 0; i < 4; i++) {
+        if (JS_ToFloat64(ctx, &vals[i], argv[i]) != 0) return JS_EXCEPTION;
+        if (!isfinite(vals[i]) || vals[i] < 0.0 || vals[i] > 1.0) {
+            return throw_text(ctx, "ctx.swipe coordinates must be normalized 0..1");
+        }
+    }
+    double ms_d = 0;
+    if (JS_ToFloat64(ctx, &ms_d, argv[4]) != 0) return JS_EXCEPTION;
+    if (!isfinite(ms_d) || ms_d < 1.0 || ms_d > 60000.0) return throw_text(ctx, "ctx.swipe ms must be 1..60000");
+    double hold_d = 0;
+    if (argc >= 6 && !JS_IsUndefined(argv[5]) && !JS_IsNull(argv[5])) {
+        if (JS_ToFloat64(ctx, &hold_d, argv[5]) != 0) return JS_EXCEPTION;
+        if (!isfinite(hold_d) || hold_d < 0.0 || hold_d > 60000.0) return throw_text(ctx, "ctx.swipe holdMs must be 0..60000");
+    }
+    int rc = vm->host.swipe_fn
+                 ? vm->host.swipe_fn(vm->host.opaque, vals[0], vals[1], vals[2], vals[3],
+                                     (int32_t)llround(ms_d), (int32_t)llround(hold_d))
+                 : -2;
+    if (rc == -1) return throw_text(ctx, "invalid swipe arguments");
+    if (rc != 0) return throw_text(ctx, "swipe failed (device unavailable)");
+    return JS_UNDEFINED;
 }
 
 static JSValue js_tap_hit(JSContext *ctx, JSValueConst this_val, int argc,
@@ -388,9 +659,9 @@ static JSValue js_cancelled(JSContext *ctx, JSValueConst this_val, int argc,
 static const char *FLOW_HELPERS_SRC =
     "(function (c) {"
     "  c.fail = function (msg) { throw new Error(String(msg)); };"
-    "  c.matchAny = function (names, threshold) {"
+    "  c.matchAny = function (names, threshold, roi) {"
     "    for (var i = 0; i < names.length; i++) {"
-    "      var h = c.match(names[i], threshold);"
+    "      var h = c.match(names[i], threshold, roi);"
     "      if (h) return h;"
     "    }"
     "    return null;"
@@ -402,7 +673,7 @@ static const char *FLOW_HELPERS_SRC =
     "    var deadline = Date.now() + timeout;"
     "    for (;;) {"
     "      c.refresh();"
-    "      var hit = c.matchAny(names, opts.threshold);"
+    "      var hit = c.matchAny(names, opts.threshold, opts.roi);"
     "      if (hit) return hit;"
     "      if (c.cancelled()) throw new Error('flow cancelled');"
     "      if (Date.now() >= deadline) return null;"
@@ -436,6 +707,27 @@ static JSValue create_ctx_object(FlowBridgeVm *vm) {
     JSValue obj = JS_NewObject(ctx);
     if (JS_IsException(obj)) return JS_EXCEPTION;
     bool ok = set_prop_number(ctx, obj, "runId", (double)vm->run_id);
+    if (ok) {
+        JSValue opts = JS_UNDEFINED;
+        if (vm->options_json && vm->options_len > 0) {
+            opts = JS_ParseJSON(ctx, vm->options_json, vm->options_len, "<options>");
+        } else {
+            opts = JS_NewObject(ctx);
+        }
+        if (JS_IsException(opts)) {
+            JS_FreeValue(ctx, obj);
+            return JS_EXCEPTION;
+        }
+        if (!JS_IsObject(opts)) {
+            JS_FreeValue(ctx, opts);
+            opts = JS_NewObject(ctx);
+            if (JS_IsException(opts)) {
+                JS_FreeValue(ctx, obj);
+                return JS_EXCEPTION;
+            }
+        }
+        if (JS_SetPropertyStr(ctx, obj, "options", opts) < 0) ok = false;
+    }
 #define ADD_METHOD(name, fn, len, magic)                                          \
     do {                                                                          \
         if (ok) {                                                                 \
@@ -455,6 +747,11 @@ static JSValue create_ctx_object(FlowBridgeVm *vm) {
     ADD_METHOD("cancelled", js_cancelled, 0, 6);
     ADD_METHOD("runNative", js_run_native, 2, 7);
     ADD_METHOD("checkpoint", js_checkpoint, 1, 8);
+    ADD_METHOD("matchAll", js_match_all, 4, 9);
+    ADD_METHOD("ocr", js_ocr, 1, 10);
+    ADD_METHOD("imageStats", js_image_stats, 1, 11);
+    ADD_METHOD("imageFingerprint", js_image_fingerprint, 1, 12);
+    ADD_METHOD("swipe", js_swipe, 6, 13);
 #undef ADD_METHOD
     if (!ok) {
         JS_FreeValue(ctx, obj);
@@ -469,7 +766,8 @@ static JSValue create_ctx_object(FlowBridgeVm *vm) {
 
 FLOW_BRIDGE_EXPORT FlowBridgeVm *flow_bridge_vm_new(const FlowBridgeHost *host, uint64_t run_id,
                            size_t mem_limit, size_t stack_limit,
-                           uint64_t timeout_ms, size_t checkpoint_bytes) {
+                           uint64_t timeout_ms, size_t checkpoint_bytes,
+                           const char *options_json, size_t options_len) {
     if (!host) return NULL;
     FlowBridgeVm *vm = (FlowBridgeVm *)calloc(1, sizeof(FlowBridgeVm));
     if (!vm) return NULL;
@@ -479,6 +777,17 @@ FLOW_BRIDGE_EXPORT FlowBridgeVm *flow_bridge_vm_new(const FlowBridgeHost *host, 
     vm->stack_limit = stack_limit;
     vm->timeout_ms = timeout_ms;
     vm->checkpoint_bytes = checkpoint_bytes;
+    vm->cached_ctx = JS_UNDEFINED;
+    if (options_json && options_len > 0) {
+        vm->options_json = (char *)malloc(options_len + 1);
+        if (!vm->options_json) {
+            free(vm);
+            return NULL;
+        }
+        memcpy(vm->options_json, options_json, options_len);
+        vm->options_json[options_len] = '\0';
+        vm->options_len = options_len;
+    }
     set_err(vm, "", 0);
 
     vm->rt = JS_NewRuntime();
@@ -503,11 +812,24 @@ FLOW_BRIDGE_EXPORT void flow_bridge_vm_free(FlowBridgeVm *vm) {
     if (!vm) return;
     if (vm->rt) JS_SetInterruptHandler(vm->rt, NULL, NULL);
     if (vm->js) {
+        if (!JS_IsUndefined(vm->cached_ctx)) {
+            JS_FreeValue(vm->js, vm->cached_ctx);
+            vm->cached_ctx = JS_UNDEFINED;
+        }
         JS_SetContextOpaque(vm->js, NULL);
         JS_FreeContext(vm->js);
     }
     if (vm->rt) JS_FreeRuntime(vm->rt);
+    if (vm->options_json) free(vm->options_json);
     free(vm);
+}
+
+static JSValue get_or_create_ctx(FlowBridgeVm *vm) {
+    if (!JS_IsUndefined(vm->cached_ctx)) return JS_DupValue(vm->js, vm->cached_ctx);
+    JSValue obj = create_ctx_object(vm);
+    if (JS_IsException(obj)) return JS_EXCEPTION;
+    vm->cached_ctx = obj;
+    return JS_DupValue(vm->js, obj);
 }
 
 FLOW_BRIDGE_EXPORT int flow_bridge_vm_eval(FlowBridgeVm *vm, const char *source, size_t len, const char *filename) {
@@ -549,7 +871,7 @@ static int call_entry(FlowBridgeVm *vm, const char *entry, const char *state_jso
         JS_FreeValue(ctx, global);
         return -2;
     }
-    JSValue ctx_obj = create_ctx_object(vm);
+    JSValue ctx_obj = get_or_create_ctx(vm);
     if (JS_IsException(ctx_obj)) {
         JS_FreeValue(ctx, fn);
         JS_FreeValue(ctx, global);
@@ -636,28 +958,18 @@ FLOW_BRIDGE_EXPORT int flow_bridge_vm_call_resume(FlowBridgeVm *vm, const char *
     return call_entry(vm, "resume", state_json, state_len);
 }
 
-FLOW_BRIDGE_EXPORT int flow_bridge_validate_script(const char *source, size_t len, const char *filename, char *err_out, size_t err_cap) {
-    if (err_out && err_cap > 0) err_out[0] = '\0';
-    if (!source) return -1;
-    JSRuntime *rt = JS_NewRuntime();
-    if (!rt) return -1;
-    JS_SetMemoryLimit(rt, 16 * 1024 * 1024);
-    JS_SetMaxStackSize(rt, 256 * 1024);
-    JSContext *ctx = JS_NewContext(rt);
-    if (!ctx) {
-        JS_FreeRuntime(rt);
-        return -1;
-    }
-    char *buf = (char *)malloc(len + 1);
-    if (!buf) {
-        JS_FreeContext(ctx);
-        JS_FreeRuntime(rt);
-        return -1;
-    }
+typedef struct FlowBridgeValidator {
+    JSRuntime *rt;
+    JSContext *js;
+    char *buf;
+    size_t buf_cap;
+} FlowBridgeValidator;
+
+static int validator_eval_compile(JSContext *ctx, const char *source, size_t len, const char *filename,
+                                  char *buf, char *err_out, size_t err_cap) {
     memcpy(buf, source, len);
     buf[len] = '\0';
     int rc = 0;
-    // COMPILE_ONLY：只解析/编译语法，不执行顶层代码（校验阶段无副作用）。
     JSValue v = JS_Eval(ctx, buf, len, filename ? filename : "<flow>", JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
     if (JS_IsException(v)) {
         rc = -1;
@@ -676,9 +988,56 @@ FLOW_BRIDGE_EXPORT int flow_bridge_validate_script(const char *source, size_t le
     } else {
         JS_FreeValue(ctx, v);
     }
-    free(buf);
-    JS_FreeContext(ctx);
-    JS_FreeRuntime(rt);
+    return rc;
+}
+
+FLOW_BRIDGE_EXPORT FlowBridgeValidator *flow_bridge_validator_new(void) {
+    FlowBridgeValidator *val = (FlowBridgeValidator *)calloc(1, sizeof(FlowBridgeValidator));
+    if (!val) return NULL;
+    val->rt = JS_NewRuntime();
+    if (!val->rt) {
+        free(val);
+        return NULL;
+    }
+    JS_SetMemoryLimit(val->rt, 16 * 1024 * 1024);
+    JS_SetMaxStackSize(val->rt, 256 * 1024);
+    val->js = JS_NewContext(val->rt);
+    if (!val->js) {
+        JS_FreeRuntime(val->rt);
+        free(val);
+        return NULL;
+    }
+    return val;
+}
+
+FLOW_BRIDGE_EXPORT int flow_bridge_validator_check(FlowBridgeValidator *val, const char *source, size_t len,
+                                                   const char *filename, char *err_out, size_t err_cap) {
+    if (err_out && err_cap > 0) err_out[0] = '\0';
+    if (!val || !val->js || !source) return -1;
+    if (len + 1 > val->buf_cap) {
+        char *nb = (char *)realloc(val->buf, len + 1);
+        if (!nb) return -1;
+        val->buf = nb;
+        val->buf_cap = len + 1;
+    }
+    return validator_eval_compile(val->js, source, len, filename, val->buf, err_out, err_cap);
+}
+
+FLOW_BRIDGE_EXPORT void flow_bridge_validator_free(FlowBridgeValidator *val) {
+    if (!val) return;
+    if (val->js) JS_FreeContext(val->js);
+    if (val->rt) JS_FreeRuntime(val->rt);
+    if (val->buf) free(val->buf);
+    free(val);
+}
+
+FLOW_BRIDGE_EXPORT int flow_bridge_validate_script(const char *source, size_t len, const char *filename, char *err_out, size_t err_cap) {
+    if (err_out && err_cap > 0) err_out[0] = '\0';
+    if (!source) return -1;
+    FlowBridgeValidator *val = flow_bridge_validator_new();
+    if (!val) return -1;
+    int rc = flow_bridge_validator_check(val, source, len, filename, err_out, err_cap);
+    flow_bridge_validator_free(val);
     return rc;
 }
 
@@ -692,6 +1051,8 @@ FLOW_BRIDGE_EXPORT int flow_bridge_vm_call_hook(FlowBridgeVm *vm, const char *na
         set_err(vm, msg, strlen(msg));
         return -1;
     }
+    if (vm->host.now_ms_fn) vm->start_ms = vm->host.now_ms_fn(vm->host.opaque);
+    vm->interrupt_reason = 0;
     char name_z[128];
     memcpy(name_z, name, name_len);
     name_z[name_len] = '\0';
@@ -721,18 +1082,24 @@ FLOW_BRIDGE_EXPORT int flow_bridge_vm_call_hook(FlowBridgeVm *vm, const char *na
     }
     JSValue state = JS_UNDEFINED;
     if (args_json && args_len > 0) {
-        char *abuf = (char *)malloc(args_len + 1);
-        if (!abuf) {
-            JS_FreeValue(ctx, fn);
-            JS_FreeValue(ctx, hooks);
-            JS_FreeValue(ctx, global);
-            set_err(vm, "out of memory", 13);
-            return -1;
+        char stack_buf[4096];
+        char *abuf = stack_buf;
+        bool heap_abuf = false;
+        if (args_len >= sizeof(stack_buf)) {
+            abuf = (char *)malloc(args_len + 1);
+            if (!abuf) {
+                JS_FreeValue(ctx, fn);
+                JS_FreeValue(ctx, hooks);
+                JS_FreeValue(ctx, global);
+                set_err(vm, "out of memory", 13);
+                return -1;
+            }
+            heap_abuf = true;
         }
         memcpy(abuf, args_json, args_len);
         abuf[args_len] = '\0';
         state = JS_ParseJSON(ctx, abuf, args_len, "<hook-state>");
-        free(abuf);
+        if (heap_abuf) free(abuf);
         if (JS_IsException(state)) {
             JS_FreeValue(ctx, fn);
             JS_FreeValue(ctx, hooks);
@@ -741,7 +1108,7 @@ FLOW_BRIDGE_EXPORT int flow_bridge_vm_call_hook(FlowBridgeVm *vm, const char *na
             return -1;
         }
     }
-    JSValue ctx_obj = create_ctx_object(vm);
+    JSValue ctx_obj = get_or_create_ctx(vm);
     if (JS_IsException(ctx_obj)) {
         if (!JS_IsUndefined(state)) JS_FreeValue(ctx, state);
         JS_FreeValue(ctx, fn);

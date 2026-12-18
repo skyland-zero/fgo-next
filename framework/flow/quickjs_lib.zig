@@ -16,9 +16,10 @@ extern "kernel32" fn GetProcAddress(hModule: HANDLE, lpProcName: [*:0]const u8) 
 extern "kernel32" fn GetModuleFileNameW(hModule: ?HANDLE, lpFilename: [*]u16, nSize: u32) u32;
 
 const LOAD_WITH_ALTERED_SEARCH_PATH: u32 = 0x0000_0008;
-pub const expected_abi_version: u32 = 4;
+pub const expected_abi_version: u32 = 6;
 
 pub const FlowVm = opaque {};
+pub const FlowValidator = opaque {};
 
 /// 与 quickjs_bridge.c 中 FlowBridgeHost 布局严格一致（字段顺序/类型不可改）。
 pub const Host = extern struct {
@@ -26,16 +27,21 @@ pub const Host = extern struct {
     log_fn: ?*const fn (?*anyopaque, [*c]const u8, usize, [*c]const u8, usize) callconv(.c) void,
     sleep_fn: ?*const fn (?*anyopaque, u64) callconv(.c) c_int,
     refresh_fn: ?*const fn (?*anyopaque, *u64, *u32, *u32) callconv(.c) c_int,
-    match_fn: ?*const fn (?*anyopaque, [*c]const u8, usize, f64, *u64, *f64, *i32, *i32) callconv(.c) c_int,
+    match_fn: ?*const fn (?*anyopaque, [*c]const u8, usize, f64, i32, i32, i32, i32, *u64, *f64, *i32, *i32, *i32, *i32) callconv(.c) c_int,
     tap_hit_fn: ?*const fn (?*anyopaque, u64) callconv(.c) c_int,
     cancelled_fn: ?*const fn (?*anyopaque) callconv(.c) c_int,
     now_ms_fn: ?*const fn (?*anyopaque) callconv(.c) u64,
     run_native_fn: ?*const fn (?*anyopaque, [*c]const u8, usize, [*c]const u8, usize) callconv(.c) c_int,
     checkpoint_fn: ?*const fn (?*anyopaque, [*c]const u8, usize) callconv(.c) c_int,
+    match_all_fn: ?*const fn (?*anyopaque, [*c]const u8, usize, f64, i32, i32, i32, i32, i32, [*]u64, [*]f64, [*]i32, [*]i32, [*]i32, [*]i32, *i32) callconv(.c) c_int,
+    ocr_fn: ?*const fn (?*anyopaque, i32, i32, i32, i32, [*]u8, usize, *usize) callconv(.c) c_int,
+    image_stats_fn: ?*const fn (?*anyopaque, i32, i32, i32, i32, *f64, *f64, *f64, *f64, *f64, *f64) callconv(.c) c_int,
+    image_fingerprint_fn: ?*const fn (?*anyopaque, i32, i32, i32, i32, *u64) callconv(.c) c_int,
+    swipe_fn: ?*const fn (?*anyopaque, f64, f64, f64, f64, i32, i32) callconv(.c) c_int,
 };
 
 pub const FnAbiVersion = *const fn () callconv(.c) u32;
-pub const FnVmNew = *const fn (*const Host, u64, usize, usize, u64, usize) callconv(.c) ?*FlowVm;
+pub const FnVmNew = *const fn (*const Host, u64, usize, usize, u64, usize, [*]const u8, usize) callconv(.c) ?*FlowVm;
 pub const FnVmFree = *const fn (?*FlowVm) callconv(.c) void;
 pub const FnVmEval = *const fn (*FlowVm, [*]const u8, usize, [*:0]const u8) callconv(.c) c_int;
 pub const FnVmCallRun = *const fn (*FlowVm) callconv(.c) c_int;
@@ -44,6 +50,9 @@ pub const FnVmInterrupted = *const fn (*FlowVm) callconv(.c) c_int;
 pub const FnVmLastError = *const fn (*FlowVm) callconv(.c) [*:0]const u8;
 pub const FnValidateScript = *const fn ([*]const u8, usize, [*:0]const u8, [*]u8, usize) callconv(.c) c_int;
 pub const FnVmCallHook = *const fn (*FlowVm, [*]const u8, usize, [*]const u8, usize, [*]u8, usize) callconv(.c) c_int;
+pub const FnValidatorNew = *const fn () callconv(.c) ?*FlowValidator;
+pub const FnValidatorCheck = *const fn (*FlowValidator, [*]const u8, usize, [*:0]const u8, [*]u8, usize) callconv(.c) c_int;
+pub const FnValidatorFree = *const fn (?*FlowValidator) callconv(.c) void;
 
 pub const Api = struct {
     abi_version: FnAbiVersion,
@@ -56,6 +65,9 @@ pub const Api = struct {
     vm_last_error: FnVmLastError,
     validate_script: FnValidateScript,
     vm_call_hook: FnVmCallHook,
+    validator_new: FnValidatorNew,
+    validator_check: FnValidatorCheck,
+    validator_free: FnValidatorFree,
 };
 
 var spin_lock: std.atomic.Value(u8) = .init(0);
@@ -81,8 +93,12 @@ fn tryLoad(allocator: std.mem.Allocator, lib_path: []const u8) ?Api {
     const p_err = GetProcAddress(lib, "flow_bridge_vm_last_error");
     const p_validate = GetProcAddress(lib, "flow_bridge_validate_script");
     const p_hook = GetProcAddress(lib, "flow_bridge_vm_call_hook");
+    const p_vnew = GetProcAddress(lib, "flow_bridge_validator_new");
+    const p_vcheck = GetProcAddress(lib, "flow_bridge_validator_check");
+    const p_vfree = GetProcAddress(lib, "flow_bridge_validator_free");
     if (p_abi == 0 or p_new == 0 or p_free == 0 or p_eval == 0 or
-        p_run == 0 or p_resume == 0 or p_int == 0 or p_err == 0 or p_validate == 0 or p_hook == 0) return null;
+        p_run == 0 or p_resume == 0 or p_int == 0 or p_err == 0 or
+        p_validate == 0 or p_hook == 0 or p_vnew == 0 or p_vcheck == 0 or p_vfree == 0) return null;
     const api = Api{
         .abi_version = bindFn(FnAbiVersion, p_abi),
         .vm_new = bindFn(FnVmNew, p_new),
@@ -94,6 +110,9 @@ fn tryLoad(allocator: std.mem.Allocator, lib_path: []const u8) ?Api {
         .vm_last_error = bindFn(FnVmLastError, p_err),
         .validate_script = bindFn(FnValidateScript, p_validate),
         .vm_call_hook = bindFn(FnVmCallHook, p_hook),
+        .validator_new = bindFn(FnValidatorNew, p_vnew),
+        .validator_check = bindFn(FnValidatorCheck, p_vcheck),
+        .validator_free = bindFn(FnValidatorFree, p_vfree),
     };
     if (api.abi_version() != expected_abi_version) return null;
     return api;

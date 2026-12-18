@@ -23,13 +23,25 @@ pub fn generate(allocator: std.mem.Allocator, tasks: []const native_registry.Tas
         \\}
         \\
         \\export interface Hit {
-        \\  /** Opaque token returned by match; only tapHit() may consume it. */
+        \\  /** Opaque token returned by match/matchAll; only tapHit() may consume it. */
         \\  readonly id: number;
         \\  readonly name: string;
         \\  readonly score: number;
         \\  /** Hit center in 1280x720 standard coordinates. */
         \\  readonly x: number;
         \\  readonly y: number;
+        \\  /** Template width/height in 1280x720 standard coordinates. */
+        \\  readonly w: number;
+        \\  readonly h: number;
+        \\}
+        \\
+        \\export interface ImageStats {
+        \\  readonly meanLuma: number;
+        \\  readonly medianLuma: number;
+        \\  readonly meanSat: number;
+        \\  readonly medianSat: number;
+        \\  readonly meanVal: number;
+        \\  readonly medianVal: number;
         \\}
         \\
         \\export type LogLevel = "debug" | "info" | "warn" | "error";
@@ -49,14 +61,21 @@ pub fn generate(allocator: std.mem.Allocator, tasks: []const native_registry.Tas
         \\
         \\export interface FlowContext {
         \\  readonly runId: number;
+        \\  /** Options passed to start_task (JSON object; defaults merged by the flow). */
+        \\  readonly options: Record<string, unknown>;
         \\
         \\  log(level: LogLevel, message: string): void;
         \\  sleep(ms: number): void;
         \\  refresh(): FrameInfo;
-        \\  match(name: string, threshold?: number): Hit | null;
-        \\  matchAny(names: string[], threshold?: number): Hit | null;
-        \\  waitFor(names: string[], opts?: { timeout?: number; interval?: number; threshold?: number }): Hit | null;
+        \\  match(name: string, threshold?: number, roi?: Rect): Hit | null;
+        \\  matchAny(names: string[], threshold?: number, roi?: Rect): Hit | null;
+        \\  matchAll(name: string, threshold?: number, roi?: Rect, limit?: number): Hit[];
+        \\  waitFor(names: string[], opts?: { timeout?: number; interval?: number; threshold?: number; roi?: Rect }): Hit | null;
         \\  tapHit(hit: Hit): void;
+        \\  ocr(roi: Rect): string;
+        \\  imageStats(roi: Rect): ImageStats;
+        \\  imageFingerprint(roi: Rect): string;
+        \\  swipe(x1: number, y1: number, x2: number, y2: number, ms: number, holdMs?: number): void;
         \\  cancelled(): boolean;
         \\  fail(message: string): never;
         \\  runNative(taskId: NativeTaskId | string, argsJson?: string): void;

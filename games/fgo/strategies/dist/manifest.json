@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "apiVersion": 1,
+  "generatedAt": "2026-12-18T11:08:43.354Z",
+  "categories": [
+    {
+      "category": "advanced",
+      "file": "advanced.js",
+      "count": 54,
+      "bytes": 34861,
+      "sha256": "e769349af851f035357197426a71ffb6208e8b83809f26fe1e719435668f3eef"
+    },
+    {
+      "category": "interlude",
+      "file": "interlude.js",
+      "count": 34,
+      "bytes": 26727,
+      "sha256": "7e2ada7528950dde9f2874e81d3331d67e2903ceecb2666b076dca2e0b7e07c7"
+    },
+    {
+      "category": "liberation",
+      "file": "liberation.js",
+      "count": 2,
+      "bytes": 3253,
+      "sha256": "f65135404eedb9b6d40e4450a38d740f308cbd24606bd122be992dad06c1a72e"
+    },
+    {
+      "category": "main_story",
+      "file": "main_story.js",
+      "count": 48,
+      "bytes": 31138,
+      "sha256": "8edac770409d44885ee16169b9bde5816574c23301a8b6ed825b31dbffe9b289"
+    },
+    {
+      "category": "rank_up",
+      "file": "rank_up.js",
+      "count": 2,
+      "bytes": 3537,
+      "sha256": "5745cb5244049f15c6e9cd32da9a05b5bee3ad7f080e1ef9af934be131d6db68"
+    }
+  ]
+}

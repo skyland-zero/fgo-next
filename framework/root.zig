@@ -37,6 +37,7 @@ pub const notify = @import("notify/notify.zig");
 pub const notify_feishu = @import("notify/notify_feishu.zig");
 pub const feishu_ws = @import("notify/feishu_ws.zig");
 pub const flow_vm = @import("flow/vm.zig");
+pub const strategy_vm = @import("flow/strategy_vm.zig");
 pub const flow_runner = @import("flow/runner.zig");
 pub const flow_native_registry = @import("flow/native_registry.zig");
 pub const flow_types_gen = @import("flow/types_gen.zig");

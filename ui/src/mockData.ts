@@ -349,7 +349,7 @@ export const MOCK_TASKS: MockTaskMeta[] = [
       },
       {
         key: "config",
-        label: "攻略库JSON(空=热加载 games/fgo/tables/quest_strategies.json)",
+        label: "策略包目录(空=热加载 games/fgo/strategies/dist)",
         type: "text",
       },
       {
@@ -432,7 +432,7 @@ export const MOCK_TASKS: MockTaskMeta[] = [
       },
       {
         key: "config",
-        label: "攻略库JSON(空=热加载 games/fgo/tables/quest_strategies.json)",
+        label: "策略包目录(空=热加载 games/fgo/strategies/dist)",
         type: "text",
       },
       {
@@ -539,7 +539,7 @@ export const MOCK_TASKS: MockTaskMeta[] = [
       },
       {
         key: "config",
-        label: "攻略库JSON(空=热加载 games/fgo/tables/quest_strategies.json)",
+        label: "策略包目录(空=热加载 games/fgo/strategies/dist)",
         type: "text",
       },
       {

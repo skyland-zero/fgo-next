@@ -49,9 +49,13 @@ export default {
   "title": "流程调试示例",
   "description": "...",
   "group": "流程",
+  "options": [
+    { "key": "max_challenges", "label": "挑战次数上限(0=不限)", "type": "number", "default": "0" }
+  ],
   "capabilities": {
     "templates": ["summon/"],
     "native_tasks": [],
+    "ocr": false,
     "limits": {
       "memory_mb": 16,
       "stack_kb": 256,
@@ -64,6 +68,8 @@ export default {
 
 - `capabilities.templates`：模板名前缀白名单；包含 `""` 表示允许全部；空数组表示不允许任何模板（fail-closed）。
 - `capabilities.native_tasks`：允许 `ctx.runNative` 调用的 native 任务/操作 id 列表（精确匹配）。
+- `capabilities.ocr`（可选，默认 `false`）：是否允许 `ctx.ocr`；未显式开启时调用会报 `ocr not allowed by flow capabilities`。静态 UI 禁止用 OCR，仅动态内容（关卡/从者名、数值等）在开启后才可读。
+- 顶层 `options`：给 UI/MCP 展示的选项元数据（`key/label/type/default/choices`）；实际值由 `start_task` 的 opts JSON 经 `ctx.options` 注入，默认值由流程自行合并。
 - 未知 capability 键/非法范围直接让整个 reload 失败。
 - 文件路径为 `games/fgo/flows/<id>/`；读不到 `flow.json` 的子目录被忽略，其他非法情况整个 reload 失败。
 
@@ -72,16 +78,22 @@ export default {
 | 方法 | 说明 |
 |---|---|
 | `runId` | Engine 当前 `task_run_id`，日志/产物/飞书卡片共用 |
+| `options` | `start_task` 传入的 opts JSON 解析后的对象（只读）；默认值由流程合并 |
 | `log(level,msg)` | 写入任务日志（走 Engine publishLog/SSE/飞书） |
 | `refresh()` | 抓一帧，返回 `{seq,width,height}`；设备不可用抛异常 |
-| `match(name, threshold?)` | 当前帧匹配；返回 `{id,name,score,x,y}` 或 null；模板缺失/无阈值/无权限抛异常 |
-| `matchAny(names, threshold?)` | 按顺序返回首个命中 |
-| `waitFor(names,{timeout,interval,threshold}?)` | 每次 refresh 后 matchAny，超时返回 null，取消抛异常 |
-| `tapHit(hit)` | 只接受 match 返回的命中对象；中心点来自识别结果，token 用后失效，JS 不能伪造坐标 |
+| `match(name, threshold?, roi?)` | 当前帧匹配；返回 `{id,name,score,x,y,w,h}` 或 null（`x/y` 为命中中心，`w/h` 为模板尺寸）；模板缺失/无阈值/无权限抛异常 |
+| `matchAny(names, threshold?, roi?)` | 按顺序返回首个命中 |
+| `matchAll(name, threshold?, roi?, limit?)` | 区域内多目标匹配（阈内 NMS），返回按 y/x 排序的命中数组；`limit` 默认/上限受 64 槽位约束；需要 opencv shim ABI v7 `ocv_match_all`，缺失 fail-closed |
+| `waitFor(names,{timeout,interval,threshold,roi}?)` | 每次 refresh 后 matchAny，超时返回 null，取消抛异常 |
+| `tapHit(hit)` | 只接受 match/matchAll 返回的命中对象；中心点来自识别结果，token 绑定帧序号，`refresh()` 换帧或使用后失效，JS 不能伪造坐标 |
+| `ocr(roi)` | 仅当 manifest `capabilities.ocr=true` 时可调用；返回 ROI 文本（动态内容专用，静态 UI 禁用） |
+| `imageStats(roi)` | 当前帧 ROI 的亮度/饱和度/明度均值与中位数（0..255），用于置灰/闭锁行亮度判定 |
+| `imageFingerprint(roi)` | 当前帧 ROI 的 64 位像素哈希（十六进制字符串，同帧缓存）；对动画/闪光/加载图标敏感（静止帧也可能变化），列表滚动稳定判定应改用模板锚点布局签名 |
+| `swipe(x1,y1,x2,y2,ms,holdMs?)` | 归一化坐标滑动（0..1，端点由识别几何派生）；`holdMs` 为终点按住时长 |
 | `sleep(ms)` | 可取消等待；取消抛异常 |
 | `cancelled()` | 当前任务是否请求取消 |
 | `fail(message)` | 抛出错误终止流程 |
-| `runNative(taskId, argsJson?)` | 调用 native 任务/操作（需白名单）；当前已注册 `fgo.login`（可选 argsJson `{pkg,timeout_ms}`）、`fgo.daily-fp`、`fgo.battle-once`（从当前战斗界面打完一场；argsJson 可选 `{strategy,max_turns,profile,skip_story}`） |
+| `runNative(taskId, argsJson?)` | 调用 native 任务/操作（需白名单）；当前已注册 `fgo.login`（可选 argsJson `{pkg,timeout_ms}`）、`fgo.daily-fp`、`fgo.battle-once`（从当前战斗界面打完一场；argsJson 可选 `{strategy,max_turns,profile,skip_story}`）、`fgo.rankup-battle`（从当前画面完成 AP/苹果、助战、编队、开战并自动战斗，到达结算画面立即返回；argsJson 兼容 farm/interlude 选项，可带 `quest_title`） |
 | `checkpoint(state)` | JSON 序列化保存状态（上限 `checkpoint_bytes`）；若无新版本继续，若已有新版本则中止旧脚本并迁移 |
 
 当前所有原生调用为同步绑定；TS 中 `await` 调用普通返回值合法。`sleep/waitFor` 内部阻塞当前任务线程但按取消令牌中断；`max_run_ms` 通过 QuickJS 中断回调强制终止死循环。点击约束由 API 强制：没有绝对坐标 `tap(x,y)`。
@@ -147,8 +159,29 @@ automation-mcp -game games/demo_game -device 127.0.0.1:16384
 FGO 同样可用 `automation-mcp -game games/fgo ...`（`games/fgo/game.json` 指向同包 `templates`、`tables`、`flows`；OCR 仍共享 `assets/ocr`）。
 
 
+
+## TS 战斗策略运行时（共享 flow_quickjs.dll）
+
+- 关卡策略打包产物 `games/fgo/strategies/dist/manifest.json` + `<category>.js` 由 `games/fgo/core/strategy_runtime.zig` 经 `framework/flow/strategy_vm.zig` 加载；复用 `flow_quickjs.dll` 但不占用流程 VM/context：向 `flow_bridge_vm_new` 传全拒绝 host 回调，`vm_eval` 加载调度 prelude + bundle，再经 `vm_call_hook("__strategy", req_json)` 调用纯 JSON 调度函数。
+- 策略脚本只接收 JSON 状态、返回 JSON 指令 patch；不暴露 `refresh/match/tapHit` 等流程 ctx 能力（策略不会收到 ctx 对象）。每次调用前空 `eval` 重置桥接层超时起点；单次调用超时/内存受限。
+- 运行时热更新按 manifest + bundle 内容哈希检测：变化时新建 VM 执行 `meta` 校验并原子替换，失败保留旧版本；`flow_quickjs.dll` 缺失或首次加载失败则 warn 一次并回落默认智能自动战斗。
+- 策略构建/校验见 `games/fgo/strategies/README.md`（`bun dev/build_strategies.ts`、`node dev/validate_strategies.mjs`）。
+
 ## 已知边界/下一步
 
 - 已完成 Phase 0/1/2 起步（native 白名单 + checkpoint 迁移）、原生循环反向 TSX Hook、`-game` 游戏包统一加载、第二游戏包 TSX-only 验证；`games/fgo/templates` 与 `games/fgo/tables` 已完成物理迁移，src 领域分组与 FGO 专用源码抽离待后续。
 - `fgo.login` 已解析可选 `{pkg,timeout_ms}`；`fgo.daily-fp` 无参数；`fgo.battle-once` 已解析 `{strategy,max_turns,profile,skip_story}`。
 - 运行前确认 `flow_quickjs.dll` 位于 exe 同目录或 `zig-out/bin`；可用环境变量 `FLOW_QUICKJS_DLL` 指定路径。
+
+
+## 强化任务（挑战强化本）TS 流程
+
+`games/fgo/flows/rankup_quest/` 是首个在 TS 中完成「导航 → 列表扫描/选关 → 接管判断 → 战后结算 → 回列表 → 循环计次」全链路的流程，Zig 只负责进本准备（AP/苹果、助战、编队/受限编队、开战）与自动战斗。
+
+- **native op `fgo.rankup-battle`**：`games/fgo/core/task_interlude.zig` 的 `runBattleOnly` 复用幕间 Runner，到达胜利结算画面立即返回（`stop_before_settle`），败北/超时/超回合作 fail-closed 停机；不处理结算/回列表。
+- **启动接管**：启动帧若识别为已选关卡的助战/编队/战斗画面，直接调用 `fgo.rankup-battle` 接管本场；若在结算/奖励界面则直接进入 TS 结算；主界面/迦勒底之门会自动导航到强化任务列表（自采 `rankup/` 模板识别）。
+- **列表识别**：`matchAll("rankup/row_anchor")` 找所有可挑战卡片「强化关卡」标签，经行几何派生整卡信息区 ROI（排除立绘与奖励图标），`imageStats` 按整卡亮度直接拒绝整片发灰的不可进入卡片（不论标题文字）；再按行几何取「任务进行度」最右侧箭头 ROI，`imageStats.medianSat` 区分蓝色已打进度（~101）与灰色未打进度（~43），跳过最右箭头已变蓝（3 格进度打满）的行，只对仍有灰色进度的行选关；两帧稳定后才点击。关卡名称这类动态文本用 `ctx.ocr` 读取（非阻塞，仅日志/策略匹配），`flow.json` 显式开启 `capabilities.ocr`。
+- **滚动/回顶**：列表卡片存在闪光/图标加载动画，整帧像素哈希（`imageFingerprint`）在静止帧也会变化，故改用滚动签名：`matchAll("rankup/row_anchor")`（可挑战行）+ `matchAll("rankup/locked_anchor")`（整卡置灰的锁定行标题「达到灵基再临第4阶段 开放」，只用于定位滚动、绝不选入）的命中纵坐标集合；连续两次滑动后签名不变视为到顶/到底。翻页长短滑动端点均由列表区内接矩形派生。
+- **战后结算**：复用 `settle/`、`popup/` 等既有模板推进战斗结果/战利品/牵绊提升/连续出击/好友申请弹窗，识别回到强化任务列表后计次；未知界面或非结算页出现立即 fail-closed 保留现场。
+- **参数**：`flow.json` 的 `options` 与 `farm/interlude` 对齐（`max_challenges`、`skip_story`、`auto_handle_restrictions`、`strategy`、`battle_profile`、`settle_ms`、`timeout_ms`、`apples`、`apple_kind`、`preset`、`config`、`plan`、`support`、`support_template`、`skills`、`formation_mode`、`formation_id`、`formation_fallback_auto`、`formation_fallback_builtin`），启动时由 `ctx.options` 合并默认值并原样传给 `fgo.rankup-battle`。
+- **识别纪律**：静态 UI（页面标题、迦门入口、行锚点）全部为本项目 MuMu 国服实机截图自采 alpha mask 模板（`games/fgo/templates/rankup/`），不复制参考项目图片；动态关卡名称才允许 OCR。

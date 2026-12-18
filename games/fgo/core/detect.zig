@@ -29,6 +29,25 @@ const ClassTmpl = struct {
     tmpl: *const vision.Template,
 };
 
+// ---- 战斗轮询的廉价粗筛预过滤 ----
+// 战斗循环每 ~100ms 轮询一次，动画期间会反复对 5 个卡位×3 种卡色 + 若干状态模板做精确匹配。
+// 这里为热点小模板预生成 1/3 盒式降采样（box average）粗模板：先用 O(小) 的 Zig 粗匹配筛掉
+// 明显不相似的帧，只有粗分低于宽松门槛的候选才进入 OpenCV 精确匹配（原阈值/fail-closed 不变）。
+// 实测正样本粗分：卡色 <=0.114（精确阈值 0.2）、attack 0.021（0.05）、dropitem 0.095（0.05）；
+// 负样本粗分 p1 均 >=0.30，故取粗门槛 0.25（卡色）/0.20（0.05 类）留足余量。
+const coarse_factor: usize = 3;
+const coarse_max_cells: usize = 1024;
+
+const CoarseTmpl = struct {
+    name: []u8,
+    w: usize,
+    h: usize,
+    rgb: []u8,
+    /// 可选粗掩膜（仅含部分透明像素的模板分配；1=该 3×3 块内全不透明，0=含透明背景）。
+    mask: ?[]u8 = null,
+    norm2: u64,
+};
+
 const watch_grid_n: usize = 14;
 const watch_sample_bytes: usize = watch_grid_n * watch_grid_n * 3;
 
@@ -48,12 +67,20 @@ pub const Detect = struct {
     class_95: ?[]ClassTmpl = null,
     class_100: ?[]ClassTmpl = null,
     class_125: ?[]ClassTmpl = null,
+    class_epoch: u64 = 0,
     // 充能图标小图缓存（77% 缩放，6 敌阵型用；源 CHARGE{i}_SMALL）。
     charge_small: ?[3]vision.Template = null,
     // 场上从者识别切片缓存：servant/<id>/portrait.png 按 63px 行切、
-    // servant/<id>/card.png 按 47px 行切（源 FGO-py readSplit）。
+    // servant/<id>/card.png 按 47px 行切（源 FGO-py readSplit，有界 LRU/FIFO 上限防长挂机膨胀）。
     portrait_cache: std.AutoHashMapUnmanaged(i32, []vision.Template) = .empty,
+    portrait_order: [max_chunk_cache_entries]i32 = @splat(0),
+    portrait_order_len: usize = 0,
     card_cache: std.AutoHashMapUnmanaged(i32, []vision.Template) = .empty,
+    card_order: [max_chunk_cache_entries]i32 = @splat(0),
+    card_order_len: usize = 0,
+    coarse: [16]?CoarseTmpl = @splat(null),
+
+    const max_chunk_cache_entries: usize = 24;
 
     pub fn init(ctx: *context.Context) Detect {
         return .{ .ctx = ctx };
@@ -71,6 +98,14 @@ pub const Detect = struct {
         }
         self.freeChunkCache(&self.portrait_cache);
         self.freeChunkCache(&self.card_cache);
+        for (&self.coarse) |*slot| {
+            if (slot.*) |*e| {
+                self.ctx.deps.allocator.free(e.name);
+                self.ctx.deps.allocator.free(e.rgb);
+                if (e.mask) |m| self.ctx.deps.allocator.free(m);
+            }
+            slot.* = null;
+        }
         self.* = undefined;
     }
 
@@ -174,19 +209,292 @@ pub const Detect = struct {
         return @as(f64, @floatFromInt(sum)) / @as(f64, @floatFromInt(pixels * 3));
     }
 
+    const CoarseRoi = struct { w: usize, h: usize };
+
+    /// 取（或首次构建）模板的 1/3 粗模板缓存：不透明或含足够全不透明 3×3 块的带掩膜模板均支持
+    /// （稀疏细描边模板返回 null 走精确匹配）；构建时优先复用已有 raw，已释放则临时解码，不 pin 缓存。
+    fn coarseEntry(self: *const Detect, name: []const u8) ?*const CoarseTmpl {
+        const me = @constCast(self);
+        for (&me.coarse) |*slot| {
+            if (slot.*) |*e| {
+                if (std.mem.eql(u8, e.name, name)) return e;
+            }
+        }
+        const store = self.ctx.deps.templates orelse return null;
+        const alloc = self.ctx.deps.allocator;
+        var temp_img = store.loadImage(name) catch return null;
+        defer temp_img.deinit(alloc);
+        const tw: usize = temp_img.width;
+        const th: usize = temp_img.height;
+        if (tw == 0 or th == 0) return null;
+        const cw: usize = (tw + coarse_factor - 1) / coarse_factor;
+        const ch: usize = (th + coarse_factor - 1) / coarse_factor;
+        if (cw * ch > coarse_max_cells) return null;
+
+        const rgb = alloc.alloc(u8, cw * ch * 3) catch return null;
+        var mask_buf: ?[]u8 = null;
+        errdefer {
+            alloc.free(rgb);
+            if (mask_buf) |mb| alloc.free(mb);
+        }
+        var opaque_cells: usize = 0;
+        var partial = false;
+        var cy: usize = 0;
+        while (cy < ch) : (cy += 1) {
+            const sy0 = cy * coarse_factor;
+            const sy1 = @min(th, sy0 + coarse_factor);
+            var cx: usize = 0;
+            while (cx < cw) : (cx += 1) {
+                const sx0 = cx * coarse_factor;
+                const sx1 = @min(tw, sx0 + coarse_factor);
+                var sr: u32 = 0;
+                var sg: u32 = 0;
+                var sb: u32 = 0;
+                var n: u32 = 0;
+                var op: u32 = 0;
+                var yy = sy0;
+                while (yy < sy1) : (yy += 1) {
+                    var xx = sx0;
+                    while (xx < sx1) : (xx += 1) {
+                        const si = (yy * tw + xx) * 4;
+                        sr += temp_img.pix[si];
+                        sg += temp_img.pix[si + 1];
+                        sb += temp_img.pix[si + 2];
+                        if (temp_img.pix[si + 3] > 127) op += 1;
+                        n += 1;
+                    }
+                }
+                const cell_idx = cy * cw + cx;
+                const di = cell_idx * 3;
+                rgb[di] = @intCast((sr + n / 2) / n);
+                rgb[di + 1] = @intCast((sg + n / 2) / n);
+                rgb[di + 2] = @intCast((sb + n / 2) / n);
+                if (op == n) {
+                    opaque_cells += 1;
+                } else {
+                    if (!partial) {
+                        mask_buf = alloc.alloc(u8, cw * ch) catch return null;
+                        @memset(mask_buf.?[0..cell_idx], 1);
+                        partial = true;
+                    }
+                }
+                if (partial) mask_buf.?[cell_idx] = if (op == n) 1 else 0;
+            }
+        }
+        if (partial and (opaque_cells < 16 or opaque_cells * 4 < cw * ch)) {
+            alloc.free(rgb);
+            if (mask_buf) |mb| alloc.free(mb);
+            return null;
+        }
+        var norm2: u64 = 0;
+        if (mask_buf) |mb| {
+            for (mb, 0..) |m, ci| {
+                if (m == 0) continue;
+                const di = ci * 3;
+                inline for (0..3) |c| {
+                    const v: u64 = rgb[di + c];
+                    norm2 += v * v;
+                }
+            }
+        } else {
+            for (rgb) |v| norm2 += @as(u64, v) * @as(u64, v);
+        }
+        if (norm2 == 0) {
+            alloc.free(rgb);
+            if (mask_buf) |mb| alloc.free(mb);
+            return null;
+        }
+        var free_idx: ?usize = null;
+        for (&me.coarse, 0..) |*slot, idx| {
+            if (slot.* == null) {
+                free_idx = idx;
+                break;
+            }
+        }
+        if (free_idx == null) {
+            alloc.free(rgb);
+            if (mask_buf) |mb| alloc.free(mb);
+            return null;
+        }
+        const name_dup = alloc.dupe(u8, name) catch {
+            alloc.free(rgb);
+            if (mask_buf) |mb| alloc.free(mb);
+            return null;
+        };
+        const idx = free_idx.?;
+        me.coarse[idx] = .{ .name = name_dup, .w = cw, .h = ch, .rgb = rgb, .mask = mask_buf, .norm2 = norm2 };
+        return &me.coarse[idx].?;
+    }
+
+    /// 把 ROI 按 3×3 块平均降采样到调用方栈缓冲；返回粗图尺寸（失败/超限返回 null）。
+    fn buildCoarseRoi(img: *const vision.RgbaImage, region: Rect, buf: []u8) ?CoarseRoi {
+        const x0: i32 = @max(region.x, 0);
+        const y0: i32 = @max(region.y, 0);
+        const x1: i32 = @intCast(@min(@as(i64, region.x) + region.w, @as(i64, @intCast(img.width))));
+        const y1: i32 = @intCast(@min(@as(i64, region.y) + region.h, @as(i64, @intCast(img.height))));
+        if (x1 <= x0 or y1 <= y0) return null;
+        const rw: usize = @intCast(x1 - x0);
+        const rh: usize = @intCast(y1 - y0);
+        const cw: usize = (rw + coarse_factor - 1) / coarse_factor;
+        const ch: usize = (rh + coarse_factor - 1) / coarse_factor;
+        if (cw * ch > coarse_max_cells or buf.len < cw * ch * 3) return null;
+        var cy: usize = 0;
+        while (cy < ch) : (cy += 1) {
+            const sy0 = cy * coarse_factor;
+            const sy1 = @min(rh, sy0 + coarse_factor);
+            var cx: usize = 0;
+            while (cx < cw) : (cx += 1) {
+                const sx0 = cx * coarse_factor;
+                const sx1 = @min(rw, sx0 + coarse_factor);
+                var sr: u32 = 0;
+                var sg: u32 = 0;
+                var sb: u32 = 0;
+                var n: u32 = 0;
+                var yy = sy0;
+                while (yy < sy1) : (yy += 1) {
+                    var xx = sx0;
+                    while (xx < sx1) : (xx += 1) {
+                        const si = ((@as(usize, @intCast(y0)) + yy) * img.width + @as(usize, @intCast(x0)) + xx) * 4;
+                        sr += img.pix[si];
+                        sg += img.pix[si + 1];
+                        sb += img.pix[si + 2];
+                        n += 1;
+                    }
+                }
+                const di = (cy * cw + cx) * 3;
+                buf[di] = @intCast((sr + n / 2) / n);
+                buf[di + 1] = @intCast((sg + n / 2) / n);
+                buf[di + 2] = @intCast((sb + n / 2) / n);
+            }
+        }
+        return .{ .w = cw, .h = ch };
+    }
+
+    /// 在已降采样的 ROI 上对所有偏移求粗 SQDIFF_NORMED，任一偏移低于粗门槛即可能命中。
+    fn coarseRoiPasses(roi: []const u8, rw: usize, rh: usize, ct: *const CoarseTmpl, coarse_thr: f64) bool {
+        const cw = ct.w;
+        const ch = ct.h;
+        if (cw == 0 or ch == 0 or cw > rw or ch > rh or ct.norm2 == 0) return false;
+        const max_ox = rw - cw;
+        const max_oy = rh - ch;
+        const tnorm = @sqrt(@as(f64, @floatFromInt(ct.norm2)));
+        var oy: usize = 0;
+        while (oy <= max_oy) : (oy += 1) {
+            var ox: usize = 0;
+            while (ox <= max_ox) : (ox += 1) {
+                var d2: u64 = 0;
+                var isum2: u64 = 0;
+                var ty: usize = 0;
+                if (ct.mask) |cmask| {
+                    while (ty < ch) : (ty += 1) {
+                        var tx: usize = 0;
+                        while (tx < cw) : (tx += 1) {
+                            const cell_i = ty * cw + tx;
+                            if (cmask[cell_i] == 0) continue;
+                            const ti = cell_i * 3;
+                            const ii = ((oy + ty) * rw + (ox + tx)) * 3;
+                            inline for (0..3) |c| {
+                                const t: i32 = ct.rgb[ti + c];
+                                const v: i32 = roi[ii + c];
+                                const d = t - v;
+                                d2 += @intCast(d * d);
+                                isum2 += @intCast(v * v);
+                            }
+                        }
+                    }
+                } else {
+                    while (ty < ch) : (ty += 1) {
+                        var tx: usize = 0;
+                        while (tx < cw) : (tx += 1) {
+                            const ti = (ty * cw + tx) * 3;
+                            const ii = ((oy + ty) * rw + (ox + tx)) * 3;
+                            inline for (0..3) |c| {
+                                const t: i32 = ct.rgb[ti + c];
+                                const v: i32 = roi[ii + c];
+                                const d = t - v;
+                                d2 += @intCast(d * d);
+                                isum2 += @intCast(v * v);
+                            }
+                        }
+                    }
+                }
+                if (isum2 == 0) continue;
+                const s = @as(f64, @floatFromInt(d2)) / (tnorm * @sqrt(@as(f64, @floatFromInt(isum2))));
+                if (s < coarse_thr) return true;
+            }
+        }
+        return false;
+    }
+
+    /// 单模板粗筛：返回 null 表示无法构建/不适用（调用方直接精确匹配）；false 表示可安全跳过。
+    fn prefilterMayPass(self: *const Detect, img: *const vision.RgbaImage, name: []const u8, region: Rect, exact_thr: f64) ?bool {
+        const ct = self.coarseEntry(name) orelse return null;
+        var buf: [coarse_max_cells * 3]u8 = undefined;
+        const cinfo = buildCoarseRoi(img, region, &buf) orelse return null;
+        const base_thr: f64 = if (exact_thr >= 0.15) 0.25 else 0.20;
+        const coarse_thr: f64 = if (ct.mask != null) @max(base_thr, 0.35) else base_thr;
+        return coarseRoiPasses(buf[0 .. cinfo.w * cinfo.h * 3], cinfo.w, cinfo.h, ct, coarse_thr);
+    }
+
+    /// 带廉价粗筛的 has：粗筛不通过直接返回 false（跳过精确匹配，阈值语义不变）。
+    fn hasCoarse(self: *const Detect, name: []const u8, region: Rect, threshold: f64) bool {
+        const img = self.frame() orelse return false;
+        if (self.prefilterMayPass(img, name, region, threshold)) |ok| {
+            if (!ok) {
+                if (self.ctx.deps.perf) |p| _ = p.prefilter_skip_count.fetchAdd(1, .monotonic);
+                return false;
+            }
+        }
+        return self.ctx.match(name, region, threshold).found;
+    }
+
+    fn findCoarse(self: *const Detect, name: []const u8, region: Rect, threshold: f64) ?HitPoint {
+        const img = self.frame() orelse return null;
+        if (self.prefilterMayPass(img, name, region, threshold)) |ok| {
+            if (!ok) {
+                if (self.ctx.deps.perf) |p| _ = p.prefilter_skip_count.fetchAdd(1, .monotonic);
+                return null;
+            }
+        }
+        return self.find(name, region, threshold);
+    }
+
     // ---- 界面判定（FGO-py 同名函数逐项平移） ----
 
     /// 五张手卡是否已入场可点（至少第 1/3/5 卡位任两位能识别出卡色；早决策 + 早停）。
+    /// 合并粗筛：每个卡位只降采样一次 ROI，3 种卡色模板依次过粗筛，通过者才走 OpenCV 精确匹配
+    /// （保持 arts→quick→buster 优先顺序与原 0.2 阈值；动画帧通常 3 路粗筛全部拦下，0 次精确匹配）。
     pub fn areCommandCardsVisible(self: *const Detect) bool {
         const img = self.frame() orelse return false;
         const colors = [_][]const u8{ "arts", "quick", "buster" };
+        const thr: f64 = 0.2;
+        const coarse_ct = [3]?*const CoarseTmpl{ self.coarseEntry("arts"), self.coarseEntry("quick"), self.coarseEntry("buster") };
+        const all_coarse = coarse_ct[0] != null and coarse_ct[1] != null and coarse_ct[2] != null;
         // 五个卡位任意一位还能识别出卡色即认为仍在选卡界面。
         // 已选卡的行动标签会遮住该位卡色；旧逻辑只查 1/3/5 位且前两位都没命中就返回 false，
         // 导致「已选 2 张等第 3 张」被当未知界面干等，无法触发选卡停滞补选。
         var i: usize = 0;
         while (i < 5) : (i += 1) {
             const x = 80 + 257 * @as(i32, @intCast(i));
-            if (self.anyMatch(img, &colors, rr(x, 537, x + 51, 581), 0.2)) return true;
+            const region = rr(x, 537, x + 51, 581);
+            if (!all_coarse) {
+                if (self.anyMatch(img, &colors, region, thr)) return true;
+                continue;
+            }
+            var buf: [coarse_max_cells * 3]u8 = undefined;
+            const cinfo = buildCoarseRoi(img, region, &buf) orelse {
+                if (self.anyMatch(img, &colors, region, thr)) return true;
+                continue;
+            };
+            const roi_coarse = buf[0 .. cinfo.w * cinfo.h * 3];
+            var ci: usize = 0;
+            while (ci < colors.len) : (ci += 1) {
+                if (!coarseRoiPasses(roi_coarse, cinfo.w, cinfo.h, coarse_ct[ci].?, 0.25)) {
+                    if (self.ctx.deps.perf) |p| _ = p.prefilter_skip_count.fetchAdd(1, .monotonic);
+                    continue;
+                }
+                if (self.ctx.match(colors[ci], region, thr).found) return true;
+            }
         }
         return false;
     }
@@ -216,25 +524,41 @@ pub const Detect = struct {
     }
 
     /// 检测「战斗菜单」弹窗是否已打开，确认标题含「战斗/菜单/Battle」后返回右上角叉号中心点。
-    /// 敌方「状态变化详细」弹窗：标题 OCR 确认 + 右上 cross 模板定位关闭点。
-    /// 该弹窗由技能选目标时误触敌人详情按钮打开，旧代码不识别，会白等选卡约 20s。
+    /// 状态弹窗（敌方「状态变化详细」/ 我方从者「状态数值·状态变化」）：
+    /// 标题 OCR 确认 + 右上 cross 模板定位关闭点。
+    /// 敌方弹窗由技能选目标时误触敌人详情按钮打开；从者弹窗由误点底部从者 HUD 打开。
     pub fn findEnemyStatusClose(self: *const Detect) ?HitPoint {
         // 先用右上角 cross/close 模板做便宜预检：普通战斗帧没有关闭叉号时不跑标题 OCR。
-        const xp = self.find("cross", rr(970, 30, 1150, 150), 0.08) orelse
-            self.find("close", rr(970, 30, 1150, 150), 0.12) orelse return null;
-        // 弹窗标题从 933x525 截图换算到 1280x720 约在 y=158..206，
-        // 原先 ROI 只到 y=165 会漏掉，故放大到 y=45..240。
-        const title = self.ctx.ocrText(rr(120, 45, 820, 240)) catch return null;
-        defer self.ctx.deps.allocator.free(title);
-        if (std.mem.indexOf(u8, title, "状态变化详细") == null and
-            std.mem.indexOf(u8, title, "状态变化") == null and
-            std.mem.indexOf(u8, title, "副属性") == null) return null;
+        const xp = self.findCoarse("cross", rr(970, 30, 1150, 150), 0.08) orelse
+            self.findCoarse("close", rr(970, 30, 1150, 150), 0.12) orelse return null;
+        // 标题 OCR 必须走 det+rec 多行识别（ctx.ocrText 是 rec-only 单行，对多行大区域只出乱码）。
+        if (!self.statusPopupTitle()) return null;
         return xp;
+    }
+
+    /// 敌方「状态变化详细」/ 从者「状态数值·状态变化」弹窗标题确认（det+rec 多行）。
+    fn statusPopupTitle(self: *const Detect) bool {
+        const img = self.frame() orelse return false;
+        const alloc = self.ctx.deps.allocator;
+        const o = self.ctx.deps.ocr orelse return false;
+        var cropped = vision.crop(alloc, img, rr(120, 45, 820, 240)) catch return false;
+        defer cropped.deinit(alloc);
+        const lines = o.area(alloc, &cropped) catch return false;
+        defer {
+            for (lines) |l| alloc.free(l);
+            alloc.free(lines);
+        }
+        for (lines) |l| {
+            if (std.mem.indexOf(u8, l, "状态变化") != null or
+                std.mem.indexOf(u8, l, "状态数值") != null or
+                std.mem.indexOf(u8, l, "副属性") != null) return true;
+        }
+        return false;
     }
 
     /// 右上角关闭叉号（仅叉号模板，不校验标题；供菜单漏识别时的安全关闭恢复路径）。
     pub fn findTopRightCross(self: *const Detect) ?HitPoint {
-        return self.find("cross", rr(1120, 70, 1240, 170), 0.08);
+        return self.findCoarse("cross", rr(1120, 70, 1240, 170), 0.08);
     }
 
     pub fn findBattleMenuClose(self: *const Detect) ?HitPoint {
@@ -317,9 +641,44 @@ pub const Detect = struct {
     }
 
     /// 通用结算推进提示识别（「请点击游戏界面」字芯模板；正样本 <=0.03，动画帧 >=0.22）。
+    /// 限定固定出现区域（命中中心 (642,649)）+ 暗底/亮字/青色对比度门控，排除白屏、公告与地图误命中。
     pub fn findScreenAdvanceHint(self: *const Detect) ?HitPoint {
-        if (self.find("settle/tap_hint_core", rr(350, 580, 930, 700), 0.10)) |p| return p;
-        return null;
+        const p = self.find("settle/tap_hint_core", rr(489, 600, 795, 710), 0.10) orelse return null;
+        if (!self.tapHintContrast(p.x, p.y)) return null;
+        return p;
+    }
+
+    fn tapHintContrast(self: *const Detect, cx: i32, cy: i32) bool {
+        const img = self.frame() orelse return false;
+        const x0: i32 = @max(0, cx - 140);
+        const y0: i32 = @max(0, cy - 24);
+        const x1: i32 = @min(@as(i32, @intCast(img.width)), cx + 140);
+        const y1: i32 = @min(@as(i32, @intCast(img.height)), cy + 24);
+        if (x0 >= x1 or y0 >= y1) return false;
+        var dark: usize = 0;
+        var bright: usize = 0;
+        var cyan: usize = 0;
+        var tot: usize = 0;
+        var y: i32 = y0;
+        while (y < y1) : (y += 1) {
+            var x: i32 = x0;
+            while (x < x1) : (x += 1) {
+                const i = (@as(usize, @intCast(y)) * img.width + @as(usize, @intCast(x))) * 4;
+                const r = @as(u32, img.pix[i]);
+                const g = @as(u32, img.pix[i + 1]);
+                const b = @as(u32, img.pix[i + 2]);
+                const l = (r + g + b) / 3;
+                if (l < 110) dark += 1;
+                if (l > 180) bright += 1;
+                if (b > r + 20 and g > r + 10 and l > 140) cyan += 1;
+                tot += 1;
+            }
+        }
+        if (tot == 0) return false;
+        const dark_r = @as(f64, @floatFromInt(dark)) / @as(f64, @floatFromInt(tot));
+        const bright_r = @as(f64, @floatFromInt(bright)) / @as(f64, @floatFromInt(tot));
+        const cyan_r = @as(f64, @floatFromInt(cyan)) / @as(f64, @floatFromInt(tot));
+        return dark_r >= 0.008 and bright_r >= 0.20 and bright_r <= 0.95 and cyan_r >= 0.30;
     }
 
     /// 敌方第 pos 位职阶（grid=0 用 class95 支持 0..2，grid=2 用 class75 支持 0..5；无命中返回 null）。
@@ -367,10 +726,10 @@ pub const Detect = struct {
     }
 
     pub fn isTurnBegin(self: *const Detect) bool {
-        return self.hasDefault("attack", rr(1155, 635, 1210, 682));
+        return self.hasCoarse("attack", rr(1155, 635, 1210, 682), 0.05);
     }
     pub fn isBattleFinished(self: *const Detect) bool {
-        return self.hasDefault("dropitem", rr(110, 30, 264, 76));
+        return self.hasCoarse("dropitem", rr(110, 30, 264, 76), 0.05);
     }
 
     /// 国服「战斗结果」结算页（标题字芯+描边模板；正样本 0.006，列表/动画页 >=0.16）。
@@ -378,7 +737,7 @@ pub const Detect = struct {
         return self.ctx.match("settle/result_title_text", rr(500, 20, 800, 120), 0.10).found;
     }
     pub fn isBattleDefeated(self: *const Detect) bool {
-        return self.hasDefault("defeated", rr(603, 100, 690, 176));
+        return self.hasCoarse("defeated", rr(603, 100, 690, 176), 0.05);
     }
     pub fn isBattleContinue(self: *const Detect) bool {
         return self.hasDefault("battlecontinue", rr(704, 530, 976, 618));
@@ -397,10 +756,10 @@ pub const Detect = struct {
         return self.hasDefault("networkerror", rr(703, 529, 974, 597));
     }
     pub fn isSpecialDropSuspended(self: *const Detect) bool {
-        return self.hasDefault("close", rr(6, 14, 28, 68));
+        return self.hasCoarse("close", rr(6, 14, 28, 68), 0.05);
     }
     pub fn isSpecialDropRainbowBox(self: *const Detect) bool {
-        return self.has("rainbow", rr(957, 2, 990, 40), 0.1);
+        return self.hasCoarse("rainbow", rr(957, 2, 990, 40), 0.1);
     }
     pub fn isAddFriend(self: *const Detect) bool {
         return self.hasDefault("addfriend", rr(161, 574, 499, 656));
@@ -413,8 +772,8 @@ pub const Detect = struct {
     }
     /// 查找技能弹窗或从者详情浮层的右上角关闭叉号（cross 命中返回中心点）。
     pub fn findSkillModalClose(self: *const Detect) ?HitPoint {
-        return self.find("cross", rr(1070, 45, 1105, 79), 0.08) orelse
-            self.find("cross", rr(1093, 164, 1126, 196), 0.08);
+        return self.findCoarse("cross", rr(1070, 45, 1105, 79), 0.08) orelse
+            self.findCoarse("cross", rr(1093, 164, 1126, 196), 0.08);
     }
     pub fn isSkillNone(self: *const Detect) bool {
         return self.findSkillModalClose() != null;
@@ -576,33 +935,95 @@ pub const Detect = struct {
         return last;
     }
 
-    fn readFormationSlotStats(self: *const Detect, x_base: i32) struct { np_lv: u8, skills: [3]u8 } {
-        var out_np: u8 = 0;
-        var out_sk = [3]u8{ 0, 0, 0 };
-        if (self.ctx.deps.ocr == null) return .{ .np_lv = 0, .skills = out_sk };
+    fn readFormationSlotStatsBatch(self: *const Detect, slots: []const usize, out: *[6]FormationSlot) void {
+        if (self.ctx.deps.ocr == null or slots.len == 0) return;
         const alloc = self.ctx.deps.allocator;
-        // 整行裁剪可兼容「1/1/1 +5」宝具左移与「10/10/10 +3」，单次 OCR 同步取技能+宝具。
-        if (self.ctx.ocrText(rr(44 + x_base, 403, 215 + x_base, 438))) |full_txt| {
-            defer alloc.free(full_txt);
-            const res = parseFormationSkillsWithTail(full_txt);
-            out_sk = res.skills;
-            if (out_sk[0] >= 1) out_np = parseFormationNpDigit(res.tail);
-        } else |_| {}
-        if (out_sk[0] == 0) {
-            if (self.ctx.ocrText(rr(44 + x_base, 403, 170 + x_base, 438))) |sk_txt| {
-                defer alloc.free(sk_txt);
-                const res = parseFormationSkillsWithTail(sk_txt);
-                out_sk = res.skills;
-                if (out_sk[0] >= 1) out_np = parseFormationNpDigit(res.tail);
+
+        var primary_rois: [6]Rect = undefined;
+        for (slots, 0..) |slot_i, k| {
+            const x_base = 200 * @as(i32, @intCast(slot_i)) + (if (slot_i > 2) @as(i32, 15) else 0);
+            primary_rois[k] = rr(44 + x_base, 403, 215 + x_base, 438);
+        }
+
+        // 先对整行 (171x35) 做同 shape 批量 OCR，再按需补抓未命中的技能/宝具细裁剪。
+        var skill_miss_slots: [6]usize = undefined;
+        var skill_miss_rois: [6]Rect = undefined;
+        var skill_miss_n: usize = 0;
+
+        var np_miss_slots: [6]usize = undefined;
+        var np_miss_rois: [6]Rect = undefined;
+        var np_miss_n: usize = 0;
+
+        if (self.ctx.ocrTextBatch(primary_rois[0..slots.len])) |texts| {
+            defer {
+                for (texts) |t| alloc.free(t);
+                alloc.free(texts);
+            }
+            for (slots, 0..) |slot_i, k| {
+                const res = parseFormationSkillsWithTail(texts[k]);
+                if (res.skills[0] >= 1) {
+                    out[slot_i].skill_lvs = res.skills;
+                    const np = parseFormationNpDigit(res.tail);
+                    if (np >= 1) {
+                        out[slot_i].np_lv = np;
+                    } else {
+                        const x_base = 200 * @as(i32, @intCast(slot_i)) + (if (slot_i > 2) @as(i32, 15) else 0);
+                        np_miss_slots[np_miss_n] = slot_i;
+                        np_miss_rois[np_miss_n] = rr(185 + x_base, 403, 216 + x_base, 438);
+                        np_miss_n += 1;
+                    }
+                } else {
+                    const x_base = 200 * @as(i32, @intCast(slot_i)) + (if (slot_i > 2) @as(i32, 15) else 0);
+                    skill_miss_slots[skill_miss_n] = slot_i;
+                    skill_miss_rois[skill_miss_n] = rr(44 + x_base, 403, 170 + x_base, 438);
+                    skill_miss_n += 1;
+                }
+            }
+        } else |_| {
+            for (slots) |slot_i| {
+                const x_base = 200 * @as(i32, @intCast(slot_i)) + (if (slot_i > 2) @as(i32, 15) else 0);
+                skill_miss_slots[skill_miss_n] = slot_i;
+                skill_miss_rois[skill_miss_n] = rr(44 + x_base, 403, 170 + x_base, 438);
+                skill_miss_n += 1;
+            }
+        }
+
+        if (skill_miss_n > 0) {
+            if (self.ctx.ocrTextBatch(skill_miss_rois[0..skill_miss_n])) |texts| {
+                defer {
+                    for (texts) |t| alloc.free(t);
+                    alloc.free(texts);
+                }
+                for (skill_miss_slots[0..skill_miss_n], 0..) |slot_i, k| {
+                    const res = parseFormationSkillsWithTail(texts[k]);
+                    if (res.skills[0] >= 1) {
+                        out[slot_i].skill_lvs = res.skills;
+                        const np = parseFormationNpDigit(res.tail);
+                        if (np >= 1) {
+                            out[slot_i].np_lv = np;
+                        } else if (out[slot_i].np_lv == 0) {
+                            const x_base = 200 * @as(i32, @intCast(slot_i)) + (if (slot_i > 2) @as(i32, 15) else 0);
+                            np_miss_slots[np_miss_n] = slot_i;
+                            np_miss_rois[np_miss_n] = rr(185 + x_base, 403, 216 + x_base, 438);
+                            np_miss_n += 1;
+                        }
+                    }
+                }
             } else |_| {}
         }
-        if (out_sk[0] >= 1 and out_np == 0) {
-            if (self.ctx.ocrText(rr(185 + x_base, 403, 216 + x_base, 438))) |np_tight| {
-                defer alloc.free(np_tight);
-                out_np = parseFormationNpDigit(np_tight);
+
+        if (np_miss_n > 0) {
+            if (self.ctx.ocrTextBatch(np_miss_rois[0..np_miss_n])) |texts| {
+                defer {
+                    for (texts) |t| alloc.free(t);
+                    alloc.free(texts);
+                }
+                for (np_miss_slots[0..np_miss_n], 0..) |slot_i, k| {
+                    const np = parseFormationNpDigit(texts[k]);
+                    if (np >= 1) out[slot_i].np_lv = np;
+                }
             } else |_| {}
         }
-        return .{ .np_lv = out_np, .skills = out_sk };
     }
 
     /// 读取「队伍确认」界面 6 个编队卡位（职阶/助战位/五卡色分布/技能等级/宝具等级）。
@@ -613,16 +1034,15 @@ pub const Detect = struct {
         const img = self.frame() orelse return out;
         var has_own = false;
         var any_stats = false;
+        var occupied_slots: [6]usize = undefined;
+        var occupied_n: usize = 0;
+        var retry_slots: [6]usize = undefined;
+        var retry_n: usize = 0;
         for (0..6) |i| {
             const x_base = 200 * @as(i32, @intCast(i)) + (if (i > 2) @as(i32, 15) else 0);
             const cls = self.selectClass(.s100, rr(30 + x_base, 133, 115 + x_base, 203)) orelse continue;
             const counts = readFormationCardCounts(img, x_base);
             const sup = self.isSupportPill(img, x_base);
-            const stats = self.readFormationSlotStats(x_base);
-            if (!sup) {
-                has_own = true;
-                if (stats.skills[0] >= 1) any_stats = true;
-            }
             out[i] = .{
                 .class_id = cls,
                 .servant_id = 0,
@@ -630,20 +1050,26 @@ pub const Detect = struct {
                 .quick = counts[0],
                 .arts = counts[1],
                 .buster = counts[2],
-                .np_lv = stats.np_lv,
-                .skill_lvs = stats.skills,
             };
+            occupied_slots[occupied_n] = i;
+            occupied_n += 1;
+            if (!sup) {
+                has_own = true;
+                retry_slots[retry_n] = i;
+                retry_n += 1;
+            }
+        }
+        self.readFormationSlotStatsBatch(occupied_slots[0..occupied_n], &out);
+        for (retry_slots[0..retry_n]) |i| {
+            if (out[i].skill_lvs[0] >= 1) {
+                any_stats = true;
+                break;
+            }
         }
         // 技能栏每约 2 秒在「主动+宝具」与「附加技能」之间切换；若恰好落在附加技能相，等一拍重抓。
         if (has_own and !any_stats and self.ctx.deps.ocr != null and self.ctx.sleepMs(1250)) {
             if (self.ctx.refresh()) |_| {
-                for (0..6) |i| {
-                    if (out[i].class_id < 0 or out[i].is_support) continue;
-                    const x_base = 200 * @as(i32, @intCast(i)) + (if (i > 2) @as(i32, 15) else 0);
-                    const stats = self.readFormationSlotStats(x_base);
-                    if (stats.skills[0] >= 1) out[i].skill_lvs = stats.skills;
-                    if (stats.np_lv >= 1) out[i].np_lv = stats.np_lv;
-                }
+                self.readFormationSlotStatsBatch(retry_slots[0..retry_n], &out);
             } else |_| {}
         }
         return out;
@@ -896,15 +1322,17 @@ pub const Detect = struct {
     }
 
     /// 当前是否存在技能目标选择覆盖层（右上 cross 提示；友方/敌方选目标界面共用）。
+    /// 「请选择对象」覆盖层叉号实测中心 (1098,151)；从者状态弹窗叉号在 (1088,62)，
+    /// 故把 y 收到 110..210 区分两者，避免状态弹窗被误当作选人覆盖层。
     pub fn hasSkillSelectionOverlay(self: *const Detect) bool {
-        return self.hasDefault("cross", rr(980, 0, 1280, 300));
+        return self.find("cross", rr(1000, 110, 1200, 210), 0.08) != null;
     }
 
     /// 技能选人对话框的目标列中心（全图 x 坐标）：cross 图标在场时数列高亮列组
     /// （膨胀合并间隔 <66 的亮列组），每组中心即一个可选目标的点击 x。
     /// 点击方把中心与对话框纵带中心组合成点（识别驱动，禁写死点位）。
     pub fn getSkillTargetColumns(self: *const Detect, out_centers: []i32) usize {
-        if (!self.hasDefault("cross", rr(980, 0, 1280, 300))) return 0;
+        if (!self.hasSkillSelectionOverlay()) return 0;
         const img = self.frame() orelse return 0;
         const alloc = self.ctx.deps.allocator;
         const band = rr(306, 320, 973, 547);
@@ -1121,6 +1549,21 @@ pub const Detect = struct {
     const ClassScore = struct { cls: ?i32, score: f64 };
 
     fn selectClassScore(self: *Detect, scale: ClassScale, region: Rect, threshold: f64) ClassScore {
+        if (self.ctx.deps.templates) |st| {
+            const ep = st.evictionEpoch();
+            if (ep != self.class_epoch) {
+                const alloc = self.ctx.deps.allocator;
+                if (self.class_75) |l| freeClassList(alloc, l);
+                if (self.class_95) |l| freeClassList(alloc, l);
+                if (self.class_100) |l| freeClassList(alloc, l);
+                if (self.class_125) |l| freeClassList(alloc, l);
+                self.class_75 = null;
+                self.class_95 = null;
+                self.class_100 = null;
+                self.class_125 = null;
+                self.class_epoch = ep;
+            }
+        }
         const cache: *?[]ClassTmpl = switch (scale) {
             .s75 => &self.class_75,
             .s95 => &self.class_95,
@@ -1128,6 +1571,7 @@ pub const Detect = struct {
             .s125 => &self.class_125,
         };
         if (cache.* == null) {
+            if (self.ctx.deps.templates) |st| self.class_epoch = st.evictionEpoch();
             cache.* = self.classCache(scale);
         }
         const list = cache.* orelse return .{ .cls = null, .score = std.math.inf(f64) };
@@ -1445,10 +1889,13 @@ pub const Detect = struct {
     }
 
     /// 按行高切片加载 servant/<id>/<kind>.png（源 FGO-py readSplit ）。
-    /// 进程内按 id 缓存；缺失资源返回空表（新从者不猜身份）。
+    /// 按 id 缓存并设 FIFO 容量上限（24 名从者）；缺失资源返回空表（新从者不猜身份）。
     fn servantChunks(self: *Detect, id: i32, kind: []const u8, row_h: u32) []vision.Template {
         const alloc = self.ctx.deps.allocator;
-        const cache = if (std.mem.eql(u8, kind, "portrait")) &self.portrait_cache else &self.card_cache;
+        const is_portrait = std.mem.eql(u8, kind, "portrait");
+        const cache = if (is_portrait) &self.portrait_cache else &self.card_cache;
+        const order = if (is_portrait) &self.portrait_order else &self.card_order;
+        const order_len = if (is_portrait) &self.portrait_order_len else &self.card_order_len;
         if (cache.get(id)) |hit| return hit;
         const store = self.ctx.deps.templates orelse return &.{};
         var name_buf: [64]u8 = undefined;
@@ -1479,6 +1926,16 @@ pub const Detect = struct {
             list.deinit(alloc);
             return &.{};
         };
+        if (order_len.* >= order.len) {
+            const evict_id = order[0];
+            var k: usize = 1;
+            while (k < order.len) : (k += 1) order[k - 1] = order[k];
+            order_len.* = order.len - 1;
+            if (cache.fetchRemove(evict_id)) |rem| {
+                for (rem.value) |*t| vision.deinitTemplate(alloc, t);
+                alloc.free(rem.value);
+            }
+        }
         cache.put(alloc, id, owned) catch {
             for (owned) |t| {
                 vision.deinitTemplate(alloc, &t);
@@ -1486,6 +1943,8 @@ pub const Detect = struct {
             alloc.free(owned);
             return &.{};
         };
+        order[order_len.*] = id;
+        order_len.* += 1;
         return owned;
     }
 

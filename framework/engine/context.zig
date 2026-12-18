@@ -139,6 +139,8 @@ pub const PerfSnapshot = struct {
     ocr_cache_hit: u32 = 0,
     frame_skip_count: u32 = 0,
     match_cache_hit: u32 = 0,
+    /// 粗筛预过滤直接判定不可能命中、跳过精确模板匹配的次数。
+    prefilter_skip_count: u32 = 0,
     ocr_batch_count: u32 = 0,
     ocr_batch_rois: u32 = 0,
 };
@@ -156,6 +158,7 @@ pub const PerfCounters = struct {
     ocr_cache_hit: std.atomic.Value(u32) = .init(0),
     frame_skip_count: std.atomic.Value(u32) = .init(0),
     match_cache_hit: std.atomic.Value(u32) = .init(0),
+    prefilter_skip_count: std.atomic.Value(u32) = .init(0),
     ocr_batch_count: std.atomic.Value(u32) = .init(0),
     ocr_batch_rois: std.atomic.Value(u32) = .init(0),
 
@@ -173,6 +176,7 @@ pub const PerfCounters = struct {
             .ocr_cache_hit = self.ocr_cache_hit.swap(0, .monotonic),
             .frame_skip_count = self.frame_skip_count.swap(0, .monotonic),
             .match_cache_hit = self.match_cache_hit.swap(0, .monotonic),
+            .prefilter_skip_count = self.prefilter_skip_count.swap(0, .monotonic),
             .ocr_batch_count = self.ocr_batch_count.swap(0, .monotonic),
             .ocr_batch_rois = self.ocr_batch_rois.swap(0, .monotonic),
         };
@@ -235,6 +239,10 @@ const RecoCache = struct {
         self.text_count = 0;
     }
 
+    fn clearMatches(self: *RecoCache) void {
+        self.match_count = 0;
+    }
+
     fn deinit(self: *RecoCache, allocator: std.mem.Allocator) void {
         self.clear(allocator);
     }
@@ -279,6 +287,24 @@ pub const MatchInfo = struct {
     x: i32 = 0,
     y: i32 = 0,
     hit: MatchHit = .{},
+};
+
+/// 区域图像统计（0..255 标度）：供流程侧做置灰/亮度判定，不依赖 OCR。
+pub const ImageStats = struct {
+    pixels: usize = 0,
+    mean_luma: f64 = 0,
+    median_luma: f64 = 0,
+    mean_sat: f64 = 0,
+    median_sat: f64 = 0,
+    mean_val: f64 = 0,
+    median_val: f64 = 0,
+};
+
+pub const MatchAllError = error{
+    NoFrame,
+    TemplateUnavailable,
+    OpenCvUnavailable,
+    MatchAllUnavailable,
 };
 
 fn hitFromTopLeft(tmpl: *const vision.Template, score: f64, x: i32, y: i32, thr: f64) MatchHit {
@@ -610,6 +636,8 @@ pub const Context = struct {
     match_memo: [128]MatchMemoEntry = undefined,
     match_memo_count: usize = 0,
     match_memo_next: usize = 0,
+    /// 与 TemplateStore 淘汰/reload 世代对拍：发现淘汰时清空引用模板指针的缓存。
+    tmpl_epoch: u64 = 0,
 
     pub fn monoMs(self: *const Context) i64 {
         return @intCast(@divTrunc(nowNs(self.deps.io), 1_000_000));
@@ -945,6 +973,16 @@ pub const Context = struct {
         self.match_memo_next = 0;
     }
 
+    fn syncTemplateEpoch(self: *const Context) void {
+        const store = self.deps.templates orelse return;
+        const ep = store.evictionEpoch();
+        if (ep == self.tmpl_epoch) return;
+        const me = @constCast(self);
+        me.cache.clearMatches();
+        me.clearMatchMemo();
+        me.tmpl_epoch = ep;
+    }
+
     /// 缩放模板淘汰前局部失效：仅移除引用该模板的帧匹配缓存与跨帧 memo，
     /// 不再清空全场缓存而误伤其他模板。
     fn forgetTemplate(self: *Context, tmpl: *const vision.Template) void {
@@ -1027,6 +1065,7 @@ pub const Context = struct {
         const ctx = @constCast(self);
         var fp: ?u64 = null;
         if (cacheable) {
+            self.syncTemplateEpoch();
             if (self.cache.findMatch(tmpl, region)) |c| {
                 if (self.deps.perf) |p| _ = p.match_cache_hit.fetchAdd(1, .monotonic);
                 return c;
@@ -1146,6 +1185,91 @@ pub const Context = struct {
         return self.matchInfoInner(name, region, threshold).hit;
     }
 
+    /// 多目标模板匹配（需要 OpenCV shim ABI v7 的 ocv_match_all）；返回阈值内命中数。
+    /// out 每项 x/y 为模板左上角、score 为 SQDIFF_NORMED；结果按 y/x 排序。
+    pub fn matchAll(self: *const Context, name: []const u8, region: vision.Rect, threshold: f64, out: []vision.MatchBox) MatchAllError!usize {
+        _ = self.frame() orelse return error.NoFrame;
+        const store = self.deps.templates orelse return error.TemplateUnavailable;
+        const tmpl = store.load(name) catch return error.TemplateUnavailable;
+        const m = self.ocvReady() orelse return error.OpenCvUnavailable;
+        const thr: f64 = if (threshold <= 0) 0.05 else threshold;
+        const t0 = nowNs(self.deps.io);
+        m.prepareTemplate(tmpl);
+        const n = m.matchAll(tmpl, region, thr, out) orelse return error.MatchAllUnavailable;
+        const dt: u64 = @intCast(@max(0, nowNs(self.deps.io) - t0));
+        if (self.deps.perf) |p| {
+            _ = p.match_count.fetchAdd(1, .monotonic);
+            _ = p.match_ns.fetchAdd(dt, .monotonic);
+        }
+        return n;
+    }
+
+    /// 当前帧指定区域亮度/饱和度均值与中位数（0..255）；越界或无效返回 null。
+    pub fn imageStats(self: *const Context, region: vision.Rect) ?ImageStats {
+        const img = self.frame() orelse return null;
+        const x0: i32 = @max(region.x, 0);
+        const y0: i32 = @max(region.y, 0);
+        const x1: i32 = @intCast(@min(@as(i64, region.x) + region.w, @as(i64, img.width)));
+        const y1: i32 = @intCast(@min(@as(i64, region.y) + region.h, @as(i64, img.height)));
+        if (x1 <= x0 or y1 <= y0) return null;
+        var hist_l: [256]u32 = @splat(0);
+        var hist_s: [256]u32 = @splat(0);
+        var hist_v: [256]u32 = @splat(0);
+        var sum_l: u64 = 0;
+        var sum_s: u64 = 0;
+        var sum_v: u64 = 0;
+        var count: usize = 0;
+        var y: i32 = y0;
+        while (y < y1) : (y += 1) {
+            var x: i32 = x0;
+            while (x < x1) : (x += 1) {
+                const idx = (@as(usize, @intCast(y)) * img.width + @as(usize, @intCast(x))) * 4;
+                const r: u32 = img.pix[idx];
+                const g: u32 = img.pix[idx + 1];
+                const b: u32 = img.pix[idx + 2];
+                const maxv: u32 = @max(r, @max(g, b));
+                const minv: u32 = @min(r, @min(g, b));
+                const luma: u32 = @min(255, (299 * r + 587 * g + 114 * b + 500) / 1000);
+                const sat: u32 = if (maxv == 0) 0 else ((maxv - minv) * 255 + maxv / 2) / maxv;
+                const val: u32 = maxv;
+                hist_l[luma] += 1;
+                hist_s[sat] += 1;
+                hist_v[val] += 1;
+                sum_l += luma;
+                sum_s += sat;
+                sum_v += val;
+                count += 1;
+            }
+        }
+        if (count == 0) return null;
+        return .{
+            .pixels = count,
+            .mean_luma = @as(f64, @floatFromInt(sum_l)) / @as(f64, @floatFromInt(count)),
+            .median_luma = histMedian(&hist_l, count),
+            .mean_sat = @as(f64, @floatFromInt(sum_s)) / @as(f64, @floatFromInt(count)),
+            .median_sat = histMedian(&hist_s, count),
+            .mean_val = @as(f64, @floatFromInt(sum_v)) / @as(f64, @floatFromInt(count)),
+            .median_val = histMedian(&hist_v, count),
+        };
+    }
+
+    fn histMedian(hist: *const [256]u32, count: usize) f64 {
+        const target: u64 = (@as(u64, count) + 1) / 2;
+        var acc: u64 = 0;
+        var i: usize = 0;
+        while (i < hist.len) : (i += 1) {
+            acc += hist[i];
+            if (acc >= target) return @floatFromInt(i);
+        }
+        return 255;
+    }
+
+    /// 当前帧 ROI 指纹（FNV-1a 64，8 字节步进）；用于列表/画面稳定判定，越界返回 null。
+    pub fn imageFingerprint(self: *const Context, region: vision.Rect) ?u64 {
+        const img = self.frame() orelse return null;
+        return roiFingerprint(img, region);
+    }
+
     /// 有界批量执行：调用线程准备模板并派发给常驻池（默认总并发 2，可调至 4）。
     /// 每个模板结果写回原始下标；只有搜索像素总量达到门槛才并发（ok-script 32768）。
     fn runBatch(
@@ -1226,6 +1350,9 @@ pub const Context = struct {
         var need_count: usize = 0;
         for (names[0..n], 0..) |name, i| {
             tmpls[i] = store.load(name) catch null;
+        }
+        self.syncTemplateEpoch();
+        for (0..n) |i| {
             if (tmpls[i]) |t| {
                 if (self.cache.findMatch(t, region)) |c| {
                     if (self.deps.perf) |p| _ = p.match_cache_hit.fetchAdd(1, .monotonic);
@@ -1326,6 +1453,9 @@ pub const Context = struct {
         var need_count: usize = 0;
         for (names[0..n], 0..) |name, i| {
             tmpls[i] = store.load(name) catch null;
+        }
+        self.syncTemplateEpoch();
+        for (0..n) |i| {
             if (tmpls[i]) |t| {
                 if (self.cache.findMatch(t, region)) |c| {
                     if (self.deps.perf) |p| _ = p.match_cache_hit.fetchAdd(1, .monotonic);
@@ -1476,6 +1606,9 @@ pub const Context = struct {
             var need_count: usize = 0;
             for (0..len) |i| {
                 tmpls[i] = store.load(names[off + i]) catch null;
+            }
+            self.syncTemplateEpoch();
+            for (0..len) |i| {
                 if (tmpls[i]) |t| {
                     if (self.cache.findMatch(t, region)) |c| {
                         if (self.deps.perf) |p| _ = p.match_cache_hit.fetchAdd(1, .monotonic);

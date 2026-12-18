@@ -11,7 +11,8 @@ const plan_mod = @import("plan.zig");
 const card = @import("card.zig");
 const vision = @import("fgo_next").vision;
 const il_mod = @import("detect_interlude.zig");
-const interlude_strategy = @import("interlude_strategy.zig");
+const strategy_types = @import("strategy_types.zig");
+const strategy_runtime = @import("strategy_runtime.zig");
 
 pub const Strategy = enum { classic, smart, plan };
 pub const BattleProfile = card.BattleProfile;
@@ -28,7 +29,9 @@ pub const Options = struct {
     poll_ms: u64 = 65,
     profile: BattleProfile = .fast,
     skip_story: bool = true,
-    directive: interlude_strategy.BattleDirective = .{},
+    directive: strategy_types.BattleDirective = .{},
+    /// 可选 TS 策略运行时：命中规则时在战斗/波次/回合安全点调用 hook。
+    strategy: ?*strategy_runtime.Runtime = null,
     turn_hook: ?TurnHook = null,
 };
 
@@ -170,14 +173,18 @@ pub const Battle = struct {
     opts: Options = .{},
 
     pub fn init(ctx: *context.Context, mode: Strategy, cfg: turn.ClassicConfig, opts: Options) Battle {
-        const eff_profile: BattleProfile = if (opts.directive.force_safe) .safe else opts.profile;
+        var directive = opts.directive;
+        if (opts.strategy) |rt| rt.applyBattleStart(ctx, &directive);
+        const eff_profile: BattleProfile = if (directive.force_safe) .safe else opts.profile;
         var c = turn.ClassicTurn.init(ctx, cfg);
         c.profile = eff_profile;
         var s = turn.Turn.init(ctx);
         s.profile = eff_profile;
-        s.directive = opts.directive;
+        s.directive = directive;
+        s.strategy = opts.strategy;
         var resolved_opts = opts;
         resolved_opts.profile = eff_profile;
+        resolved_opts.directive = directive;
         if (eff_profile == .safe and opts.poll_ms == 65) resolved_opts.poll_ms = 160;
         return .{
             .detect = detect_mod.Detect.init(ctx),
@@ -251,8 +258,8 @@ pub const Battle = struct {
                     total_tap += p.tap_count;
                     ctx.logf(
                         "debug",
-                        "[perf] T{d}动画等={d}ms(轮询={d}) | 抓帧={d}/{d}ms skip={d} match={d}/{d}ms(cache={d}) ocr={d}/{d}ms(cache={d})",
-                        .{ result.turns, ctx.monoMs() - wait_start_ms, wait_polls, p.refresh_count, @divTrunc(p.refresh_ns, 1_000_000), p.frame_skip_count, p.match_count, @divTrunc(p.match_ns, 1_000_000), p.match_cache_hit, p.ocr_count, @divTrunc(p.ocr_ns, 1_000_000), p.ocr_cache_hit },
+                        "[perf] T{d}动画等={d}ms(轮询={d}) | 抓帧={d}/{d}ms skip={d} match={d}/{d}ms(cache={d}) pf={d} ocr={d}/{d}ms(cache={d})",
+                        .{ result.turns, ctx.monoMs() - wait_start_ms, wait_polls, p.refresh_count, @divTrunc(p.refresh_ns, 1_000_000), p.frame_skip_count, p.match_count, @divTrunc(p.match_ns, 1_000_000), p.match_cache_hit, p.prefilter_skip_count, p.ocr_count, @divTrunc(p.ocr_ns, 1_000_000), p.ocr_cache_hit },
                     );
                 } else {
                     const p0 = ctx.takePerf();
@@ -294,8 +301,8 @@ pub const Battle = struct {
                 total_tap += pt.tap_count;
                 ctx.logf(
                     "debug",
-                    "[perf] T{d}资源 抓帧={d}/{d}ms skip={d} match={d}/{d}ms(cache={d}) ocr={d}/{d}ms(cache={d}) 点击={d}",
-                    .{ result.turns, pt.refresh_count, pt.refresh_ns / 1_000_000, pt.frame_skip_count, pt.match_count, pt.match_ns / 1_000_000, pt.match_cache_hit, pt.ocr_count, pt.ocr_ns / 1_000_000, pt.ocr_cache_hit, pt.tap_count },
+                    "[perf] T{d}资源 抓帧={d}/{d}ms skip={d} match={d}/{d}ms(cache={d}) pf={d} ocr={d}/{d}ms(cache={d}) 点击={d}",
+                    .{ result.turns, pt.refresh_count, pt.refresh_ns / 1_000_000, pt.frame_skip_count, pt.match_count, pt.match_ns / 1_000_000, pt.match_cache_hit, pt.prefilter_skip_count, pt.ocr_count, pt.ocr_ns / 1_000_000, pt.ocr_cache_hit, pt.tap_count },
                 );
                 wait_start_ms = ctx.monoMs();
                 wait_polls = 0;
@@ -348,12 +355,12 @@ pub const Battle = struct {
             } else {
                 card_stall_ticks = 0;
                 unknown_ticks += 1;
-                if (unknown_ticks >= 8) {
-                    // 弹窗只会在操作后出现，且不会在演出中一闪而过：先命中 8 tick 时查一次，
-                    // 之后每 16 tick（约 1.5s）复查，避免敌方演出期间每个 tick 都做标题 OCR。
-                    if (unknown_ticks == 8 or unknown_ticks % 16 == 0) {
+                if (unknown_ticks >= 2) {
+                    // 状态弹窗只会在操作后出现：先 2 tick（约 0.2s）快速查一次，之后每 8 tick 复查；
+                    // findEnemyStatusClose 先做 cross 模板预检，未命中弹窗时不会跑标题 OCR。
+                    if (unknown_ticks == 2 or unknown_ticks % 8 == 0) {
                         if (self.detect.findEnemyStatusClose()) |xp| {
-                            ctx.log("warn", "战斗中检测到敌方状态变化详细弹窗，关闭");
+                            ctx.log("warn", "战斗中检测到状态弹窗（敌方状态变化/从者状态），点击叉号关闭");
                             const n = vision.toNormalized(xp.x, xp.y);
                             ctx.tap(n.x, n.y) catch {};
                             unknown_ticks = 0;

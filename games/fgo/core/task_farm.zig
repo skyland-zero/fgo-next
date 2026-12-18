@@ -19,7 +19,8 @@ const vision = @import("fgo_next").vision;
 const plan_mod = @import("plan.zig");
 const presets_mod = @import("presets.zig");
 const support_mod = @import("support.zig");
-const interlude_strategy = @import("interlude_strategy.zig");
+const strategy_types = @import("strategy_types.zig");
+const strategy_runtime = @import("strategy_runtime.zig");
 const formation_mod = @import("formation.zig");
 
 /// 强化从者选人方式（对齐 MaaFgo）：link=星级/职介/名联动，all=全表搜索，current=当前已选。
@@ -178,7 +179,8 @@ pub fn settleBattle(ctx: *context.Context) void {
             continue;
         }
         // 4) 「请点击游戏界面」字芯 mask 模板（正样本 <=0.03，动画帧 >=0.22）→ 点提示中心推进。
-        const tap_roi = vision.Rect{ .x = 350, .y = 580, .w = 580, .h = 120 };
+        // 固定出现区域（命中中心 x=642，y=649~674）窄 ROI，排除白屏/公告/地图同色块误命中。
+        const tap_roi = vision.Rect{ .x = 489, .y = 600, .w = 306, .h = 110 };
         if (tapTmpl(ctx, "settle/tap_hint_core", tap_roi, 0.10)) {
             saw_settle = true;
             idle_ticks = 0;
@@ -186,9 +188,10 @@ pub fn settleBattle(ctx: *context.Context) void {
             continue;
         }
         // 4b) 「牵绊等级提升 / 等级提升」：金色横幅标题字芯 mask 模板（立绘遮挡底部提示时兜底）。
+        // 实拍正样本 <=0.004、负样本最低 0.023，阈值收紧到 0.02。
         const up_roi = vision.Rect{ .x = 470, .y = 50, .w = 570, .h = 160 };
-        if (ctx.match("settle/bond_level_up_title", up_roi, 0.10).found or
-            ctx.match("settle/level_up_title", up_roi, 0.10).found)
+        if (ctx.match("settle/bond_level_up_title", up_roi, 0.02).found or
+            ctx.match("settle/level_up_title", up_roi, 0.02).found)
         {
             saw_settle = true;
             idle_ticks = 0;
@@ -309,26 +312,24 @@ pub fn eatApple(ctx: *context.Context, left: *i64, kind: i64) bool {
     return true;
 }
 
-fn smartSpecFromRule(rule: interlude_strategy.QuestRule) ?formation_mod.SmartSpec {
+fn smartSpecFromRule(rule: strategy_types.QuestRule) ?formation_mod.SmartSpec {
     const f = rule.formation;
     if (f.servants.len == 0 and !rule.formation_skip) return null;
-    return .{ .servants = f.servants, .equips = f.equips, .skip = rule.formation_skip };
+    return .{ .servants = f.servants, .equips = f.equips, .skip = rule.formation_skip, .no_support = f.no_support };
 }
 
 /// 在队伍确认页按任务新编队设置（formation_mode）准备编队；空模式直接返回 true（旧行为）。
 fn prepareFormationForBattle(
     ctx: *context.Context,
     detect: *detect_mod.Detect,
-    strategies: *?interlude_strategy.Loaded,
+    strategies: *strategy_runtime.Runtime,
     opts: FarmOptions,
 ) bool {
     if (opts.formation_mode.len == 0) return true;
     var smart: ?formation_mod.SmartSpec = null;
     const primary = if (opts.quest_title.len > 0) opts.quest_title else opts.quest;
     const secondary = if (opts.chapter.len > 0) opts.chapter else opts.quest;
-    if (strategies.*) |*s| {
-        if (s.matchQuest(primary, secondary)) |rule| smart = smartSpecFromRule(rule);
-    }
+    if (strategies.matchQuest(primary, secondary)) |rule| smart = smartSpecFromRule(rule);
     return formation_mod.prepareAtFormationPage(ctx, detect, opts.formation_mode, opts.formation_id, smart, opts.formation_fallback_auto, opts.formation_fallback_builtin);
 }
 
@@ -377,10 +378,10 @@ pub fn fightOnceWithDirective(
     plan: *const plan_mod.Plan,
     max_turn: i64,
     profile: battle_mod.BattleProfile,
-    directive: interlude_strategy.BattleDirective,
+    directive: strategy_types.BattleDirective,
     progress: Progress,
 ) FightResult {
-    return fightOnceFull(ctx, mode, cfg, plan, max_turn, profile, directive, true, progress);
+    return fightOnceFull(ctx, mode, cfg, plan, max_turn, profile, directive, null, true, progress);
 }
 
 fn reportBattleTurn(ptr: *anyopaque, turns: i64) void {
@@ -395,7 +396,8 @@ pub fn fightOnceFull(
     plan: *const plan_mod.Plan,
     max_turn: i64,
     profile: battle_mod.BattleProfile,
-    directive: interlude_strategy.BattleDirective,
+    directive: strategy_types.BattleDirective,
+    strategy: ?*strategy_runtime.Runtime,
     skip_story: bool,
     progress: Progress,
 ) FightResult {
@@ -409,6 +411,7 @@ pub fn fightOnceFull(
         .profile = profile,
         .skip_story = skip_story,
         .directive = directive,
+        .strategy = strategy,
         .turn_hook = .{ .ptr = &prog, .cb = reportBattleTurn },
     });
     if (mode == .plan) battle.setPlan(plan);
@@ -474,9 +477,9 @@ pub fn run(ctx: *context.Context, opts_in: FarmOptions, progress: Progress) void
     if (std.mem.eql(u8, opts.strategy, "classic") and opts.skills_json.len > 0) {
         cfg = turn.parseClassicConfig(alloc, opts.skills_json);
     }
-    var strategies: ?interlude_strategy.Loaded = null;
-    defer if (strategies) |*s| s.deinit();
-    interlude_strategy.refreshCtx(&strategies, ctx, opts.config);
+    var strategies = strategy_runtime.Runtime.init(alloc, ctx.deps.io);
+    defer strategies.deinit();
+    strategies.refreshCtx(ctx, opts.config);
     if (opts.quest.len > 0 and opts.quest_title.len == 0 and std.ascii.isDigit(opts.quest[0])) {
         ctx.log("warn", "关卡导航(quest)未接线，按当前界面路径进本（导航见 Phase 4）");
     }
@@ -639,12 +642,17 @@ pub fn run(ctx: *context.Context, opts_in: FarmOptions, progress: Progress) void
         if (!entered) break;
 
         // ---- 单场战斗（按当前关卡标题/限编NPC 自动匹配攻略或回落默认策略） ----
-        interlude_strategy.refreshCtx(&strategies, ctx, opts.config);
+        strategies.refreshCtx(ctx, opts.config);
         const title_primary = if (opts.quest_title.len > 0) opts.quest_title else opts.quest;
         const title_secondary = if (opts.chapter.len > 0) opts.chapter else opts.quest;
         const is_forced_npc = team_mod.cache(ctx).forced_npc or (!already_in_battle and saw_formation and !saw_support);
-        const rule = if (strategies) |*s| s.matchQuest(title_primary, title_secondary) else null;
-        const directive = interlude_strategy.directiveFor(rule, is_forced_npc);
+        const rule = strategies.matchQuest(title_primary, title_secondary);
+        if (rule) |r| {
+            if (r.formation.servants.len > 0 and (already_in_battle or !std.mem.eql(u8, opts.formation_mode, "smart"))) {
+                ctx.techLogf("info", "攻略提供编队建议（{d} 人）但本场未经智能编队接管，当前队伍可能不满足推荐编队", .{r.formation.servants.len});
+            }
+        }
+        const directive = strategy_types.directiveFor(rule, is_forced_npc);
         if (directive.guide_name.len > 0) {
             ctx.techLogf("info", "套用关卡攻略[{s}/{s}/{s}]: {s} (npc={} source={s}{s}{s})", .{
                 directive.guide_category,
@@ -664,7 +672,7 @@ pub fn run(ctx: *context.Context, opts_in: FarmOptions, progress: Progress) void
         const eff_profile = if (directive.force_safe) battle_mod.BattleProfile.safe else battleProfile(opts.battle_profile);
         battles_done += 1;
         ctx.logf("info", "第 {d} 场战斗", .{battles_done});
-        const result = fightOnceFull(ctx, mode, cfg, &plan, opts.max_turn, eff_profile, directive, opts.skip_story, progress);
+        const result = fightOnceFull(ctx, mode, cfg, &plan, opts.max_turn, eff_profile, directive, &strategies, opts.skip_story, progress);
         if (result.exceeded) {
             ctx.log("error", "单场回合数超限，停止刷本");
             break;

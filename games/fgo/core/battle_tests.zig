@@ -7,6 +7,6 @@ test {
     _ = @import("battle_belief.zig");
     _ = @import("battlemeta.zig");
     _ = @import("mystic_code.zig");
-    _ = @import("interlude_strategy.zig");
+    _ = @import("strategy_types.zig");
     _ = @import("tables.zig");
 }

@@ -68,8 +68,8 @@ var flow_default = {
   function __wrap(ctx) {
     var wrapped = Object.create(ctx);
     wrapped.fail = function (msg) { throw new Error(String(msg)); };
-    wrapped.matchAny = function (names, threshold) {
-      for (var i = 0; i < names.length; i++) { var h = ctx.match(names[i], threshold); if (h) return h; }
+    wrapped.matchAny = function (names, threshold, roi) {
+      for (var i = 0; i < names.length; i++) { var h = ctx.match(names[i], threshold, roi); if (h) return h; }
       return null;
     };
     wrapped.waitFor = function (names, opts) {
@@ -79,7 +79,7 @@ var flow_default = {
       var deadline = Date.now() + timeout;
       for (;;) {
         ctx.refresh();
-        var hit = wrapped.matchAny(names, opts.threshold);
+        var hit = wrapped.matchAny(names, opts.threshold, opts.roi);
         if (hit) return hit;
         if (ctx.cancelled()) throw new Error("flow cancelled");
         if (Date.now() >= deadline) return null;

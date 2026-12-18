@@ -168,8 +168,10 @@ pub const Engine = struct {
 
     /// SSE 事件环形缓冲（最近 512 条，data 为整行 JSON 负荷）。
     events: std.ArrayList(StoredEvent) = .empty,
-    /// 最近 UI 通道日志（最新 200 供隐藏后重新显示时拉取）。
+    events_head: usize = 0,
+    /// 最近 UI 通道日志（最新 256 供隐藏后重新显示时拉取）。
     ui_logs: std.ArrayList(UiLogEntry) = .empty,
+    ui_logs_head: usize = 0,
     /// 当前任务执行批次（每次 startTask 递增，任务结束不回退，使收尾日志仍归属该批次）。
     task_run_id: u64 = 0,
     /// 最近任务批次 id → 任务名（环形保留，供日志卡片标题）。
@@ -393,11 +395,11 @@ pub const Engine = struct {
         if (self.device.len > 0) self.allocator.free(self.device);
         if (self.latest_jpeg.len > 0) self.allocator.free(self.latest_jpeg);
         if (self.last_error.len > 0) self.allocator.free(self.last_error);
-        for (self.events.items) |e| {
+        for (self.events.items[self.events_head..]) |e| {
             if (e.data.len > 0) self.allocator.free(e.data);
         }
         self.events.deinit(self.allocator);
-        for (self.ui_logs.items) |e| self.allocator.free(e.message);
+        for (self.ui_logs.items[self.ui_logs_head..]) |e| self.allocator.free(e.message);
         self.ui_logs.deinit(self.allocator);
         for (self.task_runs.items) |r| self.allocator.free(r.name);
         self.task_runs.deinit(self.allocator);
@@ -919,9 +921,16 @@ pub const Engine = struct {
             self.allocator.free(data);
             return id;
         };
-        while (self.events.items.len > max_events) {
-            const old = self.events.orderedRemove(0);
+        while (self.events.items.len - self.events_head > max_events) {
+            const old = self.events.items[self.events_head];
+            self.events_head += 1;
             self.allocator.free(old.data);
+        }
+        if (self.events_head >= max_events) {
+            const rem = self.events.items.len - self.events_head;
+            std.mem.copyForwards(StoredEvent, self.events.items[0..rem], self.events.items[self.events_head..]);
+            self.events.items.len = rem;
+            self.events_head = 0;
         }
         self.event_cond.broadcast(self.io);
         return id;
@@ -941,9 +950,16 @@ pub const Engine = struct {
             self.allocator.free(msg);
             return;
         };
-        while (self.ui_logs.items.len > max_ui_logs) {
-            const old = self.ui_logs.orderedRemove(0);
+        while (self.ui_logs.items.len - self.ui_logs_head > max_ui_logs) {
+            const old = self.ui_logs.items[self.ui_logs_head];
+            self.ui_logs_head += 1;
             self.allocator.free(old.message);
+        }
+        if (self.ui_logs_head >= max_ui_logs) {
+            const rem = self.ui_logs.items.len - self.ui_logs_head;
+            std.mem.copyForwards(UiLogEntry, self.ui_logs.items[0..rem], self.ui_logs.items[self.ui_logs_head..]);
+            self.ui_logs.items.len = rem;
+            self.ui_logs_head = 0;
         }
     }
 
@@ -1101,9 +1117,10 @@ pub const Engine = struct {
         errdefer aw.deinit();
         const w = &aw.writer;
         try w.writeAll("[");
-        const total = self.ui_logs.items.len;
+        const live = self.ui_logs.items[self.ui_logs_head..];
+        const total = live.len;
         const n = @min(total, limit);
-        for (self.ui_logs.items[total - n ..], 0..) |e, i| {
+        for (live[total - n ..], 0..) |e, i| {
             if (i > 0) try w.writeAll(",");
             try w.print("{{\"id\":{d},\"time\":\"{s}\",\"level\":\"{s}\",\"message\":\"", .{
                 e.id,
@@ -1132,12 +1149,13 @@ pub const Engine = struct {
             }
             out.deinit(alloc);
         }
+        const live = self.ui_logs.items[self.ui_logs_head..];
         var start: usize = 0;
-        while (start < self.ui_logs.items.len and self.ui_logs.items[start].id <= cursor) : (start += 1) {}
-        const avail = self.ui_logs.items.len - start;
+        while (start < live.len and live[start].id <= cursor) : (start += 1) {}
+        const avail = live.len - start;
         const take = @min(avail, max);
         if (take == 0) return out.toOwnedSlice(alloc);
-        for (self.ui_logs.items[start + avail - take ..]) |e| {
+        for (live[start + avail - take ..]) |e| {
             const name_src = self.taskRunNameLocked(e.run_id);
             const task_name = try alloc.dupe(u8, name_src);
             errdefer alloc.free(task_name);
@@ -1203,7 +1221,7 @@ pub const Engine = struct {
     }
 
     fn eventAfterLocked(self: *Engine, cursor: u64, alloc: std.mem.Allocator) !?EventCopy {
-        for (self.events.items) |e| {
+        for (self.events.items[self.events_head..]) |e| {
             if (e.id > cursor) {
                 return .{ .id = e.id, .event = e.event, .data = try alloc.dupe(u8, e.data) };
             }
@@ -1252,8 +1270,9 @@ pub const Engine = struct {
     pub fn oldestEventId(self: *Engine) u64 {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        if (self.events.items.len == 0) return self.next_event_id;
-        return self.events.items[0].id;
+        const live = self.events.items[self.events_head..];
+        if (live.len == 0) return self.next_event_id;
+        return live[0].id;
     }
 
     /// POST /api/admin/reload：清空模板缓存并重数目录，返回文件数。
@@ -1766,6 +1785,17 @@ pub const Engine = struct {
         var resume_state: ?[]u8 = null;
         defer if (resume_state) |s| self.allocator.free(s);
         const run_id = self.currentTaskRunId();
+        var opts_owned: ?[]u8 = null;
+        defer if (opts_owned) |o| self.allocator.free(o);
+        const flow_opts: []const u8 = blk: {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            const raw = if (self.task_opts_json.len > 0) self.task_opts_json else "{}";
+            if (self.allocator.dupe(u8, raw)) |copy| {
+                opts_owned = copy;
+                break :blk copy;
+            } else |_| break :blk "{}";
+        };
 
         var attempts: usize = 0;
         while (true) : (attempts += 1) {
@@ -1807,6 +1837,8 @@ pub const Engine = struct {
                 limits,
                 snap.manifest.templates,
                 snap.manifest.native_tasks,
+                snap.manifest.ocr,
+                flow_opts,
                 resume_state,
                 flowReloadCheck,
                 &ctl,

@@ -39,6 +39,7 @@ pub const RouteContext = struct {
 
 pub const ResponseWriter = struct {
     req: *std.http.Server.Request,
+    keep_alive: bool = false,
 
     pub fn json(self: *ResponseWriter, status: std.http.Status, body: []const u8) void {
         const headers = [_]std.http.Header{
@@ -48,7 +49,7 @@ pub const ResponseWriter = struct {
         };
         self.req.respond(body, .{
             .status = status,
-            .keep_alive = false,
+            .keep_alive = self.keep_alive,
             .extra_headers = &headers,
         }) catch {};
     }
@@ -80,7 +81,7 @@ pub const ResponseWriter = struct {
         };
         self.req.respond(body, .{
             .status = .ok,
-            .keep_alive = false,
+            .keep_alive = self.keep_alive,
             .extra_headers = &headers,
         }) catch {};
     }

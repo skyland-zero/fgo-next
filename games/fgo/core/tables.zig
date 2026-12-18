@@ -309,6 +309,200 @@ pub fn findEquipListById(rows: []const EquipListRow, id: []const u8) ?*const Equ
     return null;
 }
 
+const cache_alloc = std.heap.smp_allocator;
+var cache_lock: std.atomic.Value(u8) = .init(0);
+
+fn lockCache() void {
+    while (cache_lock.cmpxchgWeak(0, 1, .acquire, .monotonic) != null) {
+        std.atomic.spinLoopHint();
+    }
+}
+
+fn unlockCache() void {
+    cache_lock.store(0, .release);
+}
+
+pub fn normalizeNameAlloc(alloc: std.mem.Allocator, raw: []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(alloc);
+    var i: usize = 0;
+    while (i < raw.len) {
+        const b = raw[i];
+        if (b <= ' ' or b == '-' or b == '.') {
+            i += 1;
+            continue;
+        }
+        if (b == 0xC2 and i + 1 < raw.len and raw[i + 1] == 0xB7) {
+            i += 2;
+            continue;
+        }
+        if (b == 0xE3 and i + 2 < raw.len and raw[i + 1] == 0x83 and raw[i + 2] == 0xBB) {
+            i += 3;
+            continue;
+        }
+        if (b == 0xEF and i + 2 < raw.len) {
+            if (raw[i + 1] == 0xBC and raw[i + 2] >= 0x81 and raw[i + 2] <= 0xBF) {
+                const c = raw[i + 2] - 0x60;
+                try out.append(alloc, if (c >= 'A' and c <= 'Z') c + 32 else c);
+                i += 3;
+                continue;
+            }
+            if (raw[i + 1] == 0xBC and (raw[i + 2] == 0x8D or raw[i + 2] == 0x9A)) {
+                i += 3;
+                continue;
+            }
+        }
+        if (b >= 'A' and b <= 'Z') {
+            try out.append(alloc, b + 32);
+        } else {
+            try out.append(alloc, b);
+        }
+        i += 1;
+    }
+    return out.toOwnedSlice(alloc);
+}
+
+var servant_meta_rows: []const ServantMetaRow = &.{};
+var servant_meta_idx: std.AutoHashMapUnmanaged(i32, usize) = .empty;
+var servant_meta_ready = std.atomic.Value(bool).init(false);
+
+pub fn getServantMeta() []const ServantMetaRow {
+    if (servant_meta_ready.load(.acquire)) return servant_meta_rows;
+    lockCache();
+    defer unlockCache();
+    if (!servant_meta_ready.load(.monotonic)) {
+        if (loadServantMeta(cache_alloc)) |rows| {
+            servant_meta_idx.ensureTotalCapacity(cache_alloc, @intCast(rows.len)) catch {};
+            for (rows, 0..) |r, i| servant_meta_idx.putAssumeCapacity(r.id, i);
+            servant_meta_rows = rows;
+        } else |_| {}
+        servant_meta_ready.store(true, .release);
+    }
+    return servant_meta_rows;
+}
+
+pub fn lookupServantMeta(id: i32) ?*const ServantMetaRow {
+    const rows = getServantMeta();
+    const i = servant_meta_idx.get(id) orelse return null;
+    return &rows[i];
+}
+
+var servant_data_rows: []const ServantRow = &.{};
+var servant_data_idx: std.AutoHashMapUnmanaged(i32, usize) = .empty;
+var servant_data_ready = std.atomic.Value(bool).init(false);
+
+pub fn getServantData() []const ServantRow {
+    if (servant_data_ready.load(.acquire)) return servant_data_rows;
+    lockCache();
+    defer unlockCache();
+    if (!servant_data_ready.load(.monotonic)) {
+        if (loadServantData(cache_alloc)) |rows| {
+            servant_data_idx.ensureTotalCapacity(cache_alloc, @intCast(rows.len)) catch {};
+            for (rows, 0..) |r, i| servant_data_idx.putAssumeCapacity(r.id, i);
+            servant_data_rows = rows;
+        } else |_| {}
+        servant_data_ready.store(true, .release);
+    }
+    return servant_data_rows;
+}
+
+pub fn lookupServant(id: i32) ?*const ServantRow {
+    const rows = getServantData();
+    const i = servant_data_idx.get(id) orelse return null;
+    return &rows[i];
+}
+
+var servant_list_rows: []const ServantListRow = &.{};
+var servant_list_norm_names: []const []const u8 = &.{};
+var servant_list_idx: std.StringHashMapUnmanaged(usize) = .empty;
+var servant_list_ready = std.atomic.Value(bool).init(false);
+
+fn ensureServantListCache() void {
+    if (servant_list_ready.load(.acquire)) return;
+    lockCache();
+    defer unlockCache();
+    if (!servant_list_ready.load(.monotonic)) {
+        if (loadServantList(cache_alloc)) |rows| {
+            servant_list_idx.ensureTotalCapacity(cache_alloc, @intCast(rows.len)) catch {};
+            for (rows, 0..) |r, i| servant_list_idx.putAssumeCapacity(r.id, i);
+            if (cache_alloc.alloc([]const u8, rows.len)) |norms| {
+                for (rows, 0..) |r, i| {
+                    norms[i] = normalizeNameAlloc(cache_alloc, r.name) catch "";
+                }
+                servant_list_norm_names = norms;
+            } else |_| {}
+            servant_list_rows = rows;
+        } else |_| {}
+        servant_list_ready.store(true, .release);
+    }
+}
+
+pub fn getServantList() []const ServantListRow {
+    ensureServantListCache();
+    return servant_list_rows;
+}
+
+pub fn getNormalizedServantNames() []const []const u8 {
+    ensureServantListCache();
+    return servant_list_norm_names;
+}
+
+pub fn lookupServantListById(id: []const u8) ?*const ServantListRow {
+    const rows = getServantList();
+    const i = servant_list_idx.get(id) orelse return null;
+    return &rows[i];
+}
+
+var servant_stats_rows: []const ServantStatsRow = &.{};
+var servant_stats_idx: std.StringHashMapUnmanaged(usize) = .empty;
+var servant_stats_ready = std.atomic.Value(bool).init(false);
+
+pub fn getServantStats() []const ServantStatsRow {
+    if (servant_stats_ready.load(.acquire)) return servant_stats_rows;
+    lockCache();
+    defer unlockCache();
+    if (!servant_stats_ready.load(.monotonic)) {
+        if (loadServantStats(cache_alloc)) |rows| {
+            servant_stats_idx.ensureTotalCapacity(cache_alloc, @intCast(rows.len)) catch {};
+            for (rows, 0..) |r, i| servant_stats_idx.putAssumeCapacity(r.id, i);
+            servant_stats_rows = rows;
+        } else |_| {}
+        servant_stats_ready.store(true, .release);
+    }
+    return servant_stats_rows;
+}
+
+pub fn lookupServantStats(id: []const u8) ?*const ServantStatsRow {
+    const rows = getServantStats();
+    const i = servant_stats_idx.get(id) orelse return null;
+    return &rows[i];
+}
+
+var equip_list_rows: []const EquipListRow = &.{};
+var equip_list_idx: std.StringHashMapUnmanaged(usize) = .empty;
+var equip_list_ready = std.atomic.Value(bool).init(false);
+
+pub fn getEquipList() []const EquipListRow {
+    if (equip_list_ready.load(.acquire)) return equip_list_rows;
+    lockCache();
+    defer unlockCache();
+    if (!equip_list_ready.load(.monotonic)) {
+        if (loadEquipList(cache_alloc)) |rows| {
+            equip_list_idx.ensureTotalCapacity(cache_alloc, @intCast(rows.len)) catch {};
+            for (rows, 0..) |r, i| equip_list_idx.putAssumeCapacity(r.id, i);
+            equip_list_rows = rows;
+        } else |_| {}
+        equip_list_ready.store(true, .release);
+    }
+    return equip_list_rows;
+}
+
+pub fn lookupEquipListById(id: []const u8) ?*const EquipListRow {
+    const rows = getEquipList();
+    const i = equip_list_idx.get(id) orelse return null;
+    return &rows[i];
+}
+
 /// 按 id 查行（线性扫描；表仅数百行，调用频率低，可接受）。
 pub fn findServant(rows: []const ServantRow, id: i32) ?*const ServantRow {
     for (rows) |*r| {

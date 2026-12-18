@@ -1,6 +1,6 @@
 ---
 name: automation-build-env
-description: Build and run automation-mcp/automation-server in this repo - devbuild incremental targets, ReleaseFast restore, working directory, templates/OCR args, MuMu ADB connection and device contention rules.
+description: Build and run automation-mcp/automation-server in this repo - ReleaseFast single-target builds, TS flow/strategy hot reload, working directory, templates/OCR args, MuMu ADB connection and device contention rules.
 ---
 
 # automation 构建与运行环境
@@ -9,14 +9,20 @@ description: Build and run automation-mcp/automation-server in this repo - devbu
 
 ## 构建命令
 
+本地调试/运行统一用 **ReleaseFast**（不用 Debug）。流程/策略脚本基本都用 TS 写，
+改脚本走热重载，无需每次重编 exe；只有改 Zig/C 代码才重新构建。
+
 ```powershell
-pwsh -NoProfile -File dev/devbuild.ps1 -Target mcp      # 增量编 automation-mcp（Debug，快）
-pwsh -NoProfile -File dev/devbuild.ps1 -Target server   # 增量编 automation-server
-pwsh -NoProfile -File dev/devbuild.ps1 -Target release  # ReleaseFast 全量（恢复正式 exe）
+pwsh -NoProfile -File dev/devbuild.ps1 -Target mcp      # 只编 automation-mcp（ReleaseFast）
+pwsh -NoProfile -File dev/devbuild.ps1 -Target server   # 只编 automation-server（ReleaseFast）
+pwsh -NoProfile -File dev/devbuild.ps1 -Target release  # ReleaseFast 全量
 ```
 
-- dev 构建输出与正式 exe **同名**并覆盖 `zig-out/bin`；调试结束记得跑 `-Target release` 或从 ReleaseFast prefix 恢复。
-- 正在运行的 `automation-mcp.exe` 会锁住文件；不能覆盖时用 `zig build dev-mcp -Doptimize=Debug --prefix <临时目录>` 编译验证，不要擅自杀进程。
+- TS 流程/策略热重载：`bun dev/build_flows.ts` → MCP `reload_flows`；
+  `bun dev/build_strategies.ts` → `reload_strategies`，不必重启 MCP 或重编 exe。
+- dev 单目标构建输出与正式 exe **同名**并覆盖 `zig-out/bin`（同为 ReleaseFast，无需恢复 Debug/Release）。
+- 正在运行的 `automation-mcp.exe` / `automation-server.exe` 会锁住文件；不能覆盖时用
+  `zig build dev-mcp -Doptimize=ReleaseFast --prefix <临时目录>` 编译验证，不要擅自杀进程。
 - 不要主动跑 `zig build test`（除非用户明确要求）。
 
 ## 运行参数

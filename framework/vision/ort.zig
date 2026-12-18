@@ -69,6 +69,12 @@ pub const OrtOcr = struct {
     rec_buf: []f32 = &.{},
     rec_batch_buf: []f32 = &.{},
     det_buf: []f32 = &.{},
+    det_bin: []bool = &.{},
+    det_seen: []bool = &.{},
+    det_stack: []i32 = &.{},
+    det_comp: []i32 = &.{},
+    det_pts: []PtF = &.{},
+    det_hull: []PtF = &.{},
 
     /// 加载 dll + rec 模型 + 字典（det 存在才加载，失败不阻断 rec）。
     /// 失败统一映射 OrtUnavailable（细节写 stderr 日志），OutOfMemory 直传。
@@ -164,6 +170,7 @@ pub const OrtOcr = struct {
         if (self.rec_buf.len > 0) self.allocator.free(self.rec_buf);
         if (self.rec_batch_buf.len > 0) self.allocator.free(self.rec_batch_buf);
         if (self.det_buf.len > 0) self.allocator.free(self.det_buf);
+        self.freeDetPostScratch();
         if (self.dict.len > 0) self.allocator.free(self.dict);
         if (self.dict_buf.len > 0) self.allocator.free(self.dict_buf);
         self.api.ReleaseMemoryInfo.?(self.meminfo);
@@ -273,6 +280,33 @@ pub const OrtOcr = struct {
         };
     }
 
+    fn freeDetPostScratch(self: *OrtOcr) void {
+        if (self.det_bin.len > 0) {
+            self.allocator.free(self.det_bin);
+            self.det_bin = &.{};
+        }
+        if (self.det_seen.len > 0) {
+            self.allocator.free(self.det_seen);
+            self.det_seen = &.{};
+        }
+        if (self.det_stack.len > 0) {
+            self.allocator.free(self.det_stack);
+            self.det_stack = &.{};
+        }
+        if (self.det_comp.len > 0) {
+            self.allocator.free(self.det_comp);
+            self.det_comp = &.{};
+        }
+        if (self.det_pts.len > 0) {
+            self.allocator.free(self.det_pts);
+            self.det_pts = &.{};
+        }
+        if (self.det_hull.len > 0) {
+            self.allocator.free(self.det_hull);
+            self.det_hull = &.{};
+        }
+    }
+
     /// 任务结束后释放 OCR 临时缓冲（下次首次 OCR 按需重建，成本远小于任务间隔）。
     pub fn trimBuffers(self: *OrtOcr) void {
         self.mutex.lockUncancelable(self.io);
@@ -289,6 +323,7 @@ pub const OrtOcr = struct {
             self.allocator.free(self.det_buf);
             self.det_buf = &.{};
         }
+        self.freeDetPostScratch();
     }
 
     fn releaseSession(self: *OrtOcr, s: *SessionImpl) void {
@@ -354,6 +389,27 @@ pub const OrtOcr = struct {
             if (self.det_buf.len > 0) self.allocator.free(self.det_buf);
             self.det_buf = nb;
         }
+    }
+
+    fn ensureSliceCap(comptime T: type, allocator: std.mem.Allocator, buf: *[]T, needed: usize) !void {
+        if (buf.*.len >= needed) return;
+        const cap = @max(needed, buf.*.len *| 2);
+        const fresh = allocator.alloc(T, cap) catch return error.OutOfMemory;
+        if (buf.*.len > 0) {
+            @memcpy(fresh[0..buf.*.len], buf.*);
+            allocator.free(buf.*);
+        }
+        buf.* = fresh;
+    }
+
+    fn ensureDetPostGrid(self: *OrtOcr, n: usize) !void {
+        try ensureSliceCap(bool, self.allocator, &self.det_bin, n);
+        try ensureSliceCap(bool, self.allocator, &self.det_seen, n);
+        const init_comp = @min(n, 4096);
+        try ensureSliceCap(i32, self.allocator, &self.det_stack, init_comp);
+        try ensureSliceCap(i32, self.allocator, &self.det_comp, init_comp);
+        try ensureSliceCap(PtF, self.allocator, &self.det_pts, init_comp);
+        try ensureSliceCap(PtF, self.allocator, &self.det_hull, init_comp * 2);
     }
 
     // ---- ocr.Ocr 实现 ----
@@ -532,7 +588,7 @@ pub const OrtOcr = struct {
             var dims: [4]i64 = .{ 0, 0, 0, 0 };
             const td = try self.tensorData(det_out, &dims);
             if (td.ndims != 4 or dims[1] != 1) return error.OrtFailed;
-            boxesFromProb(alloc, td.data, dd.nh, dd.nw, dd.sx, dd.sy, &boxes) catch return error.OutOfMemory;
+            boxesFromProb(self, alloc, td.data, dd.nh, dd.nw, dd.sx, dd.sy, &boxes) catch return error.OutOfMemory;
         }
         if (boxes.items.len == 0) {
             return alloc.alloc([]const u8, 0) catch return error.OutOfMemory;
@@ -601,8 +657,9 @@ pub const OrtOcr = struct {
             const batch_n = hi - lo;
             const wmax = widths[order[hi - 1]];
             const plane = rec_height * wmax;
-            const tensor = alloc.alloc(f32, batch_n * 3 * plane) catch return error.OutOfMemory;
-            defer alloc.free(tensor);
+            const tensor_len = batch_n * 3 * plane;
+            try self.ensureRecBatchBuf(tensor_len);
+            const tensor = self.rec_batch_buf[0..tensor_len];
             @memset(tensor, 0);
             for (order[lo..hi], 0..) |bi, k| {
                 fillQuad(img, boxes.items[bi].pts, full_rect, tensor, k * 3 * plane, widths[bi], wmax);
@@ -1027,6 +1084,7 @@ fn orderCorners(c_in: [4]PtF) [4]PtF {
 }
 
 fn boxesFromProb(
+    self: *OrtOcr,
     alloc: std.mem.Allocator,
     prob: []const f32,
     H: usize,
@@ -1035,22 +1093,14 @@ fn boxesFromProb(
     sy: f64,
     out: *std.ArrayList(Box),
 ) !void {
-    const bin = try alloc.alloc(bool, H * W);
-    defer alloc.free(bin);
-    for (prob, 0..) |p, i| bin[i] = p > 0.3;
-    const seen = try alloc.alloc(bool, H * W);
-    defer alloc.free(seen);
+    const cell_n = H * W;
+    try self.ensureDetPostGrid(cell_n);
+    const bin = self.det_bin[0..cell_n];
+    for (prob[0..cell_n], 0..) |p, i| bin[i] = p > 0.3;
+    const seen = self.det_seen[0..cell_n];
     @memset(seen, false);
-    const stack = try alloc.alloc(i32, H * W);
-    defer alloc.free(stack);
-    const comp = try alloc.alloc(i32, H * W);
-    defer alloc.free(comp);
-    const pts = try alloc.alloc(PtF, H * W);
-    defer alloc.free(pts);
-    const hull = try alloc.alloc(PtF, H * W);
-    defer alloc.free(hull);
 
-    const total: i32 = @intCast(H * W);
+    const total: i32 = @intCast(cell_n);
     const Wi: i32 = @intCast(W);
     const Hi: i32 = @intCast(H);
     var start: i32 = 0;
@@ -1058,43 +1108,44 @@ fn boxesFromProb(
         if (!bin[@intCast(start)] or seen[@intCast(start)]) continue;
         var sp: usize = 0;
         var cn: usize = 0;
-        stack[sp] = start;
+        if (sp >= self.det_stack.len) try OrtOcr.ensureSliceCap(i32, self.allocator, &self.det_stack, @min(cell_n, sp + 1));
+        self.det_stack[sp] = start;
         sp += 1;
         seen[@intCast(start)] = true;
         while (sp > 0) {
             sp -= 1;
-            const p = stack[sp];
-            comp[cn] = p;
+            const p = self.det_stack[sp];
+            if (cn >= self.det_comp.len) try OrtOcr.ensureSliceCap(i32, self.allocator, &self.det_comp, @min(cell_n, cn + 1));
+            self.det_comp[cn] = p;
             cn += 1;
             const y = @divTrunc(p, Wi);
             const x = p - y * Wi;
-            if (x > 0 and bin[@intCast(p - 1)] and !seen[@intCast(p - 1)]) {
-                seen[@intCast(p - 1)] = true;
-                stack[sp] = p - 1;
-                sp += 1;
-            }
-            if (x < Wi - 1 and bin[@intCast(p + 1)] and !seen[@intCast(p + 1)]) {
-                seen[@intCast(p + 1)] = true;
-                stack[sp] = p + 1;
-                sp += 1;
-            }
-            if (y > 0 and bin[@intCast(p - Wi)] and !seen[@intCast(p - Wi)]) {
-                seen[@intCast(p - Wi)] = true;
-                stack[sp] = p - Wi;
-                sp += 1;
-            }
-            if (y < Hi - 1 and bin[@intCast(p + Wi)] and !seen[@intCast(p + Wi)]) {
-                seen[@intCast(p + Wi)] = true;
-                stack[sp] = p + Wi;
-                sp += 1;
+            const neighbors = [_]i32{
+                if (x > 0) p - 1 else -1,
+                if (x < Wi - 1) p + 1 else -1,
+                if (y > 0) p - Wi else -1,
+                if (y < Hi - 1) p + Wi else -1,
+            };
+            for (neighbors) |nb| {
+                if (nb < 0) continue;
+                const u: usize = @intCast(nb);
+                if (bin[u] and !seen[u]) {
+                    seen[u] = true;
+                    if (sp >= self.det_stack.len) try OrtOcr.ensureSliceCap(i32, self.allocator, &self.det_stack, @min(cell_n, sp + 1));
+                    self.det_stack[sp] = nb;
+                    sp += 1;
+                }
             }
         }
         if (cn < 4) continue;
-        const comp_s = comp[0..cn];
+        try OrtOcr.ensureSliceCap(PtF, self.allocator, &self.det_pts, cn);
+        try OrtOcr.ensureSliceCap(PtF, self.allocator, &self.det_hull, cn * 2);
+        const comp_s = self.det_comp[0..cn];
+        const pts = self.det_pts[0..cn];
         for (comp_s, 0..) |idx, i| {
             pts[i] = .{ .x = @floatFromInt(@mod(idx, Wi)), .y = @floatFromInt(@divTrunc(idx, Wi)) };
         }
-        var rect = minAreaRect(pts[0..cn], hull);
+        var rect = minAreaRect(pts, self.det_hull);
         if (@min(rect.w, rect.h) < 3) continue;
         var score_sum: f64 = 0;
         for (comp_s) |idx| score_sum += prob[@intCast(idx)];

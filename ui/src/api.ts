@@ -178,7 +178,7 @@ export function stopTask(
   return postJson<{ ok: boolean }>(baseUrl, "/api/tasks/stop", {}, token);
 }
 
-/** 模板与幕间攻略热重载：清空模板缓存并重数目录/校验攻略库。 */
+/** 模板与 TS 策略包热重载：清空模板缓存并重数目录/校验策略包。 */
 export function reloadTemplates(
   baseUrl: string = DEFAULT_BASE_URL,
   token?: string,
@@ -188,6 +188,7 @@ export function reloadTemplates(
   count: number;
   interlude_strategies?: number;
   quest_strategies?: number;
+  strategies?: number;
 }> {
   return postJson<{
     ok: boolean;
@@ -195,6 +196,7 @@ export function reloadTemplates(
     count: number;
     interlude_strategies?: number;
     quest_strategies?: number;
+    strategies?: number;
   }>(
     baseUrl,
     "/api/admin/reload",

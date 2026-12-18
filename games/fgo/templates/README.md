@@ -180,3 +180,21 @@ AGPL-3.0）`assets/resource/cn/image/`，已登记：
 | `settle/next_step_text.png`（230×80）、`next_step_text2.png`（122×62） | fgo-davinci-workshop（MIT）战利品结算截图（右下「下一步」） | 正：dv_loot 0.0000 / 0.0447；负：动画帧 ≥0.281/0.255；`settleBattle`，thr 0.10 |
 | `settle/quest_abort_yes_text.png`（270×70） | 由既有 `settle/quest_abort_yes.png` 深色「是」字生成的 mask | 正：合成按钮帧 0.0000；负：战利品/列表/动画/弹窗帧 ≥0.266；`hasQuestAbortConfirm`，thr 0.10（替代整块白胶囊模板，避免胜利结算白按钮误命中） |
 | `tutorial_advance_text.png`（250×52） | MaaFgo fixture（AGPL-3.0）`main_story/cn_battle_tutorial_forward.png`（「前进」字芯 mask） | 正：0.0128（完整按钮模板 tutorial_advance 0.0005）；负：战斗动画 ≥0.66；`findTutorialAdvance`，thr 0.10 |
+
+
+## 强化任务（`rankup/`）自采模板（2026-12-18）
+
+`games/fgo/flows/rankup_quest/` 使用；全部来自本项目 MuMu 国服实机截图（2560×1440 归一化
+1280×720），不复制任何参考项目图片资源：
+
+| 文件 | 来源/裁剪与 mask | 正样本 / 负样本对拍（score）与用途 |
+|---|---|---|
+| `rankup/page_title.png`（224×62） | MuMu 实机截图 `rankup_list_top.jpg` 归一化裁剪 `(1052,2,224,62)`；白字字芯（luma≥222、min≥200、chroma≤38）+ 2px 内深色描边（luma≤155），避免纯白底误命中 | 正：强化任务列表 0.00025~0.00124；负：助战选择页 0.122；`isListPage`，thr 0.08 |
+| `rankup/gate_entry.png`（196×52） | `initial.jpg` 归一化裁剪 `(910,198,196,52)`（迦勒底之门页「强化任务」入口）；白字字芯 + 红底暗描边 | 正：迦勒底之门页 0.00383；负：强化任务列表 0.206；`enterRankupFromGate` 点击入口 |
+| `rankup/row_anchor.png`（76×21） | `rankup_list_top.jpg` 裁剪 `(780,132,76,21)`（卡片「强化关卡」标签）；白字字芯 + 2px 邻接橙底暗边，避免纯白/浅色背景误命中 | 正：可进入行 0.0025~0.0155；负：整卡置灰的锁定行文字为「达到灵基再临第4阶段 开放」且被整卡亮度过滤（`ROW_CARD_BODY` ROI `meanLuma≥120`/`medianVal≥150`，实测亮卡 156~159/198~200，灰卡 80/93~100）；`scanList` `matchAll`，thr 0.08 |
+| `rankup/locked_anchor.png`（244×36） | `rankup_scroll_12.jpg` 归一化裁剪 `(772,265,244,36)`（整卡置灰的锁定行标题「达到灵基再临第4阶段 开放」）；中性灰字芯 + 2px 暖暗底色轮廓 | 正：锁定行 0.0051（阈值 0.05 下当前屏只命中真实锁定行）；仅用于 `scanList`/`getLayout` 滚动签名定位；锁定行不参与选关——整片发灰由整卡信息区亮度直接排除（与标题无关） |
+
+**整卡发灰与任务进行度判定（`imageStats`）**：整片发灰的卡片（不论标题）不能进入——对行矩形派生的整卡信息区 ROI `(row.x+164, row.y+9, 290, 115)` 取 `imageStats`，实测亮色可进入卡 `meanLuma≈156~159 / medianVal≈198~200`，整片发灰卡 `≈80 / 93~100`，阈值取 `meanLuma≥120 && medianVal≥150`。卡片「任务进行度」有 3 个箭头（左到右填充），
+蓝色为已打进度、灰色为未打进度。流程按行矩形派生最右侧箭头 ROI
+`(row.x+330, row.y+72, 34, 38)`，实测中位饱和度：灰色（未完成仍有进度可打）42.4~43.3，
+蓝色（进度打满应跳过）约 101，阈值取 68；只用最右箭头颜色判定是否已全部打完。列表回顶/到底改用 `row_anchor` + `locked_anchor` 的纵坐标集合签名（卡片闪光动画会让整帧像素指纹在静止帧也变化）。

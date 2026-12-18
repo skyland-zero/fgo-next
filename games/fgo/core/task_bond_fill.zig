@@ -337,16 +337,16 @@ pub fn run(ctx: *context.Context, opts: task_farm.FarmOptions, progress: task_fa
     var equip_whitelist = loadWhitelist(ctx, equip_path, "equips");
     defer freeWhitelist(ctx, &equip_whitelist);
 
-    const catalog = tables.loadServantList(alloc) catch {
+    const catalog = tables.getServantList();
+    if (catalog.len == 0) {
         abortSafely(ctx);
         return false;
-    };
-    defer alloc.free(catalog);
-    const equip_catalog = tables.loadEquipList(alloc) catch {
+    }
+    const equip_catalog = tables.getEquipList();
+    if (equip_catalog.len == 0) {
         abortSafely(ctx);
         return false;
-    };
-    defer alloc.free(equip_catalog);
+    }
 
     var servant_candidates: std.ArrayList(Candidate) = .empty;
     defer servant_candidates.deinit(alloc);

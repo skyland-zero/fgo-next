@@ -70,31 +70,31 @@ dev/smoke.ps1                   一条龙冒烟
 
 ## 构建与验证
 
-> **单元测试纪律（2026-12-13 用户定版）**：除非用户明确指定要跑单元测试，否则不要主动运行单元测试（`zig build test`）；日常验证只做 `zig build` 编译即可。
+> **单元测试纪律（2026-12-13 用户定版）**：除非用户明确指定要跑单元测试，否则不要主动运行单元测试（`zig build test`）；日常验证只做编译即可。
 
 ```powershell
-zig build                                   # 构建 automation-server.exe 与 automation-mcp.exe（工具链 zig 0.17.1）
+zig build -Doptimize=ReleaseFast           # 全量构建 automation-server.exe 与 automation-mcp.exe（工具链 zig 0.17.1）
 zig build flow-types                        # 生成 games/fgo/types/fgo.d.ts（核心契约 + 游戏类型片段）
 zig build test -Doptimize=ReleaseFast       # 单测（仅在用户明确指定时运行）
 zig build run -- -addr 127.0.0.1:60715 -game games/fgo
 pwsh -File dev/smoke.ps1                    # 开发实例(60716)冒烟：version/status/tasks/SSE
 ```
 
-> **开发期增量编译纪律（2026-12-17 用户定版）**：本地验证自动化任务一律走最快的开发构建，
-> 只有性能测试/发布才用 ReleaseFast。Windows 下 `-fincremental --watch` 不可用（0.17 只支持
-> x86_64-linux），用收窄构建范围 + 自研后端代替：`dev-mcp`/`dev-server` 各只编一个 exe，
-> 默认 `use_llvm=false`（实测改公共模块后重编约 3.4s，LLVM 版约 14s）。
+> **开发期 ReleaseFast 纪律（2026-12-18 用户定版）**：本地调试/启动 `automation-mcp` / `automation-server`
+> 一律用 **ReleaseFast**，不用 Debug。流程/策略脚本基本都用 TS 写，改脚本走热重载
+> （`bun dev/build_flows.ts` → MCP `reload_flows`；`bun dev/build_strategies.ts` → `reload_strategies`），
+> 无需为每次改动重编 exe；只有改 Zig/C 代码才重编，`dev-mcp`/`dev-server` 单目标 ReleaseFast 只编一个 exe 省时。
 
 ```powershell
-pwsh -NoProfile -File dev/devbuild.ps1 -Target mcp       # 只增量编 automation-mcp（MCP 调试验证用）
-pwsh -NoProfile -File dev/devbuild.ps1 -Target server    # 只增量编 automation-server（HTTP/SSE 验证用）
-pwsh -NoProfile -File dev/devbuild.ps1 -Target mcp -Llvm # 需要 PDB/行号排查崩溃时（约 14s）
-pwsh -NoProfile -File dev/devbuild.ps1 -Target mcp -Watch # 保存源码自动重建
+pwsh -NoProfile -File dev/devbuild.ps1 -Target mcp       # 只编 automation-mcp（ReleaseFast，MCP 调试验证用）
+pwsh -NoProfile -File dev/devbuild.ps1 -Target server    # 只编 automation-server（ReleaseFast，HTTP/SSE 验证用）
+pwsh -NoProfile -File dev/devbuild.ps1 -Target mcp -Watch # 保存 Zig 源码自动重建
 pwsh -NoProfile -File dev/devbuild.ps1 -Target perf      # 性能测试：ReleaseFast 全量 + perf-bench
 pwsh -NoProfile -File dev/devbuild.ps1 -Target release   # 发布：ReleaseFast 全量
 ```
 
-dev 构建输出与正式 exe **同名**，会覆盖 `zig-out\bin` 下的文件；跑 `-Target release/perf` 即恢复 ReleaseFast 版。
+dev 单目标构建输出与正式 exe **同名**（均为 ReleaseFast），会覆盖 `zig-out\bin` 下的文件；
+TS 流程/策略改动不重编 exe，打包后走热重载即可（见 `docs/flows.md`、`docs/battle-strategies.md`）。
 `stb` DLL 只在首次/换机器时编译（约 42s），之后走缓存，不影响增量重编。
 
 ```powershell

@@ -22,8 +22,9 @@ pub fn build(b: *std.Build) void {
     const strip = b.option(bool, "strip", "Strip debug symbols") orelse false;
     // -Dno-llvm：Debug 模式改用 Zig 自研后端（~1.2s 极速编，但 Windows COFF 暂不生成 PDB 行号）。
     const no_llvm = b.option(bool, "no-llvm", "Use Zig self-hosted backend in Debug (~1.2s, no PDB line info)") orelse false;
-    // dev-mcp / dev-server 默认用自研后端换编译速度；需要 PDB/行号排查崩溃时传 -Ddev_llvm=true。
-    const dev_llvm = b.option(bool, "dev_llvm", "Dev steps: use LLVM backend (PDB + line numbers) instead of fast self-hosted") orelse false;
+    // dev-mcp / dev-server 在 Debug 下默认用自研后端换编译速度；ReleaseFast 走默认 LLVM/LLD；
+    // 需要 PDB/行号排查崩溃时传 -Ddev_llvm=true。
+    const dev_llvm = b.option(bool, "dev_llvm", "Dev steps: use LLVM backend (PDB + line numbers) instead of fast self-hosted in Debug") orelse false;
     const build_options = b.addOptions();
     build_options.addOption(bool, "ort", enable_ort);
     build_options.addOption(bool, "opencv", enable_opencv);
@@ -69,7 +70,6 @@ pub fn build(b: *std.Build) void {
     fgo_game_mod.addAnonymousImport("places_tsv", .{ .root_source_file = b.path("games/fgo/tables/places.tsv") });
     fgo_game_mod.addAnonymousImport("builtin_presets", .{ .root_source_file = b.path("games/fgo/tables/presets.json") });
     fgo_game_mod.addAnonymousImport("builtin_daily", .{ .root_source_file = b.path("games/fgo/tables/daily.json") });
-    fgo_game_mod.addAnonymousImport("builtin_quest_strategies", .{ .root_source_file = b.path("games/fgo/tables/quest_strategies.json") });
     fgo_game_mod.addAnonymousImport("battlemeta_tsv", .{ .root_source_file = b.path("games/fgo/tables/battlemeta.tsv") });
     fgo_game_mod.addAnonymousImport("mysticcode_tsv", .{ .root_source_file = b.path("games/fgo/tables/mysticcode.tsv") });
     // vendored quickjs-ng 0.18.0（MIT，见 third_party/quickjs/SOURCE.txt）：
@@ -206,10 +206,11 @@ pub fn build(b: *std.Build) void {
         install_shim_step = &install_shim.step;
     }
 
-    // 开发期快速增量构建：每个 step 只编一个 exe，默认走自研后端（Win 上比 LLVM/LLD 快很多）。
-    // 输出与正式 exe 同名，但只有 dev step 被显式请求时才安装，不进默认 install step。
-    const dev_use_llvm: ?bool = if (dev_llvm) null else false;
-    const dev_use_lld: ?bool = if (dev_llvm) null else false;
+    // 开发期单目标构建：每个 step 只编一个 exe；Debug 默认走自研后端（Win 上比 LLVM/LLD 快很多），
+    // ReleaseFast 走默认 LLVM/LLD。输出与正式 exe 同名，但只有 dev step 被显式请求时才安装。
+    const dev_use_self_hosted = (optimize == .debug and !dev_llvm);
+    const dev_use_llvm: ?bool = if (dev_use_self_hosted) false else null;
+    const dev_use_lld: ?bool = if (dev_use_self_hosted) false else null;
     const server_dev_exe = b.addExecutable(.{
         .name = "automation-server",
         .use_llvm = dev_use_llvm,
@@ -242,8 +243,8 @@ pub fn build(b: *std.Build) void {
     });
     const server_dev_install = b.addInstallArtifact(server_dev_exe, .{});
     const mcp_dev_install = b.addInstallArtifact(mcp_dev_exe, .{});
-    const dev_server_step = b.step("dev-server", "Fast dev build: only automation-server (self-hosted backend unless -Ddev_llvm=true)");
-    const dev_mcp_step = b.step("dev-mcp", "Fast dev build: only automation-mcp (self-hosted backend unless -Ddev_llvm=true)");
+    const dev_server_step = b.step("dev-server", "Single-target build: only automation-server (devbuild uses ReleaseFast; Debug uses self-hosted backend unless -Ddev_llvm=true)");
+    const dev_mcp_step = b.step("dev-mcp", "Single-target build: only automation-mcp (devbuild uses ReleaseFast; Debug uses self-hosted backend unless -Ddev_llvm=true)");
     dev_server_step.dependOn(&server_dev_install.step);
     dev_mcp_step.dependOn(&mcp_dev_install.step);
     dev_server_step.dependOn(&install_stb.step);
@@ -318,7 +319,6 @@ pub fn build(b: *std.Build) void {
     battle_test_mod.addAnonymousImport("places_tsv", .{ .root_source_file = b.path("games/fgo/tables/places.tsv") });
     battle_test_mod.addAnonymousImport("builtin_presets", .{ .root_source_file = b.path("games/fgo/tables/presets.json") });
     battle_test_mod.addAnonymousImport("builtin_daily", .{ .root_source_file = b.path("games/fgo/tables/daily.json") });
-    battle_test_mod.addAnonymousImport("builtin_quest_strategies", .{ .root_source_file = b.path("games/fgo/tables/quest_strategies.json") });
     battle_test_mod.addAnonymousImport("battlemeta_tsv", .{ .root_source_file = b.path("games/fgo/tables/battlemeta.tsv") });
     battle_test_mod.addAnonymousImport("mysticcode_tsv", .{ .root_source_file = b.path("games/fgo/tables/mysticcode.tsv") });
     const battle_tests = b.addTest(.{

@@ -51,6 +51,8 @@ pub fn runScript(
     limits: vm_mod.Limits,
     allowed_templates: []const []const u8,
     allowed_native_tasks: []const []const u8,
+    allowed_ocr: bool,
+    options_json: []const u8,
     resume_state: ?[]const u8,
     reload_check: ?vm_mod.ReloadCheckFn,
     reload_ptr: ?*anyopaque,
@@ -64,6 +66,8 @@ pub fn runScript(
         limits,
         allowed_templates,
         allowed_native_tasks,
+        allowed_ocr,
+        options_json,
         reload_check,
         reload_ptr,
     ) catch |err| {

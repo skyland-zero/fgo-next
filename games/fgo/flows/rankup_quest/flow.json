@@ -1,0 +1,175 @@
+{
+  "title": "挑战强化任务（TS）",
+  "description": "TS 驱动的强化任务自动化：自采模板识别列表与界面、Zig 接管编队战斗、TS 完成战后结算与循环。支持主界面自动导航、列表启动与已选关卡接管。",
+  "group": "战斗相关",
+  "options": [
+    {
+      "key": "max_challenges",
+      "label": "挑战次数上限(0=不限)",
+      "type": "number",
+      "default": "0"
+    },
+    {
+      "key": "skip_story",
+      "label": "跳过剧情",
+      "type": "bool",
+      "default": "true"
+    },
+    {
+      "key": "auto_handle_restrictions",
+      "label": "自动处理编队限制",
+      "type": "bool",
+      "default": "true"
+    },
+    {
+      "key": "strategy",
+      "label": "回合策略",
+      "type": "select",
+      "default": "auto",
+      "choices": [
+        "auto",
+        "smart",
+        "classic",
+        "cards"
+      ]
+    },
+    {
+      "key": "battle_profile",
+      "label": "战斗档位",
+      "type": "select",
+      "default": "fast",
+      "choices": [
+        "fast",
+        "safe"
+      ]
+    },
+    {
+      "key": "max_turn",
+      "label": "单场回合上限",
+      "type": "number",
+      "default": "40"
+    },
+    {
+      "key": "settle_ms",
+      "label": "进本/结算等待(ms)",
+      "type": "number",
+      "default": "60000"
+    },
+    {
+      "key": "timeout_ms",
+      "label": "单步超时(ms)",
+      "type": "number",
+      "default": "90000"
+    },
+    {
+      "key": "apples",
+      "label": "苹果数量",
+      "type": "number",
+      "default": "0"
+    },
+    {
+      "key": "apple_kind",
+      "label": "苹果种类(0金 1银 2铜 3蓝 4彩)",
+      "type": "number",
+      "default": "0"
+    },
+    {
+      "key": "preset",
+      "label": "打法预设",
+      "type": "text",
+      "default": ""
+    },
+    {
+      "key": "config",
+      "label": "策略包目录(空=默认)",
+      "type": "text",
+      "default": ""
+    },
+    {
+      "key": "plan",
+      "label": "plan 文件",
+      "type": "text",
+      "default": ""
+    },
+    {
+      "key": "support",
+      "label": "助战筛选 JSON",
+      "type": "text",
+      "default": ""
+    },
+    {
+      "key": "support_template",
+      "label": "助战模板名",
+      "type": "text",
+      "default": ""
+    },
+    {
+      "key": "skills",
+      "label": "技能配置 JSON",
+      "type": "text",
+      "default": ""
+    },
+    {
+      "key": "formation_mode",
+      "label": "编队方式",
+      "type": "select",
+      "default": "smart",
+      "choices": [
+        "",
+        "specified",
+        "smart",
+        "auto",
+        "builtin"
+      ]
+    },
+    {
+      "key": "formation_id",
+      "label": "指定/个人编队编号",
+      "type": "text",
+      "default": "1"
+    },
+    {
+      "key": "formation_fallback_auto",
+      "label": "编队失败回退自动",
+      "type": "bool",
+      "default": "false"
+    },
+    {
+      "key": "formation_fallback_builtin",
+      "label": "编队失败回退内置",
+      "type": "bool",
+      "default": "false"
+    }
+  ],
+  "capabilities": {
+    "templates": [
+      "rankup/",
+      "chaldea_gate/",
+      "settle/",
+      "popup/",
+      "enhance/",
+      "support/",
+      "battle",
+      "attack",
+      "apempty",
+      "menu",
+      "后退按钮",
+      "arts",
+      "quick",
+      "buster",
+      "cross",
+      "close",
+      "lottery/draw100_help_close_cn"
+    ],
+    "native_tasks": [
+      "fgo.rankup-battle"
+    ],
+    "ocr": true,
+    "limits": {
+      "memory_mb": 32,
+      "stack_kb": 256,
+      "max_run_ms": 3600000,
+      "checkpoint_bytes": 16384
+    }
+  }
+}

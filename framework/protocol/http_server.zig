@@ -2,8 +2,8 @@
 //!
 //! 已真实响应：version/status/devices/device-connect/screenshot/tasks(preview)/
 //! tasks/start·stop/admin-reload 与 SSE 事件枢纽订阅；其余任务随 Phase 3+ 接入。
-//! 每连接一个线程、处理完一个请求即关连接（keep_alive=false），
-//! SSE 是唯一长连接例外（走 respondStreaming）。
+//! 支持 HTTP/1.1 keep-alive 持久连接复用（单连接上限 256 次请求）；
+//! SSE 与 WebSocket 在流结束后关闭连接。
 
 const std = @import("std");
 const api = @import("api.zig");
@@ -31,7 +31,7 @@ pub const ConnectionContext = struct {
 const version_body =
     "{\"impl\":\"zig\",\"protocol\":2,\"version\":\"0.1.0\"}\n";
 
-fn jsonResponse(req: *std.http.Server.Request, status: std.http.Status, body: []const u8) void {
+fn jsonResponse(req: *std.http.Server.Request, status: std.http.Status, body: []const u8, keep_alive: bool) void {
     const headers = [_]std.http.Header{
         .{ .name = "content-type", .value = "application/json" },
         .{ .name = "access-control-allow-origin", .value = "*" },
@@ -39,7 +39,7 @@ fn jsonResponse(req: *std.http.Server.Request, status: std.http.Status, body: []
     };
     req.respond(body, .{
         .status = status,
-        .keep_alive = false,
+        .keep_alive = keep_alive,
         .extra_headers = &headers,
     }) catch {};
 }
@@ -54,13 +54,13 @@ fn errorBody(alloc: std.mem.Allocator, msg: []const u8) []const u8 {
     return aw.toOwnedSlice() catch "{\"error\":\"internal\"}\n";
 }
 
-fn respondError(req: *std.http.Server.Request, alloc: std.mem.Allocator, status: std.http.Status, msg: []const u8) void {
+fn respondError(req: *std.http.Server.Request, alloc: std.mem.Allocator, status: std.http.Status, msg: []const u8, keep_alive: bool) void {
     const eb = errorBody(alloc, msg);
     defer alloc.free(eb);
-    jsonResponse(req, status, eb);
+    jsonResponse(req, status, eb, keep_alive);
 }
 
-fn binaryJpegResponse(req: *std.http.Server.Request, body: []const u8, seq_str: []const u8) void {
+fn binaryJpegResponse(req: *std.http.Server.Request, body: []const u8, seq_str: []const u8, keep_alive: bool) void {
     const headers = [_]std.http.Header{
         .{ .name = "content-type", .value = "image/jpeg" },
         .{ .name = "cache-control", .value = "no-store" },
@@ -69,7 +69,7 @@ fn binaryJpegResponse(req: *std.http.Server.Request, body: []const u8, seq_str: 
     };
     req.respond(body, .{
         .status = .ok,
-        .keep_alive = false,
+        .keep_alive = keep_alive,
         .extra_headers = &headers,
     }) catch {};
 }
@@ -241,7 +241,7 @@ fn applyRegisteredApp(hub: *notify_mod.Hub, alloc: std.mem.Allocator, r: api.Not
     try hub.setConfigJson(alloc, body);
 }
 
-/// 每连接线程入口，处理完即关闭连接并释放上下文。
+/// 每连接线程入口：在同一条 TCP 连接上循环服务 keep-alive 请求，直到客户端断开、升 WS/SSE 或达到上限。
 /// 分派游戏包扩展路由；路径命中但方法不符返回 405，路径未命中返回 false 让通用路由/通知面继续。
 fn dispatchExtensions(
     ctx: *ConnectionContext,
@@ -250,6 +250,7 @@ fn dispatchExtensions(
     method: std.http.Method,
     path: []const u8,
     target: []const u8,
+    keep_alive: bool,
 ) bool {
     var path_matched = false;
     for (ctx.cfg.extensions) |ext| {
@@ -257,7 +258,7 @@ fn dispatchExtensions(
             if (!std.mem.eql(u8, route.path, path)) continue;
             path_matched = true;
             if (route.method != method) continue;
-            var res = http_extension.ResponseWriter{ .req = req };
+            var res = http_extension.ResponseWriter{ .req = req, .keep_alive = keep_alive };
             var route_ctx = http_extension.RouteContext{
                 .alloc = alloc,
                 .io = ctx.io,
@@ -274,7 +275,7 @@ fn dispatchExtensions(
         }
     }
     if (path_matched) {
-        var res = http_extension.ResponseWriter{ .req = req };
+        var res = http_extension.ResponseWriter{ .req = req, .keep_alive = keep_alive };
         res.fail(alloc, .method_not_allowed, "method not allowed");
         return true;
     }
@@ -293,33 +294,46 @@ pub fn handleConnection(ctx: *ConnectionContext) void {
     var writer = ctx.stream.writer(ctx.io, &write_buffer);
     var server = std.http.Server.init(&reader.interface, &writer.interface);
 
-    var req = server.receiveHead() catch return;
+    const max_keep_alive_requests: usize = 256;
+    var req_idx: usize = 0;
+    while (req_idx < max_keep_alive_requests and server.reader.state == .ready) : (req_idx += 1) {
+        var req = server.receiveHead() catch return;
+        const allow_keep_alive = req.head.keep_alive and (req_idx + 1 < max_keep_alive_requests);
+        if (!handleRequest(ctx, &req, alloc, allow_keep_alive)) return;
+    }
+}
 
+fn handleRequest(
+    ctx: *ConnectionContext,
+    req: *std.http.Server.Request,
+    alloc: std.mem.Allocator,
+    keep_alive: bool,
+) bool {
     const target = req.head.target;
     const path_end = std.mem.indexOfScalar(u8, target, '?') orelse target.len;
     const path = target[0..path_end];
     const method = req.head.method;
 
     if (method == .OPTIONS) {
-        jsonResponse(&req, .no_content, "");
-        return;
+        jsonResponse(req, .no_content, "", keep_alive);
+        return keep_alive;
     }
 
-    if (!tokenOk(&req, ctx.cfg.token)) {
-        jsonResponse(&req, .unauthorized, errorBody(alloc, "invalid token"));
-        return;
+    if (!tokenOk(req, ctx.cfg.token)) {
+        respondError(req, alloc, .unauthorized, "invalid token", false);
+        return false;
     }
 
     // UI WebSocket 主通道：复用 60715 的 HTTP Upgrade；REST/SSE 路由保持原样。
     switch (req.upgradeRequested()) {
         .websocket => |key| {
             if (!std.mem.eql(u8, path, api.ui_ws_route)) {
-                respondError(&req, alloc, .bad_request, "websocket upgrade only at /ws/ui");
-                return;
+                respondError(req, alloc, .bad_request, "websocket upgrade only at /ws/ui", false);
+                return false;
             }
             if (key == null or key.?.len == 0) {
-                respondError(&req, alloc, .bad_request, "missing sec-websocket-key");
-                return;
+                respondError(req, alloc, .bad_request, "missing sec-websocket-key", false);
+                return false;
             }
             var version_ok = false;
             var hit = req.iterateHeaders();
@@ -331,8 +345,8 @@ pub fn handleConnection(ctx: *ConnectionContext) void {
                 }
             }
             if (!version_ok) {
-                jsonResponse(&req, .upgrade_required, errorBody(alloc, "websocket version 13 required"));
-                return;
+                respondError(req, alloc, .upgrade_required, "websocket version 13 required", false);
+                return false;
             }
             var last_seq: ?u64 = null;
             if (std.mem.indexOfScalar(u8, target, '?')) |qpos| {
@@ -344,65 +358,65 @@ pub fn handleConnection(ctx: *ConnectionContext) void {
                     }
                 }
             }
-            var ws = req.respondWebSocket(.{ .key = key.? }) catch return;
+            var ws = req.respondWebSocket(.{ .key = key.? }) catch return false;
             ui_ws.run(ctx.cfg.engine, ctx.cfg.notify, &ws, last_seq);
-            return;
+            return false;
         },
         .other => {},
         .none => {},
     }
 
     if (method == .GET and std.mem.eql(u8, path, api.version_route)) {
-        jsonResponse(&req, .ok, version_body);
+        jsonResponse(req, .ok, version_body, keep_alive);
     } else if (method == .GET and std.mem.eql(u8, path, api.game_route)) {
         const body = ctx.cfg.engine.gameJson(alloc) catch {
-            jsonResponse(&req, .internal_server_error, errorBody(alloc, "game unavailable"));
-            return;
+            respondError(req, alloc, .internal_server_error, "game unavailable", keep_alive);
+            return keep_alive;
         };
         defer alloc.free(body);
-        jsonResponse(&req, .ok, body);
+        jsonResponse(req, .ok, body, keep_alive);
     } else if (method == .GET and std.mem.eql(u8, path, api.status_route)) {
         const body = ctx.cfg.engine.statusJson(alloc) catch {
-            jsonResponse(&req, .internal_server_error, errorBody(alloc, "status unavailable"));
-            return;
+            respondError(req, alloc, .internal_server_error, "status unavailable", keep_alive);
+            return keep_alive;
         };
         defer alloc.free(body);
-        jsonResponse(&req, .ok, body);
+        jsonResponse(req, .ok, body, keep_alive);
     } else if (method == .GET and std.mem.eql(u8, path, api.devices_route)) {
         const body = ctx.cfg.engine.devicesJson(alloc) catch {
             const msg = ctx.cfg.engine.lastErrorDup(alloc) catch alloc.dupe(u8, "adb devices 失败") catch {
-                jsonResponse(&req, .internal_server_error, errorBody(alloc, "adb devices 失败"));
-                return;
+                respondError(req, alloc, .internal_server_error, "adb devices 失败", keep_alive);
+                return keep_alive;
             };
             defer alloc.free(msg);
-            respondError(&req, alloc, .internal_server_error, msg);
-            return;
+            respondError(req, alloc, .internal_server_error, msg, keep_alive);
+            return keep_alive;
         };
         defer alloc.free(body);
-        jsonResponse(&req, .ok, body);
+        jsonResponse(req, .ok, body, keep_alive);
     } else if (method == .GET and std.mem.eql(u8, path, api.tasks_route)) {
         const body = ctx.cfg.engine.tasksJson(alloc) catch {
-            respondError(&req, alloc, .internal_server_error, "任务列表生成失败");
-            return;
+            respondError(req, alloc, .internal_server_error, "任务列表生成失败", keep_alive);
+            return keep_alive;
         };
         defer alloc.free(body);
-        jsonResponse(&req, .ok, body);
+        jsonResponse(req, .ok, body, keep_alive);
     } else if (method == .GET and std.mem.eql(u8, path, api.screenshot_route)) {
         var seq: u64 = 0;
         const jpg = ctx.cfg.engine.captureFresh(&seq) catch |err| {
             const msg = ctx.cfg.engine.lastErrorDup(alloc) catch alloc.dupe(u8, "截图失败") catch {
-                respondError(&req, alloc, .internal_server_error, "截图失败");
-                return;
+                respondError(req, alloc, .internal_server_error, "截图失败", keep_alive);
+                return keep_alive;
             };
             defer alloc.free(msg);
             const st: std.http.Status = if (err == error.DeviceUnavailable) .not_found else .internal_server_error;
-            respondError(&req, alloc, st, msg);
-            return;
+            respondError(req, alloc, st, msg, keep_alive);
+            return keep_alive;
         };
         defer alloc.free(jpg);
         var seq_buf: [24]u8 = undefined;
         const seq_str = std.fmt.bufPrint(&seq_buf, "{d}", .{seq}) catch "0";
-        binaryJpegResponse(&req, jpg, seq_str);
+        binaryJpegResponse(req, jpg, seq_str, keep_alive);
     } else if (method == .GET and std.mem.eql(u8, path, api.events_route)) {
         var last_event_id: ?u64 = null;
         var hit = req.iterateHeaders();
@@ -430,66 +444,67 @@ pub fn handleConnection(ctx: *ConnectionContext) void {
                 .keep_alive = true,
                 .extra_headers = &headers,
             },
-        }) catch return;
+        }) catch return false;
         sse.handle(ctx.cfg.engine, &body_writer, last_event_id, sse_frames) catch {};
+        return false;
     } else if (method == .POST and std.mem.eql(u8, path, api.task_stop_route)) {
         ctx.cfg.engine.stopTask();
-        jsonResponse(&req, .ok, "{\"ok\":true}\n");
+        jsonResponse(req, .ok, "{\"ok\":true}\n", keep_alive);
     } else if (method == .POST and std.mem.eql(u8, path, api.reload_route)) {
         const n = ctx.cfg.engine.reloadTemplates() catch {
-            respondError(&req, alloc, .internal_server_error, "模板重载失败");
-            return;
+            respondError(req, alloc, .internal_server_error, "模板重载失败", keep_alive);
+            return keep_alive;
         };
         const sr = ctx.cfg.engine.reloadStrategies(alloc, "") catch {
-            respondError(&req, alloc, .bad_request, "关卡攻略 JSON 校验失败");
-            return;
+            respondError(req, alloc, .bad_request, "关卡策略包校验失败", keep_alive);
+            return keep_alive;
         };
         defer if (sr.extra_json.len > 0) alloc.free(sr.extra_json);
         var raw_aw = std.Io.Writer.Allocating.init(alloc);
         defer raw_aw.deinit();
         const rw = &raw_aw.writer;
         rw.print("{{\"ok\":true,\"templates\":true,\"count\":{d},\"strategies\":{d},\"game\":", .{ n, sr.count }) catch {
-            jsonResponse(&req, .ok, "{\"ok\":true,\"templates\":true}\n");
-            return;
+            jsonResponse(req, .ok, "{\"ok\":true,\"templates\":true}\n", keep_alive);
+            return keep_alive;
         };
         rw.writeAll(if (sr.extra_json.len > 0) sr.extra_json else "{}") catch {};
         rw.writeAll("}\n") catch {};
-        jsonResponse(&req, .ok, rw.buffered());
+        jsonResponse(req, .ok, rw.buffered(), keep_alive);
     } else if (method == .POST and std.mem.eql(u8, path, api.connect_route)) {
-        const body = readRequestBody(&req, alloc) catch {
-            respondError(&req, alloc, .bad_request, "请求体读取失败");
-            return;
+        const body = readRequestBody(req, alloc) catch {
+            respondError(req, alloc, .bad_request, "请求体读取失败", false);
+            return false;
         };
         defer alloc.free(body);
         const serial = extractSerial(alloc, body) catch {
-            respondError(&req, alloc, .internal_server_error, "内部错误");
-            return;
+            respondError(req, alloc, .internal_server_error, "内部错误", keep_alive);
+            return keep_alive;
         };
         defer alloc.free(serial);
         ctx.cfg.engine.connect(serial) catch {
             const msg = ctx.cfg.engine.lastErrorDup(alloc) catch alloc.dupe(u8, "连接失败") catch {
-                respondError(&req, alloc, .internal_server_error, "连接失败");
-                return;
+                respondError(req, alloc, .internal_server_error, "连接失败", keep_alive);
+                return keep_alive;
             };
             defer alloc.free(msg);
-            respondError(&req, alloc, .internal_server_error, msg);
-            return;
+            respondError(req, alloc, .internal_server_error, msg, keep_alive);
+            return keep_alive;
         };
-        jsonResponse(&req, .ok, "{\"ok\":true}\n");
+        jsonResponse(req, .ok, "{\"ok\":true}\n", keep_alive);
     } else if (method == .POST and std.mem.eql(u8, path, api.task_start_route)) {
-        const body = readRequestBody(&req, alloc) catch {
-            respondError(&req, alloc, .bad_request, "请求体读取失败");
-            return;
+        const body = readRequestBody(req, alloc) catch {
+            respondError(req, alloc, .bad_request, "请求体读取失败", false);
+            return false;
         };
         defer alloc.free(body);
         const task_id = extractStringField(alloc, body, "task_id") catch {
-            respondError(&req, alloc, .internal_server_error, "内部错误");
-            return;
+            respondError(req, alloc, .internal_server_error, "内部错误", keep_alive);
+            return keep_alive;
         };
         defer alloc.free(task_id);
         const interval_s = extractStringField(alloc, body, "interval") catch {
-            respondError(&req, alloc, .internal_server_error, "内部错误");
-            return;
+            respondError(req, alloc, .internal_server_error, "内部错误", keep_alive);
+            return keep_alive;
         };
         defer alloc.free(interval_s);
         var interval_ms: i64 = 300;
@@ -498,96 +513,108 @@ pub fn handleConnection(ctx: *ConnectionContext) void {
         } else |_| {}
         ctx.cfg.engine.startTaskJson(task_id, interval_ms, body) catch {
             const msg = ctx.cfg.engine.lastErrorDup(alloc) catch alloc.dupe(u8, "启动任务失败") catch {
-                respondError(&req, alloc, .internal_server_error, "启动任务失败");
-                return;
+                respondError(req, alloc, .internal_server_error, "启动任务失败", keep_alive);
+                return keep_alive;
             };
             defer alloc.free(msg);
-            respondError(&req, alloc, .internal_server_error, msg);
-            return;
+            respondError(req, alloc, .internal_server_error, msg, keep_alive);
+            return keep_alive;
         };
-        jsonResponse(&req, .ok, "{\"ok\":true}\n");
-    } else if (dispatchExtensions(ctx, &req, alloc, method, path, target)) {
+        jsonResponse(req, .ok, "{\"ok\":true}\n", keep_alive);
+    } else if (dispatchExtensions(ctx, req, alloc, method, path, target, keep_alive)) {
         // 游戏包扩展路由已处理。
     } else if (ctx.cfg.notify) |hub| {
         // ---------------- 通知面（可插拔渠道） ----------------
         if (method == .GET and std.mem.eql(u8, path, api.notify_config_route)) {
             const body = hub.configViewJson(alloc) catch {
-                respondError(&req, alloc, .internal_server_error, "通知配置读取失败");
-                return;
+                respondError(req, alloc, .internal_server_error, "通知配置读取失败", keep_alive);
+                return keep_alive;
             };
             defer alloc.free(body);
-            jsonResponse(&req, .ok, body);
+            jsonResponse(req, .ok, body, keep_alive);
         } else if (method == .POST and std.mem.eql(u8, path, api.notify_config_route)) {
-            const body = readRequestBody(&req, alloc) catch {
-                respondError(&req, alloc, .bad_request, "请求体读取失败");
-                return;
+            const body = readRequestBody(req, alloc) catch {
+                respondError(req, alloc, .bad_request, "请求体读取失败", false);
+                return false;
             };
             defer alloc.free(body);
             hub.setConfigJson(alloc, body) catch {
-                respondError(&req, alloc, .bad_request, "通知配置无效");
-                return;
+                respondError(req, alloc, .bad_request, "通知配置无效", keep_alive);
+                return keep_alive;
             };
-            jsonResponse(&req, .ok, "{\"ok\":true}\n");
+            jsonResponse(req, .ok, "{\"ok\":true}\n", keep_alive);
         } else if (method == .GET and std.mem.eql(u8, path, api.notify_status_route)) {
             const body = hub.statusJson(alloc) catch {
-                respondError(&req, alloc, .internal_server_error, "通知状态读取失败");
-                return;
+                respondError(req, alloc, .internal_server_error, "通知状态读取失败", keep_alive);
+                return keep_alive;
             };
             defer alloc.free(body);
-            jsonResponse(&req, .ok, body);
+            jsonResponse(req, .ok, body, keep_alive);
         } else if (method == .POST and std.mem.eql(u8, path, api.notify_test_route)) {
-            const body = readRequestBody(&req, alloc) catch "";
+            var body_ok = true;
+            const body = readRequestBody(req, alloc) catch blk: {
+                body_ok = false;
+                break :blk "";
+            };
             defer if (body.len > 0) alloc.free(body);
             const text = extractStringField(alloc, body, "text") catch alloc.dupe(u8, "") catch "";
             defer if (text.len > 0) alloc.free(text);
             hub.sendTest(if (text.len > 0) text else "飞书通知连通测试");
-            jsonResponse(&req, .ok, "{\"ok\":true}\n");
+            const resp_ka = keep_alive and body_ok;
+            jsonResponse(req, .ok, "{\"ok\":true}\n", resp_ka);
+            return resp_ka;
         } else if (method == .POST and std.mem.eql(u8, path, api.notify_register_begin_route)) {
             const r = notify_feishu.registerBegin(alloc, ctx.cfg.engine.io) catch |err| {
                 var ebuf: [192]u8 = undefined;
                 const emsg = std.fmt.bufPrint(&ebuf, "生成二维码失败: {s}", .{@errorName(err)}) catch "生成二维码失败";
-                respondError(&req, alloc, .internal_server_error, emsg);
-                return;
+                respondError(req, alloc, .internal_server_error, emsg, keep_alive);
+                return keep_alive;
             };
             const body = dtoJson(alloc, r) catch {
-                respondError(&req, alloc, .internal_server_error, "响应生成失败");
-                return;
+                respondError(req, alloc, .internal_server_error, "响应生成失败", keep_alive);
+                return keep_alive;
             };
             defer alloc.free(body);
-            jsonResponse(&req, .ok, body);
+            jsonResponse(req, .ok, body, keep_alive);
         } else if (method == .POST and std.mem.eql(u8, path, api.notify_register_poll_route)) {
-            const body = readRequestBody(&req, alloc) catch {
-                respondError(&req, alloc, .bad_request, "请求体读取失败");
-                return;
+            const body = readRequestBody(req, alloc) catch {
+                respondError(req, alloc, .bad_request, "请求体读取失败", false);
+                return false;
             };
             defer alloc.free(body);
             const session = extractStringField(alloc, body, "session") catch alloc.dupe(u8, "") catch "";
             defer if (session.len > 0) alloc.free(session);
             const r = notify_feishu.registerPoll(alloc, ctx.cfg.engine.io, session) catch {
-                respondError(&req, alloc, .internal_server_error, "轮询失败");
-                return;
+                respondError(req, alloc, .internal_server_error, "轮询失败", keep_alive);
+                return keep_alive;
             };
             if (std.mem.eql(u8, r.state, "success")) {
                 applyRegisteredApp(hub, alloc, r) catch {
-                    respondError(&req, alloc, .internal_server_error, "凭证已取得但保存配置失败");
-                    return;
+                    respondError(req, alloc, .internal_server_error, "凭证已取得但保存配置失败", keep_alive);
+                    return keep_alive;
                 };
             }
             var masked = r;
             masked.app_secret = "";
             const out = dtoJson(alloc, masked) catch {
-                respondError(&req, alloc, .internal_server_error, "响应生成失败");
-                return;
+                respondError(req, alloc, .internal_server_error, "响应生成失败", keep_alive);
+                return keep_alive;
             };
             defer alloc.free(out);
-            jsonResponse(&req, .ok, out);
+            jsonResponse(req, .ok, out, keep_alive);
         } else if (method == .POST and std.mem.eql(u8, path, api.notify_register_cancel_route)) {
-            const body = readRequestBody(&req, alloc) catch "";
+            var body_ok = true;
+            const body = readRequestBody(req, alloc) catch blk: {
+                body_ok = false;
+                break :blk "";
+            };
             defer if (body.len > 0) alloc.free(body);
             const session = extractStringField(alloc, body, "session") catch alloc.dupe(u8, "") catch "";
             defer if (session.len > 0) alloc.free(session);
             notify_feishu.registerCancel(ctx.cfg.engine.io, session);
-            jsonResponse(&req, .ok, "{\"ok\":true}\n");
+            const resp_ka = keep_alive and body_ok;
+            jsonResponse(req, .ok, "{\"ok\":true}\n", resp_ka);
+            return resp_ka;
         } else if (std.mem.eql(u8, path, api.notify_config_route) or
             std.mem.eql(u8, path, api.notify_status_route) or
             std.mem.eql(u8, path, api.notify_test_route) or
@@ -595,9 +622,9 @@ pub fn handleConnection(ctx: *ConnectionContext) void {
             std.mem.eql(u8, path, api.notify_register_poll_route) or
             std.mem.eql(u8, path, api.notify_register_cancel_route))
         {
-            jsonResponse(&req, .method_not_allowed, errorBody(alloc, "method not allowed"));
+            respondError(req, alloc, .method_not_allowed, "method not allowed", keep_alive);
         } else {
-            jsonResponse(&req, .not_found, errorBody(alloc, "not found"));
+            respondError(req, alloc, .not_found, "not found", keep_alive);
         }
     } else if (std.mem.eql(u8, path, api.version_route) or
         std.mem.eql(u8, path, api.game_route) or
@@ -611,10 +638,11 @@ pub fn handleConnection(ctx: *ConnectionContext) void {
         std.mem.eql(u8, path, api.task_stop_route) or
         std.mem.eql(u8, path, api.reload_route))
     {
-        jsonResponse(&req, .method_not_allowed, errorBody(alloc, "method not allowed"));
+        respondError(req, alloc, .method_not_allowed, "method not allowed", keep_alive);
     } else {
-        jsonResponse(&req, .not_found, errorBody(alloc, "not found"));
+        respondError(req, alloc, .not_found, "not found", keep_alive);
     }
+    return keep_alive;
 }
 
 test "extractSerial 解析连接请求体" {

@@ -21,7 +21,8 @@ const plan_mod = @import("plan.zig");
 const presets_mod = @import("presets.zig");
 const support_mod = @import("support.zig");
 const task_farm = @import("task_farm.zig");
-const interlude_strategy = @import("interlude_strategy.zig");
+const strategy_types = @import("strategy_types.zig");
+const strategy_runtime = @import("strategy_runtime.zig");
 const formation_mod = @import("formation.zig");
 const tables_mod = @import("tables.zig");
 
@@ -70,7 +71,9 @@ const Runner = struct {
     failed_titles: [16][128]u8 = @splat(@splat(0)),
     failed_lens: [16]usize = @splat(0),
     failed_count: usize = 0,
-    strategies: ?interlude_strategy.Loaded = null,
+    /// 为 true 时只完成进本编队+战斗，打到战斗结束立即返回，不做战后结算（供 TS 强化任务接管）。
+    stop_before_settle: bool = false,
+    strategies: ?strategy_runtime.Runtime = null,
 
     fn setBufTitle(buf: *[128]u8, len_out: *usize, s: []const u8) void {
         const n = @min(s.len, buf.len);
@@ -165,7 +168,8 @@ const Runner = struct {
             if (r.support_cfg.template.len > 0) alloc.free(r.support_cfg.template);
             r.support_cfg.template = alloc.dupe(u8, opts.support_template) catch &.{};
         }
-        interlude_strategy.refreshCtx(&r.strategies, ctx, opts.config);
+        r.strategies = strategy_runtime.Runtime.init(alloc, ctx.deps.io);
+        if (r.strategies) |*s| s.refreshCtx(ctx, opts.config);
         return r;
     }
 
@@ -178,9 +182,9 @@ const Runner = struct {
         self.support_cfg.deinit(alloc);
     }
 
-    /// 每次进入战斗前检测关卡攻略 JSON 变化（文件改动自动热更新，解析失败保持可用旧表）。
+    /// 每次进入战斗前检测关卡策略包变化（文件改动自动热更新，校验失败保持可用旧版本）。
     fn refreshStrategies(self: *Runner) void {
-        interlude_strategy.refreshCtx(&self.strategies, self.ctx, self.opts.config);
+        if (self.strategies) |*s| s.refreshCtx(self.ctx, self.opts.config);
     }
 
     fn refresh(self: *Runner) bool {
@@ -250,6 +254,13 @@ const Runner = struct {
         // 序章剧情可能有数行；每行要「跳过」+「是」两次，5 次不够（实测启动即停机）。
         while (tries < 36 and !self.ctx.isCancelled()) : (tries += 1) {
             if (!self.refresh()) return false;
+            if (self.detect.findEnemyStatusClose()) |xp| {
+                self.ctx.log("warn", "检测到状态弹窗（敌方状态变化/从者状态数值），点击叉号关闭");
+                const n = vision.toNormalized(xp.x, xp.y);
+                self.ctx.tap(n.x, n.y) catch {};
+                self.sleep(280);
+                continue;
+            }
             if (il.findQuestAbortConfirm(self.ctx)) |yes| {
                 self.ctx.log("warn", "确认关卡中断弹窗，返回关卡选择");
                 keys.tapCenter(self.ctx, .{ .x = yes.x, .y = yes.y, .w = 1, .h = 1 });
@@ -615,8 +626,8 @@ const Runner = struct {
         const alloc = ctx.deps.allocator;
         const text = self.restrictedPanelText() orelse return false;
         defer alloc.free(text);
-        const rows = tables_mod.loadServantList(alloc) catch return false;
-        defer alloc.free(rows);
+        const rows = tables_mod.getServantList();
+        if (rows.len == 0) return false;
         const row = tables_mod.findServantListInText(rows, text) orelse {
             ctx.log("warn", "受限编队未识别出指定从者，无法自动选助战");
             return false;
@@ -829,19 +840,27 @@ const Runner = struct {
     fn fightAndSettle(self: *Runner) FightOutcome {
         const ctx = self.ctx;
         if (!self.refresh()) return .failed;
-        // 若停在敌方「状态变化详细」弹窗，先关掉再判断当前处于战斗/结算哪一步。
+        // 若停在状态弹窗（敌方「状态变化详细」/ 从者「状态数值」），先关掉再判断当前处于战斗/结算哪一步。
         if (self.detect.findEnemyStatusClose()) |xp| {
-            ctx.log("warn", "接管战斗前先关闭敌方状态变化详细弹窗");
+            ctx.log("warn", "接管战斗前先关闭状态弹窗（状态变化/状态数值）");
             const n = vision.toNormalized(xp.x, xp.y);
             ctx.tap(n.x, n.y) catch {};
             self.sleep(250);
             if (!self.refresh()) return .failed;
         }
         if (isInSettle(ctx, &self.detect)) {
+            if (self.stop_before_settle) {
+                ctx.log("warn", "当前已在战斗结算画面，无需再执行编队战斗");
+                return .won;
+            }
             return if (self.finishSettlement(0)) .won else .failed;
         }
         // 启动接管/重进时若停在败北「续关」画面：先走撤退流程，避免被当成未开战的编队页空等超时。
         if (self.detect.isBattleDefeated()) {
+            if (self.stop_before_settle) {
+                ctx.log("error", "当前处于败北/续关画面，无法接管为强化任务战斗");
+                return .failed;
+            }
             ctx.log("warn", "检测到败北/续关画面，自动撤退并记录跳过");
             if (!self.retreatAfterDefeat()) return .failed;
             self.defeated += 1;
@@ -897,7 +916,7 @@ const Runner = struct {
                     var smart: ?formation_mod.SmartSpec = null;
                     if (rule) |r| {
                         if (r.formation.servants.len > 0 or r.formation_skip) {
-                            smart = .{ .servants = r.formation.servants, .equips = r.formation.equips, .skip = r.formation_skip };
+                            smart = .{ .servants = r.formation.servants, .equips = r.formation.equips, .skip = r.formation_skip, .no_support = r.formation.no_support };
                         }
                     }
                     if (!formation_mod.prepareAtFormationPage(ctx, &self.detect, self.opts.formation_mode, self.opts.formation_id, smart, self.opts.formation_fallback_auto, self.opts.formation_fallback_builtin)) return .failed;
@@ -920,6 +939,15 @@ const Runner = struct {
                     if (il.isFadeScreen(ctx) and !il.hasSkip(ctx)) {
                         self.sleep(350);
                         if (expired(ctx, enter_timeout_ms, enter_start)) break;
+                        continue;
+                    }
+                    // 进本等待/加载期间若误点出状态弹窗（从者状态数值/敌方状态变化），立刻点叉号恢复，
+                    // 否则弹窗压暗攻击按钮导致 isTurnBegin 一直为假，白等到 60s 超时停机。
+                    if (self.detect.findEnemyStatusClose()) |xp| {
+                        ctx.log("warn", "进本等待期间检测到状态弹窗（状态变化/状态数值），点击叉号关闭");
+                        const n = vision.toNormalized(xp.x, xp.y);
+                        ctx.tap(n.x, n.y) catch {};
+                        self.sleep(300);
                         continue;
                     }
                     // 进本加载/过场可能持续数秒到二十秒：轻量 tick 只做回合与开战按钮模板检查，
@@ -1025,7 +1053,12 @@ const Runner = struct {
             }
         }
         const is_forced_npc = saw_restriction or team_mod.cache(ctx).forced_npc or (!already_in_battle and !saw_choose_friend);
-        const directive = interlude_strategy.directiveFor(rule, is_forced_npc);
+        if (rule) |r| {
+            if (r.formation.servants.len > 0 and (already_in_battle or saw_restriction or !std.mem.eql(u8, self.opts.formation_mode, "smart"))) {
+                ctx.techLogf("info", "攻略提供编队建议（{d} 人）但本场未经智能编队接管，当前队伍可能不满足推荐编队", .{r.formation.servants.len});
+            }
+        }
+        const directive = strategy_types.directiveFor(rule, is_forced_npc);
         if (directive.guide_name.len > 0) {
             ctx.techLogf("info", "套用关卡攻略[{s}/{s}/{s}]: {s} (npc={} source={s}{s}{s})", .{
                 directive.guide_category,
@@ -1043,12 +1076,16 @@ const Runner = struct {
             });
         }
         const profile = if (directive.force_safe) battle_mod.BattleProfile.safe else task_farm.battleProfile(self.opts.battle_profile);
-        const result = task_farm.fightOnceFull(ctx, self.mode, self.cfg, &self.plan, self.opts.max_turn, profile, directive, self.opts.skip_story, self.progress);
+        const result = task_farm.fightOnceFull(ctx, self.mode, self.cfg, &self.plan, self.opts.max_turn, profile, directive, if (self.strategies) |*s| s else null, self.opts.skip_story, self.progress);
         if (result.exceeded) {
             ctx.log("error", "单场回合数超限，停止幕间");
             return .failed;
         }
         if (!result.won) {
+            if (self.stop_before_settle) {
+                ctx.log("error", "强化任务战斗败北，停止并保留现场");
+                return .failed;
+            }
             ctx.logf("warn", "本场败北，自动撤退并记录跳过: list='{s}' map='{s}'", .{
                 self.last_list_title[0..self.last_list_title_len],
                 self.last_map_title[0..self.last_map_title_len],
@@ -1058,6 +1095,10 @@ const Runner = struct {
             self.recordFailedTitle(self.last_list_title[0..self.last_list_title_len]);
             self.recordFailedTitle(self.last_map_title[0..self.last_map_title_len]);
             return .retreated;
+        }
+        if (self.stop_before_settle) {
+            ctx.logf("info", "强化任务战斗结束，交回 TS 处理结算（回合 {d}）", .{result.turns});
+            return .won;
         }
         return if (self.finishSettlement(result.turns)) .won else .failed;
     }
@@ -1496,6 +1537,26 @@ fn expired(ctx: *const context.Context, timeout_ms: i64, start_ms: i64) bool {
         return true;
     }
     return false;
+}
+
+pub const BattleOnlyResult = enum { won, failed };
+
+/// 仅执行「进本准备（AP/助战/编队）+ 单场自动战斗」，到达结算画面即返回；
+/// 不处理战后结算/返回列表。供 TS 强化任务接入 Zig 战斗使用。
+pub fn runBattleOnly(ctx: *context.Context, opts: task_farm.FarmOptions, quest_title: []const u8, progress: task_farm.Progress) BattleOnlyResult {
+    var r = Runner.init(ctx, opts, progress);
+    defer r.deinit();
+    r.stop_before_settle = true;
+    const title = if (quest_title.len > 0) quest_title else opts.quest_title;
+    if (title.len > 0) {
+        Runner.setBufTitle(&r.last_list_title, &r.last_list_title_len, title);
+    }
+    if (!r.refresh()) return .failed;
+    if (!r.clearDialogs()) return .failed;
+    return switch (r.fightAndSettle()) {
+        .won => .won,
+        else => .failed,
+    };
 }
 
 /// 主入口：返回 true 表示任务正常收尾；false 表示 fail-closed 停机（保留现场）。

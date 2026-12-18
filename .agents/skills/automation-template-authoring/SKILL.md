@@ -27,7 +27,7 @@ description: Author or recalibrate automation image templates safely - choose so
 2. 写入/更新 `games/fgo/templates/<area>/<name>.png` 后调用 `reload_templates`。
 3. 用 `match` / `match_any` 记录：正样本分数（跨帧稳定低于阈值）、负样本分数（远离阈值）、命中中心与 ROI。
 4. 阈值取“正样本最高分 + 余量”与“负样本最低分 - 余量”之间；登记到两组分数与阈值，再更新任务判定常量。
-5. 运行 `zig build`（或 `dev/devbuild.ps1 -Target mcp`）编译确认，按 MCP 流程做一次任务级验证。
+5. 运行 `zig build -Doptimize=ReleaseFast`（或 `dev/devbuild.ps1 -Target mcp`）编译确认，按 MCP 流程做一次任务级验证。
 
 ## 常见反模式
 

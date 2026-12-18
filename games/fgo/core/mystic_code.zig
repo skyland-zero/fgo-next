@@ -52,13 +52,22 @@ pub const Equipped = struct {
 pub fn detectEquipped(ctx: *context.Context, detect: *detect_mod.Detect) ?Equipped {
     _ = detect;
     if (ctx.frame() == null) return null;
-    const alloc = ctx.deps.allocator;
+    if (ctx.ocvReady() == null) return null;
 
-    const rows = battlemeta.loadMysticCodes(alloc) catch {
+    const rows = battlemeta.getMysticCodes();
+    if (rows.len == 0) {
         ctx.techLog("warn", "御主礼装识别：礼装表加载失败");
         return null;
-    };
-    defer if (rows.len > 0) alloc.free(rows);
+    }
+    const store = ctx.deps.templates orelse return null;
+
+    cache_lock.lock();
+    defer cache_lock.unlock();
+    ensureCacheStoreLocked(store);
+    if (!equip_cache_ready) {
+        buildEquipCacheLocked(ctx, rows);
+        equip_cache_ready = true;
+    }
 
     var best_id: i32 = 0;
     var best_name: []const u8 = "";
@@ -66,26 +75,15 @@ pub fn detectEquipped(ctx: *context.Context, detect: *detect_mod.Detect) ?Equipp
     var best_raw: f64 = std.math.inf(f64);
     var any_icon = false;
 
-    for (rows) |row| {
-        // male/female 同一行按候选处理，最终取跨全部候选/尺寸的最低 SQDIFF。
-        const icons = [_][]const u8{ row.male_icon, row.female_icon };
-        for (icons) |icon_name_raw| {
-            if (icon_name_raw.len == 0) continue;
-            const icon_name = stripPngSuffix(icon_name_raw);
-            var src = ctx.templateImage(icon_name) catch continue;
-            defer src.deinit(alloc);
-            any_icon = true;
-
-            const sizes = iconSizes(&src, icon_name);
-            for (sizes.items[0..sizes.len]) |size| {
-                const raw = matchIconAt(ctx, &src, size, team_roi) orelse continue;
-                if (raw < best_raw) {
-                    best_raw = raw;
-                    best_id = row.id;
-                    best_name = row.name;
-                    best_icon = icon_name;
-                }
-            }
+    for (equip_cache.items) |*ce| {
+        any_icon = true;
+        const score = ctx.matchScoreTemplate(&ce.tmpl, team_roi);
+        if (!std.math.isFinite(score)) continue;
+        if (score < best_raw) {
+            best_raw = score;
+            best_id = ce.id;
+            best_name = ce.name;
+            best_icon = ce.icon;
         }
     }
 
@@ -148,29 +146,6 @@ fn addSize(out: *IconSizes, size: Size) void {
     out.len += 1;
 }
 
-fn matchIconAt(ctx: *context.Context, src: *const vision.RgbaImage, size: Size, roi: Rect) ?f64 {
-    if (size.w == 0 or size.h == 0) return null;
-    if (roi.w <= 0 or roi.h <= 0) return null;
-    if (size.w > @as(u32, @intCast(roi.w)) or size.h > @as(u32, @intCast(roi.h))) return null;
-    const alloc = ctx.deps.allocator;
-    var small = ctx.resizeImage(src, size.w, size.h) catch return null;
-    defer small.deinit(alloc);
-    var tmpl = vision.makeTemplate(alloc, &small, "") catch return null;
-    defer vision.deinitTemplate(alloc, &tmpl);
-    const score = ctx.matchEphemeralTemplate(&tmpl, roi);
-    if (!std.math.isFinite(score)) return null;
-    return score;
-}
-
-fn similarityFromScore(sqdiff: f64) f64 {
-    return std.math.clamp(1.0 - sqdiff, 0.0, 1.0);
-}
-
-fn isExtraAreaIcon(icon_name: []const u8) bool {
-    const stem = stripPngSuffix(baseName(icon_name));
-    return std.mem.eql(u8, stem, equip_extra_area_icon);
-}
-
 // ---- 战斗御主技能 ----
 
 /// 御主技能 1..3 的 CD 数字 ROI（MaaFgo 自动战斗_感知.json，1280x720）。
@@ -195,22 +170,27 @@ pub fn isMasterSkillOnCooldown(ctx: *context.Context, skill_index: usize) ?bool 
     if (skill_index >= master_cd_rois.len) return null;
     if (ctx.frame() == null) return null;
     if (ctx.ocvReady() == null) return null;
+    const store = ctx.deps.templates orelse return null;
 
-    const alloc = ctx.deps.allocator;
-    var templates: [digit_template_names.len]vision.Template = undefined;
-    var built: usize = 0;
-    defer {
-        for (templates[0..built]) |*tmpl| vision.deinitTemplate(alloc, tmpl);
-    }
-    for (digit_template_names, 0..) |name, i| {
-        templates[i] = loadGreenMaskedTemplate(ctx, name) catch return null;
-        built = i + 1;
+    cache_lock.lock();
+    defer cache_lock.unlock();
+    ensureCacheStoreLocked(store);
+    if (!digits_cache_ready) {
+        for (digit_template_names, 0..) |name, i| {
+            var tmpl = loadGreenMaskedPrepared(ctx, name) orelse {
+                clearDigitsCacheLocked();
+                return null;
+            };
+            _ = &tmpl;
+            digits_cache[i] = tmpl;
+        }
+        digits_cache_ready = true;
     }
 
     const roi = master_cd_rois[skill_index];
     var best: f64 = std.math.inf(f64);
-    for (templates[0..built]) |*tmpl| {
-        const score = ctx.matchEphemeralTemplate(tmpl, roi);
+    for (&digits_cache) |*tmpl| {
+        const score = ctx.matchScoreTemplate(tmpl, roi);
         if (!std.math.isFinite(score)) continue;
         if (score < best) best = score;
         if (score < digit_match_threshold) {
@@ -242,10 +222,15 @@ pub const master_menu_threshold: f64 = 0.15;
 pub fn masterMenuScore(ctx: *context.Context) ?f64 {
     if (ctx.frame() == null) return null;
     if (ctx.ocvReady() == null) return null;
-    const alloc = ctx.deps.allocator;
-    var tmpl = loadGreenMaskedTemplate(ctx, master_skill_open_template) catch return null;
-    defer vision.deinitTemplate(alloc, &tmpl);
-    const score = ctx.matchEphemeralTemplate(&tmpl, master_skill_menu_roi);
+    const store = ctx.deps.templates orelse return null;
+
+    cache_lock.lock();
+    defer cache_lock.unlock();
+    ensureCacheStoreLocked(store);
+    if (menu_open_cache == null) {
+        menu_open_cache = loadGreenMaskedPrepared(ctx, master_skill_open_template) orelse return null;
+    }
+    const score = ctx.matchScoreTemplate(&menu_open_cache.?, master_skill_menu_roi);
     if (!std.math.isFinite(score)) return null;
     return score;
 }
@@ -317,15 +302,126 @@ inline fn isGreenScreen(p: []const u8) bool {
     return p[1] >= 250 and p[0] <= 5 and p[2] <= 5;
 }
 
-/// 加载带纯绿背景的模板（digits / master_skill_open），把纯绿像素从 mask 中剔除。
-/// 返回的 Template 由调用方 vision.deinitTemplate 释放。
-fn loadGreenMaskedTemplate(ctx: *context.Context, name: []const u8) !vision.Template {
-    const alloc = ctx.deps.allocator;
-    var img = try ctx.templateImage(name);
-    defer img.deinit(alloc);
-    return buildGreenMaskedTemplate(alloc, &img);
+const cache_alloc = std.heap.smp_allocator;
+
+const SpinLock = struct {
+    flag: std.atomic.Value(u8) = .init(0),
+    fn lock(self: *SpinLock) void {
+        while (self.flag.cmpxchgWeak(0, 1, .acquire, .monotonic) != null) {
+            std.atomic.spinLoopHint();
+        }
+    }
+    fn unlock(self: *SpinLock) void {
+        self.flag.store(0, .release);
+    }
+};
+
+const EquipTmplEntry = struct {
+    id: i32,
+    name: []const u8,
+    icon: []const u8,
+    tmpl: vision.Template,
+};
+
+var cache_lock = SpinLock{};
+var cached_store: usize = 0;
+var cached_epoch: u64 = 0;
+var digits_cache: [digit_template_names.len]vision.Template = undefined;
+var digits_cache_ready = false;
+var menu_open_cache: ?vision.Template = null;
+var equip_cache: std.ArrayList(EquipTmplEntry) = .empty;
+var equip_cache_ready = false;
+
+fn clearDigitsCacheLocked() void {
+    if (!digits_cache_ready) return;
+    for (&digits_cache) |*t| vision.deinitTemplate(cache_alloc, t);
+    digits_cache_ready = false;
 }
 
+fn clearEquipCacheLocked() void {
+    for (equip_cache.items) |*ce| {
+        vision.deinitTemplate(cache_alloc, &ce.tmpl);
+        cache_alloc.free(ce.icon);
+    }
+    equip_cache.clearRetainingCapacity();
+    equip_cache_ready = false;
+}
+
+fn ensureCacheStoreLocked(store: *const @import("fgo_next").templates.TemplateStore) void {
+    const ptr = @intFromPtr(store);
+    const ep = store.evictionEpoch();
+    if (cached_store == ptr and cached_epoch == ep) return;
+    clearDigitsCacheLocked();
+    if (menu_open_cache) |*t| {
+        vision.deinitTemplate(cache_alloc, t);
+        menu_open_cache = null;
+    }
+    clearEquipCacheLocked();
+    cached_store = ptr;
+    cached_epoch = ep;
+}
+
+fn prepareWithCacheAlloc(ctx: *context.Context, tmpl: *vision.Template) void {
+    if (ctx.ocvReady()) |m| {
+        tmpl.raw_pinned = true;
+        m.prepareTemplate(tmpl);
+        if (tmpl.prepared != null) vision.dropTemplateRaw(cache_alloc, tmpl);
+    }
+}
+
+fn buildEquipCacheLocked(ctx: *context.Context, rows: []const battlemeta.MysticCodeMeta) void {
+    for (rows) |row| {
+        const icons = [_][]const u8{ row.male_icon, row.female_icon };
+        for (icons) |icon_name_raw| {
+            if (icon_name_raw.len == 0) continue;
+            const icon_name = stripPngSuffix(icon_name_raw);
+            var src = ctx.templateImage(icon_name) catch continue;
+            defer src.deinit(ctx.deps.allocator);
+            const sizes = iconSizes(&src, icon_name);
+            for (sizes.items[0..sizes.len]) |size| {
+                if (size.w == 0 or size.h == 0) continue;
+                if (size.w > @as(u32, @intCast(team_roi.w)) or size.h > @as(u32, @intCast(team_roi.h))) continue;
+                var small = ctx.resizeImage(&src, size.w, size.h) catch continue;
+                defer small.deinit(ctx.deps.allocator);
+                var tmpl = vision.makeTemplate(cache_alloc, &small, "") catch continue;
+                prepareWithCacheAlloc(ctx, &tmpl);
+                const icon_dup = cache_alloc.dupe(u8, icon_name) catch {
+                    vision.deinitTemplate(cache_alloc, &tmpl);
+                    continue;
+                };
+                equip_cache.append(cache_alloc, .{
+                    .id = row.id,
+                    .name = row.name,
+                    .icon = icon_dup,
+                    .tmpl = tmpl,
+                }) catch {
+                    cache_alloc.free(icon_dup);
+                    vision.deinitTemplate(cache_alloc, &tmpl);
+                };
+            }
+        }
+    }
+}
+
+fn loadGreenMaskedPrepared(ctx: *context.Context, name: []const u8) ?vision.Template {
+    var img = ctx.templateImage(name) catch return null;
+    defer img.deinit(ctx.deps.allocator);
+    var tmpl = buildGreenMaskedTemplate(cache_alloc, &img) catch return null;
+    prepareWithCacheAlloc(ctx, &tmpl);
+    return tmpl;
+}
+
+fn similarityFromScore(sqdiff: f64) f64 {
+    return std.math.clamp(1.0 - sqdiff, 0.0, 1.0);
+}
+
+fn isExtraAreaIcon(icon_name: []const u8) bool {
+    const stem = stripPngSuffix(baseName(icon_name));
+    return std.mem.eql(u8, stem, equip_extra_area_icon);
+}
+
+/// 加载带纯绿背景的模板（digits / master_skill_open），把纯绿像素从 mask 中剔除。
+/// 返回的 Template 由调用方 vision.deinitTemplate 释放。
 fn buildGreenMaskedTemplate(alloc: std.mem.Allocator, img: *const vision.RgbaImage) !vision.Template {
     if (img.width == 0 or img.height == 0) return error.EmptyMask;
     const n: usize = @as(usize, img.width) * img.height;

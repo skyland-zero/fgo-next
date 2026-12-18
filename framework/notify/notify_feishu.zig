@@ -619,7 +619,9 @@ fn urlEncode(alloc: std.mem.Allocator, s: []const u8) ![]u8 {
 pub fn registerBegin(alloc: std.mem.Allocator, io: std.Io) !api.NotifyRegisterBegin {
     const form = "action=begin&archetype=PersonalAgent&auth_method=client_secret&request_user_info=open_id%20tenant_brand";
     const form_headers = [_]std.http.Header{.{ .name = "content-type", .value = "application/x-www-form-urlencoded" }};
-    const raw = try postForm(alloc, io, std.fmt.allocPrint(alloc, "{s}/oauth/v1/app/registration", .{accountHost()}) catch return error.OutOfMemory, form, &form_headers);
+    const reg_url = std.fmt.allocPrint(alloc, "{s}/oauth/v1/app/registration", .{accountHost()}) catch return error.OutOfMemory;
+    defer alloc.free(reg_url);
+    const raw = try postForm(alloc, io, reg_url, form, &form_headers);
     defer alloc.free(raw);
     const device_code = try jsonField(alloc, raw, "device_code");
     const user_code = try jsonField(alloc, raw, "user_code");

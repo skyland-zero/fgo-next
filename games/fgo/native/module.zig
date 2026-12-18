@@ -13,6 +13,7 @@ pub const task_meta = [_]fgo.flow_native_registry.TaskMeta{
     .{ .id = "fgo.login", .title = "登录", .description = "启动游戏并推进公告/更新到主界面；argsJson 可选 {pkg,timeout_ms}" },
     .{ .id = "fgo.daily-fp", .title = "每日免费友情池", .description = "执行每日免费友情池抽卡（复用 task_daily.runFp）" },
     .{ .id = "fgo.battle-once", .title = "单场战斗", .description = "从当前战斗界面打完一场（复用 task_farm.fightOnceFull）；每回合开始前调用流程 hooks.onTurn，argsJson 可选 {strategy,max_turns,profile}" },
+    .{ .id = "fgo.rankup-battle", .title = "强化任务编队战斗", .description = "从当前画面完成 AP/苹果、助战、编队、开战并执行 Zig 自动战斗，战斗结束到达结算画面立即返回（不结算）；argsJson 兼容 farm/interlude 选项，可带 quest_title 用于 TS 策略匹配" },
 };
 
 pub fn getTaskMeta() []const fgo.flow_native_registry.TaskMeta {
@@ -26,7 +27,7 @@ pub fn install(host: *fgo.GameHost) void {
 }
 
 pub fn register(host: *fgo.GameHost) void {
-    const handlers = [_]fgo.flow_native_registry.Handler{ runLogin, runDailyFp, runBattleOnce };
+    const handlers = [_]fgo.flow_native_registry.Handler{ runLogin, runDailyFp, runBattleOnce, runRankupBattle };
     inline for (task_meta, handlers) |m, h| {
         host.registerNativeTask(.{
             .id = m.id,
@@ -77,6 +78,20 @@ fn runDailyFp(ctx: *fgo.context.Context, args_json: []const u8) bool {
 }
 
 fn ignoreProgress(_: *anyopaque, _: []const u8, _: i64) void {}
+
+fn runRankupBattle(ctx: *fgo.context.Context, args_json: []const u8) bool {
+    var arena = std.heap.ArenaAllocator.init(ctx.deps.allocator);
+    defer arena.deinit();
+    const opts = tasks.parseFarmOptions(arena.allocator(), args_json) catch {
+        ctx.log("error", "fgo.rankup-battle: argsJson 不是合法 JSON 对象");
+        return false;
+    };
+    var dummy: u8 = 0;
+    const progress = core.task_farm.Progress{ .ptr = &dummy, .set = ignoreProgress };
+    const res = core.task_interlude.runBattleOnly(ctx, opts, opts.quest_title, progress);
+    ctx.logf("info", "fgo.rankup-battle 结束: {s}", .{@tagName(res)});
+    return res == .won;
+}
 
 fn runBattleOnce(ctx: *fgo.context.Context, args_json: []const u8) bool {
     var mode: core.battle.Strategy = .smart;
@@ -141,7 +156,7 @@ fn runBattleOnce(ctx: *fgo.context.Context, args_json: []const u8) bool {
     const plan = core.plan.Plan{};
     var dummy: u8 = 0;
     const progress = core.task_farm.Progress{ .ptr = &dummy, .set = ignoreProgress };
-    const res = core.task_farm.fightOnceFull(ctx, mode, .{}, &plan, max_turns, profile, .{}, skip_story, progress);
+    const res = core.task_farm.fightOnceFull(ctx, mode, .{}, &plan, max_turns, profile, .{}, null, skip_story, progress);
     ctx.logf("info", "fgo.battle-once 结束: won={} turns={d} exceeded={} aborted={}", .{ res.won, res.turns, res.exceeded, res.aborted });
     return res.won and !res.exceeded and !res.aborted;
 }

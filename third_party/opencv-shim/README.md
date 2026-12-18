@@ -46,7 +46,7 @@ pwsh -File third_party/opencv-shim/build_opencv_shim.ps1
 ## ABI（shim.cpp ↔ framework/vision/opencv_shim.zig）
 
 ```c
-int   ocv_abi_version();                    // 6
+int   ocv_abi_version();                    // 7
 int   ocv_set_threads(int threads);         // load 后立刻调 setNumThreads(1)
 void* ocv_create(const unsigned char* rgba, int w, int h, int threads);
 int   ocv_update(void* handle, const unsigned char* rgba, int w, int h);
@@ -62,6 +62,10 @@ int   ocv_match_tmpl(void* handle, void* tmpl,
 int   ocv_count_components(void* handle, void* tmpl,
                            int rx, int ry, int rw, int rh,
                            double threshold, int* outCount);
+int   ocv_match_all(void* handle, void* tmpl,
+                    int rx, int ry, int rw, int rh,
+                    double threshold, int max_count,
+                    double* outScores, int* outX, int* outY, int* outCount);
 int   ocv_resize(const unsigned char* rgba, int w, int h,
                  int nw, int nh, unsigned char* out);
 int   ocv_resize_flipped(const unsigned char* rgba, int w, int h,
@@ -72,6 +76,7 @@ void  ocv_destroy(void* handle);
 ```
 
 - `ocv_create` 内部把帧转 RGB 并持有副本；`threads=0` 用 OpenCV 默认线程数；
+- **ABI v7**：`ocv_match_all` 一次 `cv::matchTemplate` 扫描结果矩阵，收集 `isfinite && < threshold` 的候选，按分数稳定排序后以模板尺寸做 NMS（同模板范围不重叠），再按 y/x 排序输出最多 `max_count`（≤256）项；供 `Context.matchAll` / Flow `ctx.matchAll` 多目标识别使用（如列表锚点）；旧 DLL 缺该符号时调用方返回 `MatchAllUnavailable` fail-closed；
 - **ABI v6**：`ocv_set_threads(threads)` 暴露 `cv::setNumThreads`；Zig 侧 `tryLoad`
   加载成功后立即设 1，避免首次 `ocv_resize(_flipped)`（发生在 Matcher 创建前）按默认
   逻辑核数建出 12 线程 OpenCV 池（空闲 0 CPU 但占 12 个线程）；旧 DLL 缺该符号时跳过；
@@ -90,7 +95,7 @@ void  ocv_destroy(void* handle);
   最小值（2026-12-13 在官方版与裁剪版双双复现，处理方式同 MaaFramework）；
 - `ocv_resize` 是 4 通道 RGBA `INTER_CUBIC`（与 FGO-py `cv2.resize` 同口径）；
 - `ocv_crop` 是 4 通道 RGBA 矩形裁剪（调用方保证区域在界内）；
-- `framework/vision/opencv_shim.zig` 对 v2/v3/v4/v5 符号做**可选绑定**，旧 DLL 缺符号时调用方走旧 shim 入口或返回不可用（缺缩放/裁剪 API 即失败，不回到纯 Zig）。
+- `framework/vision/opencv_shim.zig` 对 v2/v3/v4/v5/v7 符号做**可选绑定**，旧 DLL 缺符号时调用方走旧 shim 入口或返回不可用（缺缩放/裁剪 API 即失败，不回到纯 Zig）。
 
 ## 构建开关
 

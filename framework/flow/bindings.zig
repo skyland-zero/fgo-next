@@ -23,6 +23,11 @@ pub fn hostVtable(vm: *Vm) vm_mod.Host {
         .now_ms_fn = cbNowMs,
         .run_native_fn = cbRunNative,
         .checkpoint_fn = cbCheckpoint,
+        .match_all_fn = cbMatchAll,
+        .ocr_fn = cbOcr,
+        .image_stats_fn = cbImageStats,
+        .image_fingerprint_fn = cbImageFingerprint,
+        .swipe_fn = cbSwipe,
     };
 }
 
@@ -60,32 +65,84 @@ fn cbRefresh(ptr: ?*anyopaque, seq: *u64, w: *u32, h: *u32) callconv(.c) c_int {
     return 0;
 }
 
+fn matchErrorCode(err: anyerror) c_int {
+    return switch (err) {
+        error.InvalidTemplateName => -1,
+        error.MissingTemplateThreshold, error.InvalidTemplateMeta => -2,
+        error.TemplateUnavailable => -3,
+        error.TemplateStoreUnavailable => -4,
+        error.OutOfMemory => -5,
+        error.TemplateNotAllowed => -6,
+        error.MatchAllUnavailable => -7,
+        error.InvalidRoi, error.NoFrame => -8,
+        else => -3,
+    };
+}
+
 fn cbMatch(
     ptr: ?*anyopaque,
     name: [*c]const u8,
     name_len: usize,
     threshold: f64,
+    rx: i32,
+    ry: i32,
+    rw: i32,
+    rh: i32,
     hit_id: *u64,
     score: *f64,
     x: *i32,
     y: *i32,
+    w: *i32,
+    h: *i32,
 ) callconv(.c) c_int {
     const vm = asVm(ptr) orelse return -4;
     if (name == null) return -1;
-    const hit = vm.hostMatch(name[0..name_len], threshold) catch |err| return switch (err) {
-        error.InvalidTemplateName => -1,
-        error.MissingTemplateThreshold, error.InvalidTemplateMeta => -2,
-        error.TemplateUnavailable => -3,
-        error.TemplateStoreUnavailable => -4,
-        error.TemplateNotAllowed => -6,
-        error.OutOfMemory => -5,
-    };
-    const h = hit orelse return 0;
-    hit_id.* = h.id;
-    score.* = h.score;
-    x.* = h.x;
-    y.* = h.y;
+    const hit = vm.hostMatch(name[0..name_len], threshold, rx, ry, rw, rh) catch |err| return matchErrorCode(err);
+    const v = hit orelse return 0;
+    hit_id.* = v.id;
+    score.* = v.score;
+    x.* = v.x;
+    y.* = v.y;
+    w.* = v.w;
+    h.* = v.h;
     return 1;
+}
+
+fn cbMatchAll(
+    ptr: ?*anyopaque,
+    name: [*c]const u8,
+    name_len: usize,
+    threshold: f64,
+    rx: i32,
+    ry: i32,
+    rw: i32,
+    rh: i32,
+    max_count: i32,
+    out_ids: [*]u64,
+    out_scores: [*]f64,
+    out_x: [*]i32,
+    out_y: [*]i32,
+    out_w: [*]i32,
+    out_h: [*]i32,
+    out_count: *i32,
+) callconv(.c) c_int {
+    const vm = asVm(ptr) orelse return -4;
+    if (name == null) return -1;
+    if (max_count < 0) return -1;
+    var hits: [64]vm_mod.Hit = undefined;
+    const cap: usize = @min(@as(usize, @intCast(max_count)), hits.len);
+    const n = vm.hostMatchAll(name[0..name_len], threshold, rx, ry, rw, rh, cap, hits[0..cap]) catch |err| return matchErrorCode(err);
+    var i: usize = 0;
+    while (i < n) : (i += 1) {
+        out_ids[i] = hits[i].id;
+        out_scores[i] = hits[i].score;
+        out_x[i] = hits[i].x;
+        out_y[i] = hits[i].y;
+        out_w[i] = hits[i].w;
+        out_h[i] = hits[i].h;
+    }
+    out_count.* = @intCast(n);
+    return if (n > 0) 1 else 0;
 }
 
 fn cbTapHit(ptr: ?*anyopaque, hit_id: u64) callconv(.c) c_int {
@@ -121,6 +178,54 @@ fn cbRunNative(ptr: ?*anyopaque, task_id: [*c]const u8, task_id_len: usize, args
         error.NativeTaskNotAllowed => -1,
         error.NativeRunnerUnavailable => -2,
         error.NativeTaskFailed => -3,
+    };
+    return 0;
+}
+
+fn cbOcr(ptr: ?*anyopaque, rx: i32, ry: i32, rw: i32, rh: i32, out_buf: [*]u8, out_cap: usize, out_len: *usize) callconv(.c) c_int {
+    const vm = asVm(ptr) orelse return -3;
+    if (out_cap == 0) return -3;
+    const n = vm.hostOcr(rx, ry, rw, rh, out_buf[0..out_cap]) catch |err| return switch (err) {
+        error.OcrNotAllowed => -4,
+        error.InvalidRoi => -1,
+        error.NoFrame => -2,
+        error.OcrTooLarge => -5,
+        else => -3,
+    };
+    out_len.* = n;
+    return 0;
+}
+
+fn cbImageStats(ptr: ?*anyopaque, rx: i32, ry: i32, rw: i32, rh: i32, mean_luma: *f64, median_luma: *f64, mean_sat: *f64, median_sat: *f64, mean_val: *f64, median_val: *f64) callconv(.c) c_int {
+    const vm = asVm(ptr) orelse return -2;
+    const st = vm.hostImageStats(rx, ry, rw, rh) catch |err| return switch (err) {
+        error.InvalidRoi => -1,
+        else => -2,
+    };
+    mean_luma.* = st.mean_luma;
+    median_luma.* = st.median_luma;
+    mean_sat.* = st.mean_sat;
+    median_sat.* = st.median_sat;
+    mean_val.* = st.mean_val;
+    median_val.* = st.median_val;
+    return 0;
+}
+
+fn cbImageFingerprint(ptr: ?*anyopaque, rx: i32, ry: i32, rw: i32, rh: i32, out_hash: *u64) callconv(.c) c_int {
+    const vm = asVm(ptr) orelse return -2;
+    const h = vm.hostImageFingerprint(rx, ry, rw, rh) catch |err| return switch (err) {
+        error.InvalidRoi => -1,
+        else => -2,
+    };
+    out_hash.* = h;
+    return 0;
+}
+
+fn cbSwipe(ptr: ?*anyopaque, x1: f64, y1: f64, x2: f64, y2: f64, ms: i32, hold_ms: i32) callconv(.c) c_int {
+    const vm = asVm(ptr) orelse return -2;
+    vm.hostSwipe(x1, y1, x2, y2, ms, hold_ms) catch |err| return switch (err) {
+        error.InvalidSwipeArgs => -1,
+        else => -2,
     };
     return 0;
 }

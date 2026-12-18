@@ -44,6 +44,8 @@ pub const AdbDevice = struct {
 
     last_mu: std.Io.Mutex = .init,
     last_error: []const u8 = "",
+    decomp_mu: std.Io.Mutex = .init,
+    decomp_buf: std.ArrayList(u8) = .empty,
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io, adb_path: []const u8, serial: []const u8) !*AdbDevice {
         const self = try allocator.create(AdbDevice);
@@ -62,6 +64,7 @@ pub const AdbDevice = struct {
         a.free(self.adb_path);
         a.free(self.serial);
         if (self.last_error.len > 0) a.free(self.last_error);
+        self.decomp_buf.deinit(a);
         a.destroy(self);
     }
 
@@ -85,6 +88,7 @@ pub const AdbDevice = struct {
 
     const vtable: device.VTable = .{
         .screenshot = screenshotFn,
+        .screenshot_into = screenshotIntoFn,
         .tap = tapFn,
         .swipe = swipeFn,
         .key = keyFn,
@@ -175,21 +179,66 @@ pub const AdbDevice = struct {
         self.height.store(@intCast(h), .monotonic);
     }
 
+    fn decompressIntoBuf(self: *AdbDevice, gz: []const u8) device.CallError!ScreencapSlice {
+        self.decomp_buf.clearRetainingCapacity();
+        self.decomp_buf.ensureTotalCapacity(self.allocator, @max(@as(usize, 4096), gz.len * 4)) catch return error.OutOfMemory;
+        var aw: std.Io.Writer.Allocating = .fromArrayList(self.allocator, &self.decomp_buf);
+        defer self.decomp_buf = aw.toArrayList();
+
+        var reader = std.Io.Reader.fixed(gz);
+        var window: [flate.max_window_len]u8 = undefined;
+        var decomp = flate.Decompress.init(&reader, .gzip, &window);
+        _ = decomp.reader.streamRemaining(&aw.writer) catch |err| {
+            return if (err == error.WriteFailed) error.OutOfMemory else error.BadFrame;
+        };
+        return parseScreencapSlice(aw.written());
+    }
+
+    fn setFrameDecodeError(self: *AdbDevice, err: device.CallError) device.CallError {
+        switch (err) {
+            error.BadFrame => self.setLastError("截图解码失败（gzip 或帧头损坏）"),
+            error.OutOfMemory => self.setLastError("解码截图内存不足"),
+            else => {},
+        }
+        return err;
+    }
+
     fn screenshotFn(ptr: *anyopaque, allocator: std.mem.Allocator) device.CallError!vision.RgbaImage {
         const self = selfOf(ptr);
         const argv = [_][]const u8{ self.adb_path, "-s", self.serial, "exec-out", "screencap | gzip -1" };
         const gz = try self.runCapture(&argv, timeout_screenshot);
         defer self.allocator.free(gz);
-        const img = decodeScreencap(allocator, gz) catch |err| {
-            switch (err) {
-                error.BadFrame => self.setLastError("截图解码失败（gzip 或帧头损坏）"),
-                error.OutOfMemory => self.setLastError("解码截图内存不足"),
-                else => {},
-            }
-            return err;
+
+        self.decomp_mu.lockUncancelable(self.io);
+        defer self.decomp_mu.unlock(self.io);
+        const info = self.decompressIntoBuf(gz) catch |err| return self.setFrameDecodeError(err);
+        const pix = allocator.dupe(u8, self.decomp_buf.items[info.off..][0..info.pix_len]) catch {
+            return self.setFrameDecodeError(error.OutOfMemory);
         };
-        self.storeSize(img.width, img.height);
-        return img;
+        self.storeSize(info.w, info.h);
+        return .{ .width = info.w, .height = info.h, .pix = pix };
+    }
+
+    fn screenshotIntoFn(ptr: *anyopaque, allocator: std.mem.Allocator, dst: *vision.RgbaImage) device.CallError!void {
+        const self = selfOf(ptr);
+        const argv = [_][]const u8{ self.adb_path, "-s", self.serial, "exec-out", "screencap | gzip -1" };
+        const gz = try self.runCapture(&argv, timeout_screenshot);
+        defer self.allocator.free(gz);
+
+        self.decomp_mu.lockUncancelable(self.io);
+        defer self.decomp_mu.unlock(self.io);
+        const info = self.decompressIntoBuf(gz) catch |err| return self.setFrameDecodeError(err);
+        if (dst.pix.len != info.pix_len) {
+            if (dst.pix.len > 0) allocator.free(dst.pix);
+            dst.pix = &.{};
+            dst.width = 0;
+            dst.height = 0;
+            dst.pix = allocator.alloc(u8, info.pix_len) catch return self.setFrameDecodeError(error.OutOfMemory);
+        }
+        @memcpy(dst.pix, self.decomp_buf.items[info.off..][0..info.pix_len]);
+        dst.width = info.w;
+        dst.height = info.h;
+        self.storeSize(info.w, info.h);
     }
 
     fn tapFn(ptr: *anyopaque, x: f64, y: f64) device.CallError!void {
@@ -348,6 +397,23 @@ pub fn normToPx(v: f64, dim: i32) i32 {
     return @intFromFloat(clamped * @as(f64, @floatFromInt(dim)));
 }
 
+const ScreencapSlice = struct {
+    w: u32,
+    h: u32,
+    off: usize,
+    pix_len: usize,
+};
+
+fn parseScreencapSlice(raw: []const u8) device.CallError!ScreencapSlice {
+    if (raw.len < 12) return error.BadFrame;
+    const w = std.mem.readInt(u32, raw[0..4], .little);
+    const h = std.mem.readInt(u32, raw[4..8], .little);
+    if (w == 0 or h == 0 or w > 20000 or h > 20000) return error.BadFrame;
+    const pix_len: usize = @intCast(@as(u64, w) * h * 4);
+    if (raw.len < pix_len) return error.BadFrame;
+    return .{ .w = w, .h = h, .off = raw.len - pix_len, .pix_len = pix_len };
+}
+
 /// 解 screencap|gzip：gzip 解压后头 12 字节为 w/h/format，
 /// 像素从「总长 - 4*w*h」处取（对头部格式变化不敏感，MAA 同款做法）。
 pub fn decodeScreencap(allocator: std.mem.Allocator, gz: []const u8) device.CallError!vision.RgbaImage {
@@ -357,17 +423,22 @@ pub fn decodeScreencap(allocator: std.mem.Allocator, gz: []const u8) device.Call
     const raw = decomp.reader.allocRemaining(allocator, .unlimited) catch |err| {
         return if (err == error.OutOfMemory) error.OutOfMemory else error.BadFrame;
     };
-    defer allocator.free(raw);
 
-    if (raw.len < 12) return error.BadFrame;
-    const w = std.mem.readInt(u32, raw[0..4], .little);
-    const h = std.mem.readInt(u32, raw[4..8], .little);
-    if (w == 0 or h == 0 or w > 20000 or h > 20000) return error.BadFrame;
-    const pix_len: usize = @intCast(@as(u64, w) * h * 4);
-    if (raw.len < pix_len) return error.BadFrame;
-    const off = raw.len - pix_len;
-    const pix = allocator.dupe(u8, raw[off..]) catch return error.OutOfMemory;
-    return .{ .width = w, .height = h, .pix = pix };
+    const info = parseScreencapSlice(raw) catch |err| {
+        allocator.free(raw);
+        return err;
+    };
+    if (info.off == 0) return .{ .width = info.w, .height = info.h, .pix = raw };
+    std.mem.copyForwards(u8, raw[0..info.pix_len], raw[info.off..][0..info.pix_len]);
+    const pix = allocator.realloc(raw, info.pix_len) catch {
+        const copy = allocator.dupe(u8, raw[0..info.pix_len]) catch {
+            allocator.free(raw);
+            return error.OutOfMemory;
+        };
+        allocator.free(raw);
+        return .{ .width = info.w, .height = info.h, .pix = copy };
+    };
+    return .{ .width = info.w, .height = info.h, .pix = pix };
 }
 
 test "解析 adb devices 输出" {

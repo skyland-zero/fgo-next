@@ -248,6 +248,69 @@ pub fn findMysticCode(rows: []const MysticCodeMeta, id: i32) ?*const MysticCodeM
     return null;
 }
 
+const cache_alloc = std.heap.smp_allocator;
+var cache_lock: std.atomic.Value(u8) = .init(0);
+
+fn lockCache() void {
+    while (cache_lock.cmpxchgWeak(0, 1, .acquire, .monotonic) != null) {
+        std.atomic.spinLoopHint();
+    }
+}
+
+fn unlockCache() void {
+    cache_lock.store(0, .release);
+}
+
+var battlemeta_rows: []const ServantBattleMeta = &.{};
+var battlemeta_idx: std.AutoHashMapUnmanaged(i32, usize) = .empty;
+var battlemeta_ready = std.atomic.Value(bool).init(false);
+
+pub fn getBattleMeta() []const ServantBattleMeta {
+    if (battlemeta_ready.load(.acquire)) return battlemeta_rows;
+    lockCache();
+    defer unlockCache();
+    if (!battlemeta_ready.load(.monotonic)) {
+        if (loadBattleMeta(cache_alloc)) |rows| {
+            battlemeta_idx.ensureTotalCapacity(cache_alloc, @intCast(rows.len)) catch {};
+            for (rows, 0..) |r, i| battlemeta_idx.putAssumeCapacity(r.id, i);
+            battlemeta_rows = rows;
+        } else |_| {}
+        battlemeta_ready.store(true, .release);
+    }
+    return battlemeta_rows;
+}
+
+pub fn lookupBattleMeta(id: i32) ?*const ServantBattleMeta {
+    const rows = getBattleMeta();
+    const i = battlemeta_idx.get(id) orelse return null;
+    return &rows[i];
+}
+
+var mystic_rows: []const MysticCodeMeta = &.{};
+var mystic_idx: std.AutoHashMapUnmanaged(i32, usize) = .empty;
+var mystic_ready = std.atomic.Value(bool).init(false);
+
+pub fn getMysticCodes() []const MysticCodeMeta {
+    if (mystic_ready.load(.acquire)) return mystic_rows;
+    lockCache();
+    defer unlockCache();
+    if (!mystic_ready.load(.monotonic)) {
+        if (loadMysticCodes(cache_alloc)) |rows| {
+            mystic_idx.ensureTotalCapacity(cache_alloc, @intCast(rows.len)) catch {};
+            for (rows, 0..) |r, i| mystic_idx.putAssumeCapacity(r.id, i);
+            mystic_rows = rows;
+        } else |_| {}
+        mystic_ready.store(true, .release);
+    }
+    return mystic_rows;
+}
+
+pub fn lookupMysticCode(id: i32) ?*const MysticCodeMeta {
+    const rows = getMysticCodes();
+    const i = mystic_idx.get(id) orelse return null;
+    return &rows[i];
+}
+
 test "battlemeta 解析与查找" {
     const alloc = std.testing.allocator;
     const rows = try loadBattleMeta(alloc);

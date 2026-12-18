@@ -20,6 +20,16 @@ pub const MetaError = error{ InvalidMeta, OutOfMemory };
 
 const max_template_bytes: usize = 64 << 20;
 const max_meta_bytes: usize = 64 << 10;
+const max_cache_entries: usize = 512;
+const max_cache_bytes: usize = 48 << 20;
+const max_meta_entries: usize = 1024;
+
+const CacheEntry = struct {
+    tmpl: *vision.Template,
+    bytes: usize,
+    last_used: u64,
+    pinned: bool = false,
+};
 
 const MetaCacheEntry = struct {
     threshold: ?f64 = null,
@@ -36,7 +46,10 @@ pub const TemplateStore = struct {
     /// 区服子目录名（""=只用基底目录；"cn"/"jp"/"na"/"tw" 时优先子目录）。
     region: []const u8 = "",
     mutex: std.Io.Mutex = .init,
-    cache: std.StringHashMap(*vision.Template),
+    cache: std.StringHashMap(CacheEntry),
+    cache_bytes: usize = 0,
+    cache_clock: u64 = 0,
+    eviction_epoch: std.atomic.Value(u64) = .init(0),
     /// 模板 <name>.meta.json 的阈值缓存（与图片缓存同生命周期，reload 清空）。
     meta_cache: std.StringHashMap(MetaCacheEntry),
     /// 最近一次 reload 数到的模板图片文件数。
@@ -65,18 +78,51 @@ pub const TemplateStore = struct {
         self.meta_cache.deinit();
     }
 
+    pub fn evictionEpoch(self: *const TemplateStore) u64 {
+        return self.eviction_epoch.load(.acquire);
+    }
+
     /// 调用方须已持锁：释放全部缓存条目并清空。
     fn clearLocked(self: *TemplateStore) void {
+        if (self.cache.count() > 0) _ = self.eviction_epoch.fetchAdd(1, .release);
         var it = self.cache.iterator();
         while (it.next()) |entry| {
             self.allocator.free(entry.key_ptr.*);
-            vision.deinitTemplate(self.allocator, entry.value_ptr.*);
-            self.allocator.destroy(entry.value_ptr.*);
+            vision.deinitTemplate(self.allocator, entry.value_ptr.tmpl);
+            self.allocator.destroy(entry.value_ptr.tmpl);
         }
         self.cache.clearRetainingCapacity();
+        self.cache_bytes = 0;
         var mit = self.meta_cache.iterator();
         while (mit.next()) |entry| self.allocator.free(entry.key_ptr.*);
         self.meta_cache.clearRetainingCapacity();
+    }
+
+    /// 持锁下按近似 LRU 淘汰非 pinned 模板，控制常驻上限。
+    fn evictIfNeededLocked(self: *TemplateStore, incoming_bytes: usize) void {
+        var evicted = false;
+        while (self.cache.count() >= max_cache_entries or
+            (self.cache.count() > 0 and self.cache_bytes + incoming_bytes > max_cache_bytes))
+        {
+            var oldest_key: ?[]const u8 = null;
+            var oldest_tick: u64 = std.math.maxInt(u64);
+            var it = self.cache.iterator();
+            while (it.next()) |kv| {
+                if (kv.value_ptr.pinned) continue;
+                if (kv.value_ptr.last_used < oldest_tick) {
+                    oldest_tick = kv.value_ptr.last_used;
+                    oldest_key = kv.key_ptr.*;
+                }
+            }
+            const victim_key = oldest_key orelse break;
+            const removed = self.cache.fetchRemove(victim_key) orelse break;
+            self.cache_bytes -|= removed.value.bytes;
+            self.allocator.free(removed.key);
+            vision.deinitTemplate(self.allocator, removed.value.tmpl);
+            self.allocator.destroy(removed.value.tmpl);
+            evicted = true;
+        }
+        if (evicted) _ = self.eviction_epoch.fetchAdd(1, .release);
     }
 
     /// 热重载：清空已加载缓存并重新扫描目录计数。返回数到的文件数（目录不存在记 0）。
@@ -111,9 +157,11 @@ pub const TemplateStore = struct {
     /// （reload 后失效）；第二次调用命中同一指针。
     pub fn load(self: *TemplateStore, name: []const u8) TemplateError!*vision.Template {
         self.mutex.lockUncancelable(self.io);
-        if (self.cache.get(name)) |hit| {
+        if (self.cache.getPtr(name)) |hit| {
+            self.cache_clock += 1;
+            hit.last_used = self.cache_clock;
             self.mutex.unlock(self.io);
-            return hit;
+            return hit.tmpl;
         }
         self.mutex.unlock(self.io);
 
@@ -160,16 +208,26 @@ pub const TemplateStore = struct {
         // 双重检查：解码期间另一线程可能已放入同名条目，保留先到者。
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        if (self.cache.get(name)) |existing| {
+        if (self.cache.getPtr(name)) |existing| {
             self.allocator.free(rgb);
             self.allocator.free(mask);
             self.allocator.destroy(tmpl);
-            return existing;
+            self.cache_clock += 1;
+            existing.last_used = self.cache_clock;
+            return existing.tmpl;
         }
+        const entry_bytes: usize = total * 4 + 256;
+        self.evictIfNeededLocked(entry_bytes);
         const key = self.allocator.dupe(u8, name) catch return error.OutOfMemory;
         errdefer self.allocator.free(key);
         tmpl.name = key;
-        self.cache.put(key, tmpl) catch return error.OutOfMemory;
+        self.cache_clock += 1;
+        self.cache.put(key, .{
+            .tmpl = tmpl,
+            .bytes = entry_bytes,
+            .last_used = self.cache_clock,
+        }) catch return error.OutOfMemory;
+        self.cache_bytes += entry_bytes;
         return tmpl;
     }
 
@@ -179,6 +237,11 @@ pub const TemplateStore = struct {
         const t = try self.load(name);
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
+        if (self.cache.getPtr(name)) |e| {
+            e.pinned = true;
+            self.cache_clock += 1;
+            e.last_used = self.cache_clock;
+        }
         if (t.raw_pinned) return t;
         const total: usize = @as(usize, t.width) * t.height;
         if (t.rgb.len >= total * 3 and t.mask.len >= total) {
@@ -406,6 +469,11 @@ pub const TemplateStore = struct {
         if (self.meta_cache.get(name)) |e| {
             if (e.malformed) return error.InvalidMeta;
             return e.threshold;
+        }
+        if (self.meta_cache.count() >= max_meta_entries) {
+            var mit = self.meta_cache.iterator();
+            while (mit.next()) |kv| self.allocator.free(kv.key_ptr.*);
+            self.meta_cache.clearRetainingCapacity();
         }
         const key = self.allocator.dupe(u8, name) catch return error.OutOfMemory;
         self.meta_cache.put(key, entry) catch {

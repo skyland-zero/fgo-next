@@ -14,7 +14,7 @@
 ## 构建与运行
 
 ```powershell
-zig build                       # 同时产出 zig-out/bin/automation-mcp.exe 与 automation-server.exe
+zig build -Doptimize=ReleaseFast # 同时产出 zig-out/bin/automation-mcp.exe 与 automation-server.exe（本地调试统一 ReleaseFast）
 zig-out\bin\automation-mcp.exe `
   -game games/fgo `
   -device 127.0.0.1:16384       # 可选：启动即连接设备
@@ -127,7 +127,7 @@ OpenCode（`opencode.json`）：
 - `automation-mcp-debug`：MCP 调试/任务开发标准循环与识别/点击/付费石/fail-closed 纪律
 - `automation-template-authoring`：模板来源许可、字芯 mask、正负样本对拍与阈值登记
 - `automation-task-testing`：按行为边界选验证方式、正负样本、复跑与失败证据、单测纪律
-- `automation-build-env`：devbuild 增量/ReleaseFast 恢复、运行参数、MuMu 设备与进程互斥
+- `automation-build-env`：devbuild 单目标 ReleaseFast、TS 热重载、运行参数、MuMu 设备与进程互斥
 
 > 任务说明：`roster-scan`（整理从者详情）每次读完一名从者即原子写入
 > `<output>.checkpoint.json`；中途失败/取消后用同一 `output` 重启会自动恢复并跳过已完成条目，

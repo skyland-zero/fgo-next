@@ -712,6 +712,18 @@ data: {"kind":"frame","seq":77,"time":"…"}
   - 协议/UI：`protocol_version=2`；鉴权头 `X-Api-Token`；新增 `GET /api/game`；WS hello `protocol=2/server="automation"` 与通用 `invoke` 命令；UI 改读 `status.game.state`、`/api/game` 事件目录与 `probe_ap` capability，存储键迁移至 `automation_*`（保留旧键读取兼容），nsh 配置/标题/文案去 FGO 化。
   - 命名/工具/文档：exe `automation-server/mcp`、DLL `automation_stb`/`automation_opencv_shim`、`AUTOMATION_*` 环境变量、`automation://skills/` URI、`.agents/skills/automation-*`、dev 脚本与文档同步；`flow-types` 读取 `game.json` 的 `flowTypes` 合并 `games/fgo/types/flow_ext.d.ts` 生成 `games/fgo/types/fgo.d.ts`。
   - **验证**：`zig build flow-types` exit 0（3158 字节，3 native tasks，合并 TurnHook 类型）；`zig build --prefix <temp>` exit 0；`nsh check` exit 0；`zig fmt --check` 对改动 Zig 文件通过；临时 `automation-server`（`-token testtoken`）实测 HTTP 401/version/game/status/reload 与 WS hello/snapshot/invoke `probe_ap` 正常；临时 `automation-mcp -game games/fgo` 实测 initialize/tools(39)/resources(`automation://skills/*`)/status(game state)/list_skills/get_formations 正常；隔离 `LOCALAPPDATA` 实测旧 `fgo-next\formations.json` 迁移到 `automation\` 且 API 可读；未跑单元测试。
+- ✅ **TS 战斗策略迁移 + 战斗波次/回合 hook（2026-12-18）**：
+  - 策略源迁入 `games/fgo/strategies/`（types/helpers + interlude 34 / advanced 54 / main_story 48 / liberation 2 / rank_up 2 = 140 条，其中 advanced 拆出 5 个 onTurn 特例文件；新增阿摩耳〔卡莲〕特例）；`bun dev/build_strategies.ts` 打包 `dist/manifest.json` + 5 个 `<category>.js`；`node dev/validate_strategies.mjs` 通过（140 条、0 警告）。
+  - 新增 `framework/flow/strategy_vm.zig`（复用 flow_quickjs.dll，纯 JSON 调度，stub host 无设备能力）与 `games/fgo/core/strategy_types.zig` / `strategy_runtime.zig`；删除 `interlude_strategy.zig`、`tables/quest_strategies.json`、`dev/validate_quest_strategies.mjs` 及 `build.zig` 对应匿名导入；`config` 选项/重载/查询文案改为策略包路径。
+  - 战斗接入：`Battle.init` 应用 `onBattleStart`；`Turn.runTurn` 状态捕获后按波次触发 `onWaveStart`（patch 持久本波次）、每回合触发 `onTurn`（仅当前回合）；状态快照 v1（turn/stage/party np/enemies hp·职阶·名字）；`DirectivePatch` 白名单/范围校验与原子合并；无 hook 不构建状态不调用 JS。`SmartSpec` 增 `no_support`。
+  - **验证**：旧 139 条规则经 Node 对拍 0 diff；MCP `strategy_match` 逐条命中 139/139；5 个 advanced onTurn hook 经 QuickJS 实测输出预期 patch；`devbuild -Target mcp/server` 编译通过；未跑单元测试。
+
+- ✅ **Flow 框架扩展 + 强化任务（rankup）TS 全链路实机跑通（2026-12-18）**：
+  - OpenCV shim 新增 `ocv_match_all`（阈值内 NMS，ABI 7）并重编 `automation_opencv_shim.dll/.lib`，同步 `build_opencv_shim.ps1`/`work/build_shim.bat` 导出与 README；`Matcher.matchAll`/`Context.matchAll` 返回按 y/x 排序的命中。
+  - FlowContext/桥接 ABI 5：`match`/`matchAny`/`waitFor` 支持 ROI；新增 `matchAll`、`ocr(roi)`（manifest `capabilities.ocr` 显式开启）、`imageStats`、`imageFingerprint`、`swipe`、`ctx.options`；Hit 增 `w/h` 且 token 绑定 `frame_gen`（修复 `tapHit` 坐标未归一化）；manifest 支持顶层 `options` 元数据并输出到 `list_flows`；`zig build flow-types` 更新 `games/fgo/types/fgo.d.ts`。
+  - Zig 新增 native op `fgo.rankup-battle`（`task_interlude.runBattleOnly`）：复用幕间 Runner 完成 AP/助战/编队/开战 + `fightOnceFull`，胜利抵达结算立即返回，不做结算；`games/fgo/flows/rankup_quest/` 在 TS 中完成启动接管、迦门→强化任务导航、列表扫描、选关、战后结算回列表、循环计次，参数面与 farm/interlude 对齐。
+  - 自采模板 `games/fgo/templates/rankup/{page_title,gate_entry,row_anchor,locked_anchor}.png`（全部 MuMu 实机截图，字芯+描边/对比轮廓，登记正负分数）；列表选关按「任务进行度」最右箭头 `imageStats.medianSat` 区分蓝色已打满（~101 跳过）与灰色未打（~43 可选），整卡置灰 / 无「强化关卡」锚点行不参与点击；回顶/到底用 `row_anchor`+`locked_anchor` 纵坐标布局签名（实测 `imageFingerprint` 受卡片闪光动画影响不可用于稳定判定）。
+  - **验证**：实机 `flow:rankup_quest` 完整一轮（max_challenges=1）成功：列表回顶→选中喀耳刻2（进度饱和度 43）→助战/编队→Zig 战斗 5 回合胜利→TS 结算确认回到列表→计次 1/1，全程 7m44s；战后喀耳刻2进度打满并从列表消失；另一轮支援页启动接管同样胜利；扫描探针验证从列表底部回顶（31 次滑动 89s，布局签名稳定）与逐页到底（27 页签名变化至底部稳定）；`bun dev/build_flows.ts`、`zig build`、`zig build flow-types`、`pwsh dev/devbuild.ps1 -Target mcp` 通过；按纪律未跑单元测试。
 
 ## 5. 编译与资源纪律
 

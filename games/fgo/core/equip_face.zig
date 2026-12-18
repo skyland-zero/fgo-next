@@ -13,6 +13,7 @@ const std = @import("std");
 const context = @import("fgo_next").context;
 const vision = @import("fgo_next").vision;
 const tables = @import("tables.zig");
+const servant_face = @import("servant_face.zig");
 
 const Rect = vision.Rect;
 pub const Allocator = std.mem.Allocator;
@@ -38,57 +39,10 @@ pub const Result = struct {
     reason: []const u8 = "",
 };
 
-fn sampleBilinearRgb(src: []const u8, sw: usize, sh: usize, sx_in: f64, sy_in: f64, out: *[3]f32) void {
-    const x = std.math.clamp(sx_in, 0, @as(f64, @floatFromInt(sw - 1)));
-    const y = std.math.clamp(sy_in, 0, @as(f64, @floatFromInt(sh - 1)));
-    const x0: usize = @intFromFloat(@floor(x));
-    const y0: usize = @intFromFloat(@floor(y));
-    const x1 = @min(x0 + 1, sw - 1);
-    const y1 = @min(y0 + 1, sh - 1);
-    const fx: f32 = @floatCast(x - @as(f64, @floatFromInt(x0)));
-    const fy: f32 = @floatCast(y - @as(f64, @floatFromInt(y0)));
-    const p00 = src[(y0 * sw + x0) * 4 ..][0..3];
-    const p10 = src[(y0 * sw + x1) * 4 ..][0..3];
-    const p01 = src[(y1 * sw + x0) * 4 ..][0..3];
-    const p11 = src[(y1 * sw + x1) * 4 ..][0..3];
-    for (0..3) |c| {
-        const top = @as(f32, @floatFromInt(p00[c])) * (1 - fx) + @as(f32, @floatFromInt(p10[c])) * fx;
-        const bot = @as(f32, @floatFromInt(p01[c])) * (1 - fx) + @as(f32, @floatFromInt(p11[c])) * fx;
-        out[c] = top * (1 - fy) + bot * fy;
-    }
-}
-
 /// 把源图矩形 (rx,ry,rw,rh)（浮点像素坐标）双线性缩到 48x20，拼接 RGB 后
 /// 减全局均值 + L2 归一化写入 out（长度须 >= feature_len）。
 pub fn fillFeatureRect(img: *const vision.RgbaImage, rx: f64, ry: f64, rw: f64, rh: f64, out: []f32) bool {
-    if (out.len < feature_len or rw <= 0 or rh <= 0 or img.width == 0 or img.height == 0) return false;
-    const sw: usize = img.width;
-    const sh: usize = img.height;
-    var idx: usize = 0;
-    for (0..feat_h) |j| {
-        const sy = ry + ((@as(f64, @floatFromInt(j)) + 0.5) * rh / @as(f64, feat_h)) - 0.5;
-        for (0..feat_w) |i| {
-            const sx = rx + ((@as(f64, @floatFromInt(i)) + 0.5) * rw / @as(f64, feat_w)) - 0.5;
-            var px: [3]f32 = .{ 0, 0, 0 };
-            sampleBilinearRgb(img.pix, sw, sh, sx, sy, &px);
-            out[idx] = px[0];
-            out[idx + 1] = px[1];
-            out[idx + 2] = px[2];
-            idx += 3;
-        }
-    }
-    var mean: f32 = 0;
-    for (out[0..feature_len]) |v| mean += v;
-    mean /= @floatFromInt(feature_len);
-    var norm2: f32 = 0;
-    for (out[0..feature_len]) |*v| {
-        v.* -= mean;
-        norm2 += v.* * v.*;
-    }
-    if (norm2 <= 1e-6) return false;
-    const inv = 1.0 / @sqrt(norm2);
-    for (out[0..feature_len]) |*v| v.* *= inv;
-    return true;
+    return servant_face.fillNormalizedRgbFeatureRect(feat_w, feat_h, img, rx, ry, rw, rh, out);
 }
 
 pub fn fillRegionFeature(img: *const vision.RgbaImage, region: Rect, out: []f32) bool {
@@ -117,11 +71,7 @@ pub fn templateFeature(ctx: *const Ctx, alloc: Allocator, name: []const u8, out:
 }
 
 pub fn cosine(a: []const f32, b: []const f32) f32 {
-    var dot: f32 = 0;
-    const n = @min(a.len, b.len);
-    var i: usize = 0;
-    while (i < n) : (i += 1) dot += a[i] * b[i];
-    return dot;
+    return servant_face.cosine(a, b);
 }
 
 /// 在当前帧的 region 内（实机卡面图块）对 EquipListRow 候选做颜色特征识别。

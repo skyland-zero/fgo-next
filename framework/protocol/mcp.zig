@@ -148,8 +148,8 @@ const tool_defs = [_]ToolDef{
         .schema = "{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"x\":{\"type\":\"integer\",\"default\":0},\"y\":{\"type\":\"integer\",\"default\":0},\"w\":{\"type\":\"integer\",\"default\":1280},\"h\":{\"type\":\"integer\",\"default\":720},\"threshold\":{\"type\":\"number\",\"default\":0.05},\"timeout_ms\":{\"type\":\"integer\",\"default\":10000},\"interval_ms\":{\"type\":\"integer\",\"default\":300}},\"required\":[\"name\"]}",
     },
     .{ .name = "events", .description = "读取引擎事件环（log/status/frame），用于观察任务日志", .schema = "{\"type\":\"object\",\"properties\":{\"after_id\":{\"type\":\"integer\",\"default\":0},\"limit\":{\"type\":\"integer\",\"default\":50}}}" },
-    .{ .name = "reload_templates", .description = "热重载模板目录与攻略校验，返回加载数量", .schema = "{\"type\":\"object\",\"properties\":{}}" },
-    .{ .name = "reload_strategies", .description = "校验并热重载关卡攻略 JSON，返回规则数量", .schema = "{\"type\":\"object\",\"properties\":{\"config\":{\"type\":\"string\",\"description\":\"可选攻略 JSON 路径，为空则使用游戏包默认攻略库\"}}}" },
+    .{ .name = "reload_templates", .description = "热重载模板目录与策略包校验，返回加载数量", .schema = "{\"type\":\"object\",\"properties\":{}}" },
+    .{ .name = "reload_strategies", .description = "校验并热重载 TS 策略包（bundle/manifest），返回规则数量", .schema = "{\"type\":\"object\",\"properties\":{\"config\":{\"type\":\"string\",\"description\":\"可选策略包目录/ manifest 路径，为空则使用游戏包默认 dist\"}}}" },
     .{ .name = "publish_log", .description = "向事件环写一条日志，用于给调试会话打标记", .schema = "{\"type\":\"object\",\"properties\":{\"level\":{\"type\":\"string\",\"default\":\"info\"},\"message\":{\"type\":\"string\"}},\"required\":[\"message\"]}" },
 };
 
@@ -770,7 +770,7 @@ const Server = struct {
         }
         if (std.mem.eql(u8, name, "reload_templates")) {
             const n = self.eng.reloadTemplates() catch return self.failText(a, "模板重载失败");
-            const sr = self.eng.reloadStrategies(self.alloc, "") catch return self.failText(a, "关卡攻略 JSON 校验失败");
+            const sr = self.eng.reloadStrategies(self.alloc, "") catch return self.failText(a, "关卡策略包校验失败");
             defer if (sr.extra_json.len > 0) self.alloc.free(sr.extra_json);
             const game_val = parseGameExtra(a, sr.extra_json);
             var r: Obj = .empty;
@@ -782,7 +782,7 @@ const Server = struct {
         }
         if (std.mem.eql(u8, name, "reload_strategies")) {
             const custom = getStr(args, "config") orelse "";
-            const sr = self.eng.reloadStrategies(self.alloc, custom) catch return self.failText(a, "关卡攻略 JSON 校验失败");
+            const sr = self.eng.reloadStrategies(self.alloc, custom) catch return self.failText(a, "关卡策略包校验失败");
             defer if (sr.extra_json.len > 0) self.alloc.free(sr.extra_json);
             const game_val = parseGameExtra(a, sr.extra_json);
             var r: Obj = .empty;

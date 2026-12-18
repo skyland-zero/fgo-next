@@ -122,6 +122,7 @@ pub const Hub = struct {
     mutex: std.Io.Mutex = .init,
     cond: std.Io.Condition = .init,
     queue: std.ArrayList(OwnedMessage) = .empty,
+    queue_head: usize = 0,
     channels: std.ArrayList(Channel) = .empty,
     thread: ?std.Thread = null,
     stop: std.atomic.Value(bool) = .init(false),
@@ -156,7 +157,7 @@ pub const Hub = struct {
             self.thread = null;
         }
         self.clearChannels();
-        for (self.queue.items) |*m| m.deinit(self.allocator);
+        for (self.queue.items[self.queue_head..]) |*m| m.deinit(self.allocator);
         self.queue.deinit(self.allocator);
         self.channels.deinit(self.allocator);
         self.builders.deinit(self.allocator);
@@ -434,7 +435,7 @@ pub const Hub = struct {
         const tick_timeout: std.Io.Timeout = .{ .duration = .{ .raw = .fromMilliseconds(500), .clock = .awake } };
         while (!self.stop.load(.acquire)) {
             self.mutex.lockUncancelable(self.io);
-            if (self.queue.items.len == 0) {
+            if (self.queue.items.len <= self.queue_head) {
                 self.cond.waitTimeout(self.io, &self.mutex, tick_timeout) catch {};
             }
             // 周期回调：飞书等渠道按自身配置的间隔检查新日志（持锁保证配置重建互斥）。
@@ -444,11 +445,21 @@ pub const Hub = struct {
                     if (ch.vt.tickFn) |f| f(ch.ptr, self, now_ms);
                 }
             }
-            if (self.queue.items.len == 0) {
+            if (self.queue.items.len <= self.queue_head) {
                 self.mutex.unlock(self.io);
                 continue;
             }
-            var msg = self.queue.orderedRemove(0);
+            var msg = self.queue.items[self.queue_head];
+            self.queue_head += 1;
+            if (self.queue_head >= self.queue.items.len) {
+                self.queue.clearRetainingCapacity();
+                self.queue_head = 0;
+            } else if (self.queue_head >= 32 and self.queue_head * 2 >= self.queue.items.len) {
+                const rem = self.queue.items.len - self.queue_head;
+                std.mem.copyForwards(OwnedMessage, self.queue.items[0..rem], self.queue.items[self.queue_head..]);
+                self.queue.items.len = rem;
+                self.queue_head = 0;
+            }
             const view: Message = .{ .kind = msg.kind, .label = msg.label, .title = msg.title, .text = msg.text, .time = msg.time };
             // 持锁投递：配置重建与发送互斥，避免渠道对象在使用中被释放。
             for (self.channels.items) |ch| {

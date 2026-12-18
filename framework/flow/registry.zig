@@ -251,7 +251,9 @@ pub const Registry = struct {
             try api.writeJsonStringContent(w, en.manifest.description);
             try w.writeAll("\",\"group\":\"");
             try api.writeJsonStringContent(w, en.manifest.group);
-            try w.print("\",\"memory_mb\":{d},\"stack_kb\":{d},\"max_run_ms\":{d}}}", .{
+            try w.print("\",\"ocr\":{},\"options\":{s},\"memory_mb\":{d},\"stack_kb\":{d},\"max_run_ms\":{d}}}", .{
+                en.manifest.ocr,
+                en.manifest.options_json,
                 en.manifest.limits.memory_mb,
                 en.manifest.limits.stack_kb,
                 en.manifest.limits.max_run_ms,

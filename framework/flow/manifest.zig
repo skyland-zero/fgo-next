@@ -36,6 +36,10 @@ pub const Manifest = struct {
     templates: [][]u8,
     native_tasks: [][]u8,
     limits: Limits = .{},
+    /// 是否允许流程调用 ctx.ocr（动态文本才允许；默认 false）。
+    ocr: bool = false,
+    /// flow.json 顶层 options 元数据（JSON 数组文本，供 list_flows/文档展示）。
+    options_json: []u8,
 
     pub fn deinit(self: *Manifest, allocator: std.mem.Allocator) void {
         allocator.free(self.id);
@@ -46,6 +50,7 @@ pub const Manifest = struct {
         if (self.templates.len > 0) allocator.free(self.templates);
         for (self.native_tasks) |s| allocator.free(s);
         if (self.native_tasks.len > 0) allocator.free(self.native_tasks);
+        allocator.free(self.options_json);
         self.* = undefined;
     }
 
@@ -78,6 +83,8 @@ pub const Manifest = struct {
         errdefer freeList(allocator, templates);
         const native_tasks = try cloneList(allocator, self.native_tasks);
         errdefer freeList(allocator, native_tasks);
+        const options_json = allocator.dupe(u8, self.options_json) catch return error.OutOfMemory;
+        errdefer allocator.free(options_json);
         return .{
             .id = id,
             .title = title,
@@ -86,6 +93,8 @@ pub const Manifest = struct {
             .templates = templates,
             .native_tasks = native_tasks,
             .limits = self.limits,
+            .ocr = self.ocr,
+            .options_json = options_json,
         };
     }
 };
@@ -197,12 +206,31 @@ pub fn parse(allocator: std.mem.Allocator, folder_id: []const u8, bytes: []const
         if (native_tasks.len > 0) allocator.free(native_tasks);
     }
     var limits = Limits{};
+    var ocr = false;
+    var options_json: []u8 = &.{};
+    errdefer if (options_json.len > 0) allocator.free(options_json);
+    if (obj.get("options")) |opts_v| {
+        if (opts_v != .array) return fail();
+        if (opts_v.array.items.len > 64) return fail();
+        const text = std.json.Stringify.valueAlloc(allocator, opts_v, .{}) catch return fail();
+        if (text.len > 16384) {
+            allocator.free(text);
+            return fail();
+        }
+        options_json = text;
+    } else {
+        options_json = allocator.dupe(u8, "[]") catch return error.OutOfMemory;
+    }
 
     if (obj.get("capabilities")) |caps_v| {
         if (caps_v != .object) return fail();
         const caps = caps_v.object;
         templates = try stringArray(caps, "templates", allocator);
         native_tasks = try stringArray(caps, "native_tasks", allocator);
+        if (caps.get("ocr")) |ocr_v| {
+            if (ocr_v != .bool) return fail();
+            ocr = ocr_v.bool;
+        }
         if (caps.get("limits")) |lim_v| {
             if (lim_v != .object) return fail();
             const lim = lim_v.object;
@@ -226,6 +254,7 @@ pub fn parse(allocator: std.mem.Allocator, folder_id: []const u8, bytes: []const
         while (it.next()) |e| {
             if (std.mem.eql(u8, e.key_ptr.*, "templates") or
                 std.mem.eql(u8, e.key_ptr.*, "native_tasks") or
+                std.mem.eql(u8, e.key_ptr.*, "ocr") or
                 std.mem.eql(u8, e.key_ptr.*, "limits")) continue;
             return fail();
         }
@@ -239,5 +268,7 @@ pub fn parse(allocator: std.mem.Allocator, folder_id: []const u8, bytes: []const
         .templates = templates,
         .native_tasks = native_tasks,
         .limits = limits,
+        .ocr = ocr,
+        .options_json = options_json,
     };
 }
