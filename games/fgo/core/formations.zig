@@ -475,13 +475,13 @@ pub fn templateNameForCatalogId(allocator: std.mem.Allocator, kind: []const u8, 
     return null;
 }
 
-/// 从者立绘卡图本地资源：templates 目录同级的 cards/<id>.jpg（dev/download_cards.mjs 下载到 cards-src 后由 convert_cards.ps1 转 JPG）。
+/// 从者立绘卡图本地资源：game 包内 assets/cards/<id>.jpg（templates 目录同级的 assets/cards；dev/download_cards.mjs 下载到 cards-src 后由 convert_cards.ps1 转 JPG）。
 /// id 必须在图鉴表中（防路径穿越）；文件缺失返回 error.FileNotFound，端点回 404 由前端回落脸图。
 pub fn servantCardBytes(allocator: std.mem.Allocator, io: std.Io, templates_dir: []const u8, id: []const u8) ![]u8 {
     const rows = tables.loadServantList(allocator) catch return error.FileNotFound;
     defer allocator.free(rows);
     if (tables.findServantListById(rows, id) == null) return error.FileNotFound;
-    const path = try std.fmt.allocPrint(allocator, "{s}/../cards/{s}.jpg", .{ templates_dir, id });
+    const path = try std.fmt.allocPrint(allocator, "{s}/../assets/cards/{s}.jpg", .{ templates_dir, id });
     defer allocator.free(path);
     return std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(4 << 20));
 }

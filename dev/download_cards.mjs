@@ -1,13 +1,13 @@
-// 下载从者立绘卡图到本地 assets/cards/<id>.jpg 的源 PNG（转换由 dev/convert_cards.ps1 做）。
+// 下载从者立绘卡图的源 PNG 到 games/fgo/assets/cards-src（转换由 dev/convert_cards.ps1 做，输出 games/fgo/assets/cards/<id>.jpg）。
 // 数据源：Atlas Academy JP CharaGraph（ascension 1，与图鉴首张脸图同节点美术）。
 // 规律优先：https://static.atlasacademy.io/JP/CharaGraph/{id}/{id}a@1.png
 // 规律未命中时回退官方 nice 接口 extraAssets.charaGraph.ascension 首个可用 URL。
-// 可重复执行：已下载且校验通过的文件自动跳过；失败清单见 assets/cards-missing.txt。
+// 可重复执行：已下载且校验通过的文件自动跳过；失败清单见 games/fgo/assets/cards-missing.txt。
 import { readFile, writeFile, mkdir, stat } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 
 const ROOT = new URL('..', import.meta.url).pathname.replace(/^\/(.:)/, '$1');
-const OUT = ROOT + '/assets/cards-src';
+const OUT = ROOT + '/games/fgo/assets/cards-src';
 const UA = { 'user-agent': 'fgo-next/dev-download_cards (personal automation project)' };
 
 async function getBytes(url, tries = 3) {
@@ -63,6 +63,6 @@ async function worker() {
   }
 }
 await Promise.all(Array.from({ length: CONC }, worker));
-await writeFile(ROOT + '/assets/cards-missing.txt', failed.join('\n') + (failed.length ? '\n' : ''));
+await writeFile(ROOT + '/games/fgo/assets/cards-missing.txt', failed.join('\n') + (failed.length ? '\n' : ''));
 console.log('DONE ok=' + ok + ' skip=' + skip + ' fail=' + failed.length);
 if (failed.length) console.log('FAILED: ' + failed.slice(0, 20).join(', '));

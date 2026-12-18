@@ -16,7 +16,7 @@
   `servant_face_cn` 是缩略图 Faces（4 灵基阶段 + 灵衣），`servant_card_cn` 是卡面 CharaGraph，
   `equipfaces_cn` 是概念礼装脸像。`servant_card_cn` 的卡面下载后等比缩到宽 360、
   用 vendored stb 以 JPEG q85 编码（原 PNG 1.04GB 压到实测 108.9MB），只供编队 UI 展示。
-  所有兜底来源集中登记在 `assets/atlas_fallback.tsv`，下载失败时由工具自动换源。
+  所有兜底来源集中登记在 `games/fgo/assets/atlas_fallback.tsv`，下载失败时由工具自动换源。
   卡面例外：`servant_card_cn/f_1002100*.jpg`、`f_2501500*.jpg`、`f_600710*.jpg` 共 12 张，
   Atlas CN/JP 的 CharaGraph 均 404，从 **Mooncell（fgo.wiki）** 从者页分阶段卡面补入，
   按同规格转 JPEG 360px/q85；立绘版权归 TYPE-MOON / Delight Works。

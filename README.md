@@ -109,12 +109,11 @@ git clone --depth 1 https://github.com/leonzhou19940810/fgo-davinci-workshop.git
 
 许可证注意：FGO-py 与 MaaFgo 为 AGPL-3.0——参考其逻辑、常量与数据表时须留意开源义务，
 源自 MaaFgo 资源包的模板（头像/礼装/宝具）已登记，
-再往 `assets/` 拷贝新资源前先确认来源与授权意图。BBChannel 为闭源软件，
+再往 `games/fgo/`（模板/卡图等游戏资源）或 `assets/` 拷贝新资源前先确认来源与授权意图。BBChannel 为闭源软件，
 只参考功能与流程，不获取其分发包做逆向之外的其他用途。
 达芬奇工房为 MIT（继承上游 Mash 的 MIT），拷贝其代码仍须保留原版权声明；
 只参考国服工作流逻辑，不引入 Tauri/Python CV 运行时。
 
 ## 资产（assets）
 
-模板图与 OCR 模型均在本工程 `assets\` 目录内，路径参数指向本地目录
-（见上方 `zig build run` 示例），打包时再拷贝进 `dist/`。细节见 `assets.README.md`。
+FGO 模板图在 `games\fgo\templates\`，立绘卡图与资源抓取产物在 `games\fgo\assets\`；`assets\` 仅保留通用 OCR 模型与运行时（`assets\ocr\`）。路径参数指向本地目录（见上方 `zig build run` 示例），打包时再拷贝进 `dist/`。细节见 `assets.README.md`。

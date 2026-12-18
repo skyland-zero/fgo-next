@@ -5,9 +5,9 @@ debug/
 *.log
 third_party/opencv-shim/work/
 logs/
-assets/cards-src/
-assets/portraits-src/
-assets/cards-missing.txt
-assets/atlas_cn_manifest.tsv
+games/fgo/assets/cards-src/
+games/fgo/assets/portraits-src/
+games/fgo/assets/cards-missing.txt
+games/fgo/assets/atlas_cn_manifest.tsv
 servant_inventory.json
 servant_inventory_equips.json

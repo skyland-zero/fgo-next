@@ -18,7 +18,7 @@ Atlas 的数据由游戏文件提取，区服选 `CN`（国服），避免混用
 
 ## 图族清单（CN 区，来自 `nice_*.json` 的 `extraAssets`）
 
-数量为本仓库 `assets/atlas_cn_manifest.tsv` 生成时的实测行数。
+数量为本仓库 `games/fgo/assets/atlas_cn_manifest.tsv` 生成时的实测行数。
 
 | 页面分组 | 字段 key | 尺寸（示例） | 数量 | 用途 | 本项目是否下载 |
 |---|---|---|---|---|---|
@@ -48,16 +48,16 @@ zig-out\bin\fgo-assets.exe equip-face                  # 抓 EquipFaces → equi
 zig-out\bin\fgo-assets.exe mystic-code                  # 抓御主礼装图标 → mystic_codes_cn/
 zig-out\bin\fgo-assets.exe servant-command              # 抓指令卡图 → servant_command_cn/
 zig-out\bin\fgo-assets.exe gen-servant-slices --force    # 从 CN Faces+Commands 生成 servant/<No>/ 切片
-zig-out\bin\fgo-assets.exe patch-missing               # 只补 assets/atlas_fallback.tsv 里的缺失项
+zig-out\bin\fgo-assets.exe patch-missing               # 只补 games/fgo/assets/atlas_fallback.tsv 里的缺失项
 zig-out\bin\fgo-assets.exe all                         # 以上全部
 ```
 
 可选参数：`--limit N`（只抓前 N 个 from者，按 id 计）、`--force`（覆盖已有文件）、`--out DIR`。
 
-清单 `assets/atlas_cn_manifest.tsv` 列：
+清单 `games/fgo/assets/atlas_cn_manifest.tsv` 列：
 `kind / id / no(图鉴编号) / name / family / slot / url / out_name`，已加入 `.gitignore`。
 
-缺失兜底表 `assets/atlas_fallback.tsv`（**提交进仓库**）列：
+缺失兜底表 `games/fgo/assets/atlas_fallback.tsv`（**提交进仓库**）列：
 `family / out_name(落盘名) / fallback_url`。任一图族的 CN 源下载失败（如 404）时，
 工具自动按落盘名查这张表换源下载；`patch-missing` 只处理表内条目，用于事后补缺。
 新增缺失资源时只需往表里加一行，不用改代码。

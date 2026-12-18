@@ -1,11 +1,11 @@
-// 全量下载各从者各阶段/服装官方立绘到 assets/portraits-src/<stem>.png（备源）。
+// 全量下载各从者各阶段/服装官方立绘到 games/fgo/assets/portraits-src/<stem>.png（备源）。
 // 清单来自 games/fgo/tables/servantlist.tsv 的 images 列；URL 来自 Atlas nice API extraAssets.charaGraph：
 // ascension["1".."4"]（及可能["5"]）对应阶段 0..3（及4），costume 以服装 id 为 key 对应 f_<服装id>0。
-// 已存在且为合法 PNG 则跳过；无 URL/失败进 assets/portraits-missing.txt（阶段4官方仅4档时为预期缺失，保留现有模板）。
+// 已存在且为合法 PNG 则跳过；无 URL/失败进 games/fgo/assets/portraits-missing.txt（阶段4官方仅4档时为预期缺失，保留现有模板）。
 import { readFile, writeFile, mkdir, stat } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 const ROOT = new URL('..', import.meta.url).pathname.replace(/^\/(.:)/, '$1');
-const OUT = ROOT + '/assets/portraits-src';
+const OUT = ROOT + '/games/fgo/assets/portraits-src';
 const UA = { 'user-agent': 'fgo-next/dev-download_faces (personal automation project)' };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 await mkdir(OUT, { recursive: true });
@@ -59,5 +59,5 @@ async function handleServant({ id, images }) {
 let idx = 0;
 async function worker() { while (idx < tasks.length) { const t = tasks[idx++]; await handleServant(t); await sleep(150); } }
 await Promise.all([worker(), worker()]);
-await writeFile(ROOT + '/assets/portraits-missing.txt', missing.join('\n') + '\n');
+await writeFile(ROOT + '/games/fgo/assets/portraits-missing.txt', missing.join('\n') + '\n');
 console.log('ALL DONE downloaded=' + downloaded + ' skipped=' + skipped + ' missing=' + missing.length);

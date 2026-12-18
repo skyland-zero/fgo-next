@@ -9,12 +9,12 @@
 //!   extraAssets 里给出各图族直链，图片本体在 https://static.atlasacademy.io/CN/...
 //!
 //! 用法（工作目录 = 仓库根）：
-//!   dev/fgo-assets.exe manifest                    # 生成 assets/atlas_cn_manifest.tsv（不提交）
+//!   dev/fgo-assets.exe manifest                    # 生成 games/fgo/assets/atlas_cn_manifest.tsv（不提交）
 //!   dev/fgo-assets.exe servant-face [--limit N] [--force]
 //!   dev/fgo-assets.exe servant-card [--limit N] [--force]   # 下载即转 JPEG 360px/q85
 //!   dev/fgo-assets.exe equip-face   [--limit N] [--force]
 //!   dev/fgo-assets.exe compact-card                          # 把已下载的卡面 PNG 批量转 JPEG
-//!   dev/fgo-assets.exe patch-missing                         # 用 assets/atlas_fallback.tsv 补缺失资源
+//!   dev/fgo-assets.exe patch-missing                         # 用 games/fgo/assets/atlas_fallback.tsv 补缺失资源
 //!   dev/fgo-assets.exe all          [--limit N] [--force]
 //!
 //! 只下载、不改动已有资源目录；输出目录为 servant_face_cn / servant_card_cn / equipfaces_cn。
@@ -22,8 +22,8 @@
 
 const std = @import("std");
 
-const manifest_path = "assets/atlas_cn_manifest.tsv";
-const fallback_path = "assets/atlas_fallback.tsv";
+const manifest_path = "games/fgo/assets/atlas_cn_manifest.tsv";
+const fallback_path = "games/fgo/assets/atlas_fallback.tsv";
 const base = "https://static.atlasacademy.io/CN/";
 
 const Family = struct {
