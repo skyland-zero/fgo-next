@@ -18,6 +18,7 @@ function start() {
   child.on('exit', (code, signal) => {
     log('supervisor: watch exited code=' + code + ' signal=' + signal);
     if (code === 0 || signal) { log('supervisor: normal stop, exit'); return; }
+    try { fs.copyFileSync('D:\\Coding\\fgo-next\\debug\\interlude_watch.log', 'D:\\Coding\\fgo-next\\debug\\interlude_watch.crash-' + Date.now() + '.log'); } catch {}
     restarts++;
     setTimeout(start, 5000);
   });

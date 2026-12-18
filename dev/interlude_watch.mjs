@@ -16,6 +16,10 @@ const STOP = 'D:\\Coding\\fgo-next\\debug\\STOP_INTERLUDE';
 
 fs.mkdirSync(SHOTS, { recursive: true });
 fs.mkdirSync(path.dirname(LOG), { recursive: true });
+// 保留上一次崩溃/上一会话的日志，避免重启后覆盖掉 panic 栈。
+try {
+  if (fs.existsSync(LOG) && fs.statSync(LOG).size > 0) fs.copyFileSync(LOG, LOG.replace(/\.log$/, '.prev.log'));
+} catch {}
 fs.writeFileSync(LOG, '', 'utf8');
 try { if (fs.existsSync(STOP)) fs.unlinkSync(STOP); } catch {}
 
@@ -86,7 +90,10 @@ proc.on('exit', code => {
   if (!shuttingDown) {
     log('[fatal] MCP 子进程退出，监控即将重启');
     saveState({ running: false, fatal: 'mcp-exit:' + code });
-    setTimeout(() => process.exit(2), 1500);
+    setTimeout(() => {
+      try { fs.copyFileSync(LOG, LOG.replace(/\.log$/, '.crash-' + Date.now() + '.log')); } catch {}
+      process.exit(2);
+    }, 1500);
   }
 });
 
