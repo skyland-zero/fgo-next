@@ -1,9 +1,9 @@
-# convert_cards.ps1 — 把 games/fgo/assets/cards-src/*.png 转成 games/fgo/assets/cards/*.jpg（宽 >360 等比缩小，JPEG 质量 85），成功后删源 PNG。
+# convert_cards.ps1 — 把 games/fgo/assets/cards-src/*.png 转成 games/fgo/cards/*.jpg（宽 >360 等比缩小，JPEG 质量 85），成功后删源 PNG。
 # 源图：Atlas Academy JP CharaGraph（见 dev/download_cards.mjs）。可重复执行：已有 jpg 跳过。
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 $srcDir = 'games/fgo/assets/cards-src'
-$dstDir = 'games/fgo/assets/cards'
+$dstDir = 'games/fgo/cards'
 New-Item -ItemType Directory -Force $dstDir | Out-Null
 $enc = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' } | Select-Object -First 1
 $params = New-Object System.Drawing.Imaging.EncoderParameters(1)

@@ -26,7 +26,7 @@
 2. 删除后按 `README.md`「参考项目」节的 clone 命令重建（`--depth 1` 即可）。
 3. **许可证红线**：FGO-py / MaaFgo 为 AGPL-3.0。参考逻辑、常量、数据表没有问题，
    但直接拷贝其代码或资源文件（尤其 MaaFgo 的图像模板资源包）进入对应游戏包资源目录
-   （如 `games/fgo/templates/`、`games/fgo/assets/`）前，必须先确认来源并在提交说明里写明。
+   （如 `games/fgo/templates/`、`games/fgo/cards/`、`games/fgo/assets/`）前，必须先确认来源并在提交说明里写明。
 4. BBChannel 为闭源分发软件：只参考公开的功能说明与流程，不做逆向分发包之外的事。
 5. 达芬奇工房（fgo-davinci-workshop）为 MIT（继承上游 Mash），拷贝其代码仍须保留原版权声明；
    只参考国服工作流逻辑，不引入 Tauri/Python CV 运行时。
@@ -43,7 +43,7 @@ framework/device/               device.zig + device_adb / device_mumu / device_m
 framework/vision/               vision.zig、templates.zig、ocr.zig、ort.zig、ort_c_api.zig、stb.zig、jpeg.zig、png.zig、opencv_shim.zig
 framework/notify/               notify.zig、notify_feishu.zig、feishu_ws.zig
 framework/flow/                 QuickJS 流程运行时：vm、runner、registry、manifest、native_registry、quickjs_bridge.c
-games/fgo/                游戏包根 root.zig：core/（FGO 逻辑：detect/turn/battle/task_*/tables/formations/battle_tests）、native/（module、tasks runner/选项解析、task_defs 元数据、http_routes、mcp_tools）、templates/、tables/、assets/（立绘卡图与资源抓取产物）、flows/、types/
+games/fgo/                游戏包根 root.zig：core/（FGO 逻辑：detect/turn/battle/task_*/tables/formations/battle_tests）、native/（module、tasks runner/选项解析、task_defs 元数据、http_routes、mcp_tools）、templates/、cards/（立绘卡图）、tables/、assets/（资源抓取产物）、flows/、types/
 games/demo_game/          第二游戏包（TSX-only 示例）
 assets/                   共享 OCR 模型与运行时（PP-OCRv4 ONNX + ppocr_keys + onnxruntime.dll）
 third_party/              vendored 单头文件与 quickjs（清单见其 README）

@@ -116,4 +116,4 @@ git clone --depth 1 https://github.com/leonzhou19940810/fgo-davinci-workshop.git
 
 ## 资产（assets）
 
-FGO 模板图在 `games\fgo\templates\`，立绘卡图与资源抓取产物在 `games\fgo\assets\`；`assets\` 仅保留通用 OCR 模型与运行时（`assets\ocr\`）。路径参数指向本地目录（见上方 `zig build run` 示例），打包时再拷贝进 `dist/`。细节见 `assets.README.md`。
+FGO 模板图在 `games\fgo\templates\`，立绘卡图在 `games\fgo\cards\`，资源抓取产物在 `games\fgo\assets\`；`assets\` 仅保留通用 OCR 模型与运行时（`assets\ocr\`）。路径参数指向本地目录（见上方 `zig build run` 示例），打包时再拷贝进 `dist/`。细节见 `assets.README.md`。

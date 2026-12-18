@@ -1,4 +1,4 @@
-// 下载从者立绘卡图的源 PNG 到 games/fgo/assets/cards-src（转换由 dev/convert_cards.ps1 做，输出 games/fgo/assets/cards/<id>.jpg）。
+// 下载从者立绘卡图的源 PNG 到 games/fgo/assets/cards-src（转换由 dev/convert_cards.ps1 做，输出 games/fgo/cards/<id>.jpg）。
 // 数据源：Atlas Academy JP CharaGraph（ascension 1，与图鉴首张脸图同节点美术）。
 // 规律优先：https://static.atlasacademy.io/JP/CharaGraph/{id}/{id}a@1.png
 // 规律未命中时回退官方 nice 接口 extraAssets.charaGraph.ascension 首个可用 URL。
