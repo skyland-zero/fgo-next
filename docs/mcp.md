@@ -69,12 +69,15 @@ OpenCode（`opencode.json`）：
 | `list_devices` | — | 列出 ADB 设备（与 `/api/devices` 同源） |
 | `connect_device` | `serial` | 连接设备 |
 | `status` | — | 引擎状态（设备/任务/阶段/回合） |
+| `run_status` | 可选 `run_id` | 查询一次任务运行的状态/阶段/进度/错误/产物路径；省略则返回最近一次运行 |
+| `list_skills` | — | 列出项目调试/规范技能（docs 与 `.agents/skills`） |
+| `get_skill` | `skill_id` | 读取技能完整内容（也有 MCP resources `fgo-next://skills/<id>`） |
 | `list_tasks` | — | 任务注册表（id/名称/选项） |
 | `get_formations` | — | 读取后端编队配置（`%LOCALAPPDATA%\fgo-next\formations.json`，同 `GET /api/formations`；只读，不连设备） |
 | `set_formation` | `slot`（1-9），`slots`（按第 1/2/4/5/6 号位顺序最多 5 个 `{servant_id, equip_id}`），可选 `name` | 修改本地保存编队 1-9（第 3 号位自动固定为助战空位；**10 保留给智能/自动编队，不允许修改**）；只写 `formations.json`，不动游戏内编队；指定编队战斗时任务会按它应用到游戏 |
-| `start_task` | `task_id`，可选 `interval_ms`/`times`/`quest`/`chapter`/`preset`/`steps`/`config`/`paid_story`/`battle_times`/`timeout_ms`/`output`/`pkg`/`formation_mode`/`formation_id`/`formation_fallback_auto`/`formation_fallback_builtin`（编队默认 smart + 回退编队 1 + 关闭自动/内置回退），幕间另可传 `max_challenges`/`skip_story`/`auto_handle_restrictions`，礼物盒另可传 `mode`/`max_stack`/`max_select`/`star3`/`star4`/`star5`/`scrolls_per_batch`/`max_batches`，搓丸子另可传 `max_taps`，无限池另可传 `max_rounds`，从者库另可传 `max_pages`/`scope`/`equip_filter`（`output` 指定输出 JSON），强化类另可传 `servant_id`/`target_level`/`max_upgrades`/`unlock_skills`，羁绊补齐另可传 `replace_existing`/`max_fills`（`output` 指定本地库存 JSON） | 启动任务，语义同 `POST /api/tasks/start` |
-| `stop_task` | — | 停止任务 |
-| `screenshot` | 可选 `filename`、`inline` | **实时现抓**一帧（不走任务缓存，所见即当前屏幕）并落盘；`inline=true` 同时返回 base64 image 内容 |
+| `start_task` | `task_id`，可选 `interval_ms`/`times`/`quest`/`chapter`/`preset`/`steps`/`config`/`paid_story`/`battle_times`/`timeout_ms`/`output`/`pkg`/`formation_mode`/`formation_id`/`formation_fallback_auto`/`formation_fallback_builtin`（编队默认 smart + 回退编队 1 + 关闭自动/内置回退），幕间另可传 `max_challenges`/`skip_story`/`auto_handle_restrictions`，礼物盒另可传 `mode`/`max_stack`/`max_select`/`star3`/`star4`/`star5`/`scrolls_per_batch`/`max_batches`，搓丸子另可传 `max_taps`，无限池另可传 `max_rounds`，从者库另可传 `max_pages`/`scope`/`equip_filter`（`output` 指定输出 JSON），强化类另可传 `servant_id`/`target_level`/`max_upgrades`/`unlock_skills`，羁绊补齐另可传 `replace_existing`/`max_fills`（`output` 指定本地库存 JSON） | 启动任务，语义同 `POST /api/tasks/start`；立即返回 `run_id` 与本次运行产物路径 |
+| `stop_task` | 可选 `run_id` | 带 `run_id` 时异步请求取消并立即返回 `stopping`（用 `run_status` 等终态）；不带则同步停止当前任务 |
+| `screenshot` | 可选 `filename`、`inline` | **实时现抓**一帧（不走任务缓存，所见即当前屏幕）并落盘；任务运行中写入该 run 的 `screenshots/`，空闲写 `observations/`；返回 `path/bytes/seq/width/height/captured_at/cached=false`，`inline=true` 同时返回元数据文本与 base64 image |
 | `frame_info` | — | 当前帧尺寸（1280×720）与序号 |
 | `template_names` | 可选 `prefix` | 列模板名，`prefix=summon` 筛子目录 |
 | `match` | `name`，可选 `x/y/w/h`、`threshold` | 单模板匹配，返回 **分数 + 命中中心** |
@@ -91,6 +94,41 @@ OpenCode（`opencode.json`）：
 | `enemy_target_probe` | 可选 `grid`（0=单排3敌，2=双排6敌） | 探测当前帧敌方蓝框选中态：各敌位上尖/左尖命中像素数与 `targeted`（只读，校准用） |
 | `identify_servant` | `x/y/w/h` ROI（传**单个完整头像格**：密集 128×128 或大图 158×158），可选 `method`(feature/sqdiff)、`prefix`(默认 `servant_face_cn/`)、`class`/`rarity`/`id` 过滤、`threshold`、`margin` | 只读识别 ROI 内的从者：feature 走眼部/面部彩色归一化特征余弦 + 次名 margin（阈值 0.88 / margin 0.12，真机校准 128px 密集格 0.9679、158px 大图 0.9864、技能强化选人 0.980），或缩放模板 SQDIFF。返回 id/名称/分数/次名/中心。**调试观察/校准用，非自动判定**：选人仍以 `task_enhance.selectServant` 的眼部滑扫 + HP/ATK 数值配对核验为准；各识别点现状见 `docs/servant-recognition.md` |
 | `publish_log` | `message`，可选 `level` | 向事件环打一条标记日志 |
+
+### 任务运行记录与产物
+
+`start_task` 成功后会为本次任务执行分配 `run_id`（复用 Engine 的 `task_run_id`，与飞书日志卡片同一批次），并立即返回：
+
+```json
+{
+  "started": true,
+  "run_id": 6,
+  "task_id": "farm",
+  "task_name": "自动刷本",
+  "state": "running",
+  "artifact_directory": "debug/mcp/runs/6",
+  "run_log_path": "debug/mcp/runs/6/run.log",
+  "status_path": "debug/mcp/runs/6/status.json"
+}
+```
+
+后台 watcher 持续把该 run 的 UI 日志写入 `run.log`，并更新 `status.json`：
+
+- 状态：`running` / `stopping` / `succeeded` / `failed` / `cancelled`（后三者终态）
+- 字段：`phase`、`progress`、`error`、`started_at`、`finished_at`、`updated_at` 及 `*_epoch`、`artifact_directory`、`run_log_path`、`status_path`、可选 `screenshot_path`
+- 任务运行期间调用的 `screenshot` 写入该 run 的 `screenshots/`；`failed`/`cancelled` 终态时 watcher 尝试再抓一张现场图保存为 `last.jpg` 并记入 `screenshot_path`
+- 空闲时调用的 `screenshot` 写入 `observations/`
+
+产物默认保留 **7 天**，MCP 调用时最多每小时清理一次过期的已完成 run 目录（只处理 `runs/` 下纯数字目录且 `status.json` 状态为终态、`finished_at_epoch` 过期的记录，不删除未知文件）。
+
+`list_skills` / `get_skill` 同时把技能注册为 MCP resources：`resources/list` 返回 `fgo-next://skills/<id>`，`resources/read` 读取 Markdown。内置条目包括 `mcp-debug`（本文件）、`best-practices`、`templates`、`agents-guide`，以及 `.agents/skills/*/SKILL.md`（返回绝对路径，便于按引用继续读本地文件）。
+
+项目专用技能（借鉴 ok-script 的 skill 组织方式，自行编写）：
+
+- `fgo-mcp-debug`：MCP 调试/任务开发标准循环与识别/点击/付费石/fail-closed 纪律
+- `fgo-template-authoring`：模板来源许可、字芯 mask、正负样本对拍与阈值登记
+- `fgo-task-testing`：按行为边界选验证方式、正负样本、复跑与失败证据、单测纪律
+- `fgo-build-env`：devbuild 增量/ReleaseFast 恢复、运行参数、MuMu 设备与进程互斥
 
 > 任务说明：`roster-scan`（整理从者详情）每次读完一名从者即原子写入
 > `<output>.checkpoint.json`；中途失败/取消后用同一 `output` 重启会自动恢复并跳过已完成条目，
@@ -116,7 +154,7 @@ OpenCode（`opencode.json`）：
 1. `connect_device` → `screenshot`（`inline=true` 直接看图）。
 2. 用 `match` 量当前界面上目标模板的分数，定阈值。
 3. 用 `match_any` 复现任务的分支判定（如 `summon/back` vs `fpsummon`）。
-4. `start_task` → `events`（带 `after_id`）看任务日志 → `stop_task`。
+4. `start_task` 记下返回的 `run_id` → 用 `run_status(run_id)` 看状态/阶段/错误与产物路径（或 `events` 带 `after_id` 看事件流）→ `stop_task(run_id)` 取消并轮询到终态。
 5. 幂等验证：在已抽过免费友情的状态下调 `match("summon/free_fp10", threshold=0.05)`，
    应 `found=false`；绝不因为高分数去点付费按钮。
 

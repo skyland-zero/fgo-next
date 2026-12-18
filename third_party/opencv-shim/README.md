@@ -46,7 +46,8 @@ pwsh -File third_party/opencv-shim/build_opencv_shim.ps1
 ## ABI（shim.cpp ↔ src/opencv_shim.zig）
 
 ```c
-int   ocv_abi_version();                    // 5
+int   ocv_abi_version();                    // 6
+int   ocv_set_threads(int threads);         // load 后立刻调 setNumThreads(1)
 void* ocv_create(const unsigned char* rgba, int w, int h, int threads);
 int   ocv_update(void* handle, const unsigned char* rgba, int w, int h);
 int   ocv_match(void* handle, const unsigned char* templRgba, int tw, int th,
@@ -71,6 +72,9 @@ void  ocv_destroy(void* handle);
 ```
 
 - `ocv_create` 内部把帧转 RGB 并持有副本；`threads=0` 用 OpenCV 默认线程数；
+- **ABI v6**：`ocv_set_threads(threads)` 暴露 `cv::setNumThreads`；Zig 侧 `tryLoad`
+  加载成功后立即设 1，避免首次 `ocv_resize(_flipped)`（发生在 Matcher 创建前）按默认
+  逻辑核数建出 12 线程 OpenCV 池（空闲 0 CPU 但占 12 个线程）；旧 DLL 缺该符号时跳过；
 - **ABI v3**：`ocv_update` 复用 Hay 的 RGB 缓冲写入新帧；`ocv_tmpl_create` 把模板
   RGB + mask 预处理一次（RGB Mat 拷贝 + mask 仅部分透明时创建），`ocv_match_tmpl`
   直接用它匹配，避免每次重复 RGBA→RGB 与 mask 构造；`ocv_match` 保留为旧兼容入口；

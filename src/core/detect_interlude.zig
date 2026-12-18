@@ -196,6 +196,7 @@ fn rowText(ctx: *const context.Context, c: Candidate, title_buf: *[128]u8, title
         }
     }
     i = 0;
+    var wrote_band = false;
     while (i < roi_n) : (i += 1) {
         const t = texts[i] orelse continue;
         if (i == 0) {
@@ -206,7 +207,10 @@ fn rowText(ctx: *const context.Context, c: Candidate, title_buf: *[128]u8, title
                 title_len.* = n;
             } else |_| {}
         }
+        // 保留分带边界：完成判定只看标题带以下，避免标题含「完成」误判已通关。
+        if (wrote_band) w.writeAll("｜") catch return null;
         w.writeAll(t) catch return null;
+        wrote_band = true;
     }
     return out.toOwnedSlice() catch null;
 }
@@ -288,7 +292,16 @@ fn isLockedText(s: []const u8) bool {
 }
 
 fn isCompletedText(s: []const u8) bool {
-    return containsAny(s, &.{ "clear", "完成", "クリア済み" });
+    if (containsAny(s, &.{ "clear", "完成", "クリア", "已通关", "已通过" })) return true;
+    var pos: usize = 0;
+    while (std.mem.indexOfPos(u8, s, pos, "通关")) |k| {
+        const before = s[0..k];
+        if (!std.mem.endsWith(u8, before, "未") and
+            !std.mem.endsWith(u8, before, "尚") and
+            !std.mem.endsWith(u8, before, "不")) return true;
+        pos = k + "通关".len;
+    }
+    return false;
 }
 
 // ---- 颜色筛选（OpenCV BGR2HSV 的整数语义，用 f64 等价实现） ----
@@ -534,6 +547,12 @@ pub fn classify(ctx: *const context.Context, c: Candidate, map_mode: bool) Judgm
     defer alloc.free(raw);
     const text = compact(alloc, raw) catch return .{ .uncertain = true };
     defer alloc.free(text);
+    if (!map_mode) {
+        const clear_score = ctx.matchScore("free_quest/clear", c.row);
+        ctx.techLogf("debug", "行OCR y={d} bright={d:.0} clear_score={d:.3}: {s}", .{
+            c.row.y, c.brightness, clear_score, text,
+        });
+    }
 
     const stage = std.mem.indexOf(u8, text, "前往故事") != null or std.mem.indexOf(u8, text, "物語の舞台") != null;
     var interlude = hasInterludePattern(text) or containsAny(text, &.{ "幕间物语", "幕間の物語" });
@@ -547,7 +566,9 @@ pub fn classify(ctx: *const context.Context, c: Candidate, map_mode: bool) Judgm
         interlude = hasInterludePattern(marker_text);
     }
     const interlude_evidence = interlude and ap;
-    const progress = containsAny(text, &.{ "任务进行度", "任务进度", "クエスト進行度" });
+    // PP-OCR 会把「任务进行度」的「度」识别成「庭」等形近字；接受前缀「任务进行」，
+    // 避免可挑战行因单字误识别落 uncertain 触发 fail-closed 停机。
+    const progress = containsAny(text, &.{ "任务进行", "任务进度", "クエスト進行度" });
     const locked_text = isLockedText(text);
     const task_evidence = stage or interlude or ap or progress or locked_text;
     const dark = c.brightness < min_brightness;
@@ -563,13 +584,24 @@ pub fn classify(ctx: *const context.Context, c: Candidate, map_mode: bool) Judgm
         return j;
     }
 
-    var completed = isCompletedText(text);
+    // 完成标记只查标题带以下，标题（如「终将完成的故事」）里的「完成」不能算通关。
+    var completed = false;
+    var bands = std.mem.splitSequence(u8, text, "｜");
+    var band_i: usize = 0;
+    while (bands.next()) |band_text| : (band_i += 1) {
+        if (band_i == 0) continue;
+        if (isCompletedText(band_text)) {
+            completed = true;
+            break;
+        }
+    }
     if (map_mode) {
         // 完成角标在卡片左下，只查当前行下沿（源 ROI [624, y+100, 200, 75]）。
         const clear_roi = Rect{ .x = row.x, .y = c.row.y + 100, .w = 200, .h = @min(75, @max(1, 720 - c.row.y - 100)) };
         if (ctx.match("free_quest/clear", clear_roi, 0.1).found) completed = true;
     }
     if (completed) {
+        ctx.techLogf("info", "跳过已通关幕间条目 y={d}: {s}", .{ c.row.y, text });
         j.completed = true;
         return j;
     }
@@ -742,12 +774,31 @@ pub fn hasRestrictedFormationBanner(ctx: *const context.Context) bool {
 }
 
 /// 队伍确认页「编制限制」弹窗：标题模板 + 关闭按钮模板（均不用 OCR）。
-pub fn hasFormationRestrictionPopup(ctx: *const context.Context) bool {
+/// 返回关闭按钮实际命中中心（识别驱动点击），并把命中范围约束在实测按钮邻域内，
+/// 避免队伍确认页普通元素（卡面/自动编队等）误命中关闭模板后反复点空白处。
+pub fn findFormationRestrictionPopupClose(ctx: *const context.Context) ?context.MatchHit {
+    if (!ctx.match("bond_fill/编成限制", restriction_title, 0.10).found) return null;
     const close_roi = Rect{ .x = 500, .y = 530, .w = 290, .h = 140 };
-    const close_ok = ctx.match("popup/close_text", close_roi, 0.15).found or
-        ctx.match("enhance/close_btn", close_roi, 0.08).found or
-        ctx.match("settle/continue_close", close_roi, 0.08).found;
-    return ctx.match("bond_fill/编成限制", restriction_title, 0.10).found and close_ok;
+    const near = struct {
+        rect: Rect,
+        fn ok(h: context.MatchHit) bool {
+            return h.x >= 565 and h.x <= 725 and h.y >= 545 and h.y <= 640;
+        }
+    };
+    const candidates = [_]struct { name: []const u8, thr: f64 }{
+        .{ .name = "popup/close_text", .thr = 0.15 },
+        .{ .name = "enhance/close_btn", .thr = 0.08 },
+        .{ .name = "settle/continue_close", .thr = 0.08 },
+    };
+    for (candidates) |c| {
+        const h = ctx.match(c.name, close_roi, c.thr);
+        if (h.found and near.ok(h)) return h;
+    }
+    return null;
+}
+
+pub fn hasFormationRestrictionPopup(ctx: *const context.Context) bool {
+    return findFormationRestrictionPopupClose(ctx) != null;
 }
 
 /// 「自动编成执行确认」：右侧「自动编成」按钮模板（静态 UI 不用 OCR 兜底）。
@@ -991,6 +1042,11 @@ pub fn hasTapHintBottom(ctx: *const context.Context) bool {
 /// 奖励/强化/解锁全屏横幅「请点击游戏界面」（底部提示 + 标题字芯模板，双证据，无 OCR）。
 /// 标题模板只在静止帧或常规等待循环中走全量路径（战斗动画帧用 hasTapHintBottom）。
 pub fn hasTapHint(ctx: *const context.Context) bool {
+    // 全屏奖励/强化提示页没有左上角「返回」按钮，也不在幕间列表；编队确认页底部
+    // 操作提示文案「请点击想要替换的从者、概念礼装」与 tap_hint_core 字芯模板
+    // 同为青色描边「请点击…」会误命中，导致 clearDialogs 连点 (640,640) 30+ 次。
+    if (hasBack(ctx) or isInterludeList(ctx)) return false;
+    if (ctx.match("battlebegin", .{ .x = 1070, .y = 632, .w = 200, .h = 78 }, 0.05).found) return false;
     if (hasTapHintBottom(ctx)) return true;
     const left_roi = Rect{ .x = 150, .y = 40, .w = 450, .h = 150 };
     const right_roi = Rect{ .x = 680, .y = 40, .w = 470, .h = 150 };

@@ -819,19 +819,79 @@ pub const Detect = struct {
         return result;
     }
 
-    /// 宝具可释放判定（先查充能条亮度 > 55，再查封印模板 + 国服 OCR「封印」兜底）。
-    pub fn isHouguReady(self: *const Detect) [3]bool {
+    pub const HouguReadyDetail = struct {
+        brightness: f64 = 0,
+        sealed_score: f64 = 2.0,
+        chara_score: f64 = 2.0,
+        sealed: bool = false,
+    };
+
+    /// 封印模板判定阈值：字芯 mask 模板正样本约 0.0x；非封印卡实测负样本 0.23~0.51
+    /// （最低 0.234 出现在残局无宝具卡位），取 0.15 留出两侧余量。
+    const seal_threshold: f64 = 0.15;
+
+    /// 宝具可释放判定（先查充能条亮度 > 55，再查封印模板）。
+    /// 封印模板已做字芯 mask（只保留文字/红叉笔画，背景透明），避免旧整块裁图在
+    /// 非封印宝具卡/背景上以 ~0.5 分误命中；详细分数供选卡门控日志校准。
+    pub fn isHouguReadyDetail(self: *const Detect, detail: *[3]HouguReadyDetail) [3]bool {
         var out = [_]bool{ false, false, false };
         for (&out, 0..) |*v, i| {
             const bx = 144 + 319 * @as(i32, @intCast(i));
-            if (self.meanBrightness(rr(bx, 679, bx + 12, 684)) <= 55) continue;
+            const bright = self.meanBrightness(rr(bx, 679, bx + 12, 684));
             const x = 313 + 231 * @as(i32, @intCast(i));
             const roi = rr(x, 172, x + 202, 258);
-            const sealed = self.has("hougusealed", roi, 0.52) or
-                self.has("charasealed", roi, 0.52);
-            v.* = !sealed;
+            const hs = self.ctx.matchScore("hougusealed", roi);
+            const cs = self.ctx.matchScore("charasealed", roi);
+            const sealed = hs < seal_threshold or cs < seal_threshold;
+            detail[i] = .{
+                .brightness = bright,
+                .sealed_score = hs,
+                .chara_score = cs,
+                .sealed = sealed,
+            };
+            v.* = bright > 55 and !sealed;
         }
         return out;
+    }
+
+    pub fn isHouguReady(self: *const Detect) [3]bool {
+        var detail: [3]HouguReadyDetail = undefined;
+        return self.isHouguReadyDetail(&detail);
+    }
+
+    /// 选卡阶段宝具就绪门控：isHouguReady 的亮度+封印启发式在残局空槽（只剩 1~2 骑时）
+    /// 或未满充能时会把亮背景/半满槽误判为已满（实测单人 NPC 幕间每回合点不存在的宝具卡 →
+    /// 选卡停滞并输掉战斗）。用场上 NP 充能 OCR 复核：读到百分比且 <100 时禁用宝具位；
+    /// OCR 后端不可用返回 -1 时保留原启发式结果（兼容测试/降级）。
+    pub fn isHouguReadyAtCards(self: *const Detect) [3]bool {
+        var detail: [3]HouguReadyDetail = undefined;
+        const raw = self.isHouguReadyDetail(&detail);
+        const np_all = self.getFieldServantNpList(&.{ 0, 1, 2 });
+        var ready = raw;
+        for (0..3) |i| {
+            if (detail[i].sealed) {
+                ready[i] = false;
+            } else if (np_all[i] >= 100) {
+                // OCR 确认满充能时以 OCR 为准：缩放帧上充能条亮度均值可能略低于 55
+                // （实测 np=100 但 bright=52），亮度启发式只作 OCR 不可用时的兜底。
+                ready[i] = true;
+            } else if (np_all[i] >= 0) {
+                ready[i] = false;
+            }
+        }
+        self.ctx.techLogf(
+            "debug",
+            "宝具门控 np={d},{d},{d} raw={d},{d},{d} -> {d},{d},{d} bright={d:.0},{d:.0},{d:.0} seal={d:.3},{d:.3},{d:.3} chara={d:.3},{d:.3},{d:.3}",
+            .{
+                np_all[0],                         np_all[1],                         np_all[2],
+                @as(u8, @intFromBool(raw[0])),     @as(u8, @intFromBool(raw[1])),     @as(u8, @intFromBool(raw[2])),
+                @as(u8, @intFromBool(ready[0])),   @as(u8, @intFromBool(ready[1])),   @as(u8, @intFromBool(ready[2])),
+                detail[0].brightness,              detail[1].brightness,              detail[2].brightness,
+                detail[0].sealed_score,            detail[1].sealed_score,            detail[2].sealed_score,
+                detail[0].chara_score,             detail[1].chara_score,             detail[2].chara_score,
+            },
+        );
+        return ready;
     }
 
     /// 当前是否存在技能目标选择覆盖层（右上 cross 提示；友方/敌方选目标界面共用）。

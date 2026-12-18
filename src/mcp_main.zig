@@ -93,6 +93,7 @@ pub fn main(init: std.process.Init) !void {
 
     var hub = fgo.notify.Hub.init(alloc, io, &eng);
     hub.registerBuilder("feishu", fgo.notify_feishu.buildChannel);
+    eng.attachLogSource(&hub);
     hub.start();
     defer hub.deinit();
     eng.notify_hub = &hub;

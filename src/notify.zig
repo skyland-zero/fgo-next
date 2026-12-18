@@ -34,9 +34,48 @@ pub const ChannelVTable = struct {
     kind: []const u8,
     acceptsFn: ?*const fn (ptr: *anyopaque, msg: *const Message) bool = null,
     sendFn: *const fn (ptr: *anyopaque, msg: *const Message) anyerror!void,
+    /// 周期回调（定时日志推送等）：Hub 工作线程约每 500ms 调一次，持 Hub 锁。
+    tickFn: ?*const fn (ptr: *anyopaque, hub: *Hub, now_ms: i64) void = null,
     statusFn: ?*const fn (ptr: *anyopaque, alloc: std.mem.Allocator) anyerror![]u8 = null,
     deinitFn: *const fn (ptr: *anyopaque) void,
 };
+
+/// 渠道定时拉取的新日志条目（字符串归 allocator 所有，由 freeLogEntries 释放）。
+pub const LogEntry = struct {
+    id: u64 = 0,
+    /// 所属任务执行批次（每次 startTask 递增；0=任务外的系统日志）。
+    run_id: u64 = 0,
+    /// 该批次任务名（用于卡片标题；可能为空）。
+    task_name: []u8 = &.{},
+    time: []u8 = &.{},
+    level: []u8 = &.{},
+    message: []u8 = &.{},
+};
+
+/// 日志源回调：由 Engine 层注入，渠道无需直接 import engine。
+pub const LogHooks = struct {
+    ptr: *anyopaque,
+    /// 当前最新事件/日志 id（渠道启动时的基线，避免补推历史日志）。
+    last_id: *const fn (ptr: *anyopaque) u64,
+    /// 取 id > cursor 的最新 max 条日志（按时间正序），并写回快照时的最新 id。
+    fetch_after: *const fn (
+        ptr: *anyopaque,
+        alloc: std.mem.Allocator,
+        cursor: u64,
+        max: usize,
+        next_cursor: *u64,
+    ) anyerror![]LogEntry,
+};
+
+pub fn freeLogEntries(alloc: std.mem.Allocator, entries: []LogEntry) void {
+    for (entries) |e| {
+        if (e.task_name.len > 0) alloc.free(e.task_name);
+        if (e.time.len > 0) alloc.free(e.time);
+        if (e.level.len > 0) alloc.free(e.level);
+        if (e.message.len > 0) alloc.free(e.message);
+    }
+    alloc.free(entries);
+}
 
 pub const Channel = struct {
     ptr: *anyopaque,
@@ -89,6 +128,8 @@ pub const Hub = struct {
     config_raw: []u8 = &.{},
     config_path: []u8 = &.{},
     last_error: []u8 = &.{},
+    /// 渠道定时拉取新日志的来源（Engine 注入；未注入则不做日志推送）。
+    log_hooks: ?LogHooks = null,
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io, ctx: *anyopaque) Hub {
         var path: []u8 = allocator.dupe(u8, "notify.json") catch @panic("oom");
@@ -394,10 +435,18 @@ pub const Hub = struct {
     }
 
     fn workerLoop(self: *Hub) void {
+        const tick_timeout: std.Io.Timeout = .{ .duration = .{ .raw = .fromMilliseconds(500), .clock = .awake } };
         while (!self.stop.load(.acquire)) {
             self.mutex.lockUncancelable(self.io);
             if (self.queue.items.len == 0) {
-                self.cond.waitUncancelable(self.io, &self.mutex);
+                self.cond.waitTimeout(self.io, &self.mutex, tick_timeout) catch {};
+            }
+            // 周期回调：飞书等渠道按自身配置的间隔检查新日志（持锁保证配置重建互斥）。
+            if (!self.stop.load(.acquire)) {
+                const now_ms: i64 = @intCast(@divTrunc(std.Io.Timestamp.now(self.io, .awake).toNanoseconds(), 1_000_000));
+                for (self.channels.items) |ch| {
+                    if (ch.vt.tickFn) |f| f(ch.ptr, self, now_ms);
+                }
             }
             if (self.queue.items.len == 0) {
                 self.mutex.unlock(self.io);

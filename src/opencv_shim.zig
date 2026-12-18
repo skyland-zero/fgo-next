@@ -14,6 +14,8 @@
 //!   ocv_destroy(handle)                          // alpha>127 为模板掩膜
 //!   ABI v3: ocv_update / ocv_tmpl_create / ocv_tmpl_destroy / ocv_match_tmpl
 //!   ABI v4: ocv_count_components(handle, tmpl, rx, ry, rw, rh, threshold, *count) -> 0
+//!   ABI v6: ocv_set_threads(threads)；load 后立即设全局 OpenCV 线程数=1，
+//!           避免首次 resize 以默认 12 线程建出常驻空闲线程池
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -47,6 +49,7 @@ const FnTmplCreate = *const fn ([*]const u8, [*]const u8, i32, i32) callconv(.c)
 const FnTmplDestroy = *const fn (*anyopaque) callconv(.c) void;
 const FnMatchTmpl = *const fn (*anyopaque, *anyopaque, i32, i32, i32, i32, *f64, *i32, *i32) callconv(.c) i32;
 const FnCountComponents = *const fn (*anyopaque, *anyopaque, i32, i32, i32, i32, f64, *i32) callconv(.c) i32;
+const FnSetThreads = *const fn (i32) callconv(.c) i32;
 
 pub const Api = struct {
     create: FnCreate,
@@ -64,6 +67,8 @@ pub const Api = struct {
     match_tmpl: ?FnMatchTmpl = null,
     /// ABI v4 新增；旧 DLL 为空，调用方回退逐点匹配路径。
     count_components: ?FnCountComponents = null,
+    /// ABI v6 新增；旧 DLL 为空，保持旧行为。
+    set_threads: ?FnSetThreads = null,
 };
 
 // DLL 句柄进程内只加载一次（库永不卸载，与 device_mumu.zig 的 nemu 加载一致）。
@@ -91,7 +96,8 @@ fn tryLoad(allocator: std.mem.Allocator, lib_path: []const u8) ?Api {
     const tmpl_destroy_addr = GetProcAddress(hexec, "ocv_tmpl_destroy");
     const match_tmpl_addr = GetProcAddress(hexec, "ocv_match_tmpl");
     const count_components_addr = GetProcAddress(hexec, "ocv_count_components");
-    return .{
+    const set_threads_addr = GetProcAddress(hexec, "ocv_set_threads");
+    var api: Api = .{
         .create = bindFn(FnCreate, GetProcAddress(hexec, "ocv_create")),
         .match = bindFn(FnMatch, GetProcAddress(hexec, "ocv_match")),
         .destroy = bindFn(FnDestroy, GetProcAddress(hexec, "ocv_destroy")),
@@ -104,6 +110,13 @@ fn tryLoad(allocator: std.mem.Allocator, lib_path: []const u8) ?Api {
         .match_tmpl = if (match_tmpl_addr != 0) bindFn(FnMatchTmpl, match_tmpl_addr) else null,
         .count_components = if (count_components_addr != 0) bindFn(FnCountComponents, count_components_addr) else null,
     };
+    if (set_threads_addr != 0) {
+        api.set_threads = bindFn(FnSetThreads, set_threads_addr);
+        // 首次 resize 发生在 Matcher 创建（ocv_create 设线程数）之前；这里先设为 1，
+        // 防止 OpenCV 默认按逻辑核数建出 12 个工作线程的常驻池。
+        _ = api.set_threads.?(1);
+    }
+    return api;
 }
 
 fn exeDirAlloc(allocator: std.mem.Allocator) ?[]u8 {

@@ -290,7 +290,9 @@ pub const Battle = struct {
                         }
                     }
                     if (self.opts.skip_story and unknown_ticks >= 14 and unknown_ticks % 6 == 0) {
-                        const story_cue = il_mod.hasConfirmYes(ctx) or il_mod.hasSkip(ctx);
+                        // 选项页跳过按钮置灰会让 hasSkip 模板失配，强制选项矩形也要作为剧情线索。
+                        const story_cue = il_mod.hasConfirmYes(ctx) or il_mod.hasSkip(ctx) or
+                            il_mod.findStoryChoiceRect(ctx) != null;
                         if (story_cue and stepStoryDialogue(ctx, &story_blocked_tries)) {
                             unknown_ticks = 0;
                             continue;

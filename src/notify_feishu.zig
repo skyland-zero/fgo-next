@@ -26,6 +26,15 @@ const FeishuChannel = struct {
     last_progress_ms: std.atomic.Value(i64) = .init(0),
     last_error: []u8 = &.{},
     ws_running: std.atomic.Value(bool) = .init(false),
+    log_initialized: bool = false,
+    log_cursor: u64 = 0,
+    last_log_push_ms: i64 = 0,
+    /// 当前任务执行批次对应的实时卡片（每个任务 run 一张；App 模式原地 PATCH 刷新）。
+    card_run_id: u64 = 0,
+    card_message_id: []u8 = &.{},
+    card_task_name: []u8 = &.{},
+    card_lines: std.ArrayList([]u8) = .empty,
+    card_dirty: bool = false,
 
     fn first(self: *FeishuChannel, alloc: std.mem.Allocator) api.NotifyChannelConfig {
         _ = alloc;
@@ -99,6 +108,133 @@ const FeishuChannel = struct {
         self.setError("");
     }
 
+    fn clearCardLines(self: *FeishuChannel) void {
+        for (self.card_lines.items) |l| self.allocator.free(l);
+        self.card_lines.clearRetainingCapacity();
+    }
+
+    fn resetCard(self: *FeishuChannel) void {
+        self.clearCardLines();
+        if (self.card_message_id.len > 0) self.allocator.free(self.card_message_id);
+        self.card_message_id = &.{};
+        if (self.card_task_name.len > 0) self.allocator.free(self.card_task_name);
+        self.card_task_name = &.{};
+        self.card_run_id = 0;
+        self.card_dirty = false;
+    }
+
+    fn startCardRun(self: *FeishuChannel, run_id: u64, task_name: []const u8) void {
+        self.resetCard();
+        self.card_run_id = run_id;
+        const name = if (task_name.len > 0) task_name else "任务日志";
+        self.card_task_name = self.allocator.dupe(u8, name) catch &.{};
+    }
+
+    fn appendCardEntry(self: *FeishuChannel, e: *const notify.LogEntry, max_n: usize) void {
+        var raw = std.Io.Writer.Allocating.init(self.allocator);
+        defer raw.deinit();
+        const w = &raw.writer;
+        if (e.level.len > 0 and !std.mem.eql(u8, e.level, "info")) {
+            w.print("{s} [{s}] {s}", .{ shortTime(e.time), e.level, e.message }) catch return;
+        } else {
+            w.print("{s} {s}", .{ shortTime(e.time), e.message }) catch return;
+        }
+        var line = std.Io.Writer.Allocating.init(self.allocator);
+        defer line.deinit();
+        appendTruncated(&line.writer, raw.writer.buffered(), 220) catch return;
+        const owned = line.toOwnedSlice() catch return;
+        while (self.card_lines.items.len >= max_n) {
+            const old = self.card_lines.orderedRemove(0);
+            self.allocator.free(old);
+        }
+        self.card_lines.append(self.allocator, owned) catch {
+            self.allocator.free(owned);
+            return;
+        };
+        self.card_dirty = true;
+    }
+
+    fn failLogPush(self: *FeishuChannel, what: []const u8, err: anyerror) void {
+        var buf: [160]u8 = undefined;
+        const m = std.fmt.bufPrint(&buf, "{s}: {s}", .{ what, @errorName(err) }) catch what;
+        self.setError(m);
+    }
+
+    /// 刷新当前任务的同一张卡片：App 模式首次 POST 后记住 message_id，此后 PATCH 原地更新；
+    /// Webhook 自定义机器人不支持更新已发消息，只能退化为重新发送卡片。
+    fn flushCard(self: *FeishuChannel, c: api.NotifyChannelConfig) void {
+        if (self.card_run_id == 0 or !self.card_dirty or self.card_lines.items.len == 0) return;
+        const card = buildLogCard(self.allocator, self.card_task_name, self.card_lines.items) catch |err| {
+            self.failLogPush("日志卡片构建失败", err);
+            return;
+        };
+        defer self.allocator.free(card);
+        if (std.mem.eql(u8, c.mode, "webhook")) {
+            sendWebhookInteractive(self, c, card) catch |err| {
+                self.failLogPush("日志推送失败", err);
+                return;
+            };
+        } else if (self.card_message_id.len > 0) {
+            sendAppCardUpdate(self, c, self.card_message_id, card) catch |err| {
+                self.failLogPush("日志卡片刷新失败", err);
+                return;
+            };
+        } else {
+            const mid = sendAppCardCreate(self, c, card) catch |err| {
+                self.failLogPush("日志卡片发送失败", err);
+                return;
+            };
+            if (self.card_message_id.len > 0) self.allocator.free(self.card_message_id);
+            self.card_message_id = mid;
+        }
+        self.card_dirty = false;
+        self.setError("");
+    }
+
+    /// Hub 定时回调：按配置间隔拉取新 UI 日志；同一任务持续刷新同一张卡片，任务切换才新建卡片。
+    fn tick(ptr: *anyopaque, hub: *notify.Hub, now_ms: i64) void {
+        const self: *FeishuChannel = @ptrCast(@alignCast(ptr));
+        const c = self.first(std.heap.smp_allocator);
+        if (!c.enabled) return;
+        if (c.log_push_interval_s <= 0) return;
+        const hooks = hub.log_hooks orelse return;
+        if (!self.log_initialized) {
+            self.log_cursor = hooks.last_id(hooks.ptr);
+            self.last_log_push_ms = now_ms;
+            self.log_initialized = true;
+            return;
+        }
+        const interval_s: i64 = @min(@max(c.log_push_interval_s, 1), 3600);
+        if (now_ms - self.last_log_push_ms < interval_s * 1000) return;
+        self.last_log_push_ms = now_ms;
+        const max_n: usize = @intCast(@min(@max(c.log_push_max, 1), 50));
+        var next_cursor: u64 = self.log_cursor;
+        const entries = hooks.fetch_after(hooks.ptr, self.allocator, self.log_cursor, max_n, &next_cursor) catch |err| {
+            self.failLogPush("日志推送读取失败", err);
+            return;
+        };
+        defer notify.freeLogEntries(self.allocator, entries);
+        // 先推进游标：后续即使卡片刷新失败也只重试卡片内容，不重复追加同一批日志。
+        self.log_cursor = next_cursor;
+
+        var i: usize = 0;
+        while (i < entries.len) {
+            const rid = entries[i].run_id;
+            var j = i;
+            while (j < entries.len and entries[j].run_id == rid) : (j += 1) {}
+            if (rid != 0) {
+                if (rid != self.card_run_id) {
+                    // 任务切换：旧任务卡片先把最后一批日志刷新完，再为本次任务新建卡片。
+                    if (self.card_run_id != 0 and self.card_dirty) self.flushCard(c);
+                    self.startCardRun(rid, entries[i].task_name);
+                }
+                for (entries[i..j]) |*e| self.appendCardEntry(e, max_n);
+            }
+            i = j;
+        }
+        if (self.card_run_id != 0 and self.card_dirty) self.flushCard(c);
+    }
+
     fn statusJson(ptr: *anyopaque, alloc: std.mem.Allocator) anyerror![]u8 {
         const self: *FeishuChannel = @ptrCast(@alignCast(ptr));
         self.mutex.lockUncancelable(self.io);
@@ -120,6 +256,8 @@ const FeishuChannel = struct {
         const alloc = self.allocator;
         // 先停长连接再释放配置（WS 线程可能仍在使用 channel）。
         stopRealtime(self);
+        self.resetCard();
+        self.card_lines.deinit(alloc);
         if (self.cfg) |*p| p.deinit();
         if (self.cfg_raw.len > 0) alloc.free(self.cfg_raw);
         if (self.token.len > 0) alloc.free(self.token);
@@ -133,6 +271,7 @@ const channel_vt = notify.ChannelVTable{
     .kind = "feishu",
     .acceptsFn = FeishuChannel.accepts,
     .sendFn = FeishuChannel.send,
+    .tickFn = FeishuChannel.tick,
     .statusFn = FeishuChannel.statusJson,
     .deinitFn = FeishuChannel.deinit,
 };
@@ -180,6 +319,32 @@ pub fn postJson(alloc: std.mem.Allocator, io: std.Io, url: []const u8, body: []c
     try all.append(alloc, .{ .name = "content-type", .value = "application/json; charset=utf-8" });
     for (headers) |h| try all.append(alloc, h);
     return postForm(alloc, io, url, body, all.items);
+}
+
+pub fn patchJson(alloc: std.mem.Allocator, io: std.Io, url: []const u8, body: []const u8, headers: []const std.http.Header) ![]u8 {
+    var all = std.ArrayList(std.http.Header).empty;
+    defer all.deinit(alloc);
+    try all.append(alloc, .{ .name = "content-type", .value = "application/json; charset=utf-8" });
+    for (headers) |h| try all.append(alloc, h);
+    var client: std.http.Client = .{ .allocator = alloc, .io = io };
+    defer client.deinit();
+    var aw = std.Io.Writer.Allocating.init(alloc);
+    errdefer aw.deinit();
+    const res = try client.fetch(.{
+        .location = .{ .url = url },
+        .method = .PATCH,
+        .payload = body,
+        .extra_headers = all.items,
+        .response_writer = &aw.writer,
+    });
+    const resp_body = try aw.toOwnedSlice();
+    if (res.status != .ok and res.status != .created) {
+        const snippet = resp_body[0..@min(resp_body.len, 400)];
+        std.debug.print("[notify] HTTP {s} PATCH {s}: {s}\n", .{ @tagName(res.status), url, snippet });
+        alloc.free(resp_body);
+        return error.HttpFailed;
+    }
+    return resp_body;
 }
 
 fn jsonField(alloc: std.mem.Allocator, text: []const u8, field: []const u8) ![]u8 {
@@ -253,22 +418,26 @@ pub fn sendTextTo(ch_ptr: *anyopaque, alloc: std.mem.Allocator, chat_id: []const
 }
 
 fn sendApp(self: *FeishuChannel, c: api.NotifyChannelConfig, text: []const u8) !void {
-    if (c.app_id.len == 0 or c.app_secret.len == 0) return error.NotConfigured;
-    const token = try tenantToken(self, c);
     var content_buf = std.Io.Writer.Allocating.init(self.allocator);
     defer content_buf.deinit();
     try content_buf.writer.writeAll("{\"text\":\"");
     try api.writeJsonStringContent(&content_buf.writer, text);
     try content_buf.writer.writeAll("\"}");
-    const content = content_buf.writer.buffered();
+    try sendAppRaw(self, c, "text", content_buf.writer.buffered());
+}
 
+fn sendAppRaw(self: *FeishuChannel, c: api.NotifyChannelConfig, msg_type: []const u8, content_json: []const u8) !void {
+    if (c.app_id.len == 0 or c.app_secret.len == 0) return error.NotConfigured;
+    const token = try tenantToken(self, c);
     var body = std.Io.Writer.Allocating.init(self.allocator);
     defer body.deinit();
     const w = &body.writer;
     try w.writeAll("{\"receive_id\":\"");
     try api.writeJsonStringContent(w, c.receive_id);
-    try w.writeAll("\",\"msg_type\":\"text\",\"content\":\"");
-    try api.writeJsonStringContent(w, content);
+    try w.writeAll("\",\"msg_type\":\"");
+    try api.writeJsonStringContent(w, msg_type);
+    try w.writeAll("\",\"content\":\"");
+    try api.writeJsonStringContent(w, content_json);
     try w.writeAll("\"}");
 
     var auth_buf: [1024]u8 = undefined;
@@ -281,6 +450,76 @@ fn sendApp(self: *FeishuChannel, c: api.NotifyChannelConfig, text: []const u8) !
     if (jsonInt(raw, "code") != 0) return error.ApiRejected;
 }
 
+fn extractMessageId(alloc: std.mem.Allocator, raw: []const u8) ![]u8 {
+    var parsed = std.json.parseFromSlice(std.json.Value, alloc, raw, .{}) catch return error.BadResponse;
+    defer parsed.deinit();
+    if (parsed.value != .object) return error.BadResponse;
+    const data = parsed.value.object.get("data") orelse return error.BadResponse;
+    if (data != .object) return error.BadResponse;
+    const mid = data.object.get("message_id") orelse return error.BadResponse;
+    if (mid != .string) return error.BadResponse;
+    return alloc.dupe(u8, mid.string);
+}
+
+fn sendAppCardCreate(self: *FeishuChannel, c: api.NotifyChannelConfig, card_json: []const u8) ![]u8 {
+    if (c.app_id.len == 0 or c.app_secret.len == 0) return error.NotConfigured;
+    const token = try tenantToken(self, c);
+    var body = std.Io.Writer.Allocating.init(self.allocator);
+    defer body.deinit();
+    const w = &body.writer;
+    try w.writeAll("{\"receive_id\":\"");
+    try api.writeJsonStringContent(w, c.receive_id);
+    try w.writeAll("\",\"msg_type\":\"interactive\",\"content\":\"");
+    try api.writeJsonStringContent(w, card_json);
+    try w.writeAll("\"}");
+    var auth_buf: [1024]u8 = undefined;
+    const auth = std.fmt.bufPrint(&auth_buf, "Bearer {s}", .{token}) catch return error.OutOfMemory;
+    const headers = [_]std.http.Header{.{ .name = "authorization", .value = auth }};
+    const url = try std.fmt.allocPrint(self.allocator, "{s}/open-apis/im/v1/messages?receive_id_type={s}", .{ hostFor(c.domain), c.receive_id_type });
+    defer self.allocator.free(url);
+    const raw = try postJson(self.allocator, self.io, url, body.writer.buffered(), &headers);
+    defer self.allocator.free(raw);
+    if (jsonInt(raw, "code") != 0) return error.ApiRejected;
+    return extractMessageId(self.allocator, raw);
+}
+
+fn sendAppCardUpdate(self: *FeishuChannel, c: api.NotifyChannelConfig, message_id: []const u8, card_json: []const u8) !void {
+    if (c.app_id.len == 0 or c.app_secret.len == 0) return error.NotConfigured;
+    const token = try tenantToken(self, c);
+    var body = std.Io.Writer.Allocating.init(self.allocator);
+    defer body.deinit();
+    try body.writer.writeAll("{\"content\":\"");
+    try api.writeJsonStringContent(&body.writer, card_json);
+    try body.writer.writeAll("\"}");
+    var auth_buf: [1024]u8 = undefined;
+    const auth = std.fmt.bufPrint(&auth_buf, "Bearer {s}", .{token}) catch return error.OutOfMemory;
+    const headers = [_]std.http.Header{.{ .name = "authorization", .value = auth }};
+    const url = try std.fmt.allocPrint(self.allocator, "{s}/open-apis/im/v1/messages/{s}", .{ hostFor(c.domain), message_id });
+    defer self.allocator.free(url);
+    const raw = try patchJson(self.allocator, self.io, url, body.writer.buffered(), &headers);
+    defer self.allocator.free(raw);
+    if (jsonInt(raw, "code") != 0) return error.ApiRejected;
+}
+
+fn appendWebhookSign(self: *FeishuChannel, c: api.NotifyChannelConfig, w: *std.Io.Writer) !void {
+    if (c.webhook_secret.len == 0) return;
+    const ts = std.fmt.allocPrint(self.allocator, "{d}", .{std.Io.Timestamp.now(self.io, .awake).toSeconds()}) catch return error.OutOfMemory;
+    defer self.allocator.free(ts);
+    const sign_src = std.fmt.allocPrint(self.allocator, "{s}\n{s}", .{ ts, c.webhook_secret }) catch return error.OutOfMemory;
+    defer self.allocator.free(sign_src);
+    var digest: [32]u8 = undefined;
+    std.crypto.auth.hmac.sha2.HmacSha256.create(&digest, sign_src, c.webhook_secret);
+    const enc_len = std.base64.standard.Encoder.calcSize(digest.len);
+    const sign = try self.allocator.alloc(u8, enc_len);
+    defer self.allocator.free(sign);
+    _ = std.base64.standard.Encoder.encode(sign, &digest);
+    try w.writeAll(",\"timestamp\":\"");
+    try w.writeAll(ts);
+    try w.writeAll("\",\"sign\":\"");
+    try w.writeAll(sign);
+    try w.writeAll("\"");
+}
+
 fn sendWebhook(self: *FeishuChannel, c: api.NotifyChannelConfig, text: []const u8) !void {
     if (c.webhook_url.len == 0) return error.NotConfigured;
     var body = std.Io.Writer.Allocating.init(self.allocator);
@@ -289,26 +528,79 @@ fn sendWebhook(self: *FeishuChannel, c: api.NotifyChannelConfig, text: []const u
     try w.writeAll("{\"msg_type\":\"text\",\"content\":{\"text\":\"");
     try api.writeJsonStringContent(w, text);
     try w.writeAll("\"}");
-    if (c.webhook_secret.len > 0) {
-        const ts = std.fmt.allocPrint(self.allocator, "{d}", .{std.Io.Timestamp.now(self.io, .awake).toSeconds()}) catch return error.OutOfMemory;
-        defer self.allocator.free(ts);
-        const sign_src = std.fmt.allocPrint(self.allocator, "{s}\n{s}", .{ ts, c.webhook_secret }) catch return error.OutOfMemory;
-        defer self.allocator.free(sign_src);
-        var digest: [32]u8 = undefined;
-        std.crypto.auth.hmac.sha2.HmacSha256.create(&digest, sign_src, c.webhook_secret);
-        const enc_len = std.base64.standard.Encoder.calcSize(digest.len);
-        const sign = try self.allocator.alloc(u8, enc_len);
-        defer self.allocator.free(sign);
-        _ = std.base64.standard.Encoder.encode(sign, &digest);
-        try w.writeAll(",\"timestamp\":\"");
-        try w.writeAll(ts);
-        try w.writeAll("\",\"sign\":\"");
-        try w.writeAll(sign);
-        try w.writeAll("\"");
-    }
+    try appendWebhookSign(self, c, w);
     try w.writeAll("}");
     const raw = try postJson(self.allocator, self.io, c.webhook_url, body.writer.buffered(), &.{});
     defer self.allocator.free(raw);
+}
+
+fn sendWebhookInteractive(self: *FeishuChannel, c: api.NotifyChannelConfig, card_json: []const u8) !void {
+    if (c.webhook_url.len == 0) return error.NotConfigured;
+    var body = std.Io.Writer.Allocating.init(self.allocator);
+    defer body.deinit();
+    const w = &body.writer;
+    try w.writeAll("{\"msg_type\":\"interactive\",\"card\":");
+    try w.writeAll(card_json);
+    try appendWebhookSign(self, c, w);
+    try w.writeAll("}");
+    const raw = try postJson(self.allocator, self.io, c.webhook_url, body.writer.buffered(), &.{});
+    defer self.allocator.free(raw);
+}
+
+// ---------------------------------------------------------------- 日志消息卡片
+
+fn shortTime(time: []const u8) []const u8 {
+    if (time.len >= 19 and time[10] == 'T') return time[11..19];
+    return time;
+}
+
+fn appendTruncated(writer: *std.Io.Writer, text: []const u8, max_bytes: usize) !void {
+    if (text.len <= max_bytes) {
+        try writer.writeAll(text);
+        return;
+    }
+    var cut = max_bytes;
+    while (cut > 0 and (text[cut] & 0xC0) == 0x80) cut -= 1;
+    try writer.writeAll(text[0..cut]);
+    try writer.writeAll("…");
+}
+
+fn buildLogCard(alloc: std.mem.Allocator, task_name: []const u8, lines: []const []u8) ![]u8 {
+    // 超出卡片大小预算时丢弃较旧的行，始终保留最新日志。
+    const max_content_bytes: usize = 12000;
+    var start_idx = lines.len;
+    var total: usize = 0;
+    while (start_idx > 0) {
+        const l = lines[start_idx - 1];
+        const need = l.len + (if (total > 0) @as(usize, 1) else 0);
+        if (total + need > max_content_bytes and start_idx < lines.len) break;
+        total += need;
+        start_idx -= 1;
+    }
+    const shown = lines[start_idx..];
+
+    var content = std.Io.Writer.Allocating.init(alloc);
+    defer content.deinit();
+    for (shown, 0..) |l, i| {
+        if (i > 0) try content.writer.writeByte('\n');
+        try content.writer.writeAll(l);
+    }
+
+    var title = std.Io.Writer.Allocating.init(alloc);
+    defer title.deinit();
+    try title.writer.writeAll("fgo-next · ");
+    try title.writer.writeAll(if (task_name.len > 0) task_name else "任务日志");
+
+    var card = std.Io.Writer.Allocating.init(alloc);
+    errdefer card.deinit();
+    const w = &card.writer;
+    // update_multi=true 是 Feishu 更新已发送卡片（PATCH）的硬性要求。
+    try w.writeAll("{\"config\":{\"wide_screen_mode\":true,\"update_multi\":true},\"header\":{\"title\":{\"tag\":\"plain_text\",\"content\":\"");
+    try api.writeJsonStringContent(w, title.writer.buffered());
+    try w.writeAll("\"},\"template\":\"blue\"},\"elements\":[{\"tag\":\"div\",\"text\":{\"tag\":\"plain_text\",\"content\":\"");
+    try api.writeJsonStringContent(w, content.writer.buffered());
+    try w.writeAll("\"}},{\"tag\":\"note\",\"elements\":[{\"tag\":\"plain_text\",\"content\":\"实时日志 · 同任务卡片原地刷新 · 仅保留最新若干条\"}]}]}");
+    return card.toOwnedSlice();
 }
 
 // ---------------------------------------------------------------- 扫码创建（设备码流程）

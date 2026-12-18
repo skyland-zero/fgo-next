@@ -596,6 +596,38 @@ data: {"kind":"frame","seq":77,"time":"…"}
   - **指令卡封印**：新增 `battle/card_sealed_text.png`（152×42，davinci-workshop MIT CN 实拍 `battle_command_cn_seal.png` 归一化裁剪 (336,484,152,42) 「指令卡封印」白芯+暗描边 mask）；`detect.isCardSealed` 在 `rr(76+257i-6,477,76+257i+158,533)` 内先匹配该模板 thr 0.10（正 0.000/0.010，负 ≥0.159），保留旧 `charasealed`/`cardsealedarts/quick/buster` 作为补充，与卡色无关；
   - **验证**：`zig build dev-mcp -Doptimize=Debug --prefix <temp>` 与 `zig build --prefix <temp>` 均 exit 0；`dev/devbuild.ps1 -Target mcp` 重建并重启 watcher（03:17:29），受限确认页正常进入战斗（03:18:29 战斗开始，设置核对通过）。
 
+- ✅ 飞书自动日志推送（消息卡片，2026-12-18）：
+  - **需求**：飞书日志应按每分钟左右检查，有新日志才推送新日志，使用实时消息卡片，限制推送最新的几十条。
+  - **实现**：`api.NotifyChannelConfig` 新增 `log_push_interval_s`（默认 60，0=关闭）与 `log_push_max`（默认 30，1..50），UI 设置页同步输入项；`notify.zig` 的 `ChannelVTable` 增加 `tickFn`（Hub 工作线程约 500ms 定时回调，持锁与配置重建互斥）并新增 `LogHooks` / `LogEntry`；`engine.zig` 新增 `uiLogsAfter`（按 cursor 取最新 max 条 UI 日志）与 `attachLogSource`，`main.zig`/`mcp_main.zig` 接线；`notify_feishu.zig` 在 `tick` 中按间隔拉取增量日志，仅 entries 非空时构造 interactive 消息卡片发送（App 走 `msg_type=interactive`，Webhook 走 `msg_type=interactive` + `card`），内容格式 `HH:MM:SS [level] message`，超长按 UTF-8 截断、超预算丢弃较旧行，启动时基线对齐最新事件不补推历史，发送失败保留游标下周期重试；`docs/feishu.md` 补充说明。
+  - **验证**：`dev/devbuild.ps1 -Target server` OK（3.6s）；`zig build dev-mcp -Doptimize=Debug --prefix <temp>` exit 0（运行中 fgo-mcp 占用 zig-out 未覆盖）；`nsh check` / `nsh build App.tsx` 通过；未跑单元测试，未发送真实飞书消息（待后端重启后观察）。
+
+- ✅ 飞书日志改为「每任务一张实时卡片」原地刷新（2026-12-18）：
+  - **需求修正**：日志不能每分钟一直发新卡片，要在同一张实时卡片里刷新；每执行一次任务用一张卡片。
+  - **实现**：Engine 增加 `task_run_id`（`startTaskOpts` 递增并登记最近 64 个任务名 `task_runs`）；`UiLogEntry`/`notify.LogEntry` 携带 `run_id` 与 `task_name`，`uiLogsAfter` 一并返回。FeishuChannel 增加当前任务卡片状态（`card_run_id/card_message_id/card_task_name/card_lines/card_dirty`）：按 `run_id` 分组累积最新 `log_push_max` 行；同一任务有新日志时 App 模式用 `PATCH /open-apis/im/v1/messages/{message_id}`（body `{"content": card_json}`）原地刷新，首次仍 POST 并从响应 `data.message_id` 记住消息 ID；卡片 `config` 显式带 `update_multi:true`；任务切换时先刷新旧卡片最后一批日志再新建新任务卡片。拉取后立即推进游标，刷新失败保留 `card_dirty` 下周期重试（不重复追加）。Webhook 自定义机器人不支持更新已发消息，保持重新发卡降级。`docs/feishu.md` 同步更新。
+  - **验证**：`zig build dev-server -Doptimize=Debug --prefix <temp>` 与 `zig build dev-mcp -Doptimize=Debug --prefix <temp>` 均 exit 0；`nsh check` 通过；未跑单元测试，未发送真实飞书卡片（待重启后实机观察创建+PATCH 刷新）。
+
+- ✅ fgo-mcp 借鉴 ok-script 的 run 管理/产物/技能思路（2026-12-18）：
+  - **run_id 与状态**：Engine 新增 `currentTaskRunId` / `isTaskRunning`；`start_task` 返回 `run_id`（复用 `task_run_id`）与产物路径；新增 `run_status`；`stop_task` 支持可选 `run_id`（异步取消返回 `stopping`，不带则保持同步兼容）；状态机 `running/stopping/succeeded/failed/cancelled`。
+  - **每次运行产物**：watcher 线程把该 run 的 UI 日志落到 `debug/mcp/runs/<run_id>/run.log`、状态原子写 `status.json`（阶段/进度/错误/起止时间/产物路径）；任务中截图写 `runs/<run_id>/screenshots/`，空闲写 `observations/`；失败/取消终态尝试抓现场图 `last.jpg`；按 7 天保留、每小时最多清理一次终态过期目录（仅纯数字 run 目录且 status.json 有效）。
+  - **技能与 resources**：新增 `list_skills` / `get_skill` 工具与 `fgo-next://skills/<id>` MCP resources（内置 `mcp-debug`/`best-practices`/`templates`/`agents-guide` 并扫描 `.agents/skills/*/SKILL.md`），`initialize` 返回调试 instructions 与 resources 能力。
+  - **截图与模板重载**：`screenshot` 增加 `width/height/captured_at/cached=false` 与唯一文件名，inline 同时返回元数据文本与图；`reload_templates` 增补 `loaded_count/file_count`。
+  - **未照搬**：HTTP/Streamable+token 连接发现、`run_code` 任意脚本执行、`exit_process`、强制 reset_to_start 契约（保持 stdio 零依赖与 FGO fail-closed/付费石纪律）；ok-script 为 Apache-2.0+Commons Clause+附加条款，本改动仅借鉴流程/接口设计，未复制其代码。
+  - **验证**：`zig build dev-mcp -Doptimize=Debug --prefix <temp>` exit 0；临时 fgo-mcp 走 stdio 实测 `initialize`（含 resources/instructions）、`tools/list`、`list_skills`、`get_skill`、`resources/list`、`run_status` 空记录报错均正常；未连设备跑真实任务（watcher/截图待下次真机调试观察）；未跑单元测试。
+
+- ✅ fgo-next 专用 skills 落地（2026-12-18）：
+  - **借鉴 ok-script skills**：工作流优先 + 明确前置检查/边界表/证据闭环/禁止绕过识别与验证纪律；只借鉴组织方式，未复制其文本。
+  - **新增**：`.agents/skills/fgo-mcp-debug/SKILL.md`（MCP 调试循环/run_status/产物/识别点击与付费石纪律）、`fgo-template-authoring/SKILL.md`（来源许可+字芯 mask+正负样本对拍+阈值登记）、`fgo-task-testing/SKILL.md`（验证边界表+正负样本+失败证据+不主动跑单测）、`fgo-build-env/SKILL.md`（devbuild/ReleaseFast 恢复/运行参数/设备互斥）。
+  - **MCP 技能读取加固**：`collectSkills` 返回技能文件绝对路径；`parseFrontmatter` 支持多行折叠 description（zig-tiger-style 等 YAML 块标量）；`list_skills` 实测列出 10 个技能（4 个内置文档 + 4 个 fgo-* + 2 个 zig-*）。
+  - **验证**：`zig build dev-mcp -Doptimize=Debug --prefix <temp>` exit 0；临时 fgo-mcp stdio 实测 `list_skills` 输出含绝对路径与折叠描述；未跑单元测试。
+
+- ✅ 幕间自动刷取稳定性修复（2026-12-18）：
+  - **编队确认页连点**：`detect_interlude.hasTapHint` 在存在返回按钮 / 幕间列表 / 战斗开始按钮时提前返回，避免把队伍确认页底部「请点击想要替换的从者、概念礼装」当作通关提示反复点 `(640,640)`；实机受限编队从命中条目到受限编队日志由约 40s 降至 8s（04:41、04:46 两次验证）。
+  - **宝具门控 / 封印**：`isHouguReadyAtCards` 在 NP≥100 且未封印时以 OCR 为准；`hougusealed`/`charasealed` 重制为字芯+描边 mask，阈值 0.30→0.15；单骑 `watcherfromfar(near)side-` 已通过，其余战斗宝具门控日志正常。
+  - **旧帧 / 技能目标**：`ClassicTurn.castMasterSkill` 判断技能目标数前强制 refresh。
+  - **列表分类 / 扫描**：接受「任务进行」前缀（容忍 OCR 把「度」读成「庭」）；完成判定只看标题带以下（避免标题「终将完成的故事」误判已通关）；结算后仍回列表顶部重扫。实机已连续完成「樱迷」「鬼灯之朱夏」「夜访名家」「题材与○○的问题」「维护善行」及单骑 `watcherfromfar(near)side-` 等，多进度幕间可连续推进。
+  - **其他**：OpenCV shim `ocv_set_threads` 加载时先设单线程；编制限制弹窗点击命中中心且最多 2 次；受限编队自动编队 / 剧情强制选项跳过 / 旧帧修复。
+  - **未做 / 剩余**：`梦之终结` 3/4 四血条 Boss 战败北已记录跳过，待补强策略重试；其余幕间与 ReleaseFast 构建待继续（用户暂停 watcher 以提交本轮全部更改）。
+
 ## 5. 编译与资源纪律
 
 - 依赖预算：除 `third_party/` 的单头文件外零外部依赖；新增任何库先过

@@ -95,6 +95,8 @@ function defaultChannel(): NotifyChannelConfig {
     realtime: true,
     notify_events: EVENT_OPTIONS.map((o) => o.value),
     progress_cooldown_s: 60,
+    log_push_interval_s: 60,
+    log_push_max: 30,
     has_app_secret: false,
     has_webhook_secret: false,
     status: "",
@@ -365,6 +367,20 @@ export function NotifySettings() {
                 value={String(channel().progress_cooldown_s)}
                 numeric
                 onChange={(v) => update(index(), { progress_cooldown_s: Number(v) || 60 })}
+              />
+              <Text class="text-[11.5px] text-muted-foreground">
+                自动日志推送间隔（秒，0=关闭）；每任务一张卡片，有新日志时原地刷新
+              </Text>
+              <FieldInput
+                value={String(channel().log_push_interval_s)}
+                numeric
+                onChange={(v) => update(index(), { log_push_interval_s: Number(v) || 0 })}
+              />
+              <Text class="text-[11.5px] text-muted-foreground">每次最多推送最新日志条数（1-50）</Text>
+              <FieldInput
+                value={String(channel().log_push_max)}
+                numeric
+                onChange={(v) => update(index(), { log_push_max: Number(v) || 30 })}
               />
             </View>
           </CardPanel>

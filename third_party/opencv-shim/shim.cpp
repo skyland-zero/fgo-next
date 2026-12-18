@@ -30,6 +30,7 @@
 //   int ocv_crop(const unsigned char* rgba, int w, int h,
 //                int x, int y, int cw, int ch, unsigned char* out)
 //   int ocv_abi_version()
+//   int ocv_set_threads(int threads)   // ABI v6：启动即设全局 OpenCV 线程数
 //   void ocv_destroy(void* handle)
 #include <opencv2/imgproc.hpp>
 #include <cstdint>
@@ -61,7 +62,15 @@ static int findMinFinite(const cv::Mat& result, int rx, int ry,
 
 extern "C" {
 
-int ocv_abi_version() { return 5; }
+int ocv_abi_version() { return 6; }
+
+// 在首次 resize/匹配前就把 OpenCV 全局线程数设好：默认 12 线程的并行 backend
+// 一旦在 ocv_create 之前被 resize 触发就会常驻一批空闲 worker；调用方 load 后
+// 立刻调用本函数（ABI v6）即可避免。
+int ocv_set_threads(int threads) {
+    cv::setNumThreads(threads);
+    return 0;
+}
 
 int ocv_update(void* handle, const unsigned char* rgba, int w, int h) {
     if (handle == nullptr || rgba == nullptr || w <= 0 || h <= 0) return 1;

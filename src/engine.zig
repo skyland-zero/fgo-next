@@ -50,6 +50,22 @@ pub const EventCopy = struct {
     data: []const u8,
 };
 
+fn logHookLastId(ptr: *anyopaque) u64 {
+    const eng: *Engine = @ptrCast(@alignCast(ptr));
+    return eng.lastEventId();
+}
+
+fn logHookFetchAfter(
+    ptr: *anyopaque,
+    alloc: std.mem.Allocator,
+    cursor: u64,
+    max: usize,
+    next_cursor: *u64,
+) anyerror![]notify_mod.LogEntry {
+    const eng: *Engine = @ptrCast(@alignCast(ptr));
+    return eng.uiLogsAfter(alloc, cursor, max, next_cursor);
+}
+
 /// 普通业务线程栈 1 MB 足够（Zig 默认 16 MB，Windows 上整段提交每线程占 16 MB）。
 const worker_spawn: std.Thread.SpawnConfig = .{ .stack_size = 1024 * 1024 };
 
@@ -63,11 +79,19 @@ const log_rotate_keep: usize = 3;
 /// UI 通道日志条目（只存进度/成功/失败等用户日志，技术日志直接落盘）。
 const UiLogEntry = struct {
     id: u64,
+    /// 产生该日志的任务执行批次（0=任务外日志）。
+    run_id: u64 = 0,
     time: [32]u8 = undefined,
     time_len: u8 = 0,
     level: [8]u8 = undefined,
     level_len: u8 = 0,
     message: []u8,
+};
+
+/// 任务执行批次元信息（供飞书每任务一张实时日志卡片取标题）。
+const TaskRunInfo = struct {
+    id: u64,
+    name: []u8,
 };
 
 pub const Engine = struct {
@@ -154,6 +178,10 @@ pub const Engine = struct {
     events: std.ArrayList(StoredEvent) = .empty,
     /// 最近 UI 通道日志（最新 200 供隐藏后重新显示时拉取）。
     ui_logs: std.ArrayList(UiLogEntry) = .empty,
+    /// 当前任务执行批次（每次 startTask 递增，任务结束不回退，使收尾日志仍归属该批次）。
+    task_run_id: u64 = 0,
+    /// 最近任务批次 id → 任务名（环形保留，供日志卡片标题）。
+    task_runs: std.ArrayList(TaskRunInfo) = .empty,
     next_event_id: u64 = 1,
     /// 事件到达唤醒（SSE/WebSocket 等待新事件，避免固定轮询延迟）。
     event_cond: std.Io.Condition = .init,
@@ -213,6 +241,8 @@ pub const Engine = struct {
         self.events.deinit(self.allocator);
         for (self.ui_logs.items) |e| self.allocator.free(e.message);
         self.ui_logs.deinit(self.allocator);
+        for (self.task_runs.items) |r| self.allocator.free(r.name);
+        self.task_runs.deinit(self.allocator);
         if (self.log_file) |f| f.close(self.io);
         self.log_file = null;
         if (self.log_path.len > 0) self.allocator.free(self.log_path);
@@ -908,6 +938,20 @@ pub const Engine = struct {
         return self.perf_counters.take();
     }
 
+    /// 当前/最近任务执行批次 id（供 MCP run_id 与飞书日志卡片复用）。
+    pub fn currentTaskRunId(self: *Engine) u64 {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return self.task_run_id;
+    }
+
+    /// 当前是否有任务线程在运行（供 MCP run 状态判定终态）。
+    pub fn isTaskRunning(self: *Engine) bool {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return self.running;
+    }
+
     pub fn snapshot(self: *Engine) api.Status {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
@@ -1005,9 +1049,9 @@ try w.print("\",\"ap_current\":{d},\"ap_max\":{d},\"master_level\":{d},\"apples_
     }
 
     /// 须已持 mutex：记录一条 UI 日志（供隐藏后重新显示时拉取最新 N 条）。
-    fn appendUiLogLocked(self: *Engine, id: u64, time: []const u8, level: []const u8, message: []const u8) void {
+    fn appendUiLogLocked(self: *Engine, id: u64, run_id: u64, time: []const u8, level: []const u8, message: []const u8) void {
         const msg = self.allocator.dupe(u8, message) catch return;
-        var entry = UiLogEntry{ .id = id, .message = msg };
+        var entry = UiLogEntry{ .id = id, .run_id = run_id, .message = msg };
         const tl: usize = @min(time.len, entry.time.len);
         @memcpy(entry.time[0..tl], time[0..tl]);
         entry.time_len = @intCast(tl);
@@ -1026,6 +1070,26 @@ try w.print("\",\"ap_current\":{d},\"ap_max\":{d},\"master_level\":{d},\"apples_
 
     fn nowRfc(self: *Engine, buf: []u8) []const u8 {
         return formatRfc3339(buf, epochSeconds(self));
+    }
+
+    /// 须已持 mutex：登记一个任务执行批次（保留最近 64 个批次名）。
+    fn recordTaskRunLocked(self: *Engine, id: u64, name: []const u8) void {
+        const owned = self.allocator.dupe(u8, name) catch return;
+        self.task_runs.append(self.allocator, .{ .id = id, .name = owned }) catch {
+            self.allocator.free(owned);
+            return;
+        };
+        while (self.task_runs.items.len > 64) {
+            const old = self.task_runs.orderedRemove(0);
+            self.allocator.free(old.name);
+        }
+    }
+
+    fn taskRunNameLocked(self: *Engine, run_id: u64) []const u8 {
+        for (self.task_runs.items) |r| {
+            if (r.id == run_id) return r.name;
+        }
+        return "";
     }
 
     // ------------------------------------------------------------ 日志文件 sink
@@ -1141,7 +1205,7 @@ try w.print("\",\"ap_current\":{d},\"ap_max\":{d},\"master_level\":{d},\"apples_
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         const id = self.appendEventLocked("log", data);
-        self.appendUiLogLocked(id, now, level, message);
+        self.appendUiLogLocked(id, self.task_run_id, now, level, message);
     }
 
     /// 技术/性能日志：只写日志文件（供 agent 读取优化），不进事件环/UI/通知。
@@ -1174,6 +1238,57 @@ try w.print("\",\"ap_current\":{d},\"ap_max\":{d},\"master_level\":{d},\"apples_
         }
         try w.writeAll("]");
         return aw.toOwnedSlice();
+    }
+
+    /// 取 id 大于 cursor 的最新 max 条 UI 日志副本（按时间正序）；next_cursor 写回快照时最新事件 id。
+    /// 供渠道定时日志推送使用（只读 ui_logs 环，最多保留 256 条）。
+    pub fn uiLogsAfter(self: *Engine, alloc: std.mem.Allocator, cursor: u64, max: usize, next_cursor: *u64) ![]notify_mod.LogEntry {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        next_cursor.* = self.next_event_id - 1;
+        var out: std.ArrayList(notify_mod.LogEntry) = .empty;
+        errdefer {
+            for (out.items) |e| {
+                if (e.time.len > 0) alloc.free(e.time);
+                if (e.level.len > 0) alloc.free(e.level);
+                if (e.message.len > 0) alloc.free(e.message);
+            }
+            out.deinit(alloc);
+        }
+        var start: usize = 0;
+        while (start < self.ui_logs.items.len and self.ui_logs.items[start].id <= cursor) : (start += 1) {}
+        const avail = self.ui_logs.items.len - start;
+        const take = @min(avail, max);
+        if (take == 0) return out.toOwnedSlice(alloc);
+        for (self.ui_logs.items[start + avail - take ..]) |e| {
+            const name_src = self.taskRunNameLocked(e.run_id);
+            const task_name = try alloc.dupe(u8, name_src);
+            errdefer alloc.free(task_name);
+            const time = try alloc.dupe(u8, e.time[0..e.time_len]);
+            errdefer alloc.free(time);
+            const level = try alloc.dupe(u8, e.level[0..e.level_len]);
+            errdefer alloc.free(level);
+            const msg = try alloc.dupe(u8, e.message);
+            errdefer alloc.free(msg);
+            try out.append(alloc, .{
+                .id = e.id,
+                .run_id = e.run_id,
+                .task_name = task_name,
+                .time = time,
+                .level = level,
+                .message = msg,
+            });
+        }
+        return out.toOwnedSlice(alloc);
+    }
+
+    /// 把 Engine 的 UI 日志源接到通知中枢（供渠道按间隔推送新日志卡片）。
+    pub fn attachLogSource(self: *Engine, hub: *notify_mod.Hub) void {
+        hub.log_hooks = .{
+            .ptr = self,
+            .last_id = logHookLastId,
+            .fetch_after = logHookFetchAfter,
+        };
     }
 
     pub fn publishFrame(self: *Engine, seq: u64) void {
@@ -1610,6 +1725,8 @@ try w.print("\",\"ap_current\":{d},\"ap_max\":{d},\"master_level\":{d},\"apples_
         self.running = true;
         self.task_id = def.def.id;
         self.task_name = def.def.name;
+        self.task_run_id += 1;
+        self.recordTaskRunLocked(self.task_run_id, def.def.name);
         self.stage = "启动中";
         self.stop_requested.store(false, .release);
         self.task_token.reset(self.io);

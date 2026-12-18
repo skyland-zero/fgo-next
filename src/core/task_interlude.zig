@@ -245,6 +245,7 @@ const Runner = struct {
         var saw_story_action = false;
         var fade_waits: usize = 0;
         var skip_blocked_tries: usize = 0;
+        var restriction_popup_taps: usize = 0;
         // 序章剧情可能有数行；每行要「跳过」+「是」两次，5 次不够（实测启动即停机）。
         while (tries < 36 and !self.ctx.isCancelled()) : (tries += 1) {
             if (!self.refresh()) return false;
@@ -268,12 +269,21 @@ const Runner = struct {
                 self.sleep(480);
                 continue;
             }
-            if (il.hasFormationRestrictionPopup(self.ctx)) {
-                fade_waits = 0;
-                self.restriction_seen = true;
-                keys.tapCenter(self.ctx, il.restriction_close);
-                self.sleep(450);
-                continue;
+            if (restriction_popup_taps < 2) {
+                if (il.findFormationRestrictionPopupClose(self.ctx)) |close_hit| {
+                    fade_waits = 0;
+                    self.restriction_seen = true;
+                    restriction_popup_taps += 1;
+                    self.ctx.techLogf("info", "检测到「编制限制」弹窗，点击关闭按钮中心 ({d},{d}) 第{d}次", .{ close_hit.x, close_hit.y, restriction_popup_taps });
+                    keys.tapCenter(self.ctx, .{ .x = close_hit.x, .y = close_hit.y, .w = 1, .h = 1 });
+                    self.sleep(450);
+                    continue;
+                }
+            } else if (il.hasFormationRestrictionPopup(self.ctx)) {
+                // 同一轮连续两次点击后弹窗识别仍成立：视为静态页误命中（实测梦之终结
+                // 队伍确认页被误判为编制限制弹窗，旧逻辑会连点下方中间 30+ 次）。
+                self.ctx.techLog("warn", "「编制限制」弹窗连续关闭两次后识别仍命中，按静态页误命中处理并停止连点");
+                restriction_popup_taps = 99;
             }
             if (self.opts.auto_handle_restrictions and il.hasAutoFormationConfirm(self.ctx)) {
                 fade_waits = 0;
@@ -281,6 +291,19 @@ const Runner = struct {
                 self.tapAutoFormationConfirm();
                 self.sleep(650);
                 continue;
+            }
+            // 强制剧情选项页的「跳过」按钮置灰，白字字芯模板匹配不到（实测 0.70 > 0.3），
+            // 所以选项识别必须放在 hasSkip 门控之前（几何蓝边+暗底+OCR 文本确认，非写死坐标）。
+            if (self.opts.skip_story) {
+                if (il.findStoryChoiceRect(self.ctx)) |choice_rect| {
+                    saw_story_action = true;
+                    fade_waits = 0;
+                    skip_blocked_tries = 0;
+                    self.ctx.log("info", "检测到剧情强制选项，点击首项推进");
+                    keys.tapCenter(self.ctx, choice_rect);
+                    self.sleep(850);
+                    continue;
+                }
             }
             if (self.opts.skip_story and !self.detect.isMainInterface() and il.hasSkip(self.ctx)) {
                 saw_story_action = true;
@@ -298,12 +321,14 @@ const Runner = struct {
             if (il.hasTapHint(self.ctx)) {
                 saw_story_action = true;
                 fade_waits = 0;
+                self.ctx.techLog("info", "检测到底部点击提示，点击提示中心推进");
                 keys.tapCenter(self.ctx, il.tap_hint);
                 self.sleep(280);
                 continue;
             }
             if (il.findCenterClose(self.ctx)) |close_hit| {
                 fade_waits = 0;
+                self.ctx.techLogf("info", "通用关闭按钮命中 ({d},{d})，点击关闭", .{ close_hit.x, close_hit.y });
                 keys.tapCenter(self.ctx, .{ .x = close_hit.x, .y = close_hit.y, .w = 1, .h = 1 });
                 self.sleep(260);
                 continue;
@@ -886,6 +911,7 @@ const Runner = struct {
                 var begin_taps: usize = 0;
                 var kicked_back = false;
                 var wait_tick: usize = 0;
+                var enter_restriction_popup_taps: usize = 0;
                 while (!ctx.isCancelled()) : (wait_tick += 1) {
                     if (!self.refresh()) return .failed;
                     if (self.detect.isTurnBegin() or self.detect.areCommandCardsVisible()) break;
@@ -937,11 +963,19 @@ const Runner = struct {
                             self.sleep(400);
                             continue;
                         }
-                        if (il.hasFormationRestrictionPopup(ctx)) {
+                        if (enter_restriction_popup_taps < 2) {
+                            if (il.findFormationRestrictionPopupClose(ctx)) |close_hit| {
+                                saw_restriction = true;
+                                enter_restriction_popup_taps += 1;
+                                self.ctx.techLogf("info", "进本等待检测到「编制限制」弹窗，点击关闭按钮中心 ({d},{d})", .{ close_hit.x, close_hit.y });
+                                keys.tapCenter(ctx, .{ .x = close_hit.x, .y = close_hit.y, .w = 1, .h = 1 });
+                                self.sleep(450);
+                                continue;
+                            }
+                        } else if (il.hasFormationRestrictionPopup(ctx)) {
                             saw_restriction = true;
-                            keys.tapCenter(ctx, il.restriction_close);
-                            self.sleep(450);
-                            continue;
+                            enter_restriction_popup_taps = 99;
+                            ctx.techLog("warn", "进本等待「编制限制」弹窗识别连续命中，按静态页误命中处理并停止连点");
                         }
                         if (self.opts.auto_handle_restrictions and il.hasAutoFormationConfirm(ctx)) {
                             saw_restriction = true;
@@ -1066,6 +1100,16 @@ const Runner = struct {
                 skip_blocked_tries = 0;
                 keys.tapCenter(ctx, .{ .x = yes.x, .y = yes.y, .w = 1, .h = 1 });
                 self.sleep(420);
+                continue;
+            }
+            // 选项页「跳过」置灰时 hasSkip 为假；选项条识别不依赖跳过按钮，
+            // 放在 hasSkip 之前，避免强制选项页空转到「剧情跳过超时」。
+            if (il.findStoryChoiceRect(ctx)) |choice_rect| {
+                idle = 0;
+                skip_blocked_tries = 0;
+                ctx.log("info", "检测到剧情强制选项，点击首项推进");
+                keys.tapCenter(ctx, choice_rect);
+                self.sleep(850);
                 continue;
             }
             if (il.hasSkip(ctx)) {
@@ -1572,7 +1616,9 @@ pub fn run(ctx: *context.Context, opts_in: task_farm.FarmOptions, progress: task
             continue;
         }
         r.completed += 1; // 纯剧情也计一次
-        r.skip_next_reset = true; // 结算后直接扫描，不先复位
+        // 结算后仍回到列表顶部重扫：清掉幕间后列表可能重排/滚动位置停在底部，
+        // 只从当前位置向下扫会漏掉上方剩余条目并误报「没有可挑战」。
+        r.skip_next_reset = false;
         progress.set(progress.ptr, "幕间进行中", r.completed);
     }
 

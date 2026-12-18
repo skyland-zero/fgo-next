@@ -29,26 +29,99 @@ const ToolDef = struct {
     schema: []const u8,
 };
 
+const SkillRef = struct {
+    id: []const u8,
+    name: []const u8,
+    description: []const u8,
+    path: []const u8,
+    uri: []const u8,
+};
+
+const RunState = enum { running, stopping, succeeded, failed, cancelled };
+
+fn runStateName(state: RunState) []const u8 {
+    return switch (state) {
+        .running => "running",
+        .stopping => "stopping",
+        .succeeded => "succeeded",
+        .failed => "failed",
+        .cancelled => "cancelled",
+    };
+}
+
+fn runStateTerminal(state: RunState) bool {
+    return state == .succeeded or state == .failed or state == .cancelled;
+}
+
+fn nowEpochMs(io: std.Io) i64 {
+    return @intCast(@divTrunc(std.Io.Timestamp.now(io, .real).toNanoseconds(), 1_000_000));
+}
+
+fn nowEpochSecs(io: std.Io) i64 {
+    return std.Io.Timestamp.now(io, .real).toSeconds();
+}
+
+fn replaceOwnedString(alloc: std.mem.Allocator, slot: *[]u8, text: []const u8) void {
+    const dup = alloc.dupe(u8, text) catch return;
+    if (slot.*.len > 0) alloc.free(slot.*);
+    slot.* = dup;
+}
+
+/// 一次任务执行记录（借鉴 ok-script 的 run_id/状态/产物语义，独立实现）。
+const RunRecord = struct {
+    id: u64 = 0,
+    task_id: []u8 = &.{},
+    task_name: []u8 = &.{},
+    state: RunState = .running,
+    phase: []u8 = &.{},
+    progress: []u8 = &.{},
+    error_text: []u8 = &.{},
+    started_epoch: i64 = 0,
+    finished_epoch: i64 = 0,
+    updated_epoch: i64 = 0,
+    artifact_dir: []u8 = &.{},
+    log_path: []u8 = &.{},
+    status_path: []u8 = &.{},
+    screenshot_path: []u8 = &.{},
+    stop_requested: bool = false,
+    stop_dispatched: bool = false,
+    saw_error: bool = false,
+
+    fn free(self: *RunRecord, alloc: std.mem.Allocator) void {
+        const slots = [_]*[]u8{
+            &self.task_id, &self.task_name, &self.phase, &self.progress, &self.error_text,
+            &self.artifact_dir, &self.log_path, &self.status_path, &self.screenshot_path,
+        };
+        for (slots) |slot| {
+            if (slot.*.len > 0) alloc.free(slot.*);
+            slot.* = &.{};
+        }
+    }
+};
+
 /// 工具清单（MCP tools/list 返回）。schema 为 JSON 文本，每人一条独立解析。
 const tool_defs = [_]ToolDef{
     .{ .name = "list_devices", .description = "列出可用 ADB 设备/模拟器（含在线状态），取自 /api/devices 同一数据源", .schema = "{\"type\":\"object\",\"properties\":{}}" },
     .{ .name = "connect_device", .description = "连接 ADB 设备；serial 来自 list_devices", .schema = "{\"type\":\"object\",\"properties\":{\"serial\":{\"type\":\"string\",\"description\":\"设备序列号，如 127.0.0.1:16384\"}},\"required\":[\"serial\"]}" },
     .{ .name = "status", .description = "当前引擎状态：连接设备、任务 id、阶段、回合、时间戳", .schema = "{\"type\":\"object\",\"properties\":{}}" },
+    .{ .name = "run_status", .description = "查询一次任务运行的状态/阶段/进度/错误与产物路径；省略 run_id 返回最近一次运行", .schema = "{\"type\":\"object\",\"properties\":{\"run_id\":{\"type\":\"integer\",\"description\":\"start_task 返回的 run_id；省略则查最近一次运行\"}}}" },
+    .{ .name = "list_skills", .description = "列出可用的项目调试/规范技能（docs 与 .agents/skills）", .schema = "{\"type\":\"object\",\"properties\":{}}" },
+    .{ .name = "get_skill", .description = "读取一个技能/规范的完整内容（skill_id 来自 list_skills）", .schema = "{\"type\":\"object\",\"properties\":{\"skill_id\":{\"type\":\"string\"}},\"required\":[\"skill_id\"]}" },
     .{ .name = "perf", .description = "读取并清零自上次调用以来的识别性能计数：截图/匹配/并发批次/缓存命中/OCR/帧跳过", .schema = "{\"type\":\"object\",\"properties\":{}}" },
     .{ .name = "list_tasks", .description = "列出全部已注册任务 id 与选项说明", .schema = "{\"type\":\"object\",\"properties\":{}}" },
     .{ .name = "get_formations", .description = "读取后端编队配置（%LOCALAPPDATA%\\fgo-next\\formations.json，同 GET /api/formations；只读，不连设备）", .schema = "{\"type\":\"object\",\"properties\":{}}" },
     .{ .name = "set_formation", .description = "设置后端保存编队 1-9 中的一个（只改本地 formations.json，不改游戏内编队；编队 10 保留给智能/自动编队）。slots 按游戏第 1/2/4/5/6 号位顺序给出己方槽位，第 3 号位固定为助战空位；指定编队战斗时任务会按该配置应用到游戏", .schema = "{\"type\":\"object\",\"properties\":{\"slot\":{\"type\":\"integer\",\"description\":\"编队槽位 1-9（10 保留给智能/自动编队，不允许修改）\"},\"name\":{\"type\":\"string\",\"description\":\"编队名称，可选；省略则保留当前名称\"},\"slots\":{\"type\":\"array\",\"maxItems\":5,\"description\":\"己方槽位，按游戏第 1、2、4、5、6 号位顺序；每项可给 servant_id/equip_id，空槽留空字符串或省略\",\"items\":{\"type\":\"object\",\"properties\":{\"servant_id\":{\"type\":\"string\",\"description\":\"从者图鉴 ID（纯数字，可空）\"},\"equip_id\":{\"type\":\"string\",\"description\":\"礼装图鉴 ID（纯数字，可空）\"}}}}},\"required\":[\"slot\",\"slots\"]}" },
     .{
         .name = "start_task",
-        .description = "启动任务（与 POST /api/tasks/start 等价，支持 farm/daily/login 选项）",
+        .description = "启动任务（与 POST /api/tasks/start 等价，支持 farm/daily/login 选项）；立即返回 run_id 与本次运行的产物路径，用 run_status(run_id) 轮询状态",
         .schema = "{\"type\":\"object\",\"properties\":{\"task_id\":{\"type\":\"string\",\"description\":\"任务 id，见 list_tasks\"},\"interval_ms\":{\"type\":\"integer\",\"default\":800},\"times\":{\"type\":\"integer\"},\"quest\":{\"type\":\"string\"},\"strategy\":{\"type\":\"string\"},\"battle_profile\":{\"type\":\"string\",\"enum\":[\"fast\",\"safe\"],\"default\":\"fast\"},\"preset\":{\"type\":\"string\"},\"steps\":{\"type\":\"string\"},\"config\":{\"type\":\"string\"},\"paid_story\":{\"type\":\"boolean\",\"description\":\"每日 1 石（有偿），默认 false\"},\"battle_times\":{\"type\":\"integer\"},\"timeout_ms\":{\"type\":\"integer\"},\"output\":{\"type\":\"string\"},\"pkg\":{\"type\":\"string\"},\"formation_mode\":{\"type\":\"string\",\"enum\":[\"\",\"specified\",\"smart\",\"auto\",\"builtin\"],\"description\":\"编队方式，默认 smart\"},\"formation_id\":{\"type\":\"string\",\"description\":\"指定/回退编队槽位 1-9，默认 1\"},\"formation_fallback_auto\":{\"type\":\"boolean\",\"description\":\"前序失败后回退自动编队，默认 false\"},\"formation_fallback_builtin\":{\"type\":\"boolean\",\"description\":\"前序失败后回退第10栏游戏内置自动编队，默认 false\"}},\"required\":[\"task_id\"]}",
     },
-    .{ .name = "stop_task", .description = "停止当前任务", .schema = "{\"type\":\"object\",\"properties\":{}}" },
+    .{ .name = "stop_task", .description = "停止任务；带 run_id 时异步请求取消并立即返回 stopping（用 run_status 等终态），不带则同步停止当前任务", .schema = "{\"type\":\"object\",\"properties\":{\"run_id\":{\"type\":\"integer\",\"description\":\"可选：要取消的 run_id\"}}}" },
     .{ .name = "notify_status", .description = "通知渠道状态：已配置渠道、连接状态与最近错误", .schema = "{\"type\":\"object\",\"properties\":{}}" },
     .{ .name = "notify_test", .description = "向所有已启用通知渠道发一条测试消息", .schema = "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}}}" },
     .{
         .name = "screenshot",
-        .description = "抓一帧存到截图目录，返回路径与帧序号；inline=true 时同时返回 image 内容供直接看图",
+        .description = "实时现抓一帧保存（任务运行中写入该 run 的 screenshots 目录，空闲写 observations），返回 path/尺寸/帧序号/captured_at/cached=false；inline=true 时同时返回 image 内容",
         .schema = "{\"type\":\"object\",\"properties\":{\"filename\":{\"type\":\"string\"},\"inline\":{\"type\":\"boolean\",\"default\":false}}}",
     },
     .{ .name = "frame_info", .description = "当前帧尺寸与帧序号（会现抓一帧）", .schema = "{\"type\":\"object\",\"properties\":{}}" },
@@ -176,6 +249,11 @@ const Server = struct {
     io: std.Io,
     screenshot_dir: []const u8,
     notify: ?*notify_mod.Hub = null,
+    runs_mutex: std.Io.Mutex = .init,
+    runs: std.ArrayList(*RunRecord) = .empty,
+    threads: std.ArrayList(std.Thread) = .empty,
+    shutdown: std.atomic.Value(bool) = .init(false),
+    next_cleanup_ms: i64 = 0,
 
     fn textResult(self: *Server, a: std.mem.Allocator, text: []const u8, is_error: bool) !Value {
         var content: Arr = .init(a);
@@ -321,7 +399,331 @@ const Server = struct {
         return self.okValue(a, .{ .object = r });
     }
 
+    fn putRfc(self: *Server, a: std.mem.Allocator, obj: *Obj, key: []const u8, epoch: i64) !void {
+        _ = self;
+        var buf: [32]u8 = undefined;
+        const s = fgo.engine.formatRfc3339(&buf, epoch);
+        try putString(obj, a, key, try a.dupe(u8, s));
+    }
+
+    /// 调用方须已持 runs_mutex；把运行记录写入 JSON 对象。
+    fn fillRunJson(self: *Server, a: std.mem.Allocator, obj: *Obj, rec: *const RunRecord) !void {
+        try putInt(obj, a, "run_id", @intCast(rec.id));
+        try putString(obj, a, "task_id", try a.dupe(u8, rec.task_id));
+        try putString(obj, a, "task_name", try a.dupe(u8, rec.task_name));
+        try putString(obj, a, "state", runStateName(rec.state));
+        try putString(obj, a, "phase", try a.dupe(u8, rec.phase));
+        try putString(obj, a, "progress", try a.dupe(u8, rec.progress));
+        try putString(obj, a, "error", try a.dupe(u8, rec.error_text));
+        try self.putRfc(a, obj, "started_at", rec.started_epoch);
+        try putInt(obj, a, "started_at_epoch", rec.started_epoch);
+        if (rec.finished_epoch > 0) {
+            try self.putRfc(a, obj, "finished_at", rec.finished_epoch);
+            try putInt(obj, a, "finished_at_epoch", rec.finished_epoch);
+        }
+        try self.putRfc(a, obj, "updated_at", rec.updated_epoch);
+        try putInt(obj, a, "updated_at_epoch", rec.updated_epoch);
+        try putString(obj, a, "artifact_directory", try a.dupe(u8, rec.artifact_dir));
+        try putString(obj, a, "run_log_path", try a.dupe(u8, rec.log_path));
+        try putString(obj, a, "status_path", try a.dupe(u8, rec.status_path));
+        if (rec.screenshot_path.len > 0) {
+            try putString(obj, a, "screenshot_path", try a.dupe(u8, rec.screenshot_path));
+        }
+    }
+
+    fn runJsonStringLocked(self: *Server, alloc: std.mem.Allocator, rec: *const RunRecord) ![]u8 {
+        var obj: Obj = .empty;
+        try self.fillRunJson(alloc, &obj, rec);
+        return std.json.Stringify.valueAlloc(alloc, Value{ .object = obj }, .{});
+    }
+
+    fn writeRunStatus(self: *Server, rec: *RunRecord) void {
+        // 持 runs_mutex 完成「生成 JSON + 写临时文件 + 原子替换」，串行化主线程与 watcher 的写入。
+        self.runs_mutex.lockUncancelable(self.io);
+        defer self.runs_mutex.unlock(self.io);
+        const text = self.runJsonStringLocked(self.alloc, rec) catch return;
+        defer self.alloc.free(text);
+        const tmp = std.fmt.allocPrint(self.alloc, "{s}.tmp", .{rec.status_path}) catch return;
+        defer self.alloc.free(tmp);
+        var file = std.Io.Dir.cwd().createFile(self.io, tmp, .{}) catch return;
+        defer file.close(self.io);
+        file.writeStreamingAll(self.io, text) catch return;
+        std.Io.Dir.cwd().rename(tmp, .cwd(), rec.status_path, self.io) catch {};
+    }
+
+    /// 清理超过 7 天的已完成 run 产物目录；只处理 runs/ 下纯数字且 status.json 有效的目录。
+    fn maybeCleanupRuns(self: *Server, a: std.mem.Allocator) void {
+        const now_ms = nowEpochMs(self.io);
+        if (self.next_cleanup_ms != 0 and now_ms < self.next_cleanup_ms) return;
+        self.next_cleanup_ms = now_ms + 3600 * 1000;
+        const cutoff = nowEpochSecs(self.io) - 7 * 86400;
+        const runs_root = std.fmt.allocPrint(a, "{s}/runs", .{self.screenshot_dir}) catch return;
+        var dir = std.Io.Dir.cwd().openDir(self.io, runs_root, .{ .iterate = true }) catch return;
+        defer dir.close(self.io);
+        var it = dir.iterate();
+        while (it.next(self.io) catch null) |entry| {
+            if (entry.name.len == 0) continue;
+            var numeric = true;
+            for (entry.name) |ch| {
+                if (ch < '0' or ch > '9') {
+                    numeric = false;
+                    break;
+                }
+            }
+            if (!numeric) continue;
+            const status_path = std.fmt.allocPrint(a, "{s}/{s}/status.json", .{ runs_root, entry.name }) catch continue;
+            const raw = std.Io.Dir.cwd().readFileAlloc(self.io, status_path, a, .limited(256 * 1024)) catch continue;
+            const parsed = std.json.parseFromSlice(Value, a, raw, .{}) catch continue;
+            if (parsed.value != .object) continue;
+            const obj = parsed.value.object;
+            const state_v = obj.get("state") orelse continue;
+            if (state_v != .string) continue;
+            const terminal = std.mem.eql(u8, state_v.string, "succeeded") or
+                std.mem.eql(u8, state_v.string, "failed") or
+                std.mem.eql(u8, state_v.string, "cancelled");
+            if (!terminal) continue;
+            const fin_v = obj.get("finished_at_epoch") orelse continue;
+            const finished: i64 = switch (fin_v) {
+                .integer => |i| i,
+                .float => |f| @intFromFloat(f),
+                else => continue,
+            };
+            if (finished >= cutoff) continue;
+            const run_dir = std.fmt.allocPrint(a, "{s}/{s}", .{ runs_root, entry.name }) catch continue;
+            std.Io.Dir.cwd().deleteTree(self.io, run_dir) catch {};
+        }
+    }
+
+    fn parseFrontmatter(a: std.mem.Allocator, content: []const u8) struct { name: []const u8, description: []const u8 } {
+        var name: []const u8 = "";
+        var description: []const u8 = "";
+        if (!std.mem.startsWith(u8, content, "---")) return .{ .name = name, .description = description };
+        var it = std.mem.splitScalar(u8, content, '\n');
+        _ = it.next();
+        var desc_buf: std.ArrayList(u8) = .empty;
+        var collecting = false;
+        while (it.next()) |raw_line| {
+            const line = std.mem.trimEnd(u8, raw_line, "\r");
+            if (collecting) {
+                if (line.len > 0 and (line[0] == ' ' or line[0] == '\t')) {
+                    const t = std.mem.trim(u8, line, " \t");
+                    if (t.len > 0) {
+                        if (desc_buf.items.len > 0) desc_buf.append(a, ' ') catch {};
+                        desc_buf.appendSlice(a, t) catch {};
+                    }
+                    continue;
+                }
+                collecting = false;
+            }
+            if (std.mem.eql(u8, line, "---")) break;
+            if (std.mem.startsWith(u8, line, "name:")) {
+                name = std.mem.trim(u8, line[5..], " \t\"");
+            } else if (std.mem.startsWith(u8, line, "description:")) {
+                const v = std.mem.trim(u8, line[12..], " \t");
+                if (std.mem.eql(u8, v, ">") or std.mem.eql(u8, v, ">-") or std.mem.eql(u8, v, "|") or std.mem.eql(u8, v, "|-")) {
+                    desc_buf.clearRetainingCapacity();
+                    collecting = true;
+                } else {
+                    description = std.mem.trim(u8, v, " \t\"");
+                }
+            }
+        }
+        if (desc_buf.items.len > 0) {
+            description = desc_buf.toOwnedSlice(a) catch description;
+        }
+        return .{ .name = name, .description = description };
+    }
+
+    fn resolveSkillPath(self: *Server, a: std.mem.Allocator, path: []const u8) []const u8 {
+        const abs = std.Io.Dir.cwd().realPathFileAlloc(self.io, path, a) catch return path;
+        return abs;
+    }
+
+    fn collectSkills(self: *Server, a: std.mem.Allocator) !std.ArrayList(SkillRef) {
+        var out: std.ArrayList(SkillRef) = .empty;
+        const curated = [_]struct { id: []const u8, name: []const u8, desc: []const u8, path: []const u8 }{
+            .{ .id = "mcp-debug", .name = "fgo-mcp 调试指南", .desc = "fgo-mcp 工具清单、分数语义、典型调试流程与纪律", .path = "docs/mcp.md" },
+            .{ .id = "best-practices", .name = "fgo-next 最佳实践", .desc = "点击识别纪律、模板 mask 规范与常见反模式", .path = "docs/best-practices.md" },
+            .{ .id = "templates", .name = "模板资源说明", .desc = "模板来源/许可、mask 规范与阈值登记", .path = "assets/templates/README.md" },
+            .{ .id = "agents-guide", .name = "fgo-next AGENTS 指南", .desc = "项目结构、构建验证、通信契约与移植纪律", .path = "AGENTS.md" },
+        };
+        for (curated) |c| {
+            const file = std.Io.Dir.cwd().openFile(self.io, c.path, .{}) catch continue;
+            file.close(self.io);
+            try out.append(a, .{
+                .id = c.id,
+                .name = c.name,
+                .description = c.desc,
+                .path = self.resolveSkillPath(a, c.path),
+                .uri = try std.fmt.allocPrint(a, "fgo-next://skills/{s}", .{c.id}),
+            });
+        }
+        const skills_root = ".agents/skills";
+        var dir = std.Io.Dir.cwd().openDir(self.io, skills_root, .{ .iterate = true }) catch return out;
+        defer dir.close(self.io);
+        var it = dir.iterate();
+        while (it.next(self.io) catch null) |entry| {
+            if (entry.name.len == 0 or std.mem.indexOfScalar(u8, entry.name, '.') != null) continue;
+            const path = std.fmt.allocPrint(a, "{s}/{s}/SKILL.md", .{ skills_root, entry.name }) catch continue;
+            const content = std.Io.Dir.cwd().readFileAlloc(self.io, path, a, .limited(256 * 1024)) catch continue;
+            const fm = parseFrontmatter(a, content);
+            var duplicate = false;
+            for (out.items) |s| {
+                if (std.mem.eql(u8, s.id, entry.name)) {
+                    duplicate = true;
+                    break;
+                }
+            }
+            if (duplicate) continue;
+            try out.append(a, .{
+                .id = try a.dupe(u8, entry.name),
+                .name = if (fm.name.len > 0) try a.dupe(u8, fm.name) else try a.dupe(u8, entry.name),
+                .description = try a.dupe(u8, if (fm.description.len > 0) fm.description else "项目技能"),
+                .path = self.resolveSkillPath(a, path),
+                .uri = try std.fmt.allocPrint(a, "fgo-next://skills/{s}", .{entry.name}),
+            });
+        }
+        // 字典序，便于客户端稳定展示。
+        var i: usize = 1;
+        while (i < out.items.len) : (i += 1) {
+            var j: usize = i;
+            while (j > 0 and std.mem.order(u8, out.items[j - 1].id, out.items[j].id) == .gt) : (j -= 1) {
+                std.mem.swap(SkillRef, &out.items[j - 1], &out.items[j]);
+            }
+        }
+        return out;
+    }
+
+    fn readSkillContent(self: *Server, a: std.mem.Allocator, skill_id: []const u8) !?[]u8 {
+        var skills = try self.collectSkills(a);
+        defer skills.deinit(a);
+        for (skills.items) |s| {
+            if (!std.mem.eql(u8, s.id, skill_id)) continue;
+            return try std.Io.Dir.cwd().readFileAlloc(self.io, s.path, a, .limited(1 << 20));
+        }
+        return null;
+    }
+
+    fn skillsListResult(self: *Server, a: std.mem.Allocator) !Value {
+        var skills = try self.collectSkills(a);
+        defer skills.deinit(a);
+        var arr: Arr = .init(a);
+        for (skills.items) |s| {
+            var item: Obj = .empty;
+            try putString(&item, a, "id", s.id);
+            try putString(&item, a, "name", s.name);
+            try putString(&item, a, "description", s.description);
+            try putString(&item, a, "path", s.path);
+            try putString(&item, a, "uri", s.uri);
+            try arr.append(.{ .object = item });
+        }
+        var r: Obj = .empty;
+        try r.put(a, "skills", .{ .array = arr });
+        return .{ .object = r };
+    }
+
+    fn getSkillResult(self: *Server, a: std.mem.Allocator, skill_id: []const u8) !Value {
+        var skills = try self.collectSkills(a);
+        defer skills.deinit(a);
+        for (skills.items) |s| {
+            if (!std.mem.eql(u8, s.id, skill_id)) continue;
+            const content = try std.Io.Dir.cwd().readFileAlloc(self.io, s.path, a, .limited(1 << 20));
+            var r: Obj = .empty;
+            try putString(&r, a, "id", s.id);
+            try putString(&r, a, "name", s.name);
+            try putString(&r, a, "description", s.description);
+            try putString(&r, a, "path", s.path);
+            try putString(&r, a, "uri", s.uri);
+            try putString(&r, a, "content", content);
+            return self.okValue(a, .{ .object = r });
+        }
+        const msg = try std.fmt.allocPrint(a, "未知技能: {s}（先调用 list_skills）", .{skill_id});
+        return self.failText(a, msg);
+    }
+
+    fn createRunRecord(self: *Server, a: std.mem.Allocator, run_id: u64, task_id_arg: []const u8, snap: fgo.api.Status) !*RunRecord {
+        _ = a;
+        const alloc = self.alloc;
+        const rec = try alloc.create(RunRecord);
+        const now_sec = nowEpochSecs(self.io);
+        rec.* = .{
+            .id = run_id,
+            .started_epoch = now_sec,
+            .updated_epoch = now_sec,
+        };
+        errdefer {
+            rec.free(alloc);
+            alloc.destroy(rec);
+        }
+        const task_id = if (snap.task_id.len > 0) snap.task_id else task_id_arg;
+        const task_name = if (snap.task_name.len > 0) snap.task_name else task_id;
+        rec.task_id = try alloc.dupe(u8, task_id);
+        rec.task_name = try alloc.dupe(u8, task_name);
+        rec.phase = try alloc.dupe(u8, if (snap.stage.len > 0) snap.stage else "启动中");
+        rec.progress = try alloc.dupe(u8, snap.progress);
+        rec.artifact_dir = try std.fmt.allocPrint(alloc, "{s}/runs/{d}", .{ self.screenshot_dir, run_id });
+        rec.log_path = try std.fmt.allocPrint(alloc, "{s}/runs/{d}/run.log", .{ self.screenshot_dir, run_id });
+        rec.status_path = try std.fmt.allocPrint(alloc, "{s}/runs/{d}/status.json", .{ self.screenshot_dir, run_id });
+        std.Io.Dir.cwd().createDirPath(self.io, rec.artifact_dir) catch {};
+        const shots = std.fmt.allocPrint(alloc, "{s}/screenshots", .{rec.artifact_dir}) catch null;
+        if (shots) |sp| {
+            defer alloc.free(sp);
+            std.Io.Dir.cwd().createDirPath(self.io, sp) catch {};
+        }
+        return rec;
+    }
+
+    fn findRunLocked(self: *Server, run_id: u64) ?*RunRecord {
+        for (self.runs.items) |rec| {
+            if (rec.id == run_id) return rec;
+        }
+        return null;
+    }
+
+    fn activeRunLocked(self: *Server) ?*RunRecord {
+        var i = self.runs.items.len;
+        while (i > 0) {
+            i -= 1;
+            const rec = self.runs.items[i];
+            if (!runStateTerminal(rec.state)) return rec;
+        }
+        return null;
+    }
+
     fn callTool(self: *Server, a: std.mem.Allocator, name: []const u8, args: Value) !Value {
+        self.maybeCleanupRuns(a);
+        if (std.mem.eql(u8, name, "list_skills")) {
+            return self.okValue(a, try self.skillsListResult(a));
+        }
+        if (std.mem.eql(u8, name, "get_skill")) {
+            const skill_id = getStr(args, "skill_id") orelse return self.missing(a, "skill_id");
+            return self.getSkillResult(a, skill_id);
+        }
+        if (std.mem.eql(u8, name, "run_status")) {
+            const rid = getInt(args, "run_id", 0);
+            self.runs_mutex.lockUncancelable(self.io);
+            const rec_opt: ?*RunRecord = if (rid > 0)
+                self.findRunLocked(@intCast(rid))
+            else if (self.runs.items.len > 0)
+                self.runs.items[self.runs.items.len - 1]
+            else
+                null;
+            if (rec_opt) |rec| {
+                var obj: Obj = .empty;
+                self.fillRunJson(a, &obj, rec) catch |err| {
+                    self.runs_mutex.unlock(self.io);
+                    return err;
+                };
+                self.runs_mutex.unlock(self.io);
+                return self.okValue(a, .{ .object = obj });
+            }
+            self.runs_mutex.unlock(self.io);
+            if (rid > 0) {
+                const msg = try std.fmt.allocPrint(a, "未知 run_id: {d}", .{rid});
+                return self.failText(a, msg);
+            }
+            return self.failText(a, "暂无运行记录（先调用 start_task）");
+        }
         if (std.mem.eql(u8, name, "list_devices")) {
             const data = try self.eng.devicesJson(self.alloc);
             defer self.alloc.free(data);
@@ -466,14 +868,69 @@ const Server = struct {
             opts.bond_fill_replace_existing = getBool(args, "replace_existing", false);
             opts.bond_fill_max_fills = getInt(args, "max_fills", 5);
             const interval = getInt(args, "interval_ms", 800);
+            const start_cursor = self.eng.lastEventId();
             self.eng.startTaskOpts(task_id, interval, opts) catch return self.failEngine(a, "启动任务失败");
+            const run_id = self.eng.currentTaskRunId();
             const snap = self.eng.snapshot();
+            const rec = self.createRunRecord(a, run_id, task_id, snap) catch return self.failEngine(a, "运行记录创建失败");
+            self.runs_mutex.lockUncancelable(self.io);
+            self.runs.append(self.alloc, rec) catch {
+                self.runs_mutex.unlock(self.io);
+                rec.free(self.alloc);
+                self.alloc.destroy(rec);
+                return self.failEngine(a, "运行记录保存失败");
+            };
+            self.runs_mutex.unlock(self.io);
+            self.writeRunStatus(rec);
+            if (std.Thread.spawn(.{ .stack_size = 1024 * 1024 }, watchRun, .{ self, rec, start_cursor })) |th| {
+                self.threads.append(self.alloc, th) catch {};
+            } else |_| {}
             var r: Obj = .empty;
-            try putString(&r, a, "task_id", snap.task_id);
             try r.put(a, "started", .{ .bool = true });
+            self.runs_mutex.lockUncancelable(self.io);
+            self.fillRunJson(a, &r, rec) catch {};
+            self.runs_mutex.unlock(self.io);
             return self.okValue(a, .{ .object = r });
         }
         if (std.mem.eql(u8, name, "stop_task")) {
+            const rid = getInt(args, "run_id", 0);
+            if (rid > 0) {
+                self.runs_mutex.lockUncancelable(self.io);
+                const rec = self.findRunLocked(@intCast(rid)) orelse {
+                    self.runs_mutex.unlock(self.io);
+                    const msg = try std.fmt.allocPrint(a, "未知 run_id: {d}", .{rid});
+                    return self.failText(a, msg);
+                };
+                var spawn_stop = false;
+                if (!runStateTerminal(rec.state)) {
+                    rec.stop_requested = true;
+                    if (rec.state == .running) rec.state = .stopping;
+                    if (!rec.stop_dispatched) {
+                        rec.stop_dispatched = true;
+                        spawn_stop = true;
+                    }
+                }
+                var r: Obj = .empty;
+                self.fillRunJson(a, &r, rec) catch {};
+                self.runs_mutex.unlock(self.io);
+                if (spawn_stop) {
+                    if (std.Thread.spawn(.{ .stack_size = 1024 * 1024 }, stopRunWorker, .{self})) |th| {
+                        self.threads.append(self.alloc, th) catch {};
+                    } else |_| {}
+                    self.writeRunStatus(rec);
+                }
+                return self.okValue(a, .{ .object = r });
+            }
+            // 兼容旧行为：不带 run_id 时同步停止当前任务。
+            const cur_id = self.eng.currentTaskRunId();
+            self.runs_mutex.lockUncancelable(self.io);
+            if (self.findRunLocked(cur_id)) |rec| {
+                if (!runStateTerminal(rec.state)) {
+                    rec.stop_requested = true;
+                    if (rec.state == .running) rec.state = .stopping;
+                }
+            }
+            self.runs_mutex.unlock(self.io);
             self.eng.stopTask();
             return self.ok(a, "{\"stopped\":true}");
         }
@@ -482,6 +939,8 @@ const Server = struct {
             const sn = self.eng.reloadStrategies("") catch return self.failText(a, "关卡攻略 JSON 校验失败");
             var r: Obj = .empty;
             try putInt(&r, a, "count", @intCast(n));
+            try putInt(&r, a, "loaded_count", @intCast(self.eng.templates.loadedCount()));
+            try putInt(&r, a, "file_count", @intCast(self.eng.templates.fileCount()));
             try putInt(&r, a, "interlude_strategies", @intCast(sn));
             try putInt(&r, a, "quest_strategies", @intCast(sn));
             return self.okValue(a, .{ .object = r });
@@ -881,14 +1340,29 @@ const Server = struct {
             // 调试截图必须实时：captureNow 无条件现抓，不用任务缓存帧。
             const jpg = self.eng.captureNow(&seq) catch return self.failEngine(a, "截图失败");
             defer self.alloc.free(jpg);
-            std.Io.Dir.cwd().createDirPath(self.io, self.screenshot_dir) catch return self.failText(a, "截图目录创建失败");
-            var name_buf: [96]u8 = undefined;
-            const stamp = std.Io.Timestamp.now(self.io, .real).toMilliseconds();
+            const target_dir: []u8 = blk: {
+                const cur_run = self.eng.currentTaskRunId();
+                if (self.eng.isTaskRunning() and cur_run > 0) {
+                    self.runs_mutex.lockUncancelable(self.io);
+                    const rec_opt = self.findRunLocked(cur_run);
+                    var found_dir: ?[]u8 = null;
+                    if (rec_opt) |rec| {
+                        found_dir = std.fmt.allocPrint(self.alloc, "{s}/screenshots", .{rec.artifact_dir}) catch null;
+                    }
+                    self.runs_mutex.unlock(self.io);
+                    if (found_dir) |d| break :blk d;
+                }
+                break :blk std.fmt.allocPrint(self.alloc, "{s}/observations", .{self.screenshot_dir}) catch return self.failText(a, "路径分配失败");
+            };
+            defer self.alloc.free(target_dir);
+            std.Io.Dir.cwd().createDirPath(self.io, target_dir) catch return self.failText(a, "截图目录创建失败");
+            var name_buf: [128]u8 = undefined;
+            const stamp = nowEpochMs(self.io);
             const file_name = if (getStr(args, "filename")) |f|
                 std.fmt.bufPrint(&name_buf, "{s}", .{f}) catch "shot.jpg"
             else
-                std.fmt.bufPrint(&name_buf, "mcp-{d}.jpg", .{stamp}) catch "shot.jpg";
-            const path = std.fmt.allocPrint(a, "{s}/{s}", .{ self.screenshot_dir, file_name }) catch return self.failText(a, "路径分配失败");
+                std.fmt.bufPrint(&name_buf, "mcp-{d}-{d}.jpg", .{ stamp, seq }) catch "shot.jpg";
+            const path = std.fmt.allocPrint(a, "{s}/{s}", .{ target_dir, file_name }) catch return self.failText(a, "路径分配失败");
             var file = std.Io.Dir.cwd().createFile(self.io, path, .{}) catch return self.failText(a, "截图写盘失败");
             defer file.close(self.io);
             file.writeStreamingAll(self.io, jpg) catch return self.failText(a, "截图写盘失败");
@@ -896,15 +1370,23 @@ const Server = struct {
             try putString(&r, a, "path", path);
             try putInt(&r, a, "bytes", @intCast(jpg.len));
             try putInt(&r, a, "seq", @intCast(seq));
+            try putInt(&r, a, "width", 1280);
+            try putInt(&r, a, "height", 720);
+            try putInt(&r, a, "captured_at", stamp);
+            try r.put(a, "cached", .{ .bool = false });
             if (getBool(args, "inline", false)) {
                 const enc = std.base64.standard.Encoder;
                 const buf = try a.alloc(u8, enc.calcSize(jpg.len));
                 const b64 = enc.encode(buf, jpg);
+                var content: Arr = .init(a);
+                var text_item: Obj = .empty;
+                try putString(&text_item, a, "type", "text");
+                try putString(&text_item, a, "text", try std.json.Stringify.valueAlloc(a, Value{ .object = r }, .{}));
+                try content.append(.{ .object = text_item });
                 var img_item: Obj = .empty;
                 try putString(&img_item, a, "type", "image");
                 try putString(&img_item, a, "data", b64);
                 try putString(&img_item, a, "mimeType", "image/jpeg");
-                var content: Arr = .init(a);
                 try content.append(.{ .object = img_item });
                 var root: Obj = .empty;
                 try root.put(a, "content", .{ .array = content });
@@ -1045,8 +1527,11 @@ const Server = struct {
         _ = self;
         var tools_cap: Obj = .empty;
         try tools_cap.put(a, "listChanged", .{ .bool = false });
+        var res_cap: Obj = .empty;
+        try res_cap.put(a, "listChanged", .{ .bool = false });
         var caps: Obj = .empty;
         try caps.put(a, "tools", .{ .object = tools_cap });
+        try caps.put(a, "resources", .{ .object = res_cap });
         var info: Obj = .empty;
         try putString(&info, a, "name", server_name);
         try putString(&info, a, "version", server_version);
@@ -1054,6 +1539,46 @@ const Server = struct {
         try putString(&r, a, "protocolVersion", protocol_version);
         try r.put(a, "capabilities", .{ .object = caps });
         try r.put(a, "serverInfo", .{ .object = info });
+        try putString(&r, a, "instructions", "调试 fgo-next 前先调用 list_skills 再用 get_skill 读取 mcp-debug / best-practices 等规范。启动任务用 start_task，记录返回的 run_id；用 run_status(run_id) 轮询状态与产物路径（debug/mcp/runs/<run_id>/run.log、status.json、screenshots），用 stop_task(run_id) 异步取消、events 看事件/screenshot 看现场。模板/OCR/点击工具只是验证手段，任务实现仍须识别驱动、fail-closed。");
+        return .{ .object = r };
+    }
+
+    fn resourcesList(self: *Server, a: std.mem.Allocator) !Value {
+        var skills = try self.collectSkills(a);
+        defer skills.deinit(a);
+        var arr: Arr = .init(a);
+        for (skills.items) |s| {
+            var item: Obj = .empty;
+            try putString(&item, a, "uri", s.uri);
+            try putString(&item, a, "name", s.name);
+            try putString(&item, a, "description", s.description);
+            try putString(&item, a, "mimeType", "text/markdown");
+            try arr.append(.{ .object = item });
+        }
+        var r: Obj = .empty;
+        try r.put(a, "resources", .{ .array = arr });
+        return .{ .object = r };
+    }
+
+    fn resourcesRead(self: *Server, a: std.mem.Allocator, uri: []const u8) !Value {
+        const prefix = "fgo-next://skills/";
+        if (!std.mem.startsWith(u8, uri, prefix)) {
+            const msg = try std.fmt.allocPrint(a, "未知资源 URI: {s}", .{uri});
+            return self.failText(a, msg);
+        }
+        const skill_id = uri[prefix.len..];
+        const content = (try self.readSkillContent(a, skill_id)) orelse {
+            const msg = try std.fmt.allocPrint(a, "未知技能资源: {s}", .{skill_id});
+            return self.failText(a, msg);
+        };
+        var item: Obj = .empty;
+        try putString(&item, a, "uri", uri);
+        try putString(&item, a, "mimeType", "text/markdown");
+        try putString(&item, a, "text", content);
+        var arr: Arr = .init(a);
+        try arr.append(.{ .object = item });
+        var r: Obj = .empty;
+        try r.put(a, "contents", .{ .array = arr });
         return .{ .object = r };
     }
 
@@ -1113,6 +1638,14 @@ const Server = struct {
             result = .{ .object = .empty };
         } else if (std.mem.eql(u8, method, "tools/list")) {
             result = try self.toolsList(a);
+        } else if (std.mem.eql(u8, method, "resources/list")) {
+            result = try self.resourcesList(a);
+        } else if (std.mem.eql(u8, method, "resources/read")) {
+            const uri = getStr(params, "uri") orelse {
+                if (!is_notification) try send(writer, a, try rpcError(a, id_value, -32602, "Missing resource uri"));
+                return true;
+            };
+            result = try self.resourcesRead(a, uri);
         } else if (std.mem.eql(u8, method, "tools/call")) {
             const name = getStr(params, "name") orelse {
                 if (!is_notification) try send(writer, a, try rpcError(a, id_value, -32602, "Missing tool name"));
@@ -1138,7 +1671,7 @@ const Server = struct {
         return true;
     }
 
-    fn run(self: *Server) !void {
+    fn serve(self: *Server) !void {
         var in_buf: [128 * 1024]u8 = undefined;
         var out_buf: [128 * 1024]u8 = undefined;
         var reader = std.Io.File.stdin().reader(self.io, &in_buf);
@@ -1160,6 +1693,124 @@ const Server = struct {
     }
 };
 
+fn stopRunWorker(server: *Server) void {
+    server.eng.stopTask();
+}
+
+/// 每个任务 run 一个轻量 watcher：把该 run 的 UI 日志落到 run.log、状态落 status.json，
+/// 终态时尝试保留一张失败/取消现场截图；不阻塞 MCP 请求线程。
+fn watchRun(server: *Server, rec: *RunRecord, start_cursor: u64) void {
+    const alloc = server.alloc;
+    const io = server.io;
+    var cursor = start_cursor;
+    const log_file: ?std.Io.File = std.Io.Dir.cwd().createFile(io, rec.log_path, .{ .truncate = false, .read = true }) catch null;
+    defer if (log_file) |f| f.close(io);
+    var log_size: u64 = 0;
+    if (log_file) |f| {
+        if (f.stat(io)) |st| log_size = st.size else |_| {}
+    }
+    var last_status_ms = nowEpochMs(io);
+    var ending_samples: u8 = 0;
+    while (!server.shutdown.load(.acquire)) {
+        var dirty = false;
+        var next_cursor: u64 = cursor;
+        if (server.eng.uiLogsAfter(alloc, cursor, 256, &next_cursor)) |entries| {
+            defer notify_mod.freeLogEntries(alloc, entries);
+            cursor = next_cursor;
+            for (entries) |e| {
+                if (e.run_id != rec.id) continue;
+                var aw = std.Io.Writer.Allocating.init(alloc);
+                defer aw.deinit();
+                if (e.level.len > 0 and !std.mem.eql(u8, e.level, "info")) {
+                    aw.writer.print("{s} [{s}] {s}\n", .{ e.time, e.level, e.message }) catch {};
+                } else {
+                    aw.writer.print("{s} {s}\n", .{ e.time, e.message }) catch {};
+                }
+                if (log_file) |f| {
+                    f.writePositionalAll(io, aw.writer.buffered(), log_size) catch {};
+                    log_size += aw.writer.buffered().len;
+                }
+                server.runs_mutex.lockUncancelable(io);
+                if (e.level.len > 0 and std.mem.eql(u8, e.level, "error")) {
+                    rec.saw_error = true;
+                    replaceOwnedString(alloc, &rec.error_text, e.message);
+                }
+                rec.updated_epoch = nowEpochSecs(io);
+                server.runs_mutex.unlock(io);
+                dirty = true;
+            }
+        } else |_| {}
+
+        const snap = server.eng.snapshot();
+        const cur_run = server.eng.currentTaskRunId();
+        const running = server.eng.isTaskRunning();
+        const now_sec = nowEpochSecs(io);
+        const now_ms = nowEpochMs(io);
+        var terminal = false;
+        var failure_shot = false;
+        server.runs_mutex.lockUncancelable(io);
+        if (rec.stop_requested and rec.state == .running) {
+            rec.state = .stopping;
+            dirty = true;
+        }
+        if (cur_run == rec.id and snap.task_id.len > 0) {
+            if (!std.mem.eql(u8, rec.phase, snap.stage)) {
+                replaceOwnedString(alloc, &rec.phase, snap.stage);
+                dirty = true;
+            }
+            if (!std.mem.eql(u8, rec.progress, snap.progress)) {
+                replaceOwnedString(alloc, &rec.progress, snap.progress);
+                dirty = true;
+            }
+        }
+        const ended = !running or cur_run != rec.id;
+        if (ended) {
+            ending_samples += 1;
+            if (ending_samples >= 2) {
+                if (!runStateTerminal(rec.state)) {
+                    rec.state = if (rec.stop_requested) .cancelled else if (rec.saw_error) .failed else .succeeded;
+                    rec.finished_epoch = now_sec;
+                    replaceOwnedString(alloc, &rec.phase, if (rec.stop_requested) "已取消" else if (rec.saw_error) "失败" else "已完成");
+                    failure_shot = rec.state == .failed or rec.state == .cancelled;
+                }
+                rec.updated_epoch = now_sec;
+                terminal = true;
+                dirty = true;
+            }
+        } else {
+            ending_samples = 0;
+        }
+        server.runs_mutex.unlock(io);
+
+        if (terminal) {
+            if (failure_shot and !server.eng.isTaskRunning() and rec.artifact_dir.len > 0) {
+                var shot_seq: u64 = 0;
+                if (server.eng.captureNow(&shot_seq)) |jpg| {
+                    defer server.eng.allocator.free(jpg);
+                    const shot_path = std.fmt.allocPrint(alloc, "{s}/last.jpg", .{rec.artifact_dir}) catch null;
+                    if (shot_path) |sp| {
+                        defer alloc.free(sp);
+                        if (std.Io.Dir.cwd().createFile(io, sp, .{})) |f| {
+                            defer f.close(io);
+                            f.writeStreamingAll(io, jpg) catch {};
+                            server.runs_mutex.lockUncancelable(io);
+                            replaceOwnedString(alloc, &rec.screenshot_path, sp);
+                            server.runs_mutex.unlock(io);
+                        } else |_| {}
+                    }
+                } else |_| {}
+            }
+            server.writeRunStatus(rec);
+            break;
+        }
+        if (dirty or now_ms - last_status_ms >= 1000) {
+            server.writeRunStatus(rec);
+            last_status_ms = now_ms;
+        }
+        io.sleep(.fromMilliseconds(if (ended) 120 else 150), .awake) catch break;
+    }
+}
+
 pub fn run(eng: *Engine, io: std.Io, alloc: std.mem.Allocator, screenshot_dir: []const u8, notify: ?*notify_mod.Hub) !void {
     var server = Server{
         .eng = eng,
@@ -1168,5 +1819,15 @@ pub fn run(eng: *Engine, io: std.Io, alloc: std.mem.Allocator, screenshot_dir: [
         .screenshot_dir = screenshot_dir,
         .notify = notify,
     };
-    try server.run();
+    defer {
+        server.shutdown.store(true, .release);
+        for (server.threads.items) |t| t.join();
+        server.threads.deinit(alloc);
+        for (server.runs.items) |rec| {
+            rec.free(alloc);
+            alloc.destroy(rec);
+        }
+        server.runs.deinit(alloc);
+    }
+    try server.serve();
 }

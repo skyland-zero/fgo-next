@@ -39,6 +39,17 @@ Telegram 等，只需实现同一张虚函数表并在 builder 里按 `kind` 构
 - 进度计数为 0 的纯阶段切换（如刚进战斗的「战斗中」）不推送；战斗中逐回合只刷新状态/SSE，不推渠道。战斗结算推送 `结算中 · 第 N 回合`，非回合任务推送 `阶段 · 计数`，避免 60 秒合并窗口被「第 0 回合」占掉。
 - 发送队列由独立工作线程消费，失败退避由渠道自身处理；配置 POST 时持锁重建，绝不杀任务。
 
+### 自动日志推送（每任务一张实时卡片）
+
+飞书渠道默认每 60 秒检查一次引擎 UI 日志环；**每次任务执行只创建一张消息卡片，任务期间有新日志时原地刷新同一张卡片**（不重复发新卡片）。没有新日志不更新。
+
+- 配置项：`log_push_interval_s`（秒，默认 60，设为 0 关闭）、`log_push_max`（卡片保留该任务最新多少条，默认 30，范围 1..50）。
+- 任务边界：`startTask` 递增 `task_run_id` 并记入 UI 日志；任务内日志都带同一 `run_id` 和任务名。任务切换时旧卡片先刷完最后一批日志，新任务再新建一张卡片；任务结束收尾日志仍归属原任务卡片。
+- 增量游标：渠道启动/重建时对齐到当前最新事件，不补推历史日志；每次拉取后游标推进到快照时的最新 id（失败只重试卡片刷新，不重复追加同一批日志）。
+- 卡片刷新：App 模式首次以 `msg_type=interactive` 发卡并从响应取 `message_id`（卡片 `config.update_multi=true`），之后用 `PATCH /open-apis/im/v1/messages/{message_id}` 的 `content` 原地更新；仅保留当前任务最新 `log_push_max` 条，正文超出 12000 字节预算丢弃较旧行，单行按 UTF-8 边界截断。
+- 失败重试：API/网络错误写入 `last_error`，下个周期重试刷新同一张卡片。
+- 限制：群自定义机器人 Webhook 不支持更新已发送消息，只能退化为每次更新重新发送卡片；需要实时刷新请用 App 模式。
+
 ## 飞书实时命令
 
 私聊直接发，群聊需 @机器人：
@@ -70,7 +81,9 @@ Telegram 等，只需实现同一张虚函数表并在 builder 里按 `kind` 构
       "receive_id_type": "open_id", "receive_id": "ou_xxx",
       "allowed_users": ["ou_xxx"], "realtime": true,
       "notify_events": ["start", "stop", "error", "ap", "progress"],
-      "progress_cooldown_s": 60
+      "progress_cooldown_s": 60,
+      "log_push_interval_s": 60,
+      "log_push_max": 30
     }
   ]
 }

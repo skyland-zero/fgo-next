@@ -1020,6 +1020,8 @@ export async function hydrateNotify(): Promise<void> {
           realtime: true,
           notify_events: [...DEFAULT_NOTIFY_EVENTS],
           progress_cooldown_s: 60,
+          log_push_interval_s: 60,
+          log_push_max: 30,
           has_app_secret: false,
           has_webhook_secret: false,
           status: "",

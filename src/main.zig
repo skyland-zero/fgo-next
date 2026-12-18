@@ -204,6 +204,7 @@ pub fn main(init: std.process.Init) !void {
         .stop = hookStop,
         .logs = hookLogs,
     };
+    eng.attachLogSource(&hub);
     hub.start();
     eng.notify_hub = &hub;
 

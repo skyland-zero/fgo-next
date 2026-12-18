@@ -820,10 +820,11 @@ pub const ClassicTurn = struct {
             waitTurnBegin(ctx, &self.detect);
             for (&self.friend, 0..) |*f, i| f.* = self.detect.isServantFriend(i);
             self.detect.setupServantDead(self.friend);
-        } else if (self.detect.getSkillTargetCount() > 0) {
+        } else {
+            // 必须先取点完御主技能后的新帧，再判是否弹出选人框；旧帧仍是回合开始界面，
+            // 会把需要选目标的御主技能当成无目标技能而漏点目标（画面已变但后端停在旧帧）。
             refreshOrLog(ctx);
-            const t = self.detect.getSkillTargetCount();
-            if (t > 0) {
+            if (self.detect.getSkillTargetCount() > 0) {
                 const tgt: usize = @intCast(@max(0, @min(3, m.target)));
                 _ = tapSkillTarget(ctx, &self.detect, tgt);
                 _ = ctx.sleepMs(300);
@@ -836,7 +837,7 @@ pub const ClassicTurn = struct {
     pub fn selectCard(self: *ClassicTurn) void {
         const ctx = self.detect.ctx;
         ensureBattleSpeed2x(ctx, &self.detect, &self.speed_checked);
-        const ready_flags = self.detect.isHouguReady();
+        const ready_flags = self.detect.isHouguReadyAtCards();
         var np_ready = [_]bool{ false, false, false };
         for (0..3) |i| {
             if (self.servant[i] >= 6 or !ready_flags[i]) continue;
@@ -3114,7 +3115,7 @@ pub const Turn = struct {
         self.ensureRows();
         ensureBattleSpeed2x(ctx, &self.detect, &self.speed_checked);
 
-        const ready = self.detect.isHouguReady();
+        const ready = self.detect.isHouguReadyAtCards();
 
         // 修正：0=单体(ST), 1=光炮(AoE), 2=辅助(Support)
         var support_buf: [3]usize = undefined;

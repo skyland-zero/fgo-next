@@ -112,6 +112,10 @@ pub const NotifyChannelConfig = struct {
     realtime: bool = true,
     notify_events: []const []const u8 = &.{ "start", "stop", "error", "ap", "progress" },
     progress_cooldown_s: i64 = 60,
+    /// 自动日志推送间隔（秒，0=关闭；仅在有新日志时推送消息卡片，默认 60）。
+    log_push_interval_s: i64 = 60,
+    /// 每次最多推送最新多少条日志（1..50，默认 30）。
+    log_push_max: i64 = 30,
     /// 响应附带（保存时忽略）。
     has_app_secret: bool = false,
     has_webhook_secret: bool = false,

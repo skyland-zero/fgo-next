@@ -134,6 +134,10 @@ export interface NotifyChannelConfig {
   realtime: boolean;
   notify_events: string[];
   progress_cooldown_s: number;
+  /** 自动日志推送间隔（秒，0=关闭） */
+  log_push_interval_s: number;
+  /** 每次最多推送最新日志条数（1-50） */
+  log_push_max: number;
   has_app_secret: boolean;
   has_webhook_secret: boolean;
   status: string;
