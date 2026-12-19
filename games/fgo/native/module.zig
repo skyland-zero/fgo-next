@@ -17,6 +17,7 @@ pub const task_meta = [_]fgo.flow_native_registry.TaskMeta{
     .{ .id = "fgo.servant-locate", .title = "头像定位（只读查询）", .description = "在从者选择列表当前帧按头像眼部特征定位目标从者；argsJson {servant_id, banned?:[{x,y}], layout?:\"enhance\"|\"formation\"}；返回 JSON {found,score,second,margin,stem,region,center,rect,rows_detected,hitId?}；不点击不改状态" },
     .{ .id = "fgo.servant-verify", .title = "核验已选从者（只读查询）", .description = "核验强化页当前已选从者就是目标：已选（无+框）、等级可读、HP/ATK 与数值表某级一致；argsJson {servant_id}；返回 JSON {ok,level,level_ok,plus_present,stats_ok,expected_hp?,expected_atk?}；不点击不改状态" },
     .{ .id = "fgo.servant-info", .title = "从者图鉴数据（只读查询）", .description = "按图鉴 id 返回从者静态数据；argsJson {servant_id}；返回 JSON {id,name,class,rarity}" },
+    .{ .id = "fgo.atlas-locate", .title = "章节地图相机定位（只读查询）", .description = "裁剪当前帧中心 880×320 缩放到 0.3× 后在 map/atlas/<atlas>.png 内定位相机；argsJson {atlas:\"1-0\",threshold?:0.5}；返回 JSON {found,score,x?,y?,coord_w,coord_h}；不点击不改状态" },
 };
 
 pub fn getTaskMeta() []const fgo.flow_native_registry.TaskMeta {
@@ -56,6 +57,12 @@ pub fn register(host: *fgo.GameHost) void {
         .title = task_meta[6].title,
         .description = task_meta[6].description,
         .query = runServantInfoQuery,
+    });
+    host.registerNativeTask(.{
+        .id = task_meta[7].id,
+        .title = task_meta[7].title,
+        .description = task_meta[7].description,
+        .query = runAtlasLocateQuery,
     });
     tasks.register(host);
 }
@@ -165,6 +172,78 @@ fn runServantInfoQuery(ctx: *fgo.context.Context, args_json: []const u8, out: *s
     };
     if (id_v != .string or id_v.string.len == 0) return false;
     return core.task_enhance.servantInfoQuery(ctx, id_v.string, out);
+}
+
+fn runAtlasLocateQuery(ctx: *fgo.context.Context, args_json: []const u8, out: *std.ArrayList(u8)) bool {
+    var arena = std.heap.ArenaAllocator.init(ctx.deps.allocator);
+    defer arena.deinit();
+    const parsed = std.json.parseFromSlice(std.json.Value, arena.allocator(), args_json, .{}) catch {
+        ctx.log("error", "fgo.atlas-locate: argsJson 不是合法 JSON");
+        return false;
+    };
+    if (parsed.value != .object) {
+        ctx.log("error", "fgo.atlas-locate: argsJson 必须是 JSON 对象");
+        return false;
+    }
+    const o = parsed.value.object;
+    const atlas_v = o.get("atlas") orelse {
+        ctx.log("error", "fgo.atlas-locate: 缺少 atlas");
+        return false;
+    };
+    if (atlas_v != .string or atlas_v.string.len == 0) {
+        ctx.log("error", "fgo.atlas-locate: atlas 必须是非空字符串（如 \"1-0\"）");
+        return false;
+    }
+    var it = std.mem.splitScalar(u8, atlas_v.string, '-');
+    const p_str = it.next() orelse return false;
+    const s_str = it.next() orelse return false;
+    if (it.next() != null) {
+        ctx.log("error", "fgo.atlas-locate: atlas 格式应为 \"part-sub\"（如 \"1-0\"）");
+        return false;
+    }
+    const part = std.fmt.parseInt(u16, p_str, 10) catch return false;
+    const sub = std.fmt.parseInt(u16, s_str, 10) catch return false;
+    var threshold: f64 = 0.5;
+    if (o.get("threshold")) |tv| {
+        if (tv == .float) threshold = tv.float else if (tv == .integer) threshold = @floatFromInt(tv.integer);
+    }
+    const store = ctx.deps.templates orelse {
+        ctx.log("error", "fgo.atlas-locate: 模板库未配置");
+        return false;
+    };
+    const frame = ctx.frame() orelse {
+        ctx.log("error", "fgo.atlas-locate: 当前无帧");
+        return false;
+    };
+    var cam = core.nav_atlas.Camera.init(ctx.deps.allocator, ctx.deps.io, store, part, sub) catch |err| {
+        ctx.techLogf("warn", "fgo.atlas-locate: Camera.init({d}-{d}) 失败: {s}", .{ part, sub, @errorName(err) });
+        const json = std.fmt.allocPrint(ctx.deps.allocator, "{{\"found\":false,\"score\":1.0,\"coord_w\":0,\"coord_h\":0,\"error\":\"{s}\"}}", .{@errorName(err)}) catch return false;
+        defer ctx.deps.allocator.free(json);
+        out.appendSlice(ctx.deps.allocator, json) catch return false;
+        return true;
+    };
+    defer cam.deinit();
+    const coord_w: u32 = @intFromFloat(@as(f64, @floatFromInt(cam.atlas.width)) / core.nav_atlas.screen_scale + 0.5);
+    const coord_h: u32 = @intFromFloat(@as(f64, @floatFromInt(cam.atlas.height)) / core.nav_atlas.screen_scale + 0.5);
+    const loc = cam.locate(ctx.deps.allocator, frame, threshold) catch |err| {
+        ctx.techLogf("warn", "fgo.atlas-locate: locate 失败: {s}", .{@errorName(err)});
+        return false;
+    };
+    const json = if (loc) |hit|
+        std.fmt.allocPrint(
+            ctx.deps.allocator,
+            "{{\"found\":true,\"score\":{d:.4},\"x\":{d:.1},\"y\":{d:.1},\"coord_w\":{d},\"coord_h\":{d}}}",
+            .{ hit.score, hit.x, hit.y, coord_w, coord_h },
+        ) catch return false
+    else
+        std.fmt.allocPrint(
+            ctx.deps.allocator,
+            "{{\"found\":false,\"score\":{d:.4},\"coord_w\":{d},\"coord_h\":{d}}}",
+            .{ cam.last_score, coord_w, coord_h },
+        ) catch return false;
+    defer ctx.deps.allocator.free(json);
+    out.appendSlice(ctx.deps.allocator, json) catch return false;
+    return true;
 }
 
 fn runDailyFp(ctx: *fgo.context.Context, args_json: []const u8) bool {

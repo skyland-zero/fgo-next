@@ -16,7 +16,7 @@
 #define FLOW_BRIDGE_EXPORT __attribute__((visibility("default")))
 #endif
 
-FLOW_BRIDGE_EXPORT uint32_t flow_bridge_abi_version(void) { return 7; }
+FLOW_BRIDGE_EXPORT uint32_t flow_bridge_abi_version(void) { return 8; }
 
 typedef struct FlowBridgeHost {
     void *opaque;
@@ -47,6 +47,11 @@ typedef struct FlowBridgeHost {
                                 uint64_t *out_hash);
     int (*swipe_fn)(void *opaque, double x1, double y1, double x2, double y2,
                     int32_t ms, int32_t hold_ms);
+    int (*drag_hold_fn)(void *opaque, double x1, double y1, double x2, double y2,
+                        int32_t hold_ms, int32_t ms);
+    int (*touch_down_fn)(void *opaque, double x, double y);
+    int (*touch_move_fn)(void *opaque, double x, double y);
+    int (*touch_up_fn)(void *opaque);
     int (*call_native_fn)(void *opaque, const char *task_id, size_t task_id_len,
                           const char *args, size_t args_len,
                           char *out_buf, size_t out_cap, size_t *out_len);
@@ -61,6 +66,8 @@ typedef struct FlowBridgeHost {
                         char *out_buf, size_t out_cap, size_t *out_len);
     int (*write_data_fn)(void *opaque, const char *name, size_t name_len,
                          const char *content, size_t content_len);
+    int (*ocr_lines_fn)(void *opaque, int32_t rx, int32_t ry, int32_t rw, int32_t rh,
+                        char *out_buf, size_t out_cap, size_t *out_len);
 } FlowBridgeHost;
 
 typedef struct FlowBridgeVm {
@@ -522,6 +529,42 @@ static JSValue js_ocr(JSContext *ctx, JSValueConst this_val, int argc,
     return JS_NewStringLen(ctx, buf, out_len);
 }
 
+static JSValue js_ocr_lines(JSContext *ctx, JSValueConst this_val, int argc,
+                            JSValueConst *argv, int magic) {
+    (void)this_val;
+    (void)magic;
+    FlowBridgeVm *vm = JS_GetContextOpaque(ctx);
+    if (!vm) return throw_text(ctx, "flow vm is not attached");
+    if (argc < 1 || !argv) return throw_text(ctx, "ctx.ocrLines(roi) needs roi {x,y,w,h}");
+    int32_t rx = 0, ry = 0, rw = 0, rh = 0;
+    int pr = parse_roi(ctx, argv[0], &rx, &ry, &rw, &rh);
+    if (pr == -2) return JS_EXCEPTION;
+    if (pr != 0 || rw <= 0 || rh <= 0) return throw_text(ctx, "ctx.ocrLines roi must be {x, y, w, h}");
+    const size_t cap = 65536;
+    char *buf = (char *)malloc(cap);
+    if (!buf) return throw_text(ctx, "out of memory");
+    size_t out_len = 0;
+    int rc = vm->host.ocr_lines_fn
+                 ? vm->host.ocr_lines_fn(vm->host.opaque, rx, ry, rw, rh, buf, cap, &out_len)
+                 : -3;
+    if (rc != 0) {
+        free(buf);
+        switch (rc) {
+        case -1: return throw_text(ctx, "invalid roi for current frame");
+        case -2: return throw_text(ctx, "no frame available (refresh first)");
+        case -3: return throw_text(ctx, "ocr unavailable");
+        case -4: return throw_text(ctx, "ocr not allowed by flow capabilities");
+        case -5: return throw_text(ctx, "ocr result too large");
+        default: return throw_text(ctx, "ocrLines failed");
+        }
+    }
+    if (out_len >= cap) out_len = cap - 1;
+    buf[out_len] = '\0';
+    JSValue parsed = JS_ParseJSON(ctx, buf, out_len, "<ocr-lines>");
+    free(buf);
+    return parsed;
+}
+
 static JSValue js_image_stats(JSContext *ctx, JSValueConst this_val, int argc,
                               JSValueConst *argv, int magic) {
     (void)this_val;
@@ -609,6 +652,77 @@ static JSValue js_swipe(JSContext *ctx, JSValueConst this_val, int argc,
                  : -2;
     if (rc == -1) return throw_text(ctx, "invalid swipe arguments");
     if (rc != 0) return throw_text(ctx, "swipe failed (device unavailable)");
+    return JS_UNDEFINED;
+}
+
+static JSValue js_drag_hold(JSContext *ctx, JSValueConst this_val, int argc,
+                            JSValueConst *argv, int magic) {
+    (void)this_val;
+    (void)magic;
+    FlowBridgeVm *vm = JS_GetContextOpaque(ctx);
+    if (!vm) return throw_text(ctx, "flow vm is not attached");
+    if (argc < 5 || !argv) return throw_text(ctx, "ctx.dragHold(x1, y1, x2, y2, holdMs, ms?) needs 5 arguments");
+    double vals[4] = {0, 0, 0, 0};
+    for (int i = 0; i < 4; i++) {
+        if (JS_ToFloat64(ctx, &vals[i], argv[i]) != 0) return JS_EXCEPTION;
+        if (!isfinite(vals[i]) || vals[i] < 0.0 || vals[i] > 1.0) {
+            return throw_text(ctx, "ctx.dragHold coordinates must be normalized 0..1");
+        }
+    }
+    double hold_d = 0;
+    if (JS_ToFloat64(ctx, &hold_d, argv[4]) != 0) return JS_EXCEPTION;
+    if (!isfinite(hold_d) || hold_d < 0.0 || hold_d > 60000.0) return throw_text(ctx, "ctx.dragHold holdMs must be 0..60000");
+    double ms_d = 600;
+    if (argc >= 6 && !JS_IsUndefined(argv[5]) && !JS_IsNull(argv[5])) {
+        if (JS_ToFloat64(ctx, &ms_d, argv[5]) != 0) return JS_EXCEPTION;
+    }
+    if (!isfinite(ms_d) || ms_d < 1.0 || ms_d > 60000.0) return throw_text(ctx, "ctx.dragHold ms must be 1..60000");
+    int rc = vm->host.drag_hold_fn
+                 ? vm->host.drag_hold_fn(vm->host.opaque, vals[0], vals[1], vals[2], vals[3],
+                                          (int32_t)llround(hold_d), (int32_t)llround(ms_d))
+                 : -2;
+    if (rc == -1) return throw_text(ctx, "invalid dragHold arguments");
+    if (rc != 0) return throw_text(ctx, "dragHold failed (device unavailable)");
+    return JS_UNDEFINED;
+}
+
+static JSValue js_touch_down(JSContext *ctx, JSValueConst this_val, int argc,
+                            JSValueConst *argv, int magic) {
+    (void)this_val; (void)magic;
+    FlowBridgeVm *vm = JS_GetContextOpaque(ctx);
+    if (!vm) return throw_text(ctx, "flow vm is not attached");
+    if (argc < 2 || !argv) return throw_text(ctx, "ctx.touchDown(x, y) needs 2 arguments");
+    double x = 0, y = 0;
+    if (JS_ToFloat64(ctx, &x, argv[0]) != 0) return JS_EXCEPTION;
+    if (JS_ToFloat64(ctx, &y, argv[1]) != 0) return JS_EXCEPTION;
+    if (!isfinite(x) || !isfinite(y) || x < 0.0 || x > 1.0 || y < 0.0 || y > 1.0) return throw_text(ctx, "ctx.touchDown coordinates must be normalized 0..1");
+    int rc = vm->host.touch_down_fn ? vm->host.touch_down_fn(vm->host.opaque, x, y) : -2;
+    if (rc == -1) return throw_text(ctx, "invalid touchDown arguments");
+    if (rc != 0) return throw_text(ctx, "touchDown failed (device unavailable)");
+    return JS_UNDEFINED;
+}
+static JSValue js_touch_move(JSContext *ctx, JSValueConst this_val, int argc,
+                            JSValueConst *argv, int magic) {
+    (void)this_val; (void)magic;
+    FlowBridgeVm *vm = JS_GetContextOpaque(ctx);
+    if (!vm) return throw_text(ctx, "flow vm is not attached");
+    if (argc < 2 || !argv) return throw_text(ctx, "ctx.touchMove(x, y) needs 2 arguments");
+    double x = 0, y = 0;
+    if (JS_ToFloat64(ctx, &x, argv[0]) != 0) return JS_EXCEPTION;
+    if (JS_ToFloat64(ctx, &y, argv[1]) != 0) return JS_EXCEPTION;
+    if (!isfinite(x) || !isfinite(y) || x < 0.0 || x > 1.0 || y < 0.0 || y > 1.0) return throw_text(ctx, "ctx.touchMove coordinates must be normalized 0..1");
+    int rc = vm->host.touch_move_fn ? vm->host.touch_move_fn(vm->host.opaque, x, y) : -2;
+    if (rc == -1) return throw_text(ctx, "invalid touchMove arguments");
+    if (rc != 0) return throw_text(ctx, "touchMove failed (device unavailable)");
+    return JS_UNDEFINED;
+}
+static JSValue js_touch_up(JSContext *ctx, JSValueConst this_val, int argc,
+                          JSValueConst *argv, int magic) {
+    (void)this_val; (void)magic; (void)argc; (void)argv;
+    FlowBridgeVm *vm = JS_GetContextOpaque(ctx);
+    if (!vm) return throw_text(ctx, "flow vm is not attached");
+    int rc = vm->host.touch_up_fn ? vm->host.touch_up_fn(vm->host.opaque) : -2;
+    if (rc != 0) return throw_text(ctx, "touchUp failed (device unavailable)");
     return JS_UNDEFINED;
 }
 
@@ -1029,6 +1143,10 @@ static JSValue create_ctx_object(FlowBridgeVm *vm) {
     ADD_METHOD("imageStats", js_image_stats, 1, 11);
     ADD_METHOD("imageFingerprint", js_image_fingerprint, 1, 12);
     ADD_METHOD("swipe", js_swipe, 6, 13);
+    ADD_METHOD("dragHold", js_drag_hold, 6, 14);
+    ADD_METHOD("touchDown", js_touch_down, 2, 15);
+    ADD_METHOD("touchMove", js_touch_move, 2, 16);
+    ADD_METHOD("touchUp", js_touch_up, 0, 17);
     ADD_METHOD("callNative", js_call_native, 2, 14);
     ADD_METHOD("tapRoi", js_tap_roi, 1, 15);
     ADD_METHOD("avgColor", js_avg_color, 1, 16);
@@ -1036,6 +1154,7 @@ static JSValue create_ctx_object(FlowBridgeVm *vm) {
     ADD_METHOD("diffRatio", js_diff_ratio,2, 18);
     ADD_METHOD("readData", js_read_data, 1, 19);
     ADD_METHOD("writeData", js_write_data,2, 20);
+    ADD_METHOD("ocrLines", js_ocr_lines, 1, 21);
 #undef ADD_METHOD
     if (!ok) {
         JS_FreeValue(ctx, obj);

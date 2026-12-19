@@ -86,17 +86,33 @@ export function returnToMain(ctx: FlowContext, opts?: ReturnToMainOptions): bool
       }
     });
 
+  const waitMain = (ms: number): boolean => {
+    const end = Date.now() + ms;
+    for (;;) {
+      if (ctx.cancelled()) return false;
+      if (!doRefresh()) return false;
+      if (isMainInterface(ctx)) return true;
+      if (Date.now() >= end) return false;
+      ctx.sleep(350);
+    }
+  };
+  if (!doRefresh()) return false;
   if (isMainInterface(ctx)) return true;
   for (let i = 0; i < maxSteps; i++) {
     if (ctx.cancelled()) return false;
     const back =
       ctx.match("后退按钮", SCREEN_TH.backExclude, SCREEN_ROI.backBtn) ||
       ctx.match("enhance/back_menu_btn", SCREEN_TH.backMenu, SCREEN_ROI.backMenu);
-    if (!back) return false;
+    if (!back) {
+      // 过渡/加载黑屏等一帧：最多再等 3s，等到主界面或可点返回入口。
+      if (waitMain(3000)) return true;
+      if (ctx.cancelled()) return false;
+      continue;
+    }
     ctx.tapHit(back);
     ctx.sleep(stepSleepMs);
-    if (!doRefresh()) return false;
-    if (isMainInterface(ctx)) return true;
+    // 回主界面会有黑屏/加载过渡：轮询等待画面稳定，避免把过渡帧误判为无入口。
+    if (waitMain(6000)) return true;
   }
   return isMainInterface(ctx);
 }

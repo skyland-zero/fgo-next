@@ -28,6 +28,11 @@ pub const VTable = struct {
     /// 可选：滑动到终点后保持按住 hold_ms 毫秒再抬手（MaaFramework Swipe.end_hold 语义，
     /// 用于消除惯性滚动）；空则调用方回退到普通 swipe + 自行等待。
     swipe_hold: ?*const fn (*anyopaque, f64, f64, f64, f64, i32, i32) CallError!void = null,
+    /// 可选：先在起点按住 hold_ms（长按/进入选择态），再用 ms 拖到终点后抬手。
+    drag_hold: ?*const fn (*anyopaque, f64, f64, f64, f64, i32, i32) CallError!void = null,
+    touch_down: ?*const fn (*anyopaque, f64, f64) CallError!void = null,
+    touch_move: ?*const fn (*anyopaque, f64, f64) CallError!void = null,
+    touch_up: ?*const fn (*anyopaque) CallError!void = null,
     key: *const fn (*anyopaque, i32) CallError!void,
     text: *const fn (*anyopaque, []const u8) CallError!void,
     launch_app: *const fn (*anyopaque, []const u8) CallError!void,
@@ -75,6 +80,37 @@ pub const Device = struct {
     pub fn swipeHold(self: Device, x1: f64, y1: f64, x2: f64, y2: f64, ms: i32, hold_ms: i32) CallError!bool {
         if (self.vtable.swipe_hold) |f| {
             try f(self.ptr, x1, y1, x2, y2, ms, hold_ms);
+            return true;
+        }
+        return false;
+    }
+
+    /// 先按住 hold_ms 再拖动到终点抬手；设备不支持时返回 false（调用方回退）。
+    pub fn dragHold(self: Device, x1: f64, y1: f64, x2: f64, y2: f64, hold_ms: i32, ms: i32) CallError!bool {
+        if (self.vtable.drag_hold) |f| {
+            try f(self.ptr, x1, y1, x2, y2, hold_ms, ms);
+            return true;
+        }
+        return false;
+    }
+
+    pub fn touchDown(self: Device, x: f64, y: f64) CallError!bool {
+        if (self.vtable.touch_down) |f| {
+            try f(self.ptr, x, y);
+            return true;
+        }
+        return false;
+    }
+    pub fn touchMove(self: Device, x: f64, y: f64) CallError!bool {
+        if (self.vtable.touch_move) |f| {
+            try f(self.ptr, x, y);
+            return true;
+        }
+        return false;
+    }
+    pub fn touchUp(self: Device) CallError!bool {
+        if (self.vtable.touch_up) |f| {
+            try f(self.ptr);
             return true;
         }
         return false;

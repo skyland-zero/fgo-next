@@ -1,0 +1,36 @@
+{
+  "title": "种树存体力（TS）",
+  "description": "从主界面打开体力回复页，将剩余自然 AP 全部兑换为青铜果实。0 个可换幂等跳过；确认弹窗严格核验青铜果实专属标题，防误耗圣晶石/苹果。",
+  "group": "日常行为",
+  "options": [
+    {
+      "key": "dry_run",
+      "label": "仅探测不兑换",
+      "type": "bool",
+      "default": "false"
+    }
+  ],
+  "capabilities": {
+    "templates": [
+      "tree/",
+      "menu",
+      "menu_cn",
+      "后退按钮",
+      "enhance/",
+      "settle/",
+      "popup/",
+      "battle/是",
+      "cross",
+      "lottery/draw100_help_close_cn",
+      "networkerror"
+    ],
+    "native_tasks": [],
+    "ocr": false,
+    "limits": {
+      "memory_mb": 32,
+      "stack_kb": 256,
+      "max_run_ms": 180000,
+      "checkpoint_bytes": 16384
+    }
+  }
+}

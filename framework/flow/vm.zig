@@ -8,6 +8,8 @@
 
 const std = @import("std");
 const core = @import("../engine/context.zig");
+const ocr_mod = @import("../vision/ocr.zig");
+const proto_api = @import("../protocol/api.zig");
 const vision = @import("../vision/vision.zig");
 const bindings = @import("bindings.zig");
 const lib = @import("quickjs_lib.zig");
@@ -347,6 +349,32 @@ pub const Vm = struct {
         return text.len;
     }
 
+    pub fn hostOcrLines(self: *Vm, rx: i32, ry: i32, rw: i32, rh: i32, out_buf: []u8) !usize {
+        if (!self.allowed_ocr) return error.OcrNotAllowed;
+        const region = resolveRegion(rx, ry, rw, rh, false) catch return error.InvalidRoi;
+        _ = self.ctx.frame() orelse return error.NoFrame;
+        const lines = self.ctx.ocrLines(region) catch return error.OcrUnavailable;
+        defer ocr_mod.freeLines(self.ctx.deps.allocator, lines);
+        var aw = std.Io.Writer.Allocating.init(self.allocator);
+        defer aw.deinit();
+        const w = &aw.writer;
+        try w.writeByte('[');
+        for (lines, 0..) |ln, i| {
+            if (i > 0) try w.writeByte(',');
+            const conf: f64 = if (std.math.isFinite(ln.confidence)) ln.confidence else 0;
+            try w.writeAll("{\"text\":\"");
+            try proto_api.writeJsonStringContent(w, ln.text);
+            try w.print("\",\"confidence\":{d:.4},\"x\":{d},\"y\":{d},\"w\":{d},\"h\":{d}}}", .{
+                conf, ln.rect.x, ln.rect.y, ln.rect.w, ln.rect.h,
+            });
+        }
+        try w.writeByte(']');
+        const json = aw.written();
+        if (json.len >= out_buf.len) return error.OcrTooLarge;
+        @memcpy(out_buf[0..json.len], json);
+        return json.len;
+    }
+
     pub fn hostImageStats(self: *Vm, rx: i32, ry: i32, rw: i32, rh: i32) !core.ImageStats {
         const region = resolveRegion(rx, ry, rw, rh, false) catch return error.InvalidRoi;
         return self.ctx.imageStats(region) orelse error.NoFrame;
@@ -368,6 +396,27 @@ pub const Vm = struct {
         } else {
             self.ctx.swipe(x1, y1, x2, y2, ms) catch return error.SwipeFailed;
         }
+    }
+
+    pub fn hostDragHold(self: *Vm, x1: f64, y1: f64, x2: f64, y2: f64, hold_ms: i32, ms: i32) !void {
+        const vals = [_]f64{ x1, y1, x2, y2 };
+        for (vals) |v| {
+            if (!std.math.isFinite(v) or v < 0 or v > 1) return error.InvalidSwipeArgs;
+        }
+        if (hold_ms < 0 or hold_ms > 60_000 or ms < 1 or ms > 60_000) return error.InvalidSwipeArgs;
+        self.ctx.dragHold(x1, y1, x2, y2, hold_ms, ms) catch return error.SwipeFailed;
+    }
+
+    pub fn hostTouchDown(self: *Vm, x: f64, y: f64) !void {
+        if (!std.math.isFinite(x) or !std.math.isFinite(y) or x < 0 or x > 1 or y < 0 or y > 1) return error.InvalidSwipeArgs;
+        self.ctx.touchDown(x, y) catch return error.SwipeFailed;
+    }
+    pub fn hostTouchMove(self: *Vm, x: f64, y: f64) !void {
+        if (!std.math.isFinite(x) or !std.math.isFinite(y) or x < 0 or x > 1 or y < 0 or y > 1) return error.InvalidSwipeArgs;
+        self.ctx.touchMove(x, y) catch return error.SwipeFailed;
+    }
+    pub fn hostTouchUp(self: *Vm) !void {
+        self.ctx.touchUp() catch return error.SwipeFailed;
     }
 
     fn nativeTaskAllowed(self: *const Vm, task_id: []const u8) bool {

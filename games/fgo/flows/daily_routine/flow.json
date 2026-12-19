@@ -1,0 +1,275 @@
+{
+  "title": "每日任务全流程（TS 调度器）",
+  "description": "纯开关调度器：按独立开关依次调用 登录、每日免费召唤(全卡池多池绕圈)、冠位戴冠战(可选职阶/编队/免罐跳过)、每周任务(未开跳过重规划)、冬木3AP补足、任务栏全部领取、种树存体力。所有子任务均可独立运行，默认严禁吃苹果与有偿石。",
+  "group": "日常行为",
+  "options": [
+    {
+      "key": "dry_run",
+      "label": "仅探测规划不进本/不领奖/不种树",
+      "type": "bool",
+      "default": "false"
+    },
+    {
+      "key": "daily_max_ap",
+      "label": "每日 AP 预算上限(0=不额外限制)",
+      "type": "number",
+      "default": "0"
+    },
+    {
+      "key": "enable_login",
+      "label": "1. 登录游戏",
+      "type": "bool",
+      "default": "true"
+    },
+    {
+      "key": "enable_summon",
+      "label": "2. 每日免费召唤(全卡池多友情池)",
+      "type": "bool",
+      "default": "true"
+    },
+    {
+      "key": "enable_grand",
+      "label": "3. 启用冠位戴冠战调度",
+      "type": "bool",
+      "default": "false"
+    },
+    {
+      "key": "grand_on_zero_pod",
+      "label": "免罐期行为(skip=省体力不刷)",
+      "type": "select",
+      "default": "skip",
+      "choices": [
+        "skip",
+        "natural_ap",
+        "runs"
+      ]
+    },
+    {
+      "key": "grand_on_normal_pod",
+      "label": "非免罐期行为",
+      "type": "select",
+      "default": "clear_on_threshold",
+      "choices": [
+        "skip",
+        "clear_on_threshold",
+        "always"
+      ]
+    },
+    {
+      "key": "grand_pod_threshold",
+      "label": "防溢出清罐阈值(罐数>=)",
+      "type": "number",
+      "default": "7"
+    },
+    {
+      "key": "grand_daily_runs",
+      "label": "单次清罐/runs场数",
+      "type": "number",
+      "default": "3"
+    },
+    {
+      "key": "grand_class",
+      "label": "冠位挑战职阶",
+      "type": "select",
+      "default": "ex2",
+      "choices": [
+        "saber",
+        "archer",
+        "lancer",
+        "rider",
+        "caster",
+        "assassin",
+        "berserker",
+        "ex1",
+        "ex2"
+      ]
+    },
+    {
+      "key": "grand_difficulty",
+      "label": "冠位刷取档位（默认首选）",
+      "type": "select",
+      "default": "primary",
+      "choices": [
+        "primary",
+        "secondary"
+      ],
+      "help": "primary=首选 100★★★（Ⅶ，40 AP，羁绊约 4,748 / QP 约 340~430 万 / 星冠结晶约 44 个最高）；secondary=次选 100★★（Ⅵ，40 AP，压力更低适合稳过 1~2T）。"
+    },
+    {
+      "key": "grand_variant",
+      "label": "冠位 EX 属性变体",
+      "type": "select",
+      "default": "auto",
+      "choices": [
+        "auto",
+        "water",
+        "wind",
+        "fire",
+        "earth"
+      ],
+      "help": "仅 EX1（火/土）与 EX2（风/水）生效；同组奖励互通。"
+    },
+    {
+      "key": "grand_formation_mode",
+      "label": "冠位编队方式(空=沿用记住队)",
+      "type": "select",
+      "default": "specified",
+      "choices": [
+        "",
+        "specified",
+        "smart",
+        "auto",
+        "builtin"
+      ]
+    },
+    {
+      "key": "grand_formation_id",
+      "label": "冠位指定项目编队编号",
+      "type": "text",
+      "default": "1"
+    },
+    {
+      "key": "grand_strategy",
+      "label": "冠位回合策略",
+      "type": "select",
+      "default": "smart",
+      "choices": [
+        "auto",
+        "smart",
+        "classic",
+        "cards"
+      ]
+    },
+    {
+      "key": "grand_tempo",
+      "label": "冠位战斗节奏",
+      "type": "select",
+      "default": "balanced",
+      "choices": [
+        "balanced",
+        "speed",
+        "safe"
+      ],
+      "help": "balanced=T1爆发T2+稳健（默认）；speed=全程速刷；safe=全程稳过保命。"
+    },
+    {
+      "key": "grand_plan",
+      "label": "冠位可选打法 plan 文件",
+      "type": "text",
+      "default": ""
+    },
+    {
+      "key": "enable_weekly",
+      "label": "4. 自动规划清每周任务",
+      "type": "bool",
+      "default": "true"
+    },
+    {
+      "key": "enable_fuyuki_fallback",
+      "label": "5. 不足3关时补冬木3AP",
+      "type": "bool",
+      "default": "true"
+    },
+    {
+      "key": "fuyuki_formation_mode",
+      "label": "常规/冬木编队方式",
+      "type": "select",
+      "default": "specified",
+      "choices": [
+        "",
+        "specified",
+        "smart",
+        "auto",
+        "builtin"
+      ]
+    },
+    {
+      "key": "fuyuki_formation_id",
+      "label": "常规/冬木指定编队编号",
+      "type": "text",
+      "default": "1"
+    },
+    {
+      "key": "strategy",
+      "label": "常规/冬木回合策略",
+      "type": "select",
+      "default": "auto",
+      "choices": [
+        "auto",
+        "smart",
+        "classic",
+        "cards"
+      ]
+    },
+    {
+      "key": "max_turn",
+      "label": "单场回合上限",
+      "type": "number",
+      "default": "40"
+    },
+    {
+      "key": "max_replan_skips",
+      "label": "周常未开放关卡最大跳过数",
+      "type": "number",
+      "default": "20"
+    },
+    {
+      "key": "enable_claim",
+      "label": "6. 任务栏全部领取",
+      "type": "bool",
+      "default": "true"
+    },
+    {
+      "key": "claim_tabs",
+      "label": "领奖页签(默认全部领取)",
+      "type": "text",
+      "default": "daily,weekly,limited,extra"
+    },
+    {
+      "key": "enable_tree",
+      "label": "7. 种树存体力(剩余AP换青铜果)",
+      "type": "bool",
+      "default": "true"
+    }
+  ],
+  "capabilities": {
+    "templates": [
+      "mission/",
+      "tree/",
+      "grand/",
+      "scrollbar/",
+      "menu",
+      "menu_cn",
+      "后退按钮",
+      "enhance/",
+      "settle/",
+      "popup/",
+      "battle",
+      "attack",
+      "apempty",
+      "support/",
+      "map/",
+      "giftbox/",
+      "summon/",
+      "fpsummon",
+      "storysummon",
+      "fpcontinue",
+      "summonfinish",
+      "networkerror",
+      "cross",
+      "lottery/draw100_help_close_cn"
+    ],
+    "native_tasks": [
+      "fgo.login",
+      "fgo.quest-battle",
+      "fgo.atlas-locate"
+    ],
+    "ocr": true,
+    "limits": {
+      "memory_mb": 32,
+      "stack_kb": 256,
+      "max_run_ms": 3600000,
+      "checkpoint_bytes": 16384
+    }
+  }
+}

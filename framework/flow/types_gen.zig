@@ -55,6 +55,15 @@ pub fn generate(allocator: std.mem.Allocator, tasks: []const native_registry.Tas
         \\  readonly medianVal: number;
         \\}
         \\
+        \\export interface OcrLine {
+        \\  readonly text: string;
+        \\  readonly confidence: number;
+        \\  readonly x: number;
+        \\  readonly y: number;
+        \\  readonly w: number;
+        \\  readonly h: number;
+        \\}
+        \\
         \\export type LogLevel = "debug" | "info" | "warn" | "error";
         \\
         \\export type NativeTaskId =
@@ -86,6 +95,8 @@ pub fn generate(allocator: std.mem.Allocator, tasks: []const native_registry.Tas
         \\  /** Tap the center of an already-recognized ROI (caller must have OCR/template evidence). */
         \\  tapRoi(roi: Rect): void;
         \\  ocr(roi: Rect): string;
+        \\  /** Detect + recognize text lines inside roi, returning 1280x720 bboxes. */
+        \\  ocrLines(roi: Rect): OcrLine[];
         \\  avgColor(roi: Rect): AvgColor;
         \\  imageStats(roi: Rect): ImageStats;
         \\  imageFingerprint(roi: Rect): string;
@@ -94,6 +105,7 @@ pub fn generate(allocator: std.mem.Allocator, tasks: []const native_registry.Tas
         \\  /** Pixel diff ratio (0..1) between a snapshot and the current frame ROI (same size). */
         \\  diffRatio(snapshot: number, roi: Rect): number;
         \\  swipe(x1: number, y1: number, x2: number, y2: number, ms: number, holdMs?: number): void;
+        \\  dragHold(x1: number, y1: number, x2: number, y2: number, holdMs: number, ms?: number): void;
         \\  cancelled(): boolean;
         \\  fail(message: string): never;
         \\  runNative(taskId: NativeTaskId | string, argsJson?: string): void;

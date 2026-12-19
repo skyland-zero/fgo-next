@@ -191,3 +191,15 @@ games/fgo/strategies/
 - 攻略机制来自 Mooncell 的关卡 `关卡配置`/`战斗效果` 字段；规则只保留简明机制与指令，不整段搬运 Wiki 文本。
 - 修改策略后运行打包与校验脚本（见实施文档）；`source`/`notes` 保留来源与机制备注，`status` 按 `auto/partial/fail_safe` 标注。
 - 新关卡先判断能否复用默认智能自动战斗；只有明确机制或需要队伍/回合决策时才写 TS 特例。
+
+## 7. 冠位戴冠战（general，30 条）
+
+源文件：`games/fgo/strategies/general/grand_duel.ts`（打包为 `dist/general.js`，170 条总策略 / 0 警告）。
+
+- **覆盖矩阵**：9 大职阶（剑/弓/枪/骑/术/杀/狂/EX1/EX2）× 3 类关卡（钻研战 `Ⅰ~Ⅶ` / 解放战 / 认定战）+ EX 属性变体（EX1 火/地[土]、EX2 风/水），共 **30 条**（13 钻研战 + 8 解放战 + 9 认定战），全部 `status: "partial"`。
+- **匹配方式**：同时注册 `冠位戴冠战-<class>[-<variant>|-lib|-cert]` 与中文关卡名子串（如 `冠位钻研战[额外职阶Ⅱ]水`、`冠位认定战[魔术师]`、`冠位解放战[骑兵]`），遵循最长 key 优先匹配。
+- **节奏开关**（`-speed` / `-balanced` / `-safe`）：钻研战默认 `balanced`（T1 爆发，T2+ 稳健回充）；解放战与认定战默认 `safe`（全程 `force_safe=true` + `focus_danger_np=true`）；`speed` 下小怪清完且 `turn>=2` 关闭辅助宝具，单敌残血 `<=150,000` 跳过攻击宝具改平 A 收尾。
+- **关键修正**：
+  - **骑（Rider）**（诺亚·佐哈尔）与 **术（Caster）**（伪典·所罗门 + 领主洛格雷斯）均有随从/护卫减伤耐性机制，已统一改为 `adds_first`（清完随从自动切 `focus_boss_first`）。
+  - **EX1 地/土** 变体同时兼容 `"地"` 与 `"土"` 两种键名及卡片文本识别。
+  - **术阶认定战** 标记 `protect_support: true`（仅限 2 骑）。

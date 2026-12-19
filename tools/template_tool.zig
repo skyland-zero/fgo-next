@@ -80,11 +80,11 @@ fn writePng(alloc: std.mem.Allocator, stb: Stb, io: std.Io, path: []const u8, pi
     try f.writeStreamingAll(io, sink.buf.items);
 }
 
-const Rule = struct { r: i32 = 0, g: i32 = 0, b: i32 = 256, rb: i32 = 0, mode: enum { none, custom, cyan, gray, bright_rim } = .none };
+const Rule = struct { r: i32 = 0, g: i32 = 0, b: i32 = 256, rb: i32 = 0, mode: enum { none, custom, white, cyan, gray, bright_rim } = .none };
 fn ruleFrom(s: []const u8) Rule {
     if (std.mem.eql(u8, s, "yellow")) return .{ .r = 215, .g = 165, .b = 150, .rb = 70, .mode = .custom };
     if (std.mem.eql(u8, s, "yellow-soft")) return .{ .r = 190, .g = 150, .b = 175, .rb = 55, .mode = .custom };
-    if (std.mem.eql(u8, s, "white")) return .{ .r = 200, .g = 200, .b = 200, .mode = .custom };
+    if (std.mem.eql(u8, s, "white")) return .{ .mode = .white };
     if (std.mem.eql(u8, s, "cyan")) return .{ .mode = .cyan };
     if (std.mem.eql(u8, s, "gray")) return .{ .mode = .gray };
     if (std.mem.eql(u8, s, "bright-rim")) return .{ .mode = .bright_rim };
@@ -101,6 +101,7 @@ fn keep(rule: Rule, r: i32, g: i32, b: i32) bool {
     return switch (rule.mode) {
         .none => true,
         .custom => r >= rule.r and g >= rule.g and b <= rule.b and (r - b) >= rule.rb,
+        .white => r >= 200 and g >= 200 and b >= 200,
         .cyan => b > r + 20 and g > r + 10 and @divTrunc(r + g + b, 3) > 140,
         .gray => @abs(r - g) < 20 and @abs(g - b) < 20 and @divTrunc(r + g + b, 3) >= 80 and @divTrunc(r + g + b, 3) <= 190,
         .bright_rim => r >= 150 and g >= 140 and b >= 110 and @divTrunc(r + g + b, 3) >= 145,

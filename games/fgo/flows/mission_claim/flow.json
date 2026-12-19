@@ -1,0 +1,44 @@
+{
+  "title": "御主任务栏自动领取（TS）",
+  "description": "进入御主任务栏，按配置页签（默认全部领取：每日/每周/限定/额外）使用静态 alpha mask 模板识别并领取全部可领取奖励；支持 read_only 仅读取每日/每周进度。",
+  "group": "日常行为",
+  "options": [
+    {
+      "key": "tabs",
+      "label": "领取页签(逗号分隔)",
+      "type": "text",
+      "default": "daily,weekly,limited,extra"
+    },
+    {
+      "key": "read_only",
+      "label": "仅读取任务进度(不领奖)",
+      "type": "bool",
+      "default": "false"
+    }
+  ],
+  "capabilities": {
+    "templates": [
+      "mission/",
+      "giftbox/",
+      "scrollbar/",
+      "menu",
+      "menu_cn",
+      "后退按钮",
+      "enhance/",
+      "settle/",
+      "popup/",
+      "battle/是",
+      "cross",
+      "lottery/draw100_help_close_cn",
+      "networkerror"
+    ],
+    "native_tasks": [],
+    "ocr": true,
+    "limits": {
+      "memory_mb": 32,
+      "stack_kb": 256,
+      "max_run_ms": 300000,
+      "checkpoint_bytes": 16384
+    }
+  }
+}

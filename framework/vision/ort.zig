@@ -425,6 +425,7 @@ pub const OrtOcr = struct {
         .int = intFn,
         .area = areaFn,
         .area_filtered = areaFilteredFn,
+        .area_lines = areaLinesFn,
         .text_batch = textBatchFn,
     };
 
@@ -572,7 +573,43 @@ pub const OrtOcr = struct {
         return self.areaLocked(alloc, img, filter);
     }
 
+    fn areaLinesFn(alloc: std.mem.Allocator, ptr: *anyopaque, img: *const vision.RgbaImage, filter: ocr_mod.AreaFilter) ocr_mod.OcrError![]ocr_mod.TextLine {
+        const self = selfOf(ptr);
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return self.areaLinesLocked(alloc, img, filter);
+    }
+
+    fn boxToClampedRect(b: Box, full_rect: vision.Rect) vision.Rect {
+        var minx: f64 = b.pts[0].x;
+        var maxx: f64 = b.pts[0].x;
+        var miny: f64 = b.pts[0].y;
+        var maxy: f64 = b.pts[0].y;
+        for (b.pts[1..]) |p| {
+            minx = @min(minx, p.x);
+            maxx = @max(maxx, p.x);
+            miny = @min(miny, p.y);
+            maxy = @max(maxy, p.y);
+        }
+        const x0 = std.math.clamp(@as(i32, @intFromFloat(@floor(minx))), full_rect.x, full_rect.x + full_rect.w);
+        const y0 = std.math.clamp(@as(i32, @intFromFloat(@floor(miny))), full_rect.y, full_rect.y + full_rect.h);
+        const x1 = std.math.clamp(@as(i32, @intFromFloat(@ceil(maxx))), x0, full_rect.x + full_rect.w);
+        const y1 = std.math.clamp(@as(i32, @intFromFloat(@ceil(maxy))), y0, full_rect.y + full_rect.h);
+        return .{ .x = x0, .y = y0, .w = x1 - x0, .h = y1 - y0 };
+    }
+
     fn areaLocked(self: *OrtOcr, alloc: std.mem.Allocator, img: *const vision.RgbaImage, filter: ocr_mod.AreaFilter) ocr_mod.OcrError![][]const u8 {
+        const lines = try self.areaLinesLocked(alloc, img, filter);
+        const texts = alloc.alloc([]const u8, lines.len) catch {
+            ocr_mod.freeLines(alloc, lines);
+            return error.OutOfMemory;
+        };
+        for (lines, 0..) |ln, i| texts[i] = ln.text;
+        alloc.free(lines);
+        return texts;
+    }
+
+    fn areaLinesLocked(self: *OrtOcr, alloc: std.mem.Allocator, img: *const vision.RgbaImage, filter: ocr_mod.AreaFilter) ocr_mod.OcrError![]ocr_mod.TextLine {
         const dbg = env.isSet(alloc, "AUTOMATION_OCR_BOX_DEBUG");
         const t0: i64 = if (dbg) @intCast(@divTrunc(std.Io.Timestamp.now(self.io, .awake).toNanoseconds(), 1_000_000)) else 0;
         self.ensureDetLocked();
@@ -601,7 +638,7 @@ pub const OrtOcr = struct {
             boxesFromProb(self, alloc, td.data, dd.nh, dd.nw, dd.sx, dd.sy, &boxes) catch return error.OutOfMemory;
         }
         if (boxes.items.len == 0) {
-            return alloc.alloc([]const u8, 0) catch return error.OutOfMemory;
+            return alloc.alloc(ocr_mod.TextLine, 0) catch return error.OutOfMemory;
         }
 
         sortReadingOrder(boxes.items);
@@ -609,24 +646,15 @@ pub const OrtOcr = struct {
         if (filter.skip_wide_short) {
             var kept: usize = 0;
             for (boxes.items) |b| {
-                var minx: f64 = b.pts[0].x;
-                var maxx: f64 = b.pts[0].x;
-                var miny: f64 = b.pts[0].y;
-                var maxy: f64 = b.pts[0].y;
-                for (b.pts[1..]) |p| {
-                    minx = @min(minx, p.x);
-                    maxx = @max(maxx, p.x);
-                    miny = @min(miny, p.y);
-                    maxy = @max(maxy, p.y);
-                }
-                const bw = maxx - minx;
-                const bh = maxy - miny;
+                const br = boxToClampedRect(b, full_rect);
+                const bw: f64 = @floatFromInt(br.w);
+                const bh: f64 = @floatFromInt(@max(1, br.h));
                 // 详情面板只需要标题/标签/数值行：左侧小字（充能时间等）与右侧正文描述
                 // （小字号 h<=21 且中等宽度）跳过 rec，标题行字号更大（h>=22）保留。
                 // 宽高比决定 rec 输入宽度 W=48*w/h：长正文行 W 常达 950~1100，
                 // 跳过 W>=900 的昂贵行；标题/标签行宽度通常 W<=820，全部保留。
                 // 左侧小框全部保留（避免漏掉「技能N」标签等短行）。
-                if (minx >= 150 and bw * 48 >= 900 * bh) continue;
+                if (br.x >= 150 and bw * 48 >= 900 * bh) continue;
                 boxes.items[kept] = b;
                 kept += 1;
             }
@@ -639,15 +667,15 @@ pub const OrtOcr = struct {
         defer alloc.free(widths);
         for (boxes.items, 0..) |b, i| widths[i] = cropWidth(b.pts);
 
-        const results = alloc.alloc([]const u8, n) catch return error.OutOfMemory;
+        const results = alloc.alloc(ocr_mod.TextLine, n) catch return error.OutOfMemory;
         const done = alloc.alloc(bool, n) catch {
             alloc.free(results);
             return error.OutOfMemory;
         };
         @memset(done, false);
         errdefer {
-            for (results, 0..) |t, i| {
-                if (done[i]) alloc.free(t);
+            for (results, 0..) |ln, i| {
+                if (done[i] and ln.text.len > 0) alloc.free(ln.text);
             }
             alloc.free(results);
             alloc.free(done);
@@ -686,17 +714,25 @@ pub const OrtOcr = struct {
             for (order[lo..hi], 0..) |bi, k| {
                 var aw = std.Io.Writer.Allocating.init(alloc);
                 errdefer aw.deinit();
-                _ = try ctcGreedy(td.data[k * T * C .. (k + 1) * T * C], T, C, self.dict, &aw.writer);
+                const conf = try ctcGreedy(td.data[k * T * C .. (k + 1) * T * C], T, C, self.dict, &aw.writer);
                 const text = aw.toOwnedSlice() catch return error.OutOfMemory;
-                results[bi] = text;
+                results[bi] = .{
+                    .text = text,
+                    .confidence = conf,
+                    .rect = boxToClampedRect(boxes.items[bi], full_rect),
+                };
                 done[bi] = true;
             }
             lo = hi;
         }
-        // 超过 order 容量的 boxes（n>1024）以空串占位并逐个补识别（实际界面不会超）
+        // 超过 order 容量的 boxes（n>1024）以空串占位并保留 bbox（实际界面不会超）
         if (n > nn) {
             for (nn..n) |i| {
-                results[i] = "";
+                results[i] = .{
+                    .text = "",
+                    .confidence = 0,
+                    .rect = boxToClampedRect(boxes.items[i], full_rect),
+                };
                 done[i] = true;
             }
         }
@@ -706,22 +742,9 @@ pub const OrtOcr = struct {
             std.debug.print("[ocrtime] total={d}ms det={d}ms rec={d}ms boxes={d}\n", .{ t1 - t0, t_det_done - t0, t1 - t_det_done, n });
         }
         if (dbg) {
-            for (boxes.items, 0..) |b, i| {
-                var minx: f64 = b.pts[0].x;
-                var maxx: f64 = b.pts[0].x;
-                var miny: f64 = b.pts[0].y;
-                var maxy: f64 = b.pts[0].y;
-                for (b.pts[1..]) |p| {
-                    minx = @min(minx, p.x);
-                    maxx = @max(maxx, p.x);
-                    miny = @min(miny, p.y);
-                    maxy = @max(maxy, p.y);
-                }
-                const bw: i32 = @intFromFloat(maxx - minx);
-                const bh: i32 = @intFromFloat(maxy - miny);
+            for (results, 0..) |ln, i| {
                 std.debug.print("[ocrbox] #{d} x={d} y={d} w={d} h={d} W={d} conf={d:.2} text={s}\n", .{
-                    i,                                       @as(i32, @intFromFloat(minx)), @as(i32, @intFromFloat(miny)), bw, bh, widths[i], b.score,
-                    if (i < results.len) results[i] else "",
+                    i, ln.rect.x, ln.rect.y, ln.rect.w, ln.rect.h, widths[i], ln.confidence, ln.text,
                 });
             }
         }

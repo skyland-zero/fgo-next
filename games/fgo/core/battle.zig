@@ -43,7 +43,7 @@ pub fn stepStoryDialogue(ctx: *context.Context, blocked_tries: *usize) bool {
         _ = ctx.sleepMs(350);
         return true;
     }
-    if (!il_mod.hasSkip(ctx)) return false;
+    const skip_hit = il_mod.findSkip(ctx) orelse return false;
     const disabled = il_mod.isSkipDisabled(ctx);
     if (disabled or blocked_tries.* >= 3) {
         if (il_mod.findStoryChoiceRect(ctx)) |choice_rect| {
@@ -64,7 +64,7 @@ pub fn stepStoryDialogue(ctx: *context.Context, blocked_tries: *usize) bool {
     }
     ctx.log("info", "战斗流程中检测到剧情对白，点击「跳过」");
     blocked_tries.* += 1;
-    keys.tapCenter(ctx, il_mod.skip);
+    keys.tapCenter(ctx, .{ .x = skip_hit.x, .y = skip_hit.y, .w = 1, .h = 1 });
     _ = ctx.sleepMs(280);
     return true;
 }

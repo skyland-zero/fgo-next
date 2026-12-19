@@ -2945,7 +2945,7 @@ pub const Turn = struct {
             if (eval_ctx.finish_low_hp and color8[p] == 2) term += 0.28;
             score += term * resist8[p] * atk_w * @as(f64, @floatFromInt(@intFromBool(!sealed5[p])));
         }
-        if (code == 3) score += 2.2;
+        if (code == 3) score += 2.6;
         // 同色三连携优先（邪龙小姐测验类逐色解除耐性机制）。
         if (eval_ctx.prefer_same_color_chain and code >= 0 and code <= 2) score += 3.5;
         if (eval_ctx.preferred_combo) |pat| {
@@ -2954,19 +2954,21 @@ pub const Turn = struct {
             {
                 score += 8.0;
             }
-            // 宝具回合：优先宝具 + 两张 Buster（如莫德雷德宝具BB）。
-            var has_np = false;
-            var card_colors: [2]u8 = undefined;
-            var card_n: usize = 0;
-            for (picks) |p| {
-                if (p >= 5) {
-                    has_np = true;
-                } else if (card_n < 2) {
-                    card_colors[card_n] = color8[p];
-                    card_n += 1;
+            // 宝具回合：仅当指定色序含 Buster 时才奖励宝具 + 两张 Buster（避免误偏蓝/绿卡队）。
+            if (pat[0] == 2 or pat[1] == 2 or pat[2] == 2) {
+                var has_np = false;
+                var card_colors: [2]u8 = undefined;
+                var card_n: usize = 0;
+                for (picks) |p| {
+                    if (p >= 5) {
+                        has_np = true;
+                    } else if (card_n < 2) {
+                        card_colors[card_n] = color8[p];
+                        card_n += 1;
+                    }
                 }
+                if (has_np and card_n == 2 and card_colors[0] == 2 and card_colors[1] == 2) score += 6.0;
             }
-            if (has_np and card_n == 2 and card_colors[0] == 2 and card_colors[1] == 2) score += 6.0;
         }
 
         var same_group = true;
@@ -2986,7 +2988,9 @@ pub const Turn = struct {
             score += 5.5 * @as(f64, @floatFromInt(switches));
             if (same_group) score -= 4.5;
         } else if (!chain_error and same_group) {
-            score += (if (code == -1) @as(f64, 2.4) else 3.8) * resist8[picks[0]];
+            // 极致 Brave Chain (same_group + B/A/Q 三色) 额外加分，对齐冠位战连携收益。
+            const grp_bonus: f64 = if (code == -1) 2.4 else if (code == 3) 4.4 else 3.8;
+            score += grp_bonus * resist8[picks[0]];
         }
 
         if (code == 0) {

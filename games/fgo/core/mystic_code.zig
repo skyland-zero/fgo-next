@@ -98,8 +98,8 @@ pub fn detectEquipped(ctx: *context.Context, detect: *detect_mod.Detect) ?Equipp
 
     const similarity = similarityFromScore(best_raw);
     if (similarity < equip_min_similarity) {
-        ctx.logf("debug", "御主礼装识别失败：最高相似度={d:.4} < {d:.2} (id={d} icon={s})", .{
-            similarity, equip_min_similarity, best_id, best_icon,
+        ctx.techLogf("info", "御主礼装识别失败：最高相似度={d:.4} < {d:.2} (id={d} {s} icon={s})", .{
+            similarity, equip_min_similarity, best_id, best_name, best_icon,
         });
         return null;
     }
@@ -387,7 +387,8 @@ fn buildEquipCacheLocked(ctx: *context.Context, rows: []const battlemeta.MysticC
                 if (size.w > @as(u32, @intCast(team_roi.w)) or size.h > @as(u32, @intCast(team_roi.h))) continue;
                 var small = ctx.resizeImage(&src, size.w, size.h) catch continue;
                 defer small.deinit(ctx.deps.allocator);
-                var tmpl = vision.makeTemplate(cache_alloc, &small, "") catch continue;
+                var tmpl = makeErodedEquipTemplate(cache_alloc, &small) catch
+                    vision.makeTemplate(cache_alloc, &small, "") catch continue;
                 prepareWithCacheAlloc(ctx, &tmpl);
                 const icon_dup = cache_alloc.dupe(u8, icon_name) catch {
                     vision.deinitTemplate(cache_alloc, &tmpl);
@@ -405,6 +406,51 @@ fn buildEquipCacheLocked(ctx: *context.Context, rows: []const battlemeta.MysticC
             }
         }
     }
+}
+
+/// 构建编队确认页御主礼装模板：将 alpha 通道向内腐蚀 1px（仅保留自身与 4 邻域均 alpha>220 的内部像素），
+/// 去除亮白圆环背景与深色衣袖边缘的抗锯齿混色对 SQDIFF_NORMED 的严重干扰（实测极地用制服 0.253 → 0.064）。
+fn makeErodedEquipTemplate(alloc: std.mem.Allocator, img: *const vision.RgbaImage) !vision.Template {
+    if (img.width == 0 or img.height == 0) return error.EmptyMask;
+    const w: usize = img.width;
+    const h: usize = img.height;
+    const n: usize = w * h;
+    const rgb = try alloc.alloc(u8, n * 3);
+    errdefer alloc.free(rgb);
+    const mask = try alloc.alloc(u8, n);
+    errdefer alloc.free(mask);
+
+    var opaque_n: usize = 0;
+    const a_th: u8 = 220;
+    for (0..h) |y| {
+        for (0..w) |x| {
+            const i = y * w + x;
+            const p = img.pix[i * 4 ..][0..4];
+            rgb[i * 3] = p[0];
+            rgb[i * 3 + 1] = p[1];
+            rgb[i * 3 + 2] = p[2];
+            const inside = x > 0 and y > 0 and x + 1 < w and y + 1 < h and
+                p[3] > a_th and
+                img.pix[(i - 1) * 4 + 3] > a_th and
+                img.pix[(i + 1) * 4 + 3] > a_th and
+                img.pix[(i - w) * 4 + 3] > a_th and
+                img.pix[(i + w) * 4 + 3] > a_th;
+            if (inside) {
+                mask[i] = 255;
+                opaque_n += 1;
+            } else {
+                mask[i] = 0;
+            }
+        }
+    }
+    if (opaque_n == 0) return error.EmptyMask;
+    return vision.Template{
+        .name = "",
+        .width = img.width,
+        .height = img.height,
+        .rgb = rgb,
+        .mask = mask,
+    };
 }
 
 fn loadGreenMaskedPrepared(ctx: *context.Context, name: []const u8) ?vision.Template {

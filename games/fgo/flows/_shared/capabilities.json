@@ -10,33 +10,219 @@
     "ocr": false
   },
   "scrollbar": {
-    "templates": ["scrollbar/"],
+    "templates": [
+      "scrollbar/"
+    ],
     "native_tasks": [],
     "ocr": false
   },
   "list_scale": {
-    "templates": ["inventory/", "bond_fill/"],
+    "templates": [
+      "inventory/",
+      "bond_fill/"
+    ],
     "native_tasks": [],
     "ocr": false
   },
   "screen": {
-    "templates": ["menu", "后退按钮", "enhance/", "networkerror"],
+    "templates": [
+      "menu",
+      "后退按钮",
+      "enhance/",
+      "networkerror"
+    ],
     "native_tasks": [],
     "ocr": false
   },
   "popup": {
-    "templates": ["enhance/", "settle/", "popup/", "battle/是", "cross", "lottery/draw100_help_close_cn"],
+    "templates": [
+      "enhance/",
+      "settle/",
+      "popup/",
+      "battle/是",
+      "cross",
+      "lottery/draw100_help_close_cn"
+    ],
     "native_tasks": [],
     "ocr": false
   },
   "settle": {
-    "templates": ["settle/", "popup/", "enhance/", "battle/是"],
+    "templates": [
+      "settle/",
+      "popup/",
+      "enhance/",
+      "battle/是"
+    ],
     "native_tasks": [],
     "ocr": false
   },
   "giftbox": {
-    "templates": ["giftbox/", "mail/", "menu", "networkerror", "后退按钮", "enhance/", "inventory/", "bond_fill/"],
+    "templates": [
+      "giftbox/",
+      "mail/",
+      "menu",
+      "networkerror",
+      "后退按钮",
+      "enhance/",
+      "inventory/",
+      "bond_fill/"
+    ],
     "native_tasks": [],
+    "ocr": true
+  },
+  "archive_embers": {
+    "templates": [
+      "archive/",
+      "menu",
+      "menu_cn",
+      "inventory/",
+      "enhance/",
+      "giftbox/",
+      "mail/",
+      "networkerror",
+      "后退按钮"
+    ],
+    "native_tasks": [],
+    "ocr": true
+  },
+  "ember_plan": {
+    "templates": [],
+    "native_tasks": [],
+    "ocr": false
+  },
+  "mission_planner": {
+    "templates": [],
+    "native_tasks": [],
+    "ocr": false
+  },
+  "mission_data": {
+    "templates": [],
+    "native_tasks": [],
+    "ocr": false
+  },
+  "places_data": {
+    "templates": [],
+    "native_tasks": [],
+    "ocr": false
+  },
+  "daily_summon": {
+    "templates": [
+      "menu",
+      "menu_cn",
+      "后退按钮",
+      "enhance/",
+      "networkerror",
+      "giftbox/",
+      "summon/",
+      "fpsummon",
+      "storysummon",
+      "fpcontinue",
+      "summonfinish"
+    ],
+    "native_tasks": [],
+    "ocr": false
+  },
+  "map_nav": {
+    "templates": [
+      "map/",
+      "scrollbar/",
+      "support/",
+      "menu",
+      "menu_cn",
+      "后退按钮",
+      "enhance/",
+      "settle/",
+      "popup/",
+      "battle/是",
+      "cross",
+      "lottery/draw100_help_close_cn",
+      "networkerror"
+    ],
+    "native_tasks": [
+      "fgo.atlas-locate"
+    ],
+    "ocr": true
+  },
+  "mission_claim": {
+    "templates": [
+      "mission/",
+      "giftbox/",
+      "scrollbar/",
+      "menu",
+      "menu_cn",
+      "后退按钮",
+      "enhance/",
+      "settle/",
+      "popup/",
+      "battle/是",
+      "cross",
+      "lottery/draw100_help_close_cn",
+      "networkerror"
+    ],
+    "native_tasks": [],
+    "ocr": true
+  },
+  "bronze_tree": {
+    "templates": [
+      "tree/",
+      "menu",
+      "menu_cn",
+      "后退按钮",
+      "enhance/",
+      "settle/",
+      "popup/",
+      "battle/是",
+      "cross",
+      "lottery/draw100_help_close_cn",
+      "networkerror"
+    ],
+    "native_tasks": [],
+    "ocr": false
+  },
+  "grand_duel": {
+    "templates": [
+      "grand/",
+      "tree/",
+      "scrollbar/",
+      "support/",
+      "menu",
+      "menu_cn",
+      "后退按钮",
+      "enhance/",
+      "settle/",
+      "popup/",
+      "battle/是",
+      "cross",
+      "lottery/draw100_help_close_cn",
+      "networkerror"
+    ],
+    "native_tasks": [
+      "fgo.quest-battle"
+    ],
+    "ocr": true
+  },
+  "weekly_missions": {
+    "templates": [
+      "mission/",
+      "giftbox/",
+      "scrollbar/",
+      "map/",
+      "support/",
+      "menu",
+      "menu_cn",
+      "后退按钮",
+      "enhance/",
+      "settle/",
+      "popup/",
+      "battle/是",
+      "cross",
+      "lottery/draw100_help_close_cn",
+      "networkerror"
+    ],
+    "native_tasks": [
+      "fgo.quest-battle",
+      "fgo.atlas-locate"
+    ],
     "ocr": true
   }
 }

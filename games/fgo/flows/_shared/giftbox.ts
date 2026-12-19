@@ -294,14 +294,28 @@ export function runGiftbox(ctx: FlowContext, optsIn?: GiftboxOptions): GiftboxRe
       if (!refresh()) return false;
       if (isRegionStill(ctx, before, diffRoi, 0.002)) break;
     }
+    // 进入礼物盒后先强制重置筛选（回到初始设定），再只应用「从者经验值 + 配置星级」。
     // 「回到初始设定」模板是白底文字（实测正样本 0.156、主界面同 ROI 负样本 0.433），
-    // 全屏 0.12 会漏命中；限底部 ROI + thr 0.25。
-    for (let i = 0; i < 3; i++) {
+    // 全屏 0.12 会漏命中；限底部 ROI + thr 0.25。重置必须命中，否则 fail-closed。
+    let resetDone = false;
+    for (let i = 0; i < 4; i++) {
       const hit = ctx.match("giftbox/初始设定按钮", 0.25, R.filterResetBtn);
-      if (!hit) break;
+      if (!hit) {
+        if (resetDone) break;
+        ctx.sleep(400);
+        if (!refresh()) return false;
+        continue;
+      }
       ctx.tapHit(hit);
-      ctx.sleep(400);
+      ctx.sleep(500);
       if (!refresh()) return false;
+      resetDone = true;
+      log("info", "筛选已重置（回到初始设定）");
+      break;
+    }
+    if (!resetDone) {
+      log("error", "筛选面板未找到「回到初始设定」按钮，拒绝在旧筛选上领取");
+      return false;
     }
     ctx.tapRoi(R.filterExpCenter);
     ctx.sleep(500);
@@ -421,10 +435,7 @@ export function runGiftbox(ctx: FlowContext, optsIn?: GiftboxOptions): GiftboxRe
     for (let i = 0; i < 8; i++) {
       if (ctx.cancelled()) return "none";
       if (!refresh()) return "none";
-      if (handleNetworkError(ctx, { okRoi: R.networkOkCenter, waitMs: 2000 })) {
-        log("warn", "网络错误，点击重连确认");
-        continue;
-      }
+      // 先判持有上限：上限弹窗的文案/按钮可能被 networkerror 模板误命中，必须先识别关掉。
       if (holdingFull()) {
         log("warn", "所持道具数量已达上限，关闭弹窗并停止");
         ctx.tapRoi(R.giftFullCloseCenter);
@@ -432,12 +443,29 @@ export function runGiftbox(ctx: FlowContext, optsIn?: GiftboxOptions): GiftboxRe
         result.stoppedFull = true;
         return "full";
       }
+      if (handleNetworkError(ctx, { okRoi: R.networkOkCenter, waitMs: 2000 })) {
+        log("warn", "网络错误，点击重连确认");
+        continue;
+      }
       if (confirmDialog()) {
         const hit = ctx.match("giftbox/领取确认按钮", TH_BUTTON, R.receiveOkRoi);
         if (hit) ctx.tapHit(hit);
         else ctx.tapRoi(R.receiveOkRoi);
         ctx.sleep(1200);
         result.claimedRounds++;
+        // 领取大量种火可能触发「所持数量已达上限」：已按上限领取一部分，按 MaaFgo 语义算部分成功。
+        for (let k = 0; k < 4; k++) {
+          if (!refresh()) break;
+          if (holdingFull()) {
+            log("warn", "所持数量已达上限：已领取一部分，关闭提示并停止继续领");
+            ctx.tapRoi(R.giftFullCloseCenter);
+            ctx.sleep(700);
+            result.stoppedFull = true;
+            break;
+          }
+          if (!confirmDialog()) break;
+          ctx.sleep(500);
+        }
         return "claimed";
       }
       ctx.sleep(400);

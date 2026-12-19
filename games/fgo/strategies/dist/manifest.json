@@ -1,7 +1,7 @@
 {
   "version": 1,
   "apiVersion": 1,
-  "generatedAt": "2026-12-19T03:30:35.787Z",
+  "generatedAt": "2026-12-19T14:52:58.698Z",
   "categories": [
     {
       "category": "advanced",
@@ -9,6 +9,13 @@
       "count": 54,
       "bytes": 34873,
       "sha256": "0fb7d2fdd0d4be35577fcf7a868b40f22ca94ad89da6d8b3a27f358a41a1e95f"
+    },
+    {
+      "category": "general",
+      "file": "general.js",
+      "count": 30,
+      "bytes": 22755,
+      "sha256": "c82bb3f3f7bf6ff51c77fcee0367f235c12854387bd1875ed69fd7e8f456a8b7"
     },
     {
       "category": "interlude",

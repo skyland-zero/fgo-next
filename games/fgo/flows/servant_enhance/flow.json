@@ -1,6 +1,6 @@
 {
   "title": "强化从者（TS）",
-  "description": "TS 驱动的从者强化：导航、列表缩放、选人编排、素材选择（游戏推荐自动填充/手动种火）、再临、强化循环与礼物盒补领全部在 TS；Zig 仅提供只读识别查询 fgo.servant-locate / fgo.servant-verify / fgo.servant-info。选人不识别活动倍率，狗粮张数由游戏推荐选择按当前经验加成自动计算。",
+  "description": "TS 驱动的从者强化：导航、列表缩放、选人编排、素材选择（游戏推荐自动填充/手动种火）、再临、强化循环、礼物盒/灵基保管室等可配置狗粮补给全部在 TS；Zig 仅提供只读识别查询 fgo.servant-locate / fgo.servant-verify / fgo.servant-info。选人不识别活动倍率，狗粮张数默认由游戏推荐选择按当前经验加成自动计算；补给顺序默认 礼物盒→保管室→友情→刷本，各源可开关与限额。",
   "group": "日常行为",
   "options": [
     {
@@ -23,11 +23,12 @@
     },
     {
       "key": "material_mode",
-      "label": "素材选择模式",
+      "label": "素材选择模式(auto推荐/plan精确/manual手动)",
       "type": "select",
       "default": "auto",
       "choices": [
         "auto",
+        "plan",
         "manual"
       ]
     },
@@ -81,21 +82,75 @@
     },
     {
       "key": "include_fou",
-      "label": "手动选材包含芙芙",
+      "label": "已禁用(4/5星芙芙禁止自动化)",
       "type": "bool",
       "default": "false"
     },
     {
-      "key": "tidy_giftbox",
-      "label": "狗粮耗尽去礼物盒补领",
+      "key": "refill_giftbox",
+      "label": "狗粮不足时去礼物盒领",
+      "type": "bool",
+      "default": "true"
+    },
+    {
+      "key": "refill_archive",
+      "label": "狗粮不足时去灵基保管室取对应职阶",
+      "type": "bool",
+      "default": "true"
+    },
+    {
+      "key": "refill_fp_summon",
+      "label": "狗粮不足时去友情召唤",
       "type": "bool",
       "default": "false"
+    },
+    {
+      "key": "refill_farm",
+      "label": "狗粮不足时去刷种火本",
+      "type": "bool",
+      "default": "false"
+    },
+    {
+      "key": "refill_order",
+      "label": "补给源顺序(逗号分隔)",
+      "type": "text",
+      "default": "giftbox,archive,fp,farm"
+    },
+    {
+      "key": "refill_max_rounds",
+      "label": "补给轮数上限",
+      "type": "number",
+      "default": "20"
+    },
+    {
+      "key": "archive_star3",
+      "label": "保管室取3星种火",
+      "type": "bool",
+      "default": "true"
+    },
+    {
+      "key": "archive_star4",
+      "label": "保管室取4星种火",
+      "type": "bool",
+      "default": "true"
+    },
+    {
+      "key": "archive_star5",
+      "label": "保管室取5星种火",
+      "type": "bool",
+      "default": "true"
+    },
+    {
+      "key": "archive_max_select",
+      "label": "保管室单批最多取出",
+      "type": "number",
+      "default": "15"
     },
     {
       "key": "mail_mode",
-      "label": "补领礼物盒模式",
+      "label": "礼物盒补领模式",
       "type": "select",
-      "default": "stack",
+      "default": "all",
       "choices": [
         "stack",
         "all"
@@ -105,7 +160,7 @@
       "key": "mail_max_stack",
       "label": "补领堆叠上限",
       "type": "number",
-      "default": "10"
+      "default": "99"
     },
     {
       "key": "mail_max_select",
@@ -142,6 +197,24 @@
       "label": "补领最大批次数",
       "type": "number",
       "default": "20"
+    },
+    {
+      "key": "budget_max_cards",
+      "label": "plan模式累计素材上限(0=不限)",
+      "type": "number",
+      "default": "0"
+    },
+    {
+      "key": "budget_max_qp",
+      "label": "plan模式累计QP上限(0=不限)",
+      "type": "number",
+      "default": "0"
+    },
+    {
+      "key": "use_fou3",
+      "label": "使用3星芙芙强化(仅3★,满1000后升级)",
+      "type": "boolean",
+      "default": "false"
     }
   ],
   "capabilities": {
@@ -156,7 +229,8 @@
       "networkerror",
       "后退按钮",
       "settle/",
-      "summon/"
+      "summon/",
+      "archive/"
     ],
     "native_tasks": [
       "fgo.servant-locate",

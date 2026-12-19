@@ -589,6 +589,12 @@ pub const Engine = struct {
         return o.areaFiltered(alloc, img, filter);
     }
 
+    fn lazyOcrAreaLines(alloc: std.mem.Allocator, ptr: *anyopaque, img: *const vision_mod.RgbaImage, filter: ocr_mod.AreaFilter) ocr_mod.OcrError![]ocr_mod.TextLine {
+        const eng: *Engine = @ptrCast(@alignCast(ptr));
+        const o = eng.ensureOcr() orelse return error.OcrUnavailable;
+        return o.areaLines(alloc, img, filter);
+    }
+
     fn lazyOcrTextBatch(alloc: std.mem.Allocator, ptr: *anyopaque, img: *const vision_mod.RgbaImage, rois: []const vision_mod.Rect) ocr_mod.OcrError![]ocr_mod.TextResult {
         const eng: *Engine = @ptrCast(@alignCast(ptr));
         const o = eng.ensureOcr() orelse return error.OcrUnavailable;
@@ -601,6 +607,7 @@ pub const Engine = struct {
         .area = lazyOcrArea,
         .text_batch = lazyOcrTextBatch,
         .area_filtered = lazyOcrAreaFiltered,
+        .area_lines = lazyOcrAreaLines,
     };
 
     /// 当前 OCR 接口（Phase 3 起任务层经 Context 使用）：懒加载代理，首次实际 OCR 才初始化。

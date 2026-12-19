@@ -42,10 +42,19 @@ export interface ImageStats {
   readonly medianVal: number;
 }
 
+export interface OcrLine {
+  readonly text: string;
+  readonly confidence: number;
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+}
+
 export type LogLevel = "debug" | "info" | "warn" | "error";
 
 export type NativeTaskId =
-  | "fgo.login"  | "fgo.daily-fp"  | "fgo.battle-once"  | "fgo.quest-battle"  | "fgo.servant-locate"  | "fgo.servant-verify"  | "fgo.servant-info";
+  | "fgo.login"  | "fgo.daily-fp"  | "fgo.battle-once"  | "fgo.quest-battle"  | "fgo.servant-locate"  | "fgo.servant-verify"  | "fgo.servant-info"  | "fgo.atlas-locate";
 
 export interface FlowContext {
   readonly runId: number;
@@ -63,6 +72,8 @@ export interface FlowContext {
   /** Tap the center of an already-recognized ROI (caller must have OCR/template evidence). */
   tapRoi(roi: Rect): void;
   ocr(roi: Rect): string;
+  /** Detect + recognize text lines inside roi, returning 1280x720 bboxes. */
+  ocrLines(roi: Rect): OcrLine[];
   avgColor(roi: Rect): AvgColor;
   imageStats(roi: Rect): ImageStats;
   imageFingerprint(roi: Rect): string;
@@ -71,6 +82,7 @@ export interface FlowContext {
   /** Pixel diff ratio (0..1) between a snapshot and the current frame ROI (same size). */
   diffRatio(snapshot: number, roi: Rect): number;
   swipe(x1: number, y1: number, x2: number, y2: number, ms: number, holdMs?: number): void;
+  dragHold(x1: number, y1: number, x2: number, y2: number, holdMs: number, ms?: number): void;
   cancelled(): boolean;
   fail(message: string): never;
   runNative(taskId: NativeTaskId | string, argsJson?: string): void;
@@ -126,4 +138,5 @@ export const nativeTasks: readonly { id: NativeTaskId; title: string; descriptio
   { id: "fgo.servant-locate", title: "头像定位（只读查询）", description: "在从者选择列表当前帧按头像眼部特征定位目标从者；argsJson {servant_id, banned?:[{x,y}], layout?:\"enhance\"|\"formation\"}；返回 JSON {found,score,second,margin,stem,region,center,rect,rows_detected,hitId?}；不点击不改状态" },
   { id: "fgo.servant-verify", title: "核验已选从者（只读查询）", description: "核验强化页当前已选从者就是目标：已选（无+框）、等级可读、HP/ATK 与数值表某级一致；argsJson {servant_id}；返回 JSON {ok,level,level_ok,plus_present,stats_ok,expected_hp?,expected_atk?}；不点击不改状态" },
   { id: "fgo.servant-info", title: "从者图鉴数据（只读查询）", description: "按图鉴 id 返回从者静态数据；argsJson {servant_id}；返回 JSON {id,name,class,rarity}" },
+  { id: "fgo.atlas-locate", title: "章节地图相机定位（只读查询）", description: "裁剪当前帧中心 880×320 缩放到 0.3× 后在 map/atlas/<atlas>.png 内定位相机；argsJson {atlas:\"1-0\",threshold?:0.5}；返回 JSON {found,score,x?,y?,coord_w,coord_h}；不点击不改状态" },
 ];

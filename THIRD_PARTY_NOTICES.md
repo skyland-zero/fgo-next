@@ -30,7 +30,8 @@ Aniplex 等权利人），部分经 Atlas Academy 等公开资源站抓取。本
 | OpenCV（裁剪 shim DLL） | Apache-2.0 | `third_party/opencv-shim/prebuilt/`，随附 `LICENSE-OpenCV.txt` |
 | websocket.zig | MIT（Karl Seguin） | `third_party/websocket/`，LICENSE 见其目录 |
 | quickjs-ng 0.18.0 | MIT（Fabrice Bellard 等） | `third_party/quickjs/`，LICENSE 与 SOURCE.txt 见其目录 |
-| fgo-davinci-workshop | MIT | 个别静态文字 mask 模板，来源见 `games/fgo/templates/README.md` |
-| MaaFgo / FGO-py / Kazemai | AGPL-3.0 | 模板与表数据，来源逐条登记于 `games/fgo/templates/README.md` |
+| fgo-davinci-workshop | MIT | 个别静态文字/按钮模板（含 `grand/popup_enter.png`），以及 `games/fgo/strategies/general/grand_duel.ts` 冠位出卡策略设计参考（`docs/grand-battle-auto-strategy.md`），来源见 `games/fgo/templates/README.md` |
+| MaaFgo / FGO-py / Kazemai | AGPL-3.0 | 模板与表数据，来源逐条登记于 `games/fgo/templates/README.md`；`games/fgo/flows/_shared/data/places_data.ts` 派生自 `places.tsv`（FGO-py `fgoReishift.py`） |
+| Chaldea Data / Atlas Academy CN API | 公开数据 / AGPL-3.0 兼容参考 | `games/fgo/tools/gen_mission_data.ts` 拉取 `data.chaldea.center/questPhases.*.json` 与 `api.atlasacademy.io`（`nice_master_mission.json` / `nice/CN/war/`），生成 `games/fgo/flows/_shared/data/mission_data.ts`；条件语义参考 MaaFgo `tools/update_quest_data.py` 与 Chaldea `MissionSolver` |
 
 各 vendored 组件自带的 LICENSE/NOTICE 文件随源码一并保留，详见 `third_party/README.md`。

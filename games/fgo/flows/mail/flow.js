@@ -174,19 +174,38 @@ function returnToMain(ctx, opts) {
       return false;
     }
   });
+  const waitMain = (ms) => {
+    const end = Date.now() + ms;
+    for (;; ) {
+      if (ctx.cancelled())
+        return false;
+      if (!doRefresh())
+        return false;
+      if (isMainInterface(ctx))
+        return true;
+      if (Date.now() >= end)
+        return false;
+      ctx.sleep(350);
+    }
+  };
+  if (!doRefresh())
+    return false;
   if (isMainInterface(ctx))
     return true;
   for (let i = 0;i < maxSteps; i++) {
     if (ctx.cancelled())
       return false;
     const back = ctx.match("后退按钮", SCREEN_TH.backExclude, SCREEN_ROI.backBtn) || ctx.match("enhance/back_menu_btn", SCREEN_TH.backMenu, SCREEN_ROI.backMenu);
-    if (!back)
-      return false;
+    if (!back) {
+      if (waitMain(3000))
+        return true;
+      if (ctx.cancelled())
+        return false;
+      continue;
+    }
     ctx.tapHit(back);
     ctx.sleep(stepSleepMs);
-    if (!doRefresh())
-      return false;
-    if (isMainInterface(ctx))
+    if (waitMain(6000))
       return true;
   }
   return isMainInterface(ctx);
@@ -450,14 +469,28 @@ function runGiftbox(ctx, optsIn) {
       if (isRegionStill(ctx, before, diffRoi, 0.002))
         break;
     }
-    for (let i = 0;i < 3; i++) {
+    let resetDone = false;
+    for (let i = 0;i < 4; i++) {
       const hit = ctx.match("giftbox/初始设定按钮", 0.25, R.filterResetBtn);
-      if (!hit)
-        break;
+      if (!hit) {
+        if (resetDone)
+          break;
+        ctx.sleep(400);
+        if (!refresh())
+          return false;
+        continue;
+      }
       ctx.tapHit(hit);
-      ctx.sleep(400);
+      ctx.sleep(500);
       if (!refresh())
         return false;
+      resetDone = true;
+      log("info", "筛选已重置（回到初始设定）");
+      break;
+    }
+    if (!resetDone) {
+      log("error", "筛选面板未找到「回到初始设定」按钮，拒绝在旧筛选上领取");
+      return false;
     }
     ctx.tapRoi(R.filterExpCenter);
     ctx.sleep(500);
@@ -585,16 +618,16 @@ function runGiftbox(ctx, optsIn) {
         return "none";
       if (!refresh())
         return "none";
-      if (handleNetworkError(ctx, { okRoi: R.networkOkCenter, waitMs: 2000 })) {
-        log("warn", "网络错误，点击重连确认");
-        continue;
-      }
       if (holdingFull()) {
         log("warn", "所持道具数量已达上限，关闭弹窗并停止");
         ctx.tapRoi(R.giftFullCloseCenter);
         ctx.sleep(800);
         result.stoppedFull = true;
         return "full";
+      }
+      if (handleNetworkError(ctx, { okRoi: R.networkOkCenter, waitMs: 2000 })) {
+        log("warn", "网络错误，点击重连确认");
+        continue;
       }
       if (confirmDialog()) {
         const hit = ctx.match("giftbox/领取确认按钮", TH_BUTTON, R.receiveOkRoi);
@@ -604,6 +637,20 @@ function runGiftbox(ctx, optsIn) {
           ctx.tapRoi(R.receiveOkRoi);
         ctx.sleep(1200);
         result.claimedRounds++;
+        for (let k = 0;k < 4; k++) {
+          if (!refresh())
+            break;
+          if (holdingFull()) {
+            log("warn", "所持数量已达上限：已领取一部分，关闭提示并停止继续领");
+            ctx.tapRoi(R.giftFullCloseCenter);
+            ctx.sleep(700);
+            result.stoppedFull = true;
+            break;
+          }
+          if (!confirmDialog())
+            break;
+          ctx.sleep(500);
+        }
         return "claimed";
       }
       ctx.sleep(400);

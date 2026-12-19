@@ -1043,6 +1043,29 @@ pub const Context = struct {
         if (hold_ms > 0) _ = self.sleepMs(@intCast(hold_ms));
     }
 
+    /// 先按住 hold_ms 再拖动到终点；不支持该能力的设备回退普通 swipe。
+    pub fn dragHold(self: *const Context, x1: f64, y1: f64, x2: f64, y2: f64, hold_ms: i32, ms: i32) device.CallError!void {
+        const dev = self.deps.device orelse return error.DeviceUnavailable;
+        if (try dev.dragHold(x1, y1, x2, y2, hold_ms, ms)) return;
+        try dev.swipe(x1, y1, x2, y2, ms);
+    }
+
+    pub fn touchDown(self: *const Context, x: f64, y: f64) device.CallError!void {
+        const dev = self.deps.device orelse return error.DeviceUnavailable;
+        if (try dev.touchDown(x, y)) return;
+        return error.NotImplemented;
+    }
+    pub fn touchMove(self: *const Context, x: f64, y: f64) device.CallError!void {
+        const dev = self.deps.device orelse return error.DeviceUnavailable;
+        if (try dev.touchMove(x, y)) return;
+        return error.NotImplemented;
+    }
+    pub fn touchUp(self: *const Context) device.CallError!void {
+        const dev = self.deps.device orelse return error.DeviceUnavailable;
+        if (try dev.touchUp()) return;
+        return error.NotImplemented;
+    }
+
     pub fn key(self: *const Context, android_key: i32) device.CallError!void {
         const dev = self.deps.device orelse return error.DeviceUnavailable;
         return dev.key(android_key);
@@ -1957,6 +1980,36 @@ pub const Context = struct {
         defer big.deinit(alloc);
         const res = o.text(alloc, &big, .{ .x = 0, .y = 0, .w = @intCast(big.width), .h = @intCast(big.height) }) catch |e| return @errorCast(e);
         return res.text;
+    }
+
+    /// 区域检测 + 识别，返回每行文本、置信度与帧内标准坐标矩形（1280×720）。
+    /// 返回切片与行内 text 均归调用方用 ocr.freeLines(ctx.deps.allocator, lines) 释放。
+    pub fn ocrLines(self: *const Context, r: vision.Rect) CtxError![]ocr_mod.TextLine {
+        return self.ocrLinesFiltered(r, .{});
+    }
+
+    pub fn ocrLinesFiltered(self: *const Context, r: vision.Rect, filter: ocr_mod.AreaFilter) CtxError![]ocr_mod.TextLine {
+        const alloc = self.deps.allocator;
+        const img = self.frame() orelse return error.NoFrame;
+        const o = self.deps.ocr orelse return error.OcrUnavailable;
+        const img_w: i32 = @intCast(img.width);
+        const img_h: i32 = @intCast(img.height);
+        const x0 = std.math.clamp(r.x, 0, img_w);
+        const y0 = std.math.clamp(r.y, 0, img_h);
+        const x1 = std.math.clamp(r.x + r.w, x0, img_w);
+        const y1 = std.math.clamp(r.y + r.h, y0, img_h);
+        if (x1 <= x0 or y1 <= y0) return alloc.alloc(ocr_mod.TextLine, 0) catch return error.OutOfMemory;
+        const clipped = vision.Rect{ .x = x0, .y = y0, .w = x1 - x0, .h = y1 - y0 };
+        var cropped = vision.crop(alloc, img, clipped) catch return error.OutOfMemory;
+        defer cropped.deinit(alloc);
+        const t0 = nowNs(self.deps.io);
+        const lines = o.areaLines(alloc, &cropped, filter) catch |e| return @errorCast(e);
+        self.recordOcr(t0, lines.len);
+        for (lines) |*ln| {
+            ln.rect.x += clipped.x;
+            ln.rect.y += clipped.y;
+        }
+        return lines;
     }
 
     pub fn ocrTextBatch(self: *const Context, rois: []const vision.Rect) CtxError![][]u8 {

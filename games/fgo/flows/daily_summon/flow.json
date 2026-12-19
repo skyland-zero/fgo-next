@@ -1,0 +1,60 @@
+{
+  "title": "每日免费召唤（TS）",
+  "description": "绕圈全扫所有召唤卡池，抽光所有免费友情 10 连（含活动期多友情池与同池多次）及免费单抽。阈值锁死 0.05，绝不触碰有偿 1 石，遇持有上限立即停机。",
+  "group": "日常行为",
+  "options": [
+    {
+      "key": "draw_free_fp",
+      "label": "抽取所有免费友情10连",
+      "type": "bool",
+      "default": "true"
+    },
+    {
+      "key": "draw_free_single",
+      "label": "抽取所有免费单抽",
+      "type": "bool",
+      "default": "true"
+    },
+    {
+      "key": "max_banners",
+      "label": "最大巡检卡池数",
+      "type": "number",
+      "default": "15"
+    },
+    {
+      "key": "max_draws_per_banner",
+      "label": "单池最多连抽次数",
+      "type": "number",
+      "default": "10"
+    },
+    {
+      "key": "max_total_draws",
+      "label": "总免费抽数上限",
+      "type": "number",
+      "default": "30"
+    }
+  ],
+  "capabilities": {
+    "templates": [
+      "menu",
+      "menu_cn",
+      "后退按钮",
+      "enhance/",
+      "networkerror",
+      "giftbox/",
+      "summon/",
+      "fpsummon",
+      "storysummon",
+      "fpcontinue",
+      "summonfinish"
+    ],
+    "native_tasks": [],
+    "ocr": false,
+    "limits": {
+      "memory_mb": 32,
+      "stack_kb": 256,
+      "max_run_ms": 600000,
+      "checkpoint_bytes": 16384
+    }
+  }
+}

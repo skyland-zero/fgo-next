@@ -647,6 +647,10 @@ pub const MuMuDevice = struct {
         .tap = tapFn,
         .swipe = swipeFn,
         .swipe_hold = swipeHoldFn,
+        .drag_hold = dragHoldFn,
+        .touch_down = touchDownFn,
+        .touch_move = touchDownFn,
+        .touch_up = touchUpFn,
         .key = keyFn,
         .text = textFn,
         .launch_app = notImplFn,
@@ -810,6 +814,42 @@ pub const MuMuDevice = struct {
         }
     }
 
+    fn touchDownFn(ptr: *anyopaque, x: f64, y: f64) device.CallError!void {
+        return selfOf(ptr).touchDownPoint(x, y);
+    }
+
+    fn touchUpFn(ptr: *anyopaque) device.CallError!void {
+        const self = selfOf(ptr);
+        const api = self.api orelse return error.DeviceUnavailable;
+        self.input_mu.lockUncancelable(self.io);
+        defer self.input_mu.unlock(self.io);
+        var disp: u32 = 0;
+        self.mu.lockUncancelable(self.io);
+        defer self.mu.unlock(self.io);
+        try self.probeSizeLocked();
+        disp = self.resolveDisplayLocked();
+        if (api.touch_up(self.handle, disp, 1) != 0) {
+            self.setLastErrorCopy("nemu touch_up 失败");
+            return error.DeviceUnavailable;
+        }
+    }
+
+    fn touchDownPoint(self: *MuMuDevice, x: f64, y: f64) device.CallError!void {
+        const api = self.api orelse return error.DeviceUnavailable;
+        self.input_mu.lockUncancelable(self.io);
+        defer self.input_mu.unlock(self.io);
+        self.mu.lockUncancelable(self.io);
+        defer self.mu.unlock(self.io);
+        try self.probeSizeLocked();
+        const disp = self.resolveDisplayLocked();
+        const ax = device_adb.normToPx(x, self.width);
+        const ay = device_adb.normToPx(y, self.height);
+        if (api.touch_down(self.handle, disp, 1, ax, ay) != 0) {
+            self.setLastErrorCopy("nemu touch_down 失败");
+            return error.DeviceUnavailable;
+        }
+    }
+
     fn tapFn(ptr: *anyopaque, x: f64, y: f64) device.CallError!void {
         return selfOf(ptr).touchGesture(x, y, x, y, 0, 0);
     }
@@ -820,6 +860,59 @@ pub const MuMuDevice = struct {
 
     fn swipeHoldFn(ptr: *anyopaque, x1: f64, y1: f64, x2: f64, y2: f64, ms: i32, hold_ms: i32) device.CallError!void {
         return selfOf(ptr).touchGesture(x1, y1, x2, y2, ms, hold_ms);
+    }
+
+    fn dragHoldFn(ptr: *anyopaque, x1: f64, y1: f64, x2: f64, y2: f64, hold_ms: i32, ms: i32) device.CallError!void {
+        return selfOf(ptr).touchDragGesture(x1, y1, x2, y2, hold_ms, ms);
+    }
+
+    /// 长按拖动：按下后先在起点按住 hold_ms，再按 16ms 步进拖动到终点并抬手。
+    fn touchDragGesture(self: *MuMuDevice, x1: f64, y1: f64, x2: f64, y2: f64, hold_ms: i32, ms: i32) device.CallError!void {
+        const api = self.api orelse return error.DeviceUnavailable;
+        self.input_mu.lockUncancelable(self.io);
+        defer self.input_mu.unlock(self.io);
+        var disp: u32 = 0;
+        var ax: i32 = 0;
+        var ay: i32 = 0;
+        var bx: i32 = 0;
+        var by: i32 = 0;
+        const pointer: i32 = 1;
+        {
+            self.mu.lockUncancelable(self.io);
+            defer self.mu.unlock(self.io);
+            try self.probeSizeLocked();
+            disp = self.resolveDisplayLocked();
+            ax = device_adb.normToPx(x1, self.width);
+            ay = device_adb.normToPx(y1, self.height);
+            bx = device_adb.normToPx(x2, self.width);
+            by = device_adb.normToPx(y2, self.height);
+            if (api.touch_down(self.handle, disp, pointer, ax, ay) != 0) {
+                self.setLastErrorCopy("nemu touch_down(drag) 失败");
+                return error.DeviceUnavailable;
+            }
+        }
+        if (hold_ms > 0) {
+            self.io.sleep(std.Io.Duration.fromMilliseconds(hold_ms), .awake) catch {};
+        }
+        if (ms > 0) {
+            const steps: i32 = @max(2, @divTrunc(ms, 16));
+            var i: i32 = 1;
+            while (i <= steps) : (i += 1) {
+                const t = @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(steps));
+                const cx: i32 = @intFromFloat(@as(f64, @floatFromInt(ax)) + (@as(f64, @floatFromInt(bx)) - @as(f64, @floatFromInt(ax))) * t);
+                const cy: i32 = @intFromFloat(@as(f64, @floatFromInt(ay)) + (@as(f64, @floatFromInt(by)) - @as(f64, @floatFromInt(ay))) * t);
+                self.mu.lockUncancelable(self.io);
+                _ = api.touch_down(self.handle, disp, pointer, cx, cy);
+                self.mu.unlock(self.io);
+                self.io.sleep(std.Io.Duration.fromMilliseconds(16), .awake) catch {};
+            }
+        }
+        self.mu.lockUncancelable(self.io);
+        defer self.mu.unlock(self.io);
+        if (api.touch_up(self.handle, disp, pointer) != 0) {
+            self.setLastErrorCopy("nemu touch_up(drag) 失败");
+            return error.DeviceUnavailable;
+        }
     }
 
     fn keyFn(ptr: *anyopaque, android_key: i32) device.CallError!void {

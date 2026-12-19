@@ -41,8 +41,8 @@ pub const center_close = Rect{ .x = 540, .y = 580, .w = 200, .h = 70 };
 pub const auto_formation = Rect{ .x = 260, .y = 640, .w = 85, .h = 75 };
 pub const third_slot = Rect{ .x = 440, .y = 263, .w = 187, .h = 77 };
 pub const skip = Rect{ .x = 1143, .y = 24, .w = 80, .h = 35 };
-/// 剧情「跳过」按钮的模板搜索区（OCR 对该白字小按钮实测只出 "BI"，故加模板兜底）。
-pub const skip_search = Rect{ .x = 1120, .y = 8, .w = 160, .h = 64 };
+/// 剧情「跳过 ▶」按钮的模板搜索区（94×28，实测正样本左上角固定 (1160,26)，四周留余量）。
+pub const skip_search = Rect{ .x = 1148, .y = 16, .w = 118, .h = 48 };
 pub const title_wide = Rect{ .x = 900, .y = 0, .w = 380, .h = 95 };
 pub const confirm_yes = Rect{ .x = 756, .y = 535, .w = 144, .h = 49 };
 /// 专属地图左上角「前往幕间物语」按钮搜索区（含按钮本体 160×66 + 余量）。
@@ -843,9 +843,11 @@ pub fn hasSupportHeader(ctx: *const context.Context) bool {
 }
 
 fn hasSkipContrast(img: *const vision.RgbaImage, cx: i32, cy: i32) bool {
-    // 真实「跳过」按钮为深灰半透明底 + 白字；纯白过场闪屏（如列表进地图加载页，实测 dark=0, bright=1）
-    // 会以 0.00 分命中纯白蒙版，必须确认按钮区域内同时存在深底与白字笔划。
-    const box = Rect{ .x = cx - 40, .y = cy - 18, .w = 80, .h = 36 };
+    // 真实「跳过 ▶」按钮为深灰半透明底 + 白字；纯白过场闪屏（实测 dark=0, bright=1）
+    // 会以 0.001 分命中纯白字芯蒙版，必须确认按钮框内同时存在暗底与白字笔划。
+    // 实测（94×28）：黑底剧情 dark=0.67/bright=0.25，亮云剧情 dark=0.29/bright=0.55，
+    // 菜单/编制头 dark<=0.05/bright>=0.72，纯白加载 dark=0.00/bright=1.00，战斗 dark=0.87/bright=0.02。
+    const box = Rect{ .x = cx - 47, .y = cy - 14, .w = 94, .h = 28 };
     const x0 = @max(@as(i32, 0), box.x);
     const y0 = @max(@as(i32, 0), box.y);
     const x1 = @min(@as(i32, @intCast(img.width)), box.x + box.w);
@@ -868,22 +870,24 @@ fn hasSkipContrast(img: *const vision.RgbaImage, cx: i32, cy: i32) bool {
     if (tot == 0) return false;
     const dr = @as(f64, @floatFromInt(dark)) / @as(f64, @floatFromInt(tot));
     const br = @as(f64, @floatFromInt(bright)) / @as(f64, @floatFromInt(tot));
-    return dr >= 0.20 and br >= 0.05 and br <= 0.65;
+    return dr >= 0.20 and br >= 0.08 and br <= 0.65;
+}
+
+/// 识别剧情右上「跳过 ▶」可用态（白字字芯 mask，94×28，threshold=0.015）：
+/// 实测黑底剧情 0.0000、亮云剧情 0.0011、非白屏负样本 ≥0.0397；纯白闪屏由对比度门控拒绝。
+pub fn findSkip(ctx: *const context.Context) ?context.MatchHit {
+    if (ctx.match("lottery/draw100_help_close_cn", top_close, 0.08).found) return null;
+    const hit = ctx.match("battle/跳过文字", skip_search, 0.015);
+    if (!hit.found) return null;
+    const img = ctx.frame() orelse return null;
+    if (!hasSkipContrast(img, hit.x, hit.y)) return null;
+    if (hasBack(ctx)) return null;
+    if (isInterludeList(ctx) or isGatePage(ctx) or ctx.match("support/header_select", title_wide, 0.05).found) return null;
+    return hit;
 }
 
 pub fn hasSkip(ctx: *const context.Context) bool {
-    // 静态「跳过」按钮：仅用字芯 mask 模板（battle/跳过文字）+ 对比度门控；不再用 OCR。
-    // 活动/公告类弹窗（如「终章开幕」）右上角的白 X 关闭按钮会被「跳过文字」模板以
-    // 0.13 误命中（实测）；帮助弹窗关闭叉号模板精确命中（该弹窗 0.004）时不是剧情页。
-    if (ctx.match("lottery/draw100_help_close_cn", top_close, 0.08).found) return false;
-    const hit = ctx.match("battle/跳过文字", skip_search, 0.3);
-    if (!hit.found) return false;
-    const img = ctx.frame() orelse return false;
-    if (!hasSkipContrast(img, hit.x, hit.y)) return false;
-    if (hasBack(ctx)) return false;
-    // 非剧情页（列表/地图/助战选择）由模板排除，避免误把静态标题页当剧情页。
-    if (isInterludeList(ctx) or isGatePage(ctx) or ctx.match("support/header_select", title_wide, 0.05).found) return false;
-    return true;
+    return findSkip(ctx) != null;
 }
 
 pub fn findConfirmYes(ctx: *const context.Context) ?context.MatchHit {

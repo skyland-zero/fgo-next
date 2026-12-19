@@ -1,0 +1,201 @@
+{
+  "title": "冠位戴冠战（TS）",
+  "description": "通用冠位戴冠战入口：可选择挑战职阶、难度与指定项目编队；支持风暴罐策略（任意/仅免罐/罐数阈值防溢出）、保留罐数、只探测、战败熔断与可选苹果上限。",
+  "group": "战斗相关",
+  "options": [
+    {
+      "key": "class",
+      "label": "挑战职阶",
+      "type": "select",
+      "default": "ex2",
+      "choices": [
+        "saber",
+        "archer",
+        "lancer",
+        "rider",
+        "caster",
+        "assassin",
+        "berserker",
+        "ex1",
+        "ex2"
+      ],
+      "help": "已开放钻研战的职阶才可刷取；未开放职阶会识别「未开放」并安全跳过。"
+    },
+    {
+      "key": "difficulty",
+      "label": "刷取档位（默认首选）",
+      "type": "select",
+      "default": "primary",
+      "choices": [
+        "primary",
+        "secondary"
+      ],
+      "help": "primary=首选 100★★★（Ⅶ，40 AP）：基础羁绊约 4,748、QP 约 340~430 万、星冠结晶（约 44 个/局量级）与素材掉率最高，支持冠位 3 礼装位 8 加成；secondary=次选 100★★（Ⅵ，40 AP）：敌方血量与机制压力更低，适合 100★★★ 翻车或追求稳过 1~2T 时降级选择。严禁误进底部 5 AP 红色「冠位认定战」。"
+    },
+    {
+      "key": "variant",
+      "label": "EX 属性变体（风/水/火/土）",
+      "type": "select",
+      "default": "auto",
+      "choices": [
+        "auto",
+        "water",
+        "wind",
+        "fire",
+        "earth"
+      ],
+      "help": "仅 EX1（火=单体 / 土=1主2小）与 EX2（风=单体免控 / 水=1主2小）区分变体；同组奖励互通，auto 自动匹配目标星级钻研战蓝卡。"
+    },
+    {
+      "key": "formation_mode",
+      "label": "编队方式(空=沿用游戏内记住队)",
+      "type": "select",
+      "default": "specified",
+      "choices": [
+        "",
+        "specified",
+        "smart",
+        "auto",
+        "builtin"
+      ]
+    },
+    {
+      "key": "formation_id",
+      "label": "指定项目编队编号",
+      "type": "text",
+      "default": "1"
+    },
+    {
+      "key": "runs",
+      "label": "挑战次数(0=不限)",
+      "type": "number",
+      "default": "3"
+    },
+    {
+      "key": "pod_policy",
+      "label": "风暴罐准入策略",
+      "type": "select",
+      "default": "any",
+      "choices": [
+        "any",
+        "zero_only",
+        "min_pods"
+      ]
+    },
+    {
+      "key": "min_pods",
+      "label": "min_pods 策略触发阈值",
+      "type": "number",
+      "default": "7"
+    },
+    {
+      "key": "reserve_pods",
+      "label": "至少保留罐数",
+      "type": "number",
+      "default": "0"
+    },
+    {
+      "key": "probe_only",
+      "label": "仅探测罐数与消耗0/1",
+      "type": "bool",
+      "default": "false"
+    },
+    {
+      "key": "strategy",
+      "label": "回合策略",
+      "type": "select",
+      "default": "smart",
+      "choices": [
+        "auto",
+        "smart",
+        "classic",
+        "cards"
+      ],
+      "help": "smart/auto 会自动命中 games/fgo/strategies/general/grand_duel.ts 内的分职阶冠位策略。"
+    },
+    {
+      "key": "tempo",
+      "label": "战斗节奏（速度/均衡/稳过）",
+      "type": "select",
+      "default": "balanced",
+      "choices": [
+        "balanced",
+        "speed",
+        "safe"
+      ],
+      "help": "balanced=均衡（默认）：T1 全力爆发抢 1T，T2+ 切稳健回充保命收割；speed=纯冲速刷：全程强攻不留技能、不开保命或蓝卡回充妥协，小怪清完后关闭辅助宝具且残血（<=15万）直接平A收尾省宝具动画；safe=全程稳过：开场即启用安全档与危急宝具优先，防翻车。"
+    },
+    {
+      "key": "plan",
+      "label": "可选打法 plan 文件",
+      "type": "text",
+      "default": ""
+    },
+    {
+      "key": "support",
+      "label": "助战筛选 JSON",
+      "type": "text",
+      "default": ""
+    },
+    {
+      "key": "support_template",
+      "label": "助战模板名",
+      "type": "text",
+      "default": ""
+    },
+    {
+      "key": "max_turn",
+      "label": "单场回合上限",
+      "type": "number",
+      "default": "40"
+    },
+    {
+      "key": "apples",
+      "label": "允许吃苹果数(默认0不吃)",
+      "type": "number",
+      "default": "0"
+    },
+    {
+      "key": "apple_kind",
+      "label": "苹果种类(0金 1银 2铜 3蓝 4彩)",
+      "type": "number",
+      "default": "2"
+    },
+    {
+      "key": "stop_on_defeat",
+      "label": "战败1次即熔断",
+      "type": "bool",
+      "default": "true"
+    }
+  ],
+  "capabilities": {
+    "templates": [
+      "grand/",
+      "tree/",
+      "scrollbar/",
+      "support/",
+      "menu",
+      "menu_cn",
+      "后退按钮",
+      "enhance/",
+      "settle/",
+      "popup/",
+      "battle",
+      "attack",
+      "apempty",
+      "networkerror",
+      "cross",
+      "lottery/draw100_help_close_cn"
+    ],
+    "native_tasks": [
+      "fgo.quest-battle"
+    ],
+    "ocr": true,
+    "limits": {
+      "memory_mb": 32,
+      "stack_kb": 256,
+      "max_run_ms": 3600000,
+      "checkpoint_bytes": 16384
+    }
+  }
+}

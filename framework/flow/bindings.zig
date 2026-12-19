@@ -28,6 +28,10 @@ pub fn hostVtable(vm: *Vm) vm_mod.Host {
         .image_stats_fn = cbImageStats,
         .image_fingerprint_fn = cbImageFingerprint,
         .swipe_fn = cbSwipe,
+        .drag_hold_fn = cbDragHold,
+        .touch_down_fn = cbTouchDown,
+        .touch_move_fn = cbTouchMove,
+        .touch_up_fn = cbTouchUp,
         .call_native_fn = cbCallNative,
         .tap_roi_fn = cbTapRoi,
         .avg_color_fn = cbAvgColor,
@@ -35,6 +39,7 @@ pub fn hostVtable(vm: *Vm) vm_mod.Host {
         .diff_ratio_fn = cbDiffRatio,
         .read_data_fn = cbReadData,
         .write_data_fn = cbWriteData,
+        .ocr_lines_fn = cbOcrLines,
     };
 }
 
@@ -237,6 +242,31 @@ fn cbSwipe(ptr: ?*anyopaque, x1: f64, y1: f64, x2: f64, y2: f64, ms: i32, hold_m
     return 0;
 }
 
+fn cbDragHold(ptr: ?*anyopaque, x1: f64, y1: f64, x2: f64, y2: f64, hold_ms: i32, ms: i32) callconv(.c) c_int {
+    const vm = asVm(ptr) orelse return -2;
+    vm.hostDragHold(x1, y1, x2, y2, hold_ms, ms) catch |err| return switch (err) {
+        error.InvalidSwipeArgs => -1,
+        else => -2,
+    };
+    return 0;
+}
+
+fn cbTouchDown(ptr: ?*anyopaque, x: f64, y: f64) callconv(.c) c_int {
+    const vm = asVm(ptr) orelse return -2;
+    vm.hostTouchDown(x, y) catch |err| return if (err == error.InvalidSwipeArgs) -1 else -2;
+    return 0;
+}
+fn cbTouchMove(ptr: ?*anyopaque, x: f64, y: f64) callconv(.c) c_int {
+    const vm = asVm(ptr) orelse return -2;
+    vm.hostTouchMove(x, y) catch |err| return if (err == error.InvalidSwipeArgs) -1 else -2;
+    return 0;
+}
+fn cbTouchUp(ptr: ?*anyopaque) callconv(.c) c_int {
+    const vm = asVm(ptr) orelse return -2;
+    vm.hostTouchUp() catch return -2;
+    return 0;
+}
+
 fn cbCallNative(ptr: ?*anyopaque, task_id: [*c]const u8, task_id_len: usize, args: [*c]const u8, args_len: usize, out_buf: [*]u8, out_cap: usize, out_len: *usize) callconv(.c) c_int {
     const vm = asVm(ptr) orelse return -2;
     if (task_id == null or out_cap == 0) return -2;
@@ -321,5 +351,19 @@ fn cbWriteData(ptr: ?*anyopaque, name: [*c]const u8, name_len: usize, content: [
         error.DataNotAllowed => -1,
         else => -2,
     };
+    return 0;
+}
+
+fn cbOcrLines(ptr: ?*anyopaque, rx: i32, ry: i32, rw: i32, rh: i32, out_buf: [*]u8, out_cap: usize, out_len: *usize) callconv(.c) c_int {
+    const vm = asVm(ptr) orelse return -3;
+    if (out_cap == 0) return -3;
+    const n = vm.hostOcrLines(rx, ry, rw, rh, out_buf[0..out_cap]) catch |err| return switch (err) {
+        error.OcrNotAllowed => -4,
+        error.InvalidRoi => -1,
+        error.NoFrame => -2,
+        error.OcrTooLarge => -5,
+        else => -3,
+    };
+    out_len.* = n;
     return 0;
 }
