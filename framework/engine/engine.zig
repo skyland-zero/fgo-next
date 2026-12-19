@@ -70,6 +70,8 @@ fn flowReloadCheck(ptr: ?*anyopaque, state_json: []const u8) bool {
     _ = state_json;
     const raw = ptr orelse return false;
     const ctl: *const FlowReloadCtl = @ptrCast(@alignCast(raw));
+    ctl.engine.flow_registry_mutex.lockUncancelable(ctl.engine.io);
+    defer ctl.engine.flow_registry_mutex.unlock(ctl.engine.io);
     const reg = ctl.engine.flow_registry orelse return false;
     return reg.generation() > ctl.snapshot_generation and reg.contains(ctl.flow_id);
 }
@@ -93,7 +95,7 @@ const UiLogEntry = struct {
     message: []u8,
 };
 
-/// 任务执行批次元信息（供飞书每任务一张实时日志卡片取标题）。
+/// 任务执行批次元信息（供通知渠道按任务分组实时日志卡片标题）。
 const TaskRunInfo = struct {
     id: u64,
     name: []u8,
@@ -105,6 +107,9 @@ pub const Engine = struct {
     adb_path: []const u8 = "adb",
     mutex: std.Io.Mutex = .init,
     capture_mutex: std.Io.Mutex = .init,
+    /// captureLocked 专用复用缓冲（仅在持有 capture_mutex 时访问）。
+    capture_buf: vision_mod.RgbaImage = .{ .width = 0, .height = 0, .pix = &.{} },
+    capture_fit_buf: vision_mod.RgbaImage = .{ .width = 0, .height = 0, .pix = &.{} },
     connected: bool = false,
     running: bool = false,
     device_obj: ?device.Device = null,
@@ -349,9 +354,8 @@ pub const Engine = struct {
         return .{ .count = n, .generation = reg.generation() };
     }
 
-    fn ensureFlowRegistry(self: *Engine) !*flow_registry_mod.Registry {
-        self.flow_registry_mutex.lockUncancelable(self.io);
-        defer self.flow_registry_mutex.unlock(self.io);
+    /// 调用方须已持有 flow_registry_mutex。
+    fn ensureFlowRegistryLocked(self: *Engine) !*flow_registry_mod.Registry {
         if (self.flow_registry == null) {
             const reg = self.allocator.create(flow_registry_mod.Registry) catch {
                 self.setLastErrorCopy("流程注册表分配失败");
@@ -362,22 +366,47 @@ pub const Engine = struct {
                 self.setLastErrorCopy("流程注册表初始化失败");
                 return error.FlowReloadFailed;
             };
-            self.flow_registry = reg;
+            // reload 成功后才挂入 self.flow_registry，防止首次失败永久缓存空注册表。
             _ = reg.reload() catch {
-                self.setLastErrorOwned(self.allocator.dupe(u8, reg.lastError()) catch &.{});
+                if (reg.lastError().len > 0) {
+                    self.setLastErrorOwned(self.allocator.dupe(u8, reg.lastError()) catch &.{});
+                } else {
+                    self.setLastErrorCopy("流程注册表加载失败");
+                }
+                reg.deinit();
+                self.allocator.destroy(reg);
                 return error.FlowReloadFailed;
             };
+            self.flow_registry = reg;
         }
         return self.flow_registry.?;
     }
 
+    fn flowContains(self: *Engine, flow_id: []const u8) !bool {
+        self.flow_registry_mutex.lockUncancelable(self.io);
+        defer self.flow_registry_mutex.unlock(self.io);
+        const reg = try self.ensureFlowRegistryLocked();
+        return reg.contains(flow_id);
+    }
+
+    fn flowSnapshot(self: *Engine, flow_id: []const u8, alloc: std.mem.Allocator) !flow_registry_mod.Snapshot {
+        self.flow_registry_mutex.lockUncancelable(self.io);
+        defer self.flow_registry_mutex.unlock(self.io);
+        const reg = try self.ensureFlowRegistryLocked();
+        return reg.snapshot(flow_id, alloc);
+    }
+
     /// 列出已注册流程（JSON 数组，供 MCP list_flows / UI）。
     pub fn flowsJson(self: *Engine, alloc: std.mem.Allocator) ![]u8 {
-        const reg = self.ensureFlowRegistry() catch return error.FlowReloadFailed;
+        self.flow_registry_mutex.lockUncancelable(self.io);
+        defer self.flow_registry_mutex.unlock(self.io);
+        const reg = self.ensureFlowRegistryLocked() catch return error.FlowReloadFailed;
         return reg.listJson(alloc);
     }
 
     pub fn flowGeneration(self: *Engine) u64 {
+        self.flow_registry_mutex.lockUncancelable(self.io);
+        defer self.flow_registry_mutex.unlock(self.io);
         if (self.flow_registry) |reg| return reg.generation();
         return 0;
     }
@@ -404,6 +433,8 @@ pub const Engine = struct {
         if (self.mumu_device) |d| d.deinit();
         if (self.device.len > 0) self.allocator.free(self.device);
         if (self.latest_jpeg.len > 0) self.allocator.free(self.latest_jpeg);
+        self.capture_buf.deinit(self.allocator);
+        self.capture_fit_buf.deinit(self.allocator);
         if (self.last_error.len > 0) self.allocator.free(self.last_error);
         for (self.events.items[self.events_head..]) |e| {
             if (e.data.len > 0) self.allocator.free(e.data);
@@ -752,7 +783,7 @@ pub const Engine = struct {
             self.latest_frame_ms = self.previewNowMs();
             self.frame_seq += 1;
             seq = self.frame_seq;
-            self.stage = "运行中";
+            if (self.running) self.stage = "运行中";
             self.mutex.unlock(self.io);
         }
         if (self.frame_consumers.load(.acquire) > 0) self.publishFrame(seq);
@@ -774,7 +805,12 @@ pub const Engine = struct {
     }
 
     pub fn removeFrameConsumer(self: *Engine) void {
-        _ = self.frame_consumers.fetchSub(1, .monotonic);
+        var cur = self.frame_consumers.load(.monotonic);
+        while (cur > 0) {
+            if (self.frame_consumers.cmpxchgWeak(cur, cur - 1, .monotonic, .monotonic)) |actual| {
+                cur = actual;
+            } else return;
+        }
     }
 
     /// 设置实时画面预览间隔（ms，限制 500..60000，默认 5000）。
@@ -812,6 +848,11 @@ pub const Engine = struct {
 
     /// 设置监控历史落盘目录（host 用 -perf-dir 注入）。任务运行中调用不生效。
     pub fn setPerfDir(self: *Engine, dir: []const u8) void {
+        self.mutex.lockUncancelable(self.io);
+        const is_running = self.running;
+        self.mutex.unlock(self.io);
+        if (is_running) return;
+        self.perf_monitor.end();
         self.perf_store.deinit();
         self.perf_store = perf_store_mod.Store.init(self.allocator, self.io, dir);
     }
@@ -833,7 +874,7 @@ pub const Engine = struct {
         return self.perf_store.historyJson(alloc, run_id, since, limit);
     }
 
-    /// 当前/最近任务执行批次 id（供 MCP run_id 与飞书日志卡片复用）。
+    /// 当前/最近任务执行批次 id（供 MCP run_id 与通知日志卡片复用）。
     pub fn currentTaskRunId(self: *Engine) u64 {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
@@ -861,34 +902,69 @@ pub const Engine = struct {
         };
     }
 
+    /// 持锁复制一份拥有独立内存的 Status 快照，避免调用方在锁外读到已释放切片。
+    pub fn snapshotDup(self: *Engine, alloc: std.mem.Allocator) !api.Status {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        var out = api.Status{
+            .connected = self.connected,
+            .turn = self.turn,
+        };
+        errdefer freeStatus(alloc, &out);
+        out.device = try alloc.dupe(u8, self.device);
+        out.task_id = try alloc.dupe(u8, self.task_id);
+        out.task_name = try alloc.dupe(u8, self.task_name);
+        out.stage = try alloc.dupe(u8, self.stage);
+        out.progress = try alloc.dupe(u8, self.progress);
+        return out;
+    }
+
+    pub fn freeStatus(alloc: std.mem.Allocator, st: *api.Status) void {
+        if (st.device.len > 0) alloc.free(st.device);
+        if (st.task_id.len > 0) alloc.free(st.task_id);
+        if (st.task_name.len > 0) alloc.free(st.task_name);
+        if (st.stage.len > 0) alloc.free(st.stage);
+        if (st.progress.len > 0) alloc.free(st.progress);
+        st.device = "";
+        st.task_id = "";
+        st.task_name = "";
+        st.stage = "";
+        st.progress = "";
+    }
+
     /// 生成 GET /api/status 的 JSON 响应体（调用方负责 free）。
     pub fn statusJson(self: *Engine, alloc: std.mem.Allocator) ![]u8 {
         var aw = std.Io.Writer.Allocating.init(alloc);
         errdefer aw.deinit();
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
+        const w = &aw.writer;
 
         var buf: [32]u8 = undefined;
         const now = formatRfc3339(&buf, epochSeconds(self));
-        const w = &aw.writer;
-        try w.writeAll("{\"connected\":");
-        try w.writeAll(if (self.connected) "true" else "false");
-        try w.writeAll(",\"device\":\"");
-        try api.writeJsonStringContent(w, self.device);
-        try w.writeAll("\",\"task_id\":\"");
-        try api.writeJsonStringContent(w, self.task_id);
-        try w.writeAll("\",\"task_name\":\"");
-        try api.writeJsonStringContent(w, self.task_name);
-        try w.writeAll("\",\"stage\":\"");
-        try api.writeJsonStringContent(w, self.stage);
-        try w.print("\",\"turn\":{d},\"progress\":\"", .{self.turn});
-        try api.writeJsonStringContent(w, self.progress);
-        try w.writeAll("\",\"updated_at\":\"");
-        try w.writeAll(now);
-        try w.writeAll("\",\"game\":{\"id\":\"");
-        try api.writeJsonStringContent(w, self.game_id);
-        try w.writeAll("\",\"state\":");
-        if (self.status_provider) |sp| {
+        var sp_opt: ?ext_registry.StatusProvider = null;
+        {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            try w.writeAll("{\"connected\":");
+            try w.writeAll(if (self.connected) "true" else "false");
+            try w.writeAll(",\"device\":\"");
+            try api.writeJsonStringContent(w, self.device);
+            try w.writeAll("\",\"task_id\":\"");
+            try api.writeJsonStringContent(w, self.task_id);
+            try w.writeAll("\",\"task_name\":\"");
+            try api.writeJsonStringContent(w, self.task_name);
+            try w.writeAll("\",\"stage\":\"");
+            try api.writeJsonStringContent(w, self.stage);
+            try w.print("\",\"turn\":{d},\"progress\":\"", .{self.turn});
+            try api.writeJsonStringContent(w, self.progress);
+            try w.writeAll("\",\"updated_at\":\"");
+            try w.writeAll(now);
+            try w.writeAll("\",\"game\":{\"id\":\"");
+            try api.writeJsonStringContent(w, self.game_id);
+            try w.writeAll("\",\"state\":");
+            sp_opt = self.status_provider;
+        }
+        // 在 Engine.mutex 外调用扩展回调，避免回调内取自身锁引发锁序反转或阻塞状态机。
+        if (sp_opt) |sp| {
             sp.write(sp.ptr, alloc, w) catch {
                 try w.writeAll("{}");
             };
@@ -1125,7 +1201,8 @@ pub const Engine = struct {
         if (self.log_observer) |obs| obs.on_log(obs.ptr, level, message);
 
         var aw = std.Io.Writer.Allocating.init(self.allocator);
-        errdefer aw.deinit();
+        var moved = false;
+        defer if (!moved) aw.deinit();
         const w = &aw.writer;
         w.writeAll("{\"kind\":\"log\",\"time\":\"") catch return;
         w.writeAll(now) catch return;
@@ -1135,6 +1212,7 @@ pub const Engine = struct {
         api.writeJsonStringContent(w, message) catch return;
         w.writeAll("\"}") catch return;
         const data = aw.toOwnedSlice() catch return;
+        moved = true;
 
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
@@ -1480,6 +1558,16 @@ pub const Engine = struct {
         }
         errdefer _ = self.bg_blocked.store(false, .release);
         self.waitBackgroundIdle();
+        // 获取 bg_blocked 后再次校验 running，封住 connect 与 startTaskJson 的 TOCTOU 窗口。
+        {
+            self.mutex.lockUncancelable(self.io);
+            const is_running = self.running;
+            self.mutex.unlock(self.io);
+            if (is_running) {
+                self.setLastErrorCopy("已有任务在运行，先停任务再切换设备");
+                return error.DeviceUnavailable;
+            }
+        }
 
         var serial: []u8 = undefined;
         if (serial_req.len == 0) {
@@ -1565,7 +1653,11 @@ pub const Engine = struct {
             if (mumu_dev_opt) |d| d.deinit();
         };
 
-        var img = dev_obj.screenshot(self.allocator) catch |err| {
+        var cap = vision_mod.RgbaImage{ .width = 0, .height = 0, .pix = &.{} };
+        defer cap.deinit(self.allocator);
+        var fit = vision_mod.RgbaImage{ .width = 0, .height = 0, .pix = &.{} };
+        defer fit.deinit(self.allocator);
+        const img = self.captureFrameInto(dev_obj, &cap, &fit) catch |err| {
             if (self.translateFailure(serial, adb_dev_opt, mumu_dev_opt, err)) |msg| {
                 self.setLastErrorOwned(msg);
             } else |_| {
@@ -1576,13 +1668,15 @@ pub const Engine = struct {
             }
             return err;
         };
-        defer img.deinit(self.allocator);
 
-        const jpg = jpeg_mod.encodeJpeg(self.allocator, &img, self.jpeg_quality) catch |err| {
+        const jpg = jpeg_mod.encodeJpeg(self.allocator, img, self.jpeg_quality) catch |err| {
             self.setLastErrorCopy("预览帧编码失败");
             return err;
         };
 
+        // 锁序固定 capture_mutex -> mutex，与 captureLocked 一致：
+        // 阻止在途 screenshot/translateFailure 读取刚被释放的 old_adb/old_mumu。
+        self.capture_mutex.lockUncancelable(self.io);
         self.mutex.lockUncancelable(self.io);
         const old_adb = self.adb_device;
         const old_mumu = self.mumu_device;
@@ -1604,6 +1698,7 @@ pub const Engine = struct {
         if (old_mumu) |o| o.deinit();
         if (old_serial.len > 0) self.allocator.free(old_serial);
         if (old_jpeg.len > 0) self.allocator.free(old_jpeg);
+        self.capture_mutex.unlock(self.io);
 
         _ = self.bg_blocked.store(false, .release);
         std.debug.print("[info] 已连接设备 {s} ({d}x{d})\n", .{ serial, img.width, img.height });
@@ -1641,8 +1736,8 @@ pub const Engine = struct {
                 self.setLastErrorOwned(msg);
                 return error.DeviceUnavailable;
             }
-            const reg = self.ensureFlowRegistry() catch return error.DeviceUnavailable;
-            if (!reg.contains(flow_id)) {
+            const exists = self.flowContains(flow_id) catch return error.DeviceUnavailable;
+            if (!exists) {
                 const msg = std.fmt.allocPrint(self.allocator, "未知流程: {s}（检查 -flows 目录或先 reload_flows）", .{flow_id}) catch {
                     self.setLastErrorCopy("未知流程");
                     return error.DeviceUnavailable;
@@ -1710,6 +1805,21 @@ pub const Engine = struct {
         }
         errdefer _ = self.bg_blocked.store(false, .release);
         self.waitBackgroundIdle();
+        // 获取 bg_blocked 后重新校验 running 与 connected，防止双任务并发或设备被并发断开。
+        {
+            self.mutex.lockUncancelable(self.io);
+            const is_running = self.running;
+            const is_connected = self.connected;
+            self.mutex.unlock(self.io);
+            if (is_running) {
+                self.setLastErrorCopy("已有任务在运行");
+                return error.DeviceUnavailable;
+            }
+            if (!is_connected) {
+                self.setLastErrorCopy("设备未连接");
+                return error.DeviceUnavailable;
+            }
+        }
 
         // 上一轮采样线程必须先退出，再清零计数（避免采样读到被重置的原子计数）。
         self.perf_monitor.end();
@@ -1793,7 +1903,8 @@ pub const Engine = struct {
         if (th) |t| t.join();
     }
 
-    /// 任务进度回调（供游戏任务 runner 报告 stage/turn，推状态/SSE/飞书里程碑）。
+    /// 任务进度回调（供游戏任务 runner 报告 stage/count，推状态/SSE/通知里程碑）。
+    /// 具体阶段过滤与文案格式由游戏包 Lifecycle.format_progress 决定，内核不含游戏专属词。
     pub fn setTaskProgress(self: *Engine, stage: []const u8, turn_count: i64) void {
         self.mutex.lockUncancelable(self.io);
         self.stage = stage;
@@ -1801,16 +1912,12 @@ pub const Engine = struct {
         self.mutex.unlock(self.io);
         self.publishStatus();
         if (turn_count <= 0) return;
-        if (std.mem.eql(u8, stage, "战斗中")) return;
-        const is_turn_stage = std.mem.eql(u8, stage, "结算中");
-        const msg = if (is_turn_stage)
-            std.fmt.allocPrint(self.allocator, "{s} · 第 {d} 回合", .{ stage, turn_count })
+        var pbuf: [256]u8 = undefined;
+        const msg: ?[]const u8 = if (self.lifecycle) |lc|
+            if (lc.format_progress) |f| f(lc.ptr, stage, turn_count, &pbuf) else std.fmt.bufPrint(&pbuf, "{s} · {d}", .{ stage, turn_count }) catch null
         else
-            std.fmt.allocPrint(self.allocator, "{s} · {d}", .{ stage, turn_count });
-        if (msg) |m| {
-            defer self.allocator.free(m);
-            self.notifyEvent("progress", m);
-        } else |_| {}
+            std.fmt.bufPrint(&pbuf, "{s} · {d}", .{ stage, turn_count }) catch null;
+        if (msg) |m| self.notifyEvent("progress", m);
     }
 
     /// 通用游戏任务线程体：创建 Context 后调注册的 runner，返回后统一 finishTask 收尾。
@@ -1826,7 +1933,15 @@ pub const Engine = struct {
         defer finishTask(self, "TS 流程");
         var ctx = self.createContext();
         defer ctx.deinit();
-        const full_id = self.task_flow_id;
+        const full_id = blk: {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            break :blk self.allocator.dupe(u8, self.task_flow_id) catch {
+                ctx.log("error", "流程任务 id 复制失败");
+                return;
+            };
+        };
+        defer self.allocator.free(full_id);
         const flow_id = if (std.mem.startsWith(u8, full_id, "flow:")) full_id["flow:".len..] else full_id;
         var resume_state: ?[]u8 = null;
         defer if (resume_state) |s| self.allocator.free(s);
@@ -1849,11 +1964,11 @@ pub const Engine = struct {
                 ctx.log("error", "流程热重载迁移次数超过上限，停止运行");
                 return;
             }
-            const reg = self.ensureFlowRegistry() catch {
-                ctx.log("error", "流程注册表不可用");
-                return;
-            };
-            var snap = reg.snapshot(flow_id, self.allocator) catch {
+            var snap = self.flowSnapshot(flow_id, self.allocator) catch |err| {
+                if (err == error.FlowReloadFailed) {
+                    ctx.log("error", "流程注册表不可用");
+                    return;
+                }
                 var buf: [200]u8 = undefined;
                 const m = std.fmt.bufPrint(&buf, "流程 {s} 快照失败（注册表已变化？）", .{flow_id}) catch "流程快照失败";
                 ctx.log("error", m);
@@ -1981,6 +2096,10 @@ pub const Engine = struct {
         var last_err: []const u8 = "";
         defer if (last_err.len > 0) self.allocator.free(last_err);
 
+        var cap = vision_mod.RgbaImage{ .width = 0, .height = 0, .pix = &.{} };
+        defer cap.deinit(self.allocator);
+        var fit = vision_mod.RgbaImage{ .width = 0, .height = 0, .pix = &.{} };
+        defer fit.deinit(self.allocator);
         const idle_ms: i64 = @max(@as(i64, 100), @min(interval_ms, 250));
         const err_ms: i64 = @max(@as(i64, 100), interval_ms);
         while (!self.stop_requested.load(.acquire)) {
@@ -1994,7 +2113,7 @@ pub const Engine = struct {
                 self.io.sleep(.fromMilliseconds(@min(due, 250)), .awake) catch break;
                 continue;
             }
-            var img = dev_obj.screenshot(self.allocator) catch |err| {
+            const img = self.captureFrameInto(dev_obj, &cap, &fit) catch |err| {
                 if (self.translateFailure(serial_copy, adb_dev, mumu_dev, err)) |msg| {
                     if (!std.mem.eql(u8, msg, last_err)) {
                         self.publishLog("warn", msg);
@@ -2007,8 +2126,7 @@ pub const Engine = struct {
                 self.io.sleep(.fromMilliseconds(err_ms), .awake) catch break;
                 continue;
             };
-            self.tryQueuePreviewFrame(&img);
-            img.deinit(self.allocator);
+            self.tryQueuePreviewFrame(img);
         }
     }
 
@@ -2047,30 +2165,50 @@ pub const Engine = struct {
         return self.captureLocked(seq_out);
     }
 
+    /// 优先走 screenshotRawInto + ocv_resize_flipped（同尺寸行逆序拷贝，消除
+    /// MuMu 锁内逐像素翻转与每帧整帧分配），否则复用 screenshotInto，最后才回退 owning screenshot。
+    fn captureFrameInto(
+        self: *Engine,
+        dev_obj: device.Device,
+        cap: *vision_mod.RgbaImage,
+        fit: *vision_mod.RgbaImage,
+    ) device.CallError!*vision_mod.RgbaImage {
+        const raw_api: ?*const opencv_shim.Api = if (dev_obj.supportsRawScreenshot())
+            (opencv_shim.load(self.io, self.allocator, null) catch null)
+        else
+            null;
+        const use_raw_flip = raw_api != null and raw_api.?.resize_flipped != null;
+        var captured_raw = false;
+        if (use_raw_flip) {
+            captured_raw = try dev_obj.screenshotRawInto(self.allocator, cap);
+        }
+        if (captured_raw) {
+            opencv_shim.resizeRgbaFlippedInto(raw_api.?, self.allocator, cap, cap.width, cap.height, fit) catch return error.BadFrame;
+            return fit;
+        }
+        if (try dev_obj.screenshotInto(self.allocator, cap)) return cap;
+        const raw = try dev_obj.screenshot(self.allocator);
+        if (cap.pix.len > 0) self.allocator.free(cap.pix);
+        cap.* = raw;
+        return cap;
+    }
+
     /// 现抓一帧：取设备截图 → 编码 → 刷新缓存/seq → 返回副本。
     /// 调用方必须持有 capture_mutex。
     fn captureLocked(self: *Engine, seq_out: *u64) device.CallError![]u8 {
-        const dev_obj: ?device.Device = blk: {
-            self.mutex.lockUncancelable(self.io);
-            defer self.mutex.unlock(self.io);
-            break :blk self.device_obj;
-        };
-        const adb_dev: ?*device_adb.AdbDevice = blk: {
-            self.mutex.lockUncancelable(self.io);
-            defer self.mutex.unlock(self.io);
-            break :blk self.adb_device;
-        };
-        const mumu_dev: ?*device_mumu.MuMuDevice = blk: {
-            self.mutex.lockUncancelable(self.io);
-            defer self.mutex.unlock(self.io);
-            break :blk self.mumu_device;
-        };
+        self.mutex.lockUncancelable(self.io);
+        const dev_obj = self.device_obj;
+        const adb_dev = self.adb_device;
+        const mumu_dev = self.mumu_device;
+        const cur_seq = self.frame_seq;
+        self.mutex.unlock(self.io);
         const dev = dev_obj orelse {
+            seq_out.* = cur_seq;
             self.setLastErrorCopy("还没有截图（未连接设备）");
             return error.DeviceUnavailable;
         };
 
-        var img = dev.screenshot(self.allocator) catch |err| {
+        const img = self.captureFrameInto(dev, &self.capture_buf, &self.capture_fit_buf) catch |err| {
             const serial_copy = blk: {
                 self.mutex.lockUncancelable(self.io);
                 defer self.mutex.unlock(self.io);
@@ -2082,9 +2220,8 @@ pub const Engine = struct {
             } else |_| {}
             return err;
         };
-        defer img.deinit(self.allocator);
 
-        const jpg = jpeg_mod.encodeJpeg(self.allocator, &img, self.jpeg_quality) catch |err| {
+        const jpg = jpeg_mod.encodeJpeg(self.allocator, img, self.jpeg_quality) catch |err| {
             self.setLastErrorCopy("预览帧编码失败");
             return err;
         };
@@ -2279,13 +2416,13 @@ test "tasksJson 含注册表条目" {
     const testing = std.testing;
     var eng = Engine.init(testing.allocator, testing.io, "adb", "test-fixtures/templates");
     defer eng.deinit();
-    eng.registerTask(.{ .def = .{ .id = "lottery", .name = "抽奖", .group = "测试" } });
-    eng.registerTask(.{ .def = .{ .id = "infinity-pool", .name = "无限池", .group = "测试" } });
+    eng.registerTask(.{ .def = .{ .id = "demo-a", .name = "示例A", .group = "测试" } });
+    eng.registerTask(.{ .def = .{ .id = "demo-b", .name = "示例B", .group = "测试" } });
     const s = try eng.tasksJson(testing.allocator);
     defer testing.allocator.free(s);
     try testing.expect(std.mem.indexOf(u8, s, "\"id\":\"preview\"") != null);
-    try testing.expect(std.mem.indexOf(u8, s, "\"id\":\"lottery\"") != null);
-    try testing.expect(std.mem.indexOf(u8, s, "\"id\":\"infinity-pool\"") != null);
+    try testing.expect(std.mem.indexOf(u8, s, "\"id\":\"demo-a\"") != null);
+    try testing.expect(std.mem.indexOf(u8, s, "\"id\":\"demo-b\"") != null);
 }
 
 test "createContext 接线取消令牌与日志适配" {
@@ -2310,4 +2447,212 @@ test "createContext 接线取消令牌与日志适配" {
     // 空闲 stopTask 只置位不崩溃（且令牌已置位）。
     eng.stopTask();
     try testing.expect(eng.task_token.isCancelled());
+}
+
+test "snapshotDup 返回独立拥有内存的快照" {
+    const testing = std.testing;
+    var eng = Engine.init(testing.allocator, testing.io, "adb", "test-fixtures/templates");
+    defer eng.deinit();
+
+    const dev_owned = try testing.allocator.dupe(u8, "127.0.0.1:16384");
+    eng.mutex.lockUncancelable(testing.io);
+    eng.device = dev_owned;
+    eng.connected = true;
+    eng.stage = "已连接";
+    eng.progress = "1/3";
+    eng.mutex.unlock(testing.io);
+
+    var snap = try eng.snapshotDup(testing.allocator);
+    defer Engine.freeStatus(testing.allocator, &snap);
+
+    // 释放并替换引擎原切片后，快照仍保持原值不 UAF。
+    eng.mutex.lockUncancelable(testing.io);
+    testing.allocator.free(eng.device);
+    eng.device = "";
+    eng.stage = "已停止";
+    eng.progress = "";
+    eng.mutex.unlock(testing.io);
+
+    try testing.expect(snap.connected);
+    try testing.expectEqualStrings("127.0.0.1:16384", snap.device);
+    try testing.expectEqualStrings("已连接", snap.stage);
+    try testing.expectEqualStrings("1/3", snap.progress);
+}
+
+test "captureFrameInto 优先 raw+resize_flipped 并复用缓冲" {
+    const testing = std.testing;
+    if (!opencv_shim.supported) return error.SkipZigTest;
+    _ = opencv_shim.load(testing.io, testing.allocator, null) catch return error.SkipZigTest;
+
+    const RawFake = struct {
+        raw_calls: usize = 0,
+        into_calls: usize = 0,
+        own_calls: usize = 0,
+
+        fn asDevice(self: *@This()) device.Device {
+            return .{ .ptr = self, .vtable = &vtable };
+        }
+        const vtable = device.VTable{
+            .screenshot = shotFn,
+            .screenshot_into = intoFn,
+            .screenshot_raw_into = rawIntoFn,
+            .tap = noopTap,
+            .swipe = noopSwipe,
+            .key = noopKey,
+            .text = noopText,
+            .launch_app = noopApp,
+            .stop_app = noopApp,
+        };
+        fn fillBottomUp(alloc: std.mem.Allocator, dst: *vision_mod.RgbaImage) device.CallError!void {
+            const w: u32 = 4;
+            const h: u32 = 2;
+            const total: usize = w * h * 4;
+            if (dst.width != w or dst.height != h or dst.pix.len != total) {
+                const fresh = alloc.alloc(u8, total) catch return error.OutOfMemory;
+                if (dst.pix.len > 0) alloc.free(dst.pix);
+                dst.pix = fresh;
+                dst.width = w;
+                dst.height = h;
+            }
+            // bottom row (y=0 in bottom-up raw) = green, top row (y=1) = red
+            for (0..w) |x| {
+                const b = x * 4;
+                dst.pix[b + 0] = 0;
+                dst.pix[b + 1] = 255;
+                dst.pix[b + 2] = 0;
+                dst.pix[b + 3] = 255;
+                const t = (w + x) * 4;
+                dst.pix[t + 0] = 255;
+                dst.pix[t + 1] = 0;
+                dst.pix[t + 2] = 0;
+                dst.pix[t + 3] = 255;
+            }
+        }
+        fn rawIntoFn(ptr: *anyopaque, alloc: std.mem.Allocator, dst: *vision_mod.RgbaImage) device.CallError!void {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            self.raw_calls += 1;
+            try fillBottomUp(alloc, dst);
+        }
+        fn intoFn(ptr: *anyopaque, _: std.mem.Allocator, _: *vision_mod.RgbaImage) device.CallError!void {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            self.into_calls += 1;
+            return error.NotImplemented;
+        }
+        fn shotFn(ptr: *anyopaque, _: std.mem.Allocator) device.CallError!vision_mod.RgbaImage {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            self.own_calls += 1;
+            return error.NotImplemented;
+        }
+        fn noopTap(_: *anyopaque, _: f64, _: f64) device.CallError!void {}
+        fn noopSwipe(_: *anyopaque, _: f64, _: f64, _: f64, _: f64, _: i32) device.CallError!void {}
+        fn noopKey(_: *anyopaque, _: i32) device.CallError!void {}
+        fn noopText(_: *anyopaque, _: []const u8) device.CallError!void {}
+        fn noopApp(_: *anyopaque, _: []const u8) device.CallError!void {}
+    };
+
+    var eng = Engine.init(testing.allocator, testing.io, "adb", "test-fixtures/templates");
+    defer eng.deinit();
+    var fake = RawFake{};
+    var cap = vision_mod.RgbaImage{ .width = 0, .height = 0, .pix = &.{} };
+    defer cap.deinit(testing.allocator);
+    var fit = vision_mod.RgbaImage{ .width = 0, .height = 0, .pix = &.{} };
+    defer fit.deinit(testing.allocator);
+
+    const img1 = try eng.captureFrameInto(fake.asDevice(), &cap, &fit);
+    try testing.expectEqual(@as(usize, 1), fake.raw_calls);
+    try testing.expectEqual(@as(usize, 0), fake.into_calls);
+    try testing.expectEqual(@as(usize, 0), fake.own_calls);
+    // 翻转后顶行应为红 (255,0,0)，底行应为绿 (0,255,0)
+    try testing.expectEqual(@as(u8, 255), img1.pix[0]);
+    try testing.expectEqual(@as(u8, 0), img1.pix[1]);
+    try testing.expectEqual(@as(u8, 0), img1.pix[16]);
+    try testing.expectEqual(@as(u8, 255), img1.pix[17]);
+
+    const cap_ptr = cap.pix.ptr;
+    const fit_ptr = fit.pix.ptr;
+    _ = try eng.captureFrameInto(fake.asDevice(), &cap, &fit);
+    try testing.expectEqual(@as(usize, 2), fake.raw_calls);
+    try testing.expectEqual(cap_ptr, cap.pix.ptr);
+    try testing.expectEqual(fit_ptr, fit.pix.ptr);
+}
+
+test "statusJson 调用扩展回调时不持有 Engine.mutex" {
+    const testing = std.testing;
+    var eng = Engine.init(testing.allocator, testing.io, "adb", "test-fixtures/templates");
+    defer eng.deinit();
+
+    const Probe = struct {
+        eng: *Engine,
+        saw_unlocked: bool = false,
+        fn write(ptr: *anyopaque, _: std.mem.Allocator, w: *std.Io.Writer) anyerror!void {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            if (self.eng.mutex.tryLock()) {
+                self.saw_unlocked = true;
+                self.eng.mutex.unlock(self.eng.io);
+            }
+            try w.writeAll("{\"ok\":true}");
+        }
+    };
+    var probe = Probe{ .eng = &eng };
+    eng.status_provider = .{ .ptr = &probe, .write = Probe.write };
+    const json = try eng.statusJson(testing.allocator);
+    defer testing.allocator.free(json);
+    try testing.expect(probe.saw_unlocked);
+    try testing.expect(std.mem.indexOf(u8, json, "\"state\":{\"ok\":true}") != null);
+}
+
+test "removeFrameConsumer 防下溢且 commitPreviewFrame 不覆盖已停止状态" {
+    const testing = std.testing;
+    var eng = Engine.init(testing.allocator, testing.io, "adb", "test-fixtures/templates");
+    defer eng.deinit();
+
+    eng.removeFrameConsumer();
+    try testing.expectEqual(@as(u32, 0), eng.frame_consumers.load(.monotonic));
+    eng.addFrameConsumer();
+    eng.removeFrameConsumer();
+    eng.removeFrameConsumer();
+    try testing.expectEqual(@as(u32, 0), eng.frame_consumers.load(.monotonic));
+
+    eng.mutex.lockUncancelable(testing.io);
+    eng.running = false;
+    eng.stage = "已停止";
+    eng.mutex.unlock(testing.io);
+    const jpg = try testing.allocator.dupe(u8, "\xFF\xD8ok");
+    eng.commitPreviewFrame(jpg);
+    eng.mutex.lockUncancelable(testing.io);
+    const st = eng.stage;
+    eng.mutex.unlock(testing.io);
+    try testing.expectEqualStrings("已停止", st);
+
+    eng.publishLog("info", "hello-log");
+    const ev = (try eng.eventAfter(0, testing.allocator)).?;
+    defer testing.allocator.free(ev.data);
+    try testing.expect(std.mem.indexOf(u8, ev.data, "hello-log") != null);
+}
+
+test "setTaskProgress 使用通用格式并支持 Lifecycle.format_progress 覆写或抑制" {
+    const testing = std.testing;
+    var eng = Engine.init(testing.allocator, testing.io, "adb", "test-fixtures/templates");
+    defer eng.deinit();
+
+    var dummy: u8 = 0;
+    const Hooks = struct {
+        fn fmt(_: *anyopaque, stage: []const u8, count: i64, buf: []u8) ?[]const u8 {
+            if (std.mem.eql(u8, stage, "quiet")) return null;
+            return std.fmt.bufPrint(buf, "{s} #{d}", .{ stage, count }) catch null;
+        }
+    };
+    eng.lifecycle = .{ .ptr = &dummy, .format_progress = Hooks.fmt };
+
+    eng.setTaskProgress("quiet", 3);
+    try testing.expectEqual(@as(i64, 3), eng.turn);
+    try testing.expectEqualStrings("quiet", eng.stage);
+
+    eng.setTaskProgress("clear", 4);
+    try testing.expectEqual(@as(i64, 4), eng.turn);
+    try testing.expectEqualStrings("clear", eng.stage);
+
+    var buf: [64]u8 = undefined;
+    try testing.expect(Hooks.fmt(&dummy, "quiet", 3, &buf) == null);
+    try testing.expectEqualStrings("clear #4", Hooks.fmt(&dummy, "clear", 4, &buf).?);
 }

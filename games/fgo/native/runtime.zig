@@ -37,6 +37,7 @@ pub const Runtime = struct {
             .on_connected = onConnected,
             .on_task_finished = onTaskFinished,
             .on_shutdown = onShutdown,
+            .format_progress = formatProgress,
         });
         host.setLogObserver(.{ .ptr = rt, .on_log = onLog });
         _ = host.registerEventKind(.{ .kind = "ap", .label = "体力", .default_enabled = true });
@@ -68,6 +69,14 @@ pub const Runtime = struct {
         rt.engine.waitBackgroundIdle();
         rt.engine.game_data = null;
         rt.allocator.destroy(rt);
+    }
+
+    fn formatProgress(_: *anyopaque, stage: []const u8, count: i64, buf: []u8) ?[]const u8 {
+        if (std.mem.eql(u8, stage, "战斗中")) return null;
+        if (std.mem.eql(u8, stage, "结算中")) {
+            return std.fmt.bufPrint(buf, "{s} · 第 {d} 回合", .{ stage, count }) catch null;
+        }
+        return std.fmt.bufPrint(buf, "{s} · {d}", .{ stage, count }) catch null;
     }
 
     fn onLog(ptr: *anyopaque, level: []const u8, message: []const u8) void {
@@ -186,15 +195,27 @@ pub const Runtime = struct {
             ctx.log("debug", m);
             return;
         };
+        // 先用廉价静态模板确认存在主界面菜单按钮，避免在战斗/加载/抽卡等非主界面
+        // 提前拉起懒加载 ORT + PP-OCRv4 并白跑多轮 OCR 推理。
+        const det = core.detect.Detect.init(&ctx);
+        if (!det.isMainInterface()) {
+            ctx.log("debug", "HUD probe skip: non-main interface");
+            return;
+        }
         var ap_cur: i64 = -1;
         var ap_max: i64 = -1;
         var lvl: i64 = -1;
         var round: usize = 0;
         while (round < max_rounds and (ap_cur < 0 or lvl < 0)) : (round += 1) {
             if (self.engine.isTaskRunning()) return;
-            if (round > 0) frame = ctx.refresh() catch break;
+            if (round > 0) {
+                frame = ctx.refresh() catch break;
+                if (!det.isMainInterface()) return;
+            }
             if (ap_cur < 0) {
                 const bar_rects = [_]struct { r: vision_mod.Rect, scale: u32 }{
+                    // 实测（mumu:0 迦勒底之门）：x=160..340 避开左侧立绘与右侧白纸本 9/9，scale=1 直出「行动力140/140」。
+                    .{ .r = .{ .x = 160, .y = 644, .w = 180, .h = 44 }, .scale = 1 },
                     .{ .r = .{ .x = 88, .y = 648, .w = 262, .h = 44 }, .scale = 3 },
                     .{ .r = .{ .x = 88, .y = 648, .w = 262, .h = 44 }, .scale = 2 },
                     .{ .r = .{ .x = 88, .y = 648, .w = 262, .h = 44 }, .scale = 4 },

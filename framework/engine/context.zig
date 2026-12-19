@@ -1488,10 +1488,13 @@ pub const Context = struct {
         var xs: [64]i32 = @splat(0);
         var ys: [64]i32 = @splat(0);
         var tmpls: [64]?*const vision.Template = @splat(null);
+        defer for (tmpls[0..n]) |ot| {
+            if (ot) |t| store.releaseLease(t);
+        };
         var need: [64]usize = undefined;
         var need_count: usize = 0;
         for (names[0..n], 0..) |name, i| {
-            tmpls[i] = store.load(name) catch null;
+            tmpls[i] = store.loadLease(name) catch null;
         }
         self.syncTemplateEpoch();
         for (0..n) |i| {
@@ -1591,10 +1594,13 @@ pub const Context = struct {
         var xs: [64]i32 = @splat(0);
         var ys: [64]i32 = @splat(0);
         var tmpls: [64]?*const vision.Template = @splat(null);
+        defer for (tmpls[0..n]) |ot| {
+            if (ot) |t| store.releaseLease(t);
+        };
         var need: [64]usize = undefined;
         var need_count: usize = 0;
         for (names[0..n], 0..) |name, i| {
-            tmpls[i] = store.load(name) catch null;
+            tmpls[i] = store.loadLease(name) catch null;
         }
         self.syncTemplateEpoch();
         for (0..n) |i| {
@@ -1669,6 +1675,7 @@ pub const Context = struct {
         var local: [64]?*const vision.Template = @splat(null);
         var need: [64]usize = undefined;
         var need_count: usize = 0;
+        self.syncTemplateEpoch();
         for (tmpls, 0..) |ot, i| {
             local[i] = ot;
             if (ot) |t| {
@@ -1744,10 +1751,13 @@ pub const Context = struct {
             var xs: [4]i32 = @splat(0);
             var ys: [4]i32 = @splat(0);
             var tmpls: [4]?*const vision.Template = @splat(null);
+            defer for (tmpls[0..len]) |ot| {
+                if (ot) |t| store.releaseLease(t);
+            };
             var need: [4]usize = undefined;
             var need_count: usize = 0;
             for (0..len) |i| {
-                tmpls[i] = store.load(names[off + i]) catch null;
+                tmpls[i] = store.loadLease(names[off + i]) catch null;
             }
             self.syncTemplateEpoch();
             for (0..len) |i| {
@@ -2114,76 +2124,6 @@ pub const Context = struct {
         return f(ptr, hook_name, args_json, out_buf);
     }
 
-    /// 确保当前选择列表处于密排（4x4 小图标）模式：左下角图标大小按钮切换。
-    /// 调用方须已确认停留在选择列表页；按钮状态无法确认时返回 false（不盲点）。
-    pub fn ensureDenseList(self: *Context) bool {
-        const zoom_roi = vision.Rect{ .x = 2, .y = 598, .w = 110, .h = 122 };
-        const zoom_btn = vision.Rect{ .x = 25, .y = 668, .w = 16, .h = 16 };
-        var neither_streak: usize = 0;
-        for (0..8) |_| {
-            if (self.isCancelled()) return false;
-            _ = self.refresh() catch return false;
-            const dense = self.matchInfoQuiet("bond_fill/icon_scale_dense", zoom_roi, 0.14).hit.found or
-                self.matchInfoQuiet("inventory/icon_scale_small", zoom_roi, 0.14).hit.found;
-            if (dense) return true;
-            const large = self.matchInfoQuiet("bond_fill/icon_scale_large", zoom_roi, 0.14).hit.found;
-            if (!large) {
-                neither_streak += 1;
-                if (neither_streak >= 2) {
-                    self.log("warn", "列表图标大小按钮状态无法确认（密排/大图模板均未命中），按非密排继续");
-                    return false;
-                }
-                _ = self.sleepMs(500);
-                continue;
-            }
-            neither_streak = 0;
-            const c = zoom_btn.center();
-            const n = vision.toNormalized(c.x, c.y);
-            self.tap(n.x, n.y) catch return false;
-            _ = self.sleepMs(900);
-        }
-        return self.matchInfoQuiet("bond_fill/icon_scale_dense", zoom_roi, 0.14).hit.found or
-            self.matchInfoQuiet("inventory/icon_scale_small", zoom_roi, 0.14).hit.found;
-    }
-
-    /// 确保当前选择列表处于最大密度（左下角 4x4 图标 / 每行 8 张）。
-    /// 三档状态：large(2x2) / dense(3x3 中图标) / small(4x4 最大密度)；
-    /// 只有 exact 命中 inventory/icon_scale_small 才返回 true，其它状态点匹配
-    /// 到的按钮中心继续切换；三档都无法确认时 fail-closed 返回 false。
-    pub fn ensureFinestList(self: *Context) bool {
-        const zoom_roi = vision.Rect{ .x = 2, .y = 598, .w = 110, .h = 122 };
-        var unknown_streak: usize = 0;
-        for (0..6) |_| {
-            if (self.isCancelled()) return false;
-            _ = self.refresh() catch return false;
-            const small = self.matchInfoQuiet("inventory/icon_scale_small", zoom_roi, 0.14);
-            if (small.hit.found) return true;
-            var btn: ?MatchInfo = null;
-            const large = self.matchInfoQuiet("bond_fill/icon_scale_large", zoom_roi, 0.14);
-            if (large.hit.found) {
-                btn = large;
-            } else {
-                const medium = self.matchInfoQuiet("bond_fill/icon_scale_dense", zoom_roi, 0.14);
-                if (medium.hit.found) btn = medium;
-            }
-            if (btn) |b| {
-                unknown_streak = 0;
-                const n = vision.toNormalized(b.hit.x, b.hit.y);
-                self.logf("debug", "列表图标缩放按钮命中 ({d},{d})，切换最大密度", .{ b.hit.x, b.hit.y });
-                self.tap(n.x, n.y) catch return false;
-                _ = self.sleepMs(900);
-                continue;
-            }
-            unknown_streak += 1;
-            if (unknown_streak >= 2) {
-                self.log("warn", "列表图标缩放按钮三档模板均未命中，保持当前布局");
-                return false;
-            }
-            _ = self.sleepMs(500);
-        }
-        return false;
-    }
-
     /// 轮询直到 cond 为真；每轮自动 Refresh（截图失败算这一轮没看见）。
     /// cond 的第一个参数是调用方自带上下文（传给 waitUntil 的 cond_ptr）。
     pub fn waitUntil(
@@ -2210,6 +2150,7 @@ pub const Context = struct {
         var settled_at: ?i128 = null;
         while (true) {
             if (self.sleepMs(interval_ms)) return error.Cancelled;
+            if (nowNs(self.deps.io) > deadline) return error.Timeout;
             _ = self.refresh() catch continue;
             if (cond(cond_ptr, self)) {
                 const now = nowNs(self.deps.io);

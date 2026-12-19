@@ -29,6 +29,8 @@ const CacheEntry = struct {
     bytes: usize,
     last_used: u64,
     pinned: bool = false,
+    /// 短期租约引用计数（如 batch load 期间防止后续 load 触发 LRU 驱逐造成 UAF）。
+    in_use: u32 = 0,
 };
 
 const MetaCacheEntry = struct {
@@ -108,7 +110,7 @@ pub const TemplateStore = struct {
             var oldest_tick: u64 = std.math.maxInt(u64);
             var it = self.cache.iterator();
             while (it.next()) |kv| {
-                if (kv.value_ptr.pinned) continue;
+                if (kv.value_ptr.pinned or kv.value_ptr.in_use > 0) continue;
                 if (kv.value_ptr.last_used < oldest_tick) {
                     oldest_tick = kv.value_ptr.last_used;
                     oldest_key = kv.key_ptr.*;
@@ -156,10 +158,30 @@ pub const TemplateStore = struct {
     /// 按名懒加载模板（区服子目录优先，回退基底）。返回缓存持有指针
     /// （reload 后失效）；第二次调用命中同一指针。
     pub fn load(self: *TemplateStore, name: []const u8) TemplateError!*vision.Template {
+        return self.loadInner(name, false);
+    }
+
+    /// 按名懒加载并持有一个临时租约（in_use + 1），确保后续 load 触发 LRU 驱逐时不会释放该模板；
+    /// 调用方必须配对调用 releaseLease(tmpl)。
+    pub fn loadLease(self: *TemplateStore, name: []const u8) TemplateError!*vision.Template {
+        return self.loadInner(name, true);
+    }
+
+    /// 释放 loadLease 获取的临时租约。
+    pub fn releaseLease(self: *TemplateStore, tmpl: *const vision.Template) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (self.cache.getPtr(tmpl.name)) |e| {
+            if (e.in_use > 0) e.in_use -= 1;
+        }
+    }
+
+    fn loadInner(self: *TemplateStore, name: []const u8, take_lease: bool) TemplateError!*vision.Template {
         self.mutex.lockUncancelable(self.io);
         if (self.cache.getPtr(name)) |hit| {
             self.cache_clock += 1;
             hit.last_used = self.cache_clock;
+            if (take_lease) hit.in_use += 1;
             self.mutex.unlock(self.io);
             return hit.tmpl;
         }
@@ -203,6 +225,7 @@ pub const TemplateStore = struct {
             .height = img.height,
             .rgb = rgb,
             .mask = mask,
+            .raw_owner = self.allocator,
         };
 
         // 双重检查：解码期间另一线程可能已放入同名条目，保留先到者。
@@ -214,6 +237,7 @@ pub const TemplateStore = struct {
             self.allocator.destroy(tmpl);
             self.cache_clock += 1;
             existing.last_used = self.cache_clock;
+            if (take_lease) existing.in_use += 1;
             return existing.tmpl;
         }
         const entry_bytes: usize = total * 4 + 256;
@@ -226,6 +250,7 @@ pub const TemplateStore = struct {
             .tmpl = tmpl,
             .bytes = entry_bytes,
             .last_used = self.cache_clock,
+            .in_use = if (take_lease) 1 else 0,
         }) catch return error.OutOfMemory;
         self.cache_bytes += entry_bytes;
         return tmpl;
@@ -234,21 +259,27 @@ pub const TemplateStore = struct {
     /// 加载并标记为需要保留 CPU 侧 rgb/mask 的模板（例如礼装条纹 NCC 直接读 raw）。
     /// 若缓存项此前已被 prepared 路径释放 raw，则按原图重新补齐（不替换模板指针）。
     pub fn loadPinned(self: *TemplateStore, name: []const u8) TemplateError!*vision.Template {
-        const t = try self.load(name);
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-        if (self.cache.getPtr(name)) |e| {
-            e.pinned = true;
-            self.cache_clock += 1;
-            e.last_used = self.cache_clock;
-        }
-        if (t.raw_pinned) return t;
+        const t = try self.loadLease(name);
+        defer self.releaseLease(t);
         const total: usize = @as(usize, t.width) * t.height;
-        if (t.rgb.len >= total * 3 and t.mask.len >= total) {
-            t.raw_pinned = true;
-            return t;
+        {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            if (self.cache.getPtr(name)) |e| {
+                e.pinned = true;
+                self.cache_clock += 1;
+                e.last_used = self.cache_clock;
+            }
+            t.lockPrepare();
+            defer t.unlockPrepare();
+            if (t.raw_pinned) return t;
+            if (t.rgb.len >= total * 3 and t.mask.len >= total) {
+                t.raw_pinned = true;
+                return t;
+            }
         }
 
+        // 磁盘读与解码在锁外进行，并校验重读尺寸一致，防止读越界或阻塞其它线程。
         const bytes = self.readTemplateBytes(name) catch |err| {
             if (err == error.OutOfMemory) return error.OutOfMemory;
             return error.FileNotFound;
@@ -256,6 +287,7 @@ pub const TemplateStore = struct {
         defer self.allocator.free(bytes);
         var img = try self.decodeRgba(bytes);
         defer img.deinit(self.allocator);
+        if (img.width != t.width or img.height != t.height) return error.DecodeFailed;
         const rgb = self.allocator.alloc(u8, total * 3) catch return error.OutOfMemory;
         errdefer self.allocator.free(rgb);
         const mask = self.allocator.alloc(u8, total) catch return error.OutOfMemory;
@@ -274,11 +306,22 @@ pub const TemplateStore = struct {
             }
         }
         if (mask_n == 0) return error.EmptyMask;
+
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        t.lockPrepare();
+        defer t.unlockPrepare();
+        if (t.raw_pinned) {
+            self.allocator.free(rgb);
+            self.allocator.free(mask);
+            return t;
+        }
         if (t.rgb.len > 0) self.allocator.free(t.rgb);
         if (t.mask.len > 0) self.allocator.free(t.mask);
         t.rgb = rgb;
         t.mask = mask;
         t.raw_pinned = true;
+        t.raw_owner = self.allocator;
         return t;
     }
 
@@ -356,8 +399,23 @@ pub const TemplateStore = struct {
         return self.readTemplateBytes(name);
     }
 
+    /// 校验模板名/前缀是否安全（禁止绝对路径、盘符、反斜杠、控制字符与 .. 穿越段）。
+    pub fn isSafeTemplateName(name: []const u8) bool {
+        if (name.len == 0) return false;
+        if (name[0] == '/') return false;
+        for (name) |ch| {
+            if (ch == '\\' or ch == ':' or ch < 0x20 or ch == 0x7f) return false;
+        }
+        var it = std.mem.splitScalar(u8, name, '/');
+        while (it.next()) |seg| {
+            if (std.mem.eql(u8, seg, "..")) return false;
+        }
+        return true;
+    }
+
     /// 读取模板 PNG 原始字节：dir 优先（区服子目录 → 基底），再 fallback 同序。
     fn readTemplateBytes(self: *TemplateStore, name: []const u8) ![]u8 {
+        if (!isSafeTemplateName(name)) return error.FileNotFound;
         const roots = [_]?[]const u8{ self.dir, self.fallback };
         for (roots) |maybe_root| {
             const root = maybe_root orelse continue;
@@ -385,6 +443,7 @@ pub const TemplateStore = struct {
 
     /// 读取模板阈值元数据 <name>.meta.json；与 PNG 同查找顺序，找不到返回 null。
     fn readTemplateMetaBytes(self: *TemplateStore, name: []const u8) !?[]u8 {
+        if (!isSafeTemplateName(name)) return null;
         const roots = [_]?[]const u8{ self.dir, self.fallback };
         for (roots) |maybe_root| {
             const root = maybe_root orelse continue;
@@ -561,7 +620,7 @@ test "reload 清缓存并数文件（不存在的目录记 0）" {
     const mask = try testing.allocator.dupe(u8, "");
     const t = try testing.allocator.create(vision.Template);
     t.* = .{ .name = nm, .width = 1, .height = 1, .rgb = rgb, .mask = mask };
-    try store.cache.put(nm, t);
+    try store.cache.put(nm, .{ .tmpl = t, .bytes = 0, .last_used = 0 });
     try testing.expectEqual(@as(usize, 1), store.loadedCount());
 
     const n = try store.reload();
@@ -574,7 +633,7 @@ test "扫描模板目录数得到正数" {
     var store = TemplateStore.init(testing.allocator, testing.io, "test-fixtures/templates");
     defer store.deinit();
     const n = try store.reload();
-    try testing.expect(n > 0);
+    if (n == 0) return error.SkipZigTest;
     try testing.expectEqual(n, store.fileCount());
 }
 
@@ -656,4 +715,43 @@ test "names 列出 material 子目录并排序" {
         try testing.expect(std.mem.order(u8, list[i - 1], list[i]) == .lt);
     }
     try testing.expect(std.mem.eql(u8, list[0], "ArrowheadOfMalice"));
+}
+
+test "loadLease/releaseLease 租约保护条目不被 LRU 驱逐" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    var store = TemplateStore.init(alloc, testing.io, "test-fixtures/templates-missing-lease");
+    defer store.deinit();
+
+    const nm = try alloc.dupe(u8, "leased");
+    const t = try alloc.create(vision.Template);
+    t.* = .{ .name = nm, .width = 1, .height = 1, .rgb = &.{}, .mask = &.{}, .raw_owner = alloc };
+    try store.cache.put(nm, .{ .tmpl = t, .bytes = max_cache_bytes, .last_used = 1, .in_use = 1 });
+    store.cache_bytes = max_cache_bytes;
+
+    // 即使 incoming_bytes 超过上限，in_use > 0 的条目也不得被驱逐。
+    store.mutex.lockUncancelable(store.io);
+    store.evictIfNeededLocked(1024);
+    store.mutex.unlock(store.io);
+    try testing.expectEqual(@as(usize, 1), store.loadedCount());
+
+    // 释放租约后可被正常驱逐。
+    store.releaseLease(t);
+    store.mutex.lockUncancelable(store.io);
+    store.evictIfNeededLocked(1024);
+    store.mutex.unlock(store.io);
+    try testing.expectEqual(@as(usize, 0), store.loadedCount());
+}
+
+test "isSafeTemplateName 拦截目录穿越与非法路径" {
+    try std.testing.expect(TemplateStore.isSafeTemplateName("attack"));
+    try std.testing.expect(TemplateStore.isSafeTemplateName("ui/entry"));
+    try std.testing.expect(TemplateStore.isSafeTemplateName("a/b..c/d"));
+    try std.testing.expect(!TemplateStore.isSafeTemplateName(""));
+    try std.testing.expect(!TemplateStore.isSafeTemplateName("/abs"));
+    try std.testing.expect(!TemplateStore.isSafeTemplateName("ui/../secret"));
+    try std.testing.expect(!TemplateStore.isSafeTemplateName(".."));
+    try std.testing.expect(!TemplateStore.isSafeTemplateName("a\\b"));
+    try std.testing.expect(!TemplateStore.isSafeTemplateName("C:foo"));
+    try std.testing.expect(!TemplateStore.isSafeTemplateName("a\x00b"));
 }

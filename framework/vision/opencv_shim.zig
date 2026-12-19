@@ -141,14 +141,18 @@ fn exeDirAlloc(allocator: std.mem.Allocator) ?[]u8 {
     return owned;
 }
 
+var cached_api_ready = std.atomic.Value(bool).init(false);
+
 /// 给 `vision.resize` 注入的 OpenCV 实现（运行时无纯 Zig 回退）。
 fn resizeCached(allocator: std.mem.Allocator, src: *const vision.RgbaImage, w: u32, h: u32) anyerror!vision.RgbaImage {
+    if (!cached_api_ready.load(.acquire)) return error.DllNotFound;
     const api: *const Api = if (cached_api) |*a| a else return error.DllNotFound;
     return resizeRgba(api, allocator, src, w, h);
 }
 
 /// 释放模板的预处理句柄（vision.deinitTemplate 回调）。
 fn releasePrepared(ptr: *anyopaque) void {
+    if (!cached_api_ready.load(.acquire)) return;
     if (cached_api) |*a| {
         if (a.tmpl_destroy) |f| f(ptr);
     }
@@ -158,6 +162,7 @@ fn install(api: Api) void {
     cached_api = api;
     vision.resize_impl = resizeCached;
     vision.template_release_impl = releasePrepared;
+    cached_api_ready.store(true, .release);
 }
 
 /// 加载 shim DLL 并缓存（进程级一次）。dll_path 非空时只尝试该路径
@@ -252,18 +257,23 @@ pub const Matcher = struct {
     /// 模板预处理（ABI v3）：RGB + alpha mask 只构造一次，挂在 Template.prepared 上。
     /// 并发批量匹配前由调用线程先统一调用；worker 只读该句柄。
     pub fn prepareTemplate(self: *const Matcher, tmpl: *const vision.Template) void {
-        if (tmpl.prepared != null) return;
-        const create_f = self.api.tmpl_create orelse return;
-        if (tmpl.width == 0 or tmpl.height == 0) return;
-        const n: usize = @as(usize, tmpl.width) * tmpl.height;
-        if (tmpl.rgb.len < n * 3 or tmpl.mask.len < n) return;
-        const handle = create_f(tmpl.rgb.ptr, tmpl.mask.ptr, @intCast(tmpl.width), @intCast(tmpl.height)) orelse return;
         const mutable: *vision.Template = @constCast(tmpl);
-        mutable.prepared = handle;
-        // prepared 已持有 RGB+mask 副本；除显式 pin 的模板（礼装 NCC 直接读 raw）外释放
-        // CPU 侧重复 raw，避免常驻模板同时占两份像素。旧 DLL 若无 match_tmpl 则保留 raw 走回退路径。
+        if (@atomicLoad(?*anyopaque, &mutable.prepared, .acquire) != null) return;
+        const create_f = self.api.tmpl_create orelse return;
+        mutable.lockPrepare();
+        defer mutable.unlockPrepare();
+        if (mutable.prepared != null) return;
+        if (mutable.width == 0 or mutable.height == 0) return;
+        const n: usize = @as(usize, mutable.width) * mutable.height;
+        if (mutable.rgb.len < n * 3 or mutable.mask.len < n) return;
+        const handle = create_f(mutable.rgb.ptr, mutable.mask.ptr, @intCast(mutable.width), @intCast(mutable.height)) orelse return;
+        @atomicStore(?*anyopaque, &mutable.prepared, handle, .release);
+        // prepared 已持有 RGB+mask 副本；仅在明确记录 raw_owner 且未 pin 时用原分配器释放，
+        // 避免跨分配器 free 破坏堆。旧 DLL 若无 match_tmpl 则保留 raw 走回退路径。
         if (self.api.match_tmpl != null and !mutable.raw_pinned and mutable.rgb.len > 0) {
-            vision.dropTemplateRaw(self.allocator, mutable);
+            if (mutable.raw_owner) |owner| {
+                vision.dropTemplateRaw(owner, mutable);
+            }
         }
     }
 
@@ -274,7 +284,7 @@ pub const Matcher = struct {
         const f = self.api.count_components orelse return null;
         if (region.x < 0 or region.y < 0 or region.w < @as(i32, @intCast(tmpl.width)) or
             region.h < @as(i32, @intCast(tmpl.height))) return null;
-        if (region.x + region.w > self.hay_w or region.y + region.h > self.hay_h) return null;
+        if (@as(i64, region.x) + region.w > self.hay_w or @as(i64, region.y) + region.h > self.hay_h) return null;
         self.prepareTemplate(tmpl);
         const ph = tmpl.prepared orelse return null;
         var count: i32 = 0;
@@ -289,10 +299,14 @@ pub const Matcher = struct {
         if (tmpl.width == 0 or tmpl.height == 0) return null;
         const f = self.api.match_all orelse return null;
         if (!(threshold > 0) or !std.math.isFinite(threshold)) return null;
+        if (region.w <= 0 or region.h <= 0) return 0;
         const x0: i32 = @max(region.x, 0);
         const y0: i32 = @max(region.y, 0);
-        const x1: i32 = @intCast(@min(@as(i64, region.x) + region.w, @as(i64, self.hay_w)));
-        const y1: i32 = @intCast(@min(@as(i64, region.y) + region.h, @as(i64, self.hay_h)));
+        const x1_64: i64 = @min(@as(i64, region.x) + region.w, @as(i64, self.hay_w));
+        const y1_64: i64 = @min(@as(i64, region.y) + region.h, @as(i64, self.hay_h));
+        if (x1_64 <= x0 or y1_64 <= y0) return 0;
+        const x1: i32 = @intCast(x1_64);
+        const y1: i32 = @intCast(y1_64);
         const rw: i32 = x1 - x0;
         const rh: i32 = y1 - y0;
         if (rw < @as(i32, @intCast(tmpl.width)) or rh < @as(i32, @intCast(tmpl.height))) return 0;
@@ -332,22 +346,22 @@ pub const Matcher = struct {
                 var ox: i32 = 0;
                 var oy: i32 = 0;
                 const rc = f(self.handle, ph, x, y, @intCast(tmpl.width), @intCast(tmpl.height), &score, &ox, &oy);
-                if (rc != 0 or !std.math.isFinite(score)) return 1.0;
+                if (rc != 0 or !std.math.isFinite(score) or score >= 1e299) return 1.0;
                 return score;
             }
         }
         if (tmpl.rgb.len < n * 3 or tmpl.mask.len < n) return 1.0;
-        self.fillScratch(tmpl, n);
+        self.fillScratch(tmpl, n) catch return 1.0;
         var score: f64 = 0;
         var ox: i32 = 0;
         var oy: i32 = 0;
         const rc = self.api.match(self.handle, self.scratch.ptr, @intCast(tmpl.width), @intCast(tmpl.height), x, y, @intCast(tmpl.width), @intCast(tmpl.height), &score, &ox, &oy);
-        if (rc != 0 or !std.math.isFinite(score)) return 1.0;
+        if (rc != 0 or !std.math.isFinite(score) or score >= 1e299) return 1.0;
         return score;
     }
 
-    fn fillScratch(self: *Matcher, tmpl: *const vision.Template, n: usize) void {
-        self.ensureScratch(n * 4) catch return;
+    fn fillScratch(self: *Matcher, tmpl: *const vision.Template, n: usize) ShimError!void {
+        try self.ensureScratch(n * 4);
         var i: usize = 0;
         while (i < n) : (i += 1) {
             self.scratch[i * 4] = tmpl.rgb[i * 3];
@@ -362,11 +376,15 @@ pub const Matcher = struct {
     /// 返回最差分数（score=1.0），调用方据此判未命中。
     pub fn match(self: *Matcher, tmpl: *const vision.Template, region: vision.Rect) vision.MatchResult {
         if (tmpl.width == 0 or tmpl.height == 0) return .{};
+        if (region.w <= 0 or region.h <= 0) return .{};
         // 区域裁剪（与 vision.clampRegion 同语义，在全图坐标系内）
         const x0: i32 = @max(region.x, 0);
         const y0: i32 = @max(region.y, 0);
-        const x1: i32 = @intCast(@min(@as(i64, region.x) + region.w, @as(i64, self.hay_w)));
-        const y1: i32 = @intCast(@min(@as(i64, region.y) + region.h, @as(i64, self.hay_h)));
+        const x1_64: i64 = @min(@as(i64, region.x) + region.w, @as(i64, self.hay_w));
+        const y1_64: i64 = @min(@as(i64, region.y) + region.h, @as(i64, self.hay_h));
+        if (x1_64 <= x0 or y1_64 <= y0) return .{};
+        const x1: i32 = @intCast(x1_64);
+        const y1: i32 = @intCast(y1_64);
         const rw: i32 = x1 - x0;
         const rh: i32 = y1 - y0;
         if (rw < @as(i32, @intCast(tmpl.width)) or rh < @as(i32, @intCast(tmpl.height))) return .{};

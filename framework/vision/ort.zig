@@ -254,7 +254,9 @@ pub const OrtOcr = struct {
         var in_name: [*c]u8 = null;
         var out_name: [*c]u8 = null;
         self.check(self.api.SessionGetInputName.?(sess.?, 0, self.ort_alloc, &in_name)) catch return error.OrtUnavailable;
+        errdefer _ = self.api.AllocatorFree.?(self.ort_alloc, in_name);
         self.check(self.api.SessionGetOutputName.?(sess.?, 0, self.ort_alloc, &out_name)) catch return error.OrtUnavailable;
+        errdefer _ = self.api.AllocatorFree.?(self.ort_alloc, out_name);
 
         const impl = self.allocator.create(SessionImpl) catch return error.OutOfMemory;
         impl.* = .{
@@ -356,10 +358,14 @@ pub const OrtOcr = struct {
         try self.check(self.api.GetDimensionsCount.?(info.?, &nd));
         const n = @min(nd, 4);
         if (n > 0) try self.check(self.api.GetDimensions.?(info.?, dims_out, n));
+        var elem_type: c.enum_ONNXTensorElementDataType = c.ONNX_TENSOR_ELEMENT_DATA_TYPE_UNDEFINED;
+        try self.check(self.api.GetTensorElementType.?(info.?, &elem_type));
+        if (elem_type != c.ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) return error.OrtFailed;
         var total: usize = 1;
         for (dims_out[0..n]) |d| {
             if (d <= 0) return error.OrtFailed;
-            total *= @intCast(d);
+            const ud = std.math.cast(usize, d) orelse return error.OrtFailed;
+            total = std.math.mul(usize, total, ud) catch return error.OrtFailed;
         }
         var ptr: ?*anyopaque = null;
         try self.check(self.api.GetTensorMutableData.?(val, &ptr));
@@ -572,12 +578,14 @@ pub const OrtOcr = struct {
         self.ensureDetLocked();
         const det = self.det orelse return error.OcrUnavailable;
         const rec = self.rec orelse return error.OcrUnavailable;
+        if (img.width == 0 or img.height == 0) return error.OcrUnavailable;
         const full_rect = vision.Rect{ .x = 0, .y = 0, .w = @intCast(img.width), .h = @intCast(img.height) };
 
-        // det 推理 -> boxes（复制出坐标后立即释放输出值）
-        try self.ensureDetBuf(3 * 960 * 960);
+        // det 推理 -> boxes（先算缩放后尺寸再分配 det_buf，防止 det_max_side > 960 越界写）。
         const det_limit_eff: f64 = if (filter.det_max_side > 0) @floatFromInt(filter.det_max_side) else det_limit;
-        const dd = preprocessDet(img, self.det_buf, det_limit_eff);
+        const dd = computeDetDims(img.width, img.height, det_limit_eff);
+        try self.ensureDetBuf(3 * dd.nw * dd.nh);
+        preprocessDet(img, self.det_buf, dd);
         const det_data = self.det_buf[0 .. 3 * dd.nw * dd.nh];
         const det_shape = [_]i64{ 1, 3, @intCast(dd.nh), @intCast(dd.nw) };
         const det_out = try self.runBatch(det, det_data, &det_shape);
@@ -587,7 +595,9 @@ pub const OrtOcr = struct {
             defer self.api.ReleaseValue.?(det_out);
             var dims: [4]i64 = .{ 0, 0, 0, 0 };
             const td = try self.tensorData(det_out, &dims);
-            if (td.ndims != 4 or dims[1] != 1) return error.OrtFailed;
+            if (td.ndims != 4 or dims[0] != 1 or dims[1] != 1 or
+                dims[2] != @as(i64, @intCast(dd.nh)) or dims[3] != @as(i64, @intCast(dd.nw)) or
+                td.data.len < dd.nh * dd.nw) return error.OrtFailed;
             boxesFromProb(self, alloc, td.data, dd.nh, dd.nw, dd.sx, dd.sy, &boxes) catch return error.OutOfMemory;
         }
         if (boxes.items.len == 0) {
@@ -913,44 +923,90 @@ fn parseDigits(text: []const u8) i64 {
 
 // ---- det 预处理 ----
 
-const DetDims = struct { nw: usize, nh: usize, sx: f64, sy: f64 };
+pub const DetDims = struct { nw: usize, nh: usize, sx: f64, sy: f64 };
 
-fn preprocessDet(img: *const vision.RgbaImage, out: []f32, limit: f64) DetDims {
-    const fw = img.width;
-    const fh = img.height;
+pub fn computeDetDims(fw: u32, fh: u32, limit: f64) DetDims {
     const scale = @min(limit / @max(@as(f64, @floatFromInt(fw)), @as(f64, @floatFromInt(fh))), 1.0);
     const nw_f = @floor(@as(f64, @floatFromInt(fw)) * scale / 32.0 + 0.5) * 32.0;
     const nh_f = @floor(@as(f64, @floatFromInt(fh)) * scale / 32.0 + 0.5) * 32.0;
     const nw: usize = @intFromFloat(@max(@as(f64, 32), nw_f));
     const nh: usize = @intFromFloat(@max(@as(f64, 32), nh_f));
-    const sx = @as(f64, @floatFromInt(fw)) / @as(f64, @floatFromInt(nw));
-    const sy = @as(f64, @floatFromInt(fh)) / @as(f64, @floatFromInt(nh));
-    const mean = [_]f32{ 0.485 * 255, 0.456 * 255, 0.406 * 255 };
-    const sd = [_]f32{ 0.229 * 255, 0.224 * 255, 0.225 * 255 };
-    const full = vision.Rect{ .x = 0, .y = 0, .w = @intCast(fw), .h = @intCast(fh) };
+    return .{
+        .nw = nw,
+        .nh = nh,
+        .sx = @as(f64, @floatFromInt(nw)) / @as(f64, @floatFromInt(fw)),
+        .sy = @as(f64, @floatFromInt(nh)) / @as(f64, @floatFromInt(fh)),
+    };
+}
+
+fn preprocessDet(img: *const vision.RgbaImage, out: []f32, dd: DetDims) void {
+    const fw = img.width;
+    const fh = img.height;
+    const nw = dd.nw;
+    const nh = dd.nh;
+    if (fw == 0 or fh == 0 or nw == 0 or nh == 0) return;
+    const sample_sx = @as(f64, @floatFromInt(fw)) / @as(f64, @floatFromInt(nw));
+    const sample_sy = @as(f64, @floatFromInt(fh)) / @as(f64, @floatFromInt(nh));
+    const inv_sd = [_]f32{ 1.0 / (0.229 * 255.0), 1.0 / (0.224 * 255.0), 1.0 / (0.225 * 255.0) };
+    const bias = [_]f32{
+        -(0.485 * 255.0) / (0.229 * 255.0),
+        -(0.456 * 255.0) / (0.224 * 255.0),
+        -(0.406 * 255.0) / (0.225 * 255.0),
+    };
+    const max_x: i32 = @as(i32, @intCast(fw)) - 1;
+    const max_y: i32 = @as(i32, @intCast(fh)) - 1;
+    const row_bytes: usize = @as(usize, fw) * 4;
     const plane = nw * nh;
-    for (0..nh) |oy| {
-        const gy = (@as(f64, @floatFromInt(oy)) + 0.5) * sy - 0.5;
-        const y0f = @floor(gy);
-        const wy = gy - y0f;
-        for (0..nw) |ox| {
-            const gx = (@as(f64, @floatFromInt(ox)) + 0.5) * sx - 0.5;
+    // 分块预计算 X 采样偏移与权重（仅 ~5 KB 栈），消除内层 4× sampleAt / @floor / clamp。
+    const block_w: usize = 256;
+    var x0_off: [block_w]usize = undefined;
+    var x1_off: [block_w]usize = undefined;
+    var x_wx: [block_w]f32 = undefined;
+
+    var bx: usize = 0;
+    while (bx < nw) : (bx += block_w) {
+        const blen = @min(block_w, nw - bx);
+        for (0..blen) |i| {
+            const ox = bx + i;
+            const gx = (@as(f64, @floatFromInt(ox)) + 0.5) * sample_sx - 0.5;
             const x0f = @floor(gx);
-            const wx = gx - x0f;
-            const c00 = sampleAt(img, full, x0f, y0f);
-            const c10 = sampleAt(img, full, x0f + 1, y0f);
-            const c01 = sampleAt(img, full, x0f, y0f + 1);
-            const c11 = sampleAt(img, full, x0f + 1, y0f + 1);
-            const o = oy * nw + ox;
-            for (0..3) |k| {
-                const top = c00[k] * (1 - wx) + c10[k] * wx;
-                const bot = c01[k] * (1 - wx) + c11[k] * wx;
-                const vv = top * (1 - wy) + bot * wy;
-                out[k * plane + o] = @floatCast((@as(f32, @floatCast(vv)) - mean[k]) / sd[k]);
+            const x0i: i32 = @intFromFloat(x0f);
+            const c0: usize = @intCast(std.math.clamp(x0i, 0, max_x));
+            const c1: usize = @intCast(std.math.clamp(x0i + 1, 0, max_x));
+            x0_off[i] = c0 * 4;
+            x1_off[i] = c1 * 4;
+            x_wx[i] = @floatCast(gx - x0f);
+        }
+        for (0..nh) |oy| {
+            const gy = (@as(f64, @floatFromInt(oy)) + 0.5) * sample_sy - 0.5;
+            const y0f = @floor(gy);
+            const y0i: i32 = @intFromFloat(y0f);
+            const ry0: usize = @intCast(std.math.clamp(y0i, 0, max_y));
+            const ry1: usize = @intCast(std.math.clamp(y0i + 1, 0, max_y));
+            const wy: f32 = @floatCast(gy - y0f);
+            const inv_wy: f32 = 1.0 - wy;
+            const row0 = img.pix[ry0 * row_bytes ..];
+            const row1 = img.pix[ry1 * row_bytes ..];
+            const row_out = oy * nw + bx;
+            for (0..blen) |i| {
+                const o0 = x0_off[i];
+                const o1 = x1_off[i];
+                const wx = x_wx[i];
+                const inv_wx: f32 = 1.0 - wx;
+                const o = row_out + i;
+                inline for (0..3) |k| {
+                    const c00: f32 = @floatFromInt(row0[o0 + k]);
+                    const c10: f32 = @floatFromInt(row0[o1 + k]);
+                    const c01: f32 = @floatFromInt(row1[o0 + k]);
+                    const c11: f32 = @floatFromInt(row1[o1 + k]);
+                    const top = c00 * inv_wx + c10 * wx;
+                    const bot = c01 * inv_wx + c11 * wx;
+                    const vv = top * inv_wy + bot * wy;
+                    out[k * plane + o] = vv * inv_sd[k] + bias[k];
+                }
             }
         }
     }
-    return .{ .nw = nw, .nh = nh, .sx = @as(f64, @floatFromInt(nw)) / @as(f64, @floatFromInt(fw)), .sy = @as(f64, @floatFromInt(nh)) / @as(f64, @floatFromInt(fh)) };
 }
 
 // ---- DB 后处理（移植 ingot DB 后处理，阈值见文件头） ----
@@ -1224,6 +1280,74 @@ test "裁剪宽计算" {
     try testing.expectEqual(@as(usize, 173), cropWidth(pts));
     const wide = rectPts(.{ .x = 0, .y = 0, .w = 600, .h = 40 });
     try testing.expectEqual(@as(usize, 720), cropWidth(wide));
+}
+
+test "computeDetDims 与 preprocessDet 在 det_max_side > 960 时按实际尺寸分配不越界" {
+    const testing = std.testing;
+    const d960 = computeDetDims(1280, 720, 960);
+    try testing.expectEqual(@as(usize, 960), d960.nw);
+    try testing.expectEqual(@as(usize, 544), d960.nh);
+    try testing.expectApproxEqAbs(@as(f64, 960.0 / 1280.0), d960.sx, 1e-12);
+    try testing.expectApproxEqAbs(@as(f64, 544.0 / 720.0), d960.sy, 1e-12);
+
+    const d1280 = computeDetDims(1280, 720, 1280);
+    try testing.expectEqual(@as(usize, 1280), d1280.nw);
+    try testing.expectEqual(@as(usize, 736), d1280.nh);
+    try testing.expect(3 * d1280.nw * d1280.nh > 3 * 960 * 960);
+
+    // 精确按 3 * nw * nh 分配缓冲，验证 preprocessDet 不越界写且与参考双线性一致。
+    const pix = try testing.allocator.alloc(u8, 1280 * 720 * 4);
+    defer testing.allocator.free(pix);
+    for (0..720) |y| {
+        for (0..1280) |x| {
+            const o = (y * 1280 + x) * 4;
+            pix[o] = @intCast((x * 37 + y * 91) % 256);
+            pix[o + 1] = @intCast((x * 13 + y * 53) % 256);
+            pix[o + 2] = @intCast((x * 29 + y * 17) % 256);
+            pix[o + 3] = 255;
+        }
+    }
+    const img = vision.RgbaImage{ .width = 1280, .height = 720, .pix = pix };
+    const out = try testing.allocator.alloc(f32, 3 * d1280.nw * d1280.nh);
+    defer testing.allocator.free(out);
+    preprocessDet(&img, out, d1280);
+    try testing.expect(std.math.isFinite(out[0]));
+    try testing.expect(std.math.isFinite(out[out.len - 1]));
+
+    const mean = [_]f32{ 0.485 * 255, 0.456 * 255, 0.406 * 255 };
+    const sd = [_]f32{ 0.229 * 255, 0.224 * 255, 0.225 * 255 };
+    const full = vision.Rect{ .x = 0, .y = 0, .w = 1280, .h = 720 };
+    const out960 = out[0 .. 3 * d960.nw * d960.nh];
+    preprocessDet(&img, out960, d960);
+    const sx = 1280.0 / @as(f64, @floatFromInt(d960.nw));
+    const sy = 720.0 / @as(f64, @floatFromInt(d960.nh));
+    const plane = d960.nw * d960.nh;
+    var max_diff: f32 = 0;
+    const sample_xs = [_]usize{ 0, 1, 127, 255, 256, 511, 512, d960.nw - 1 };
+    const sample_ys = [_]usize{ 0, 1, 100, 271, d960.nh - 2, d960.nh - 1 };
+    for (sample_ys) |oy| {
+        const gy = (@as(f64, @floatFromInt(oy)) + 0.5) * sy - 0.5;
+        const y0f = @floor(gy);
+        const wy = gy - y0f;
+        for (sample_xs) |ox| {
+            const gx = (@as(f64, @floatFromInt(ox)) + 0.5) * sx - 0.5;
+            const x0f = @floor(gx);
+            const wx = gx - x0f;
+            const c00 = sampleAt(&img, full, x0f, y0f);
+            const c10 = sampleAt(&img, full, x0f + 1, y0f);
+            const c01 = sampleAt(&img, full, x0f, y0f + 1);
+            const c11 = sampleAt(&img, full, x0f + 1, y0f + 1);
+            const o = oy * d960.nw + ox;
+            for (0..3) |k| {
+                const top = c00[k] * (1 - wx) + c10[k] * wx;
+                const bot = c01[k] * (1 - wx) + c11[k] * wx;
+                const vv = top * (1 - wy) + bot * wy;
+                const ref: f32 = @floatCast((@as(f32, @floatCast(vv)) - mean[k]) / sd[k]);
+                max_diff = @max(max_diff, @abs(out960[k * plane + o] - ref));
+            }
+        }
+    }
+    try testing.expect(max_diff < 1e-5);
 }
 
 test "ort 门控实测 rec" {

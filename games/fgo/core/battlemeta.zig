@@ -271,11 +271,14 @@ pub fn getBattleMeta() []const ServantBattleMeta {
     defer unlockCache();
     if (!battlemeta_ready.load(.monotonic)) {
         if (loadBattleMeta(cache_alloc)) |rows| {
-            battlemeta_idx.ensureTotalCapacity(cache_alloc, @intCast(rows.len)) catch {};
-            for (rows, 0..) |r, i| battlemeta_idx.putAssumeCapacity(r.id, i);
-            battlemeta_rows = rows;
+            if (battlemeta_idx.ensureTotalCapacity(cache_alloc, @intCast(rows.len))) |_| {
+                for (rows, 0..) |r, i| battlemeta_idx.putAssumeCapacity(r.id, i);
+                battlemeta_rows = rows;
+                battlemeta_ready.store(true, .release);
+            } else |_| {
+                cache_alloc.free(rows);
+            }
         } else |_| {}
-        battlemeta_ready.store(true, .release);
     }
     return battlemeta_rows;
 }
@@ -296,11 +299,14 @@ pub fn getMysticCodes() []const MysticCodeMeta {
     defer unlockCache();
     if (!mystic_ready.load(.monotonic)) {
         if (loadMysticCodes(cache_alloc)) |rows| {
-            mystic_idx.ensureTotalCapacity(cache_alloc, @intCast(rows.len)) catch {};
-            for (rows, 0..) |r, i| mystic_idx.putAssumeCapacity(r.id, i);
-            mystic_rows = rows;
+            if (mystic_idx.ensureTotalCapacity(cache_alloc, @intCast(rows.len))) |_| {
+                for (rows, 0..) |r, i| mystic_idx.putAssumeCapacity(r.id, i);
+                mystic_rows = rows;
+                mystic_ready.store(true, .release);
+            } else |_| {
+                cache_alloc.free(rows);
+            }
         } else |_| {}
-        mystic_ready.store(true, .release);
     }
     return mystic_rows;
 }
@@ -339,8 +345,8 @@ test "mysticcode 解析与查找" {
     try std.testing.expectEqual(@as(usize, 28), rows.len);
     const combat = findMysticCode(rows, 20).?;
     try std.testing.expect(combat.order_change);
-    try std.testing.expectEqualStrings("mystic_codes_cn/masterequip00021.png", combat.male_icon);
-    try std.testing.expectEqualStrings("mystic_codes_cn/masterequip00022.png", combat.female_icon);
+    try std.testing.expectEqualStrings("mystic_codes/masterequip00021.png", combat.male_icon);
+    try std.testing.expectEqualStrings("mystic_codes/masterequip00022.png", combat.female_icon);
     try std.testing.expect(!findMysticCode(rows, 1).?.order_change);
     try std.testing.expect(findMysticCode(rows, 9999) == null);
 }

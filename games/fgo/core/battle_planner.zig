@@ -38,13 +38,15 @@ pub fn npGainScore(color: u8, pos: usize, arts_first: bool) f64 {
     return (base + add) * pos_mult;
 }
 
-/// 选卡 NP 回收总分：非宝具卡按颜色/位置计算，宝具卡不计回收（宝具卡不受首卡加成）。
+/// 选卡 NP 回收总分：非宝具卡按颜色/位置计算，宝具卡本身不计回收；
+/// 若首张宝具卡为 Arts（colors[picks[0]] == 0），后续普通卡仍享受 Arts 首卡加成。
 pub fn handNpGain(colors: []const u8, picks: []const usize, first_pick_np: bool) f64 {
     if (picks.len == 0) return 0.0;
-    const first_color: u8 = if (first_pick_np) 255 else if (picks[0] < colors.len) colors[picks[0]] else 255;
+    const first_color: u8 = if (picks[0] < colors.len) colors[picks[0]] else 255;
     const arts_first = first_color == 0;
     var sum: f64 = 0.0;
     for (picks, 0..) |p, i| {
+        if (first_pick_np and i == 0) continue;
         if (p >= 5 or p >= colors.len) continue;
         sum += npGainScore(colors[p], i, arts_first);
     }
@@ -127,6 +129,11 @@ test "NP 回收评分与手牌计算" {
     const colors = [_]u8{ 0, 2, 1, 2, 0 };
     try std.testing.expect(handNpGain(&colors, &.{ 0, 1, 2 }, false) > 0.0);
     try std.testing.expectEqual(@as(f64, 0.0), handNpGain(&colors, &.{ 5, 6, 7 }, true));
+    // 首张蓝宝具（index 5, color=0）应给予后续普通卡蓝首卡加成；红宝具（index 5, color=2）则不给。
+    const c_arts_np = [_]u8{ 0, 1, 2, 2, 2, 0, 2, 2 };
+    const c_buster_np = [_]u8{ 0, 1, 2, 2, 2, 2, 2, 2 };
+    try std.testing.expectApproxEqAbs(@as(f64, 3.0), handNpGain(&c_arts_np, &.{ 5, 1, 2 }, true), 1e-9);
+    try std.testing.expectApproxEqAbs(@as(f64, 1.5), handNpGain(&c_buster_np, &.{ 5, 1, 2 }, true), 1e-9);
 }
 
 test "Break 单血条伤害不溢出" {

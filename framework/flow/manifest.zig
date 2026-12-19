@@ -6,7 +6,7 @@
 //!   "description": "...",
 //!   "group": "流程",
 //!   "capabilities": {
-//!     "templates": ["summon/"],          // 允许匹配的模板前缀；[""]=全部
+//!     "templates": ["ui/"],              // 允许匹配的模板前缀；[""]=全部
 //!     "native_tasks": [],                // Phase 2：允许调用的 native task/op
 //!     "limits": { "memory_mb": 16, "stack_kb": 256, "max_run_ms": 60000 }
 //!   }
@@ -168,10 +168,25 @@ fn intOpt(obj: std.json.ObjectMap, key: []const u8, default: i64) ManifestError!
         .integer => |i| i,
         .float => |f| blk: {
             if (!std.math.isFinite(f) or @floor(f) != f) return fail();
+            // f64 精确表示 i64 上界是 2^63（不含），防止 @intFromFloat 溢出/UB。
+            if (f < @as(f64, @floatFromInt(std.math.minInt(i64))) or f >= 9223372036854775808.0) return fail();
             break :blk @intFromFloat(f);
         },
         else => fail(),
     };
+}
+
+fn isSafeTemplatePrefix(prefix: []const u8) bool {
+    if (prefix.len == 0) return true;
+    if (prefix[0] == '/') return false;
+    for (prefix) |ch| {
+        if (ch == '\\' or ch == ':' or ch < 0x20 or ch == 0x7f) return false;
+    }
+    var it = std.mem.splitScalar(u8, prefix, '/');
+    while (it.next()) |seg| {
+        if (std.mem.eql(u8, seg, "..")) return false;
+    }
+    return true;
 }
 
 /// 解析 flow.json 内容（folder_id 用于校验 manifest id 与目录一致）。
@@ -226,6 +241,9 @@ pub fn parse(allocator: std.mem.Allocator, folder_id: []const u8, bytes: []const
         if (caps_v != .object) return fail();
         const caps = caps_v.object;
         templates = try stringArray(caps, "templates", allocator);
+        for (templates) |prefix| {
+            if (!isSafeTemplatePrefix(prefix)) return fail();
+        }
         native_tasks = try stringArray(caps, "native_tasks", allocator);
         if (caps.get("ocr")) |ocr_v| {
             if (ocr_v != .bool) return fail();
@@ -271,4 +289,24 @@ pub fn parse(allocator: std.mem.Allocator, folder_id: []const u8, bytes: []const
         .ocr = ocr,
         .options_json = options_json,
     };
+}
+
+test "manifest 拒绝路径穿越前缀与超大浮点 limits" {
+    const alloc = std.testing.allocator;
+    const traversal =
+        \\{"id":"demo","capabilities":{"templates":["ui/../secret"]}}
+    ;
+    try std.testing.expectError(error.InvalidManifest, parse(alloc, "demo", traversal));
+
+    const huge_float =
+        \\{"id":"demo","capabilities":{"limits":{"memory_mb":1e30}}}
+    ;
+    try std.testing.expectError(error.InvalidManifest, parse(alloc, "demo", huge_float));
+
+    const ok =
+        \\{"id":"demo","capabilities":{"templates":["ui/"],"limits":{"memory_mb":16}}}
+    ;
+    var m = try parse(alloc, "demo", ok);
+    defer m.deinit(alloc);
+    try std.testing.expectEqual(@as(usize, 1), m.templates.len);
 }

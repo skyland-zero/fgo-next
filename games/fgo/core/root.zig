@@ -15,6 +15,7 @@ pub const formations = @import("formations.zig");
 pub const strategy_types = @import("strategy_types.zig");
 pub const strategy_runtime = @import("strategy_runtime.zig");
 pub const keys = @import("keys.zig");
+pub const list_scale = @import("list_scale.zig");
 pub const mystic_code = @import("mystic_code.zig");
 pub const nav_atlas = @import("nav_atlas.zig");
 pub const nav_guard = @import("nav_guard.zig");

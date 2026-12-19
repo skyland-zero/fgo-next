@@ -15,6 +15,7 @@
 
 const std = @import("std");
 const context = @import("fgo_next").context;
+const list_scale = @import("list_scale.zig");
 const vision = @import("fgo_next").vision;
 const tables = @import("tables.zig");
 const task_farm = @import("task_farm.zig");
@@ -206,7 +207,7 @@ fn lessCandidate(_: void, a: Candidate, b: Candidate) bool {
 
 fn ensureListReady(ctx: *context.Context, category_needed: bool) bool {
     // 选择列表统一切到最大密度（4x4 小图标 / 每行 8 张），减少翻页；状态确认不了停机。
-    if (!ctx.ensureFinestList()) return false;
+    if (!list_scale.ensureFinestList(ctx)) return false;
     if (!refreshOk(ctx)) return false;
     const all_ready = ctx.match("inventory/filter_all", filter_all_roi, th).found or
         ctx.match("inventory/filter_all_inventory", filter_all_roi, th).found;
@@ -235,7 +236,7 @@ fn ensureListReady(ctx: *context.Context, category_needed: bool) bool {
 }
 
 fn chooseCandidate(ctx: *context.Context, candidates: []const Candidate, equip: bool, max_swipes: usize) ?Candidate {
-    if (equip and !ctx.ensureFinestList()) return null;
+    if (equip and !list_scale.ensureFinestList(ctx)) return null;
     const roi = if (equip) equip_list_roi else list_roi;
     var last_rarity: i32 = -1;
     var last_tag: []const u8 = "";
@@ -278,7 +279,7 @@ fn chooseCandidate(ctx: *context.Context, candidates: []const Candidate, equip: 
                 return c;
             }
             const s = vision.toNormalized(600, 560);
-            const e = vision.toNormalized(if (equip) @as(i32, 404) else @as(i32, 236), 560 - (if (equip) @as(i32, 156) else @as(i32, 324)));
+            const e = vision.toNormalized(600, 560 - (if (equip) @as(i32, 156) else @as(i32, 324)));
             ctx.swipeHold(s.x, s.y, e.x, e.y, 400, 120) catch {};
             _ = ctx.sleepMs(500);
         }

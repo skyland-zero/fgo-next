@@ -51,6 +51,11 @@ pub fn run(ctx: *context.Context, opts: Options) bool {
     const timeout_ms: i64 = if (opts.timeout_ms > 0) opts.timeout_ms else 90_000;
     const start_ns = std.Io.Timestamp.now(ctx.deps.io, .awake).toNanoseconds();
     while (!ctx.isCancelled()) {
+        const elapsed_ns = std.Io.Timestamp.now(ctx.deps.io, .awake).toNanoseconds() - start_ns;
+        if (elapsed_ns > @as(i128, timeout_ms) * 1_000_000) {
+            ctx.logf("error", "登录超时（{d}ms），请检查网络或手动登录后重试", .{timeout_ms});
+            return false;
+        }
         _ = ctx.refresh() catch {
             _ = ctx.sleepMs(800);
             continue;
@@ -86,11 +91,6 @@ pub fn run(ctx: *context.Context, opts: Options) bool {
             continue;
         }
         _ = ctx.sleepMs(800);
-        const elapsed_ns = std.Io.Timestamp.now(ctx.deps.io, .awake).toNanoseconds() - start_ns;
-        if (elapsed_ns > @as(i128, timeout_ms) * 1_000_000) {
-            ctx.logf("error", "登录超时（{d}ms），请检查网络或手动登录后重试", .{timeout_ms});
-            return false;
-        }
     }
     return false;
 }

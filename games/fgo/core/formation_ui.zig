@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const context = @import("fgo_next").context;
+const list_scale = @import("list_scale.zig");
 const detect_mod = @import("detect.zig");
 const detect_interlude = @import("detect_interlude.zig");
 const vision = @import("fgo_next").vision;
@@ -298,7 +299,7 @@ pub fn scrollListToTop(ctx: *context.Context) bool {
 
 fn ensureListReady(ctx: *context.Context, want_large: bool) bool {
     // 编队/礼装选择必须切到最大密度（4x4 小图标 / 每行 8 张）；大图标走旧路径。
-    if (!want_large) return ctx.ensureFinestList();
+    if (!want_large) return list_scale.ensureFinestList(ctx);
     // 选择列表中：大图标模式左下角是 2x2 图标（bond_fill/icon_scale_large），
     // 小图标模式是 3x3 图标（不匹配大图标模板，也不等同灵基一览的 4x4 模板）。
     const zoom_roi = Rect{ .x = 2, .y = 598, .w = 110, .h = 122 };
@@ -900,7 +901,7 @@ pub fn importFromGame(ctx: *context.Context, cfg_out: *formations.Config) bool {
         if (!switchTabVerified(ctx, &detect, slot)) return false;
         if (!refreshOk(ctx)) return false;
         const f = tmp.get(slot) orelse return false;
-        var support_idx: ?usize = detectSupportSlotOnPage(ctx);
+        const support_idx: ?usize = detectSupportSlotOnPage(ctx);
         var tab_servants: usize = 0;
         var tab_equips: usize = 0;
         for (0..formations.slot_count) |i| {
@@ -953,9 +954,8 @@ pub fn importFromGame(ctx: *context.Context, cfg_out: *formations.Config) bool {
             f.slots[i] = sl;
         }
         if (support_idx == null) {
-            // 页面没有识别到助战位时按默认第三格标记，保持编队模型有效
-            support_idx = 2;
-            f.slots[2] = .{ .support = true };
+            // 未识别到助战位时不强行覆写第 3 格，保留真实读到的从者/礼装识别结果。
+            ctx.logf("warn", "编队栏 {d} 未识别到助战位，保留第 3 格原识别结果", .{slot});
         }
         total_servants += tab_servants;
         total_equips += tab_equips;

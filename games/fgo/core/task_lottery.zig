@@ -169,6 +169,7 @@ pub const Runner = struct {
         const ctx = self.ctx;
         const start = nowMs(ctx);
         while (!ctx.isCancelled()) {
+            if (expired(ctx, self.opts.timeout_ms, start)) return .timeout;
             if (!self.refresh()) {
                 _ = ctx.sleepMs(100);
                 continue;

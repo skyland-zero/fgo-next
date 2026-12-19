@@ -51,6 +51,20 @@ pub const Template = struct {
     prepared: ?*anyopaque = null,
     /// 为 true 时 prepared 后保留 CPU 侧 rgb/mask（供直接读原始像素的算法用）。
     raw_pinned: bool = false,
+    /// 串行化 prepared/rgb/mask/raw_pinned 的并发初始化与 loadPinned 补齐（占现有 bool 后填充字节）。
+    prepare_lock: std.atomic.Value(u8) = .init(0),
+    /// 拥有 rgb/mask 的分配器；prepareTemplate 只用此分配器释放重复 raw，禁止跨分配器释放。
+    raw_owner: ?std.mem.Allocator = null,
+
+    pub fn lockPrepare(self: *Template) void {
+        while (self.prepare_lock.cmpxchgWeak(0, 1, .acquire, .monotonic) != null) {
+            std.atomic.spinLoopHint();
+        }
+    }
+
+    pub fn unlockPrepare(self: *Template) void {
+        self.prepare_lock.store(0, .release);
+    }
 };
 
 /// 从 RGBA 图像构造模板（全部像素参与匹配；alpha 忽略）。
@@ -112,11 +126,14 @@ pub const MatchBox = struct {
 };
 
 fn clampRegion(hayW: i32, hayH: i32, region: Rect) ?Rect {
+    if (region.w <= 0 or region.h <= 0) return null;
     const x0: i32 = @max(region.x, 0);
     const y0: i32 = @max(region.y, 0);
-    const x1: i32 = @intCast(@min(@as(i64, region.x) + region.w, @as(i64, hayW)));
-    const y1: i32 = @intCast(@min(@as(i64, region.y) + region.h, @as(i64, hayH)));
-    if (x1 <= x0 or y1 <= y0) return null;
+    const x1_64: i64 = @min(@as(i64, region.x) + region.w, @as(i64, hayW));
+    const y1_64: i64 = @min(@as(i64, region.y) + region.h, @as(i64, hayH));
+    if (x1_64 <= x0 or y1_64 <= y0) return null;
+    const x1: i32 = @intCast(x1_64);
+    const y1: i32 = @intCast(y1_64);
     return .{ .x = x0, .y = y0, .w = x1 - x0, .h = y1 - y0 };
 }
 

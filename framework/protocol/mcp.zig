@@ -67,6 +67,25 @@ fn replaceOwnedString(alloc: std.mem.Allocator, slot: *[]u8, text: []const u8) v
     slot.* = dup;
 }
 
+/// 校验 MCP screenshot 工具的 filename：仅允许不含目录分隔符/盘符/穿越的 .jpg/.jpeg/.png 文件名。
+pub fn sanitizeScreenshotFilename(raw: []const u8) ?[]const u8 {
+    if (raw.len == 0 or raw.len > 128) return null;
+    if (raw[0] == '.') return null;
+    if (std.mem.indexOf(u8, raw, "..") != null) return null;
+    for (raw) |ch| {
+        if (ch == '/' or ch == '\\' or ch == ':' or ch < 0x20 or ch == 0x7f) return null;
+    }
+    const dot = std.mem.lastIndexOfScalar(u8, raw, '.') orelse return null;
+    const ext = raw[dot..];
+    if (!std.ascii.eqlIgnoreCase(ext, ".jpg") and
+        !std.ascii.eqlIgnoreCase(ext, ".jpeg") and
+        !std.ascii.eqlIgnoreCase(ext, ".png"))
+    {
+        return null;
+    }
+    return raw;
+}
+
 /// 一次任务执行记录（借鉴 ok-script 的 run_id/状态/产物语义，独立实现）。
 const RunRecord = struct {
     id: u64 = 0,
@@ -103,7 +122,7 @@ const RunRecord = struct {
 const tool_defs = [_]ToolDef{
     .{ .name = "list_devices", .description = "列出可用 ADB 设备/模拟器（含在线状态），取自 /api/devices 同一数据源", .schema = "{\"type\":\"object\",\"properties\":{}}" },
     .{ .name = "connect_device", .description = "连接 ADB 设备；serial 来自 list_devices", .schema = "{\"type\":\"object\",\"properties\":{\"serial\":{\"type\":\"string\",\"description\":\"设备序列号，如 127.0.0.1:16384\"}},\"required\":[\"serial\"]}" },
-    .{ .name = "status", .description = "当前引擎状态：连接设备、任务 id、阶段、回合、时间戳", .schema = "{\"type\":\"object\",\"properties\":{}}" },
+    .{ .name = "status", .description = "当前引擎状态：连接设备、任务 id、阶段、进度计数、时间戳", .schema = "{\"type\":\"object\",\"properties\":{}}" },
     .{ .name = "run_status", .description = "查询一次任务运行的状态/阶段/进度/错误与产物路径；省略 run_id 返回最近一次运行", .schema = "{\"type\":\"object\",\"properties\":{\"run_id\":{\"type\":\"integer\",\"description\":\"start_task 返回的 run_id；省略则查最近一次运行\"}}}" },
     .{ .name = "list_skills", .description = "列出可用的项目调试/规范技能（docs 与 .agents/skills）", .schema = "{\"type\":\"object\",\"properties\":{}}" },
     .{ .name = "get_skill", .description = "读取一个技能/规范的完整内容（skill_id 来自 list_skills）", .schema = "{\"type\":\"object\",\"properties\":{\"skill_id\":{\"type\":\"string\"}},\"required\":[\"skill_id\"]}" },
@@ -128,7 +147,7 @@ const tool_defs = [_]ToolDef{
         .schema = "{\"type\":\"object\",\"properties\":{\"filename\":{\"type\":\"string\"},\"inline\":{\"type\":\"boolean\",\"default\":false}}}",
     },
     .{ .name = "frame_info", .description = "当前帧尺寸与帧序号（会现抓一帧）", .schema = "{\"type\":\"object\",\"properties\":{}}" },
-    .{ .name = "template_names", .description = "列出模板名；prefix 可筛子目录（如 summon）", .schema = "{\"type\":\"object\",\"properties\":{\"prefix\":{\"type\":\"string\"}}}" },
+    .{ .name = "template_names", .description = "列出模板名；prefix 可筛子目录（如 ui）", .schema = "{\"type\":\"object\",\"properties\":{\"prefix\":{\"type\":\"string\"}}}" },
     .{
         .name = "match",
         .description = "在 ROI 内匹配单个模板，返回 SQDIFF 分数与命中中心；调阈值/矩形时直接用它量实机分数",
@@ -638,7 +657,8 @@ const Server = struct {
         if (std.mem.eql(u8, name, "connect_device")) {
             const serial = getStr(args, "serial") orelse return self.missing(a, "serial");
             self.eng.connect(serial) catch return self.failEngine(a, "连接设备失败");
-            const snap = self.eng.snapshot();
+            var snap = try self.eng.snapshotDup(a);
+            defer Engine.freeStatus(a, &snap);
             var r: Obj = .empty;
             try putString(&r, a, "device", snap.device);
             try r.put(a, "connected", .{ .bool = snap.connected });
@@ -652,7 +672,7 @@ const Server = struct {
         }
         if (std.mem.eql(u8, name, "notify_test")) {
             const hub = self.notify orelse return self.textResult(a, "通知中枢未初始化", true);
-            const text = getStr(args, "text") orelse "automation-mcp 飞书通知测试";
+            const text = getStr(args, "text") orelse "automation-mcp 通知测试";
             hub.sendTest(text);
             return self.textResult(a, "测试消息已入队（用 notify_status 看最近错误）", false);
         }
@@ -729,7 +749,8 @@ const Server = struct {
             const start_cursor = self.eng.lastEventId();
             self.eng.startTaskJson(task_id, interval, opts_json) catch return self.failEngine(a, "启动任务失败");
             const run_id = self.eng.currentTaskRunId();
-            const snap = self.eng.snapshot();
+            var snap = try self.eng.snapshotDup(a);
+            defer Engine.freeStatus(a, &snap);
             const rec = self.createRunRecord(a, run_id, task_id, snap) catch return self.failEngine(a, "运行记录创建失败");
             self.runs_mutex.lockUncancelable(self.io);
             self.runs.append(self.alloc, rec) catch {
@@ -741,7 +762,7 @@ const Server = struct {
             self.runs_mutex.unlock(self.io);
             self.writeRunStatus(rec);
             if (std.Thread.spawn(.{ .stack_size = 1024 * 1024 }, watchRun, .{ self, rec, start_cursor })) |th| {
-                self.threads.append(self.alloc, th) catch {};
+                self.threads.append(self.alloc, th) catch th.join();
             } else |_| {}
             var r: Obj = .empty;
             try r.put(a, "started", .{ .bool = true });
@@ -773,7 +794,7 @@ const Server = struct {
                 self.runs_mutex.unlock(self.io);
                 if (spawn_stop) {
                     if (std.Thread.spawn(.{ .stack_size = 1024 * 1024 }, stopRunWorker, .{self})) |th| {
-                        self.threads.append(self.alloc, th) catch {};
+                        self.threads.append(self.alloc, th) catch th.join();
                     } else |_| {}
                     self.writeRunStatus(rec);
                 }
@@ -932,7 +953,7 @@ const Server = struct {
             var name_buf: [128]u8 = undefined;
             const stamp = nowEpochMs(self.io);
             const file_name = if (getStr(args, "filename")) |f|
-                std.fmt.bufPrint(&name_buf, "{s}", .{f}) catch "shot.jpg"
+                sanitizeScreenshotFilename(f) orelse return self.failText(a, "非法截图文件名（仅允许不含路径的 .jpg/.jpeg/.png 文件名，长度 <= 128）")
             else
                 std.fmt.bufPrint(&name_buf, "mcp-{d}-{d}.jpg", .{ stamp, seq }) catch "shot.jpg";
             const path = std.fmt.allocPrint(a, "{s}/{s}", .{ target_dir, file_name }) catch return self.failText(a, "路径分配失败");
@@ -1271,11 +1292,33 @@ const Server = struct {
         const writer = &file_writer.interface;
 
         while (true) {
-            const raw_line = (try reader.interface.takeDelimiter('\n')) orelse break;
+            const raw_line = reader.interface.takeDelimiter('\n') catch |err| switch (err) {
+                error.StreamTooLong => {
+                    // 丢弃超长行剩余字节直到换行，返回 -32600 并刷新输出，避免崩掉整个 MCP 进程。
+                    while (true) {
+                        _ = reader.interface.discardDelimiterInclusive('\n') catch |derr| switch (derr) {
+                            error.EndOfStream => return,
+                            else => return derr,
+                        };
+                        break;
+                    }
+                    var err_arena = std.heap.ArenaAllocator.init(self.alloc);
+                    defer err_arena.deinit();
+                    try send(writer, err_arena.allocator(), try rpcError(err_arena.allocator(), .null, -32600, "Request too large"));
+                    try writer.flush();
+                    try file_writer.flush();
+                    continue;
+                },
+                else => return err,
+            } orelse break;
             const line = std.mem.trimEnd(u8, raw_line, "\r");
             if (line.len == 0) continue;
             if (line.len > in_buf.len / 2) {
-                try send(writer, self.alloc, try rpcError(self.alloc, .null, -32600, "Request too large"));
+                var err_arena = std.heap.ArenaAllocator.init(self.alloc);
+                defer err_arena.deinit();
+                try send(writer, err_arena.allocator(), try rpcError(err_arena.allocator(), .null, -32600, "Request too large"));
+                try writer.flush();
+                try file_writer.flush();
                 continue;
             }
             _ = try self.handleLine(line, writer);
@@ -1333,7 +1376,8 @@ fn watchRun(server: *Server, rec: *RunRecord, start_cursor: u64) void {
             }
         } else |_| {}
 
-        const snap = server.eng.snapshot();
+        var snap = server.eng.snapshotDup(alloc) catch continue;
+        defer Engine.freeStatus(alloc, &snap);
         const cur_run = server.eng.currentTaskRunId();
         const running = server.eng.isTaskRunning();
         const now_sec = nowEpochSecs(io);
@@ -1423,4 +1467,22 @@ pub fn run(eng: *Engine, io: std.Io, alloc: std.mem.Allocator, screenshot_dir: [
         server.runs.deinit(alloc);
     }
     try server.serve();
+}
+
+test "sanitizeScreenshotFilename 拦截路径穿越与非法文件名" {
+    try std.testing.expectEqualStrings("ok.jpg", sanitizeScreenshotFilename("ok.jpg").?);
+    try std.testing.expectEqualStrings("shot_01.JPEG", sanitizeScreenshotFilename("shot_01.JPEG").?);
+    try std.testing.expectEqualStrings("cap-2.png", sanitizeScreenshotFilename("cap-2.png").?);
+
+    try std.testing.expectEqual(@as(?[]const u8, null), sanitizeScreenshotFilename(""));
+    try std.testing.expectEqual(@as(?[]const u8, null), sanitizeScreenshotFilename("../evil.jpg"));
+    try std.testing.expectEqual(@as(?[]const u8, null), sanitizeScreenshotFilename("a/b.jpg"));
+    try std.testing.expectEqual(@as(?[]const u8, null), sanitizeScreenshotFilename("a\\b.jpg"));
+    try std.testing.expectEqual(@as(?[]const u8, null), sanitizeScreenshotFilename("C:evil.jpg"));
+    try std.testing.expectEqual(@as(?[]const u8, null), sanitizeScreenshotFilename(".hidden.jpg"));
+    try std.testing.expectEqual(@as(?[]const u8, null), sanitizeScreenshotFilename("a..b.jpg"));
+    try std.testing.expectEqual(@as(?[]const u8, null), sanitizeScreenshotFilename("evil.exe"));
+    try std.testing.expectEqual(@as(?[]const u8, null), sanitizeScreenshotFilename("bad\x00name.jpg"));
+    const long_name: [129]u8 = @as([125]u8, @splat('a')) ++ ".jpg".*;
+    try std.testing.expectEqual(@as(?[]const u8, null), sanitizeScreenshotFilename(&long_name));
 }

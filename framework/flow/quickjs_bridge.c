@@ -62,6 +62,8 @@ typedef struct FlowBridgeVm {
     size_t checkpoint_bytes;
     int reload_requested;
     int hook_depth;
+    int hook_checkpoint_denied;
+    int has_unhandled_rejection;
     char *options_json;
     size_t options_len;
     JSValue cached_ctx;
@@ -83,6 +85,15 @@ static JSValue throw_text(JSContext *ctx, const char *msg) {
     JSValue s = JS_NewStringLen(ctx, msg, strlen(msg));
     if (JS_IsException(s)) return JS_EXCEPTION;
     return JS_Throw(ctx, s);
+}
+
+static JSValue throw_uncatchable(JSContext *ctx, const char *msg) {
+    JSValue err = JS_NewError(ctx);
+    if (JS_IsException(err)) return JS_EXCEPTION;
+    JSValue s = JS_NewStringLen(ctx, msg, strlen(msg));
+    if (!JS_IsException(s)) (void)JS_SetPropertyStr(ctx, err, "message", s);
+    JS_SetUncatchableError(ctx, err);
+    return JS_Throw(ctx, err);
 }
 
 static void append_err(FlowBridgeVm *vm, const char *text, size_t len) {
@@ -128,6 +139,19 @@ static void capture_value(FlowBridgeVm *vm, JSValue exc) {
 static void capture_exception(FlowBridgeVm *vm) {
     JSValue exc = JS_GetException(vm->js);
     capture_value(vm, exc);
+}
+
+static void promise_rejection_tracker(JSContext *ctx, JSValueConst promise,
+                                      JSValueConst reason, bool is_handled, void *opaque) {
+    (void)promise;
+    FlowBridgeVm *vm = (FlowBridgeVm *)opaque;
+    if (!vm || !ctx) return;
+    if (is_handled) {
+        vm->has_unhandled_rejection = 0;
+        return;
+    }
+    vm->has_unhandled_rejection = 1;
+    capture_value(vm, JS_DupValue(ctx, reason));
 }
 
 static int drain_jobs(FlowBridgeVm *vm) {
@@ -217,8 +241,23 @@ static JSValue js_sleep(JSContext *ctx, JSValueConst this_val, int argc,
     if (JS_ToFloat64(ctx, &ms, argv[0]) != 0) return JS_EXCEPTION;
     if (!(ms >= 0)) ms = 0;
     if (ms > 3600000.0) ms = 3600000.0;
+    if (vm->timeout_ms > 0 && vm->host.now_ms_fn) {
+        uint64_t now = vm->host.now_ms_fn(vm->host.opaque);
+        if (now >= vm->start_ms) {
+            uint64_t elapsed = now - vm->start_ms;
+            if (elapsed >= vm->timeout_ms) {
+                if (vm->interrupt_reason == 0) vm->interrupt_reason = 2;
+                return throw_uncatchable(ctx, "flow timed out");
+            }
+            uint64_t remain = vm->timeout_ms - elapsed;
+            if (ms > (double)remain) ms = (double)remain;
+        }
+    }
     int ok = vm->host.sleep_fn ? vm->host.sleep_fn(vm->host.opaque, (uint64_t)ms) : 0;
-    if (!ok) return throw_text(ctx, "flow cancelled");
+    if (!ok) {
+        if (vm->interrupt_reason == 0) vm->interrupt_reason = 1;
+        return throw_uncatchable(ctx, "flow cancelled");
+    }
     return JS_UNDEFINED;
 }
 
@@ -623,9 +662,17 @@ static JSValue js_checkpoint(JSContext *ctx, JSValueConst this_val, int argc,
     (void)magic;
     FlowBridgeVm *vm = JS_GetContextOpaque(ctx);
     if (!vm) return throw_text(ctx, "flow vm is not attached");
+    if (vm->hook_depth > 0) {
+        vm->hook_checkpoint_denied = 1;
+        return throw_uncatchable(ctx, "checkpoint is not allowed inside flow hooks");
+    }
     if (argc < 1 || !argv) return throw_text(ctx, "ctx.checkpoint(state) needs a JSON-serializable state");
     JSValue json = JS_JSONStringify(ctx, argv[0], JS_UNDEFINED, JS_UNDEFINED);
     if (JS_IsException(json)) return JS_EXCEPTION;
+    if (JS_IsUndefined(json)) {
+        JS_FreeValue(ctx, json);
+        return throw_text(ctx, "ctx.checkpoint(state) value must be JSON-serializable");
+    }
     size_t len = 0;
     const char *s = JS_ToCStringLen2(ctx, &len, json, false);
     JS_FreeValue(ctx, json);
@@ -638,7 +685,7 @@ static JSValue js_checkpoint(JSContext *ctx, JSValueConst this_val, int argc,
     JS_FreeCString(ctx, s);
     if (rc == 1) {
         vm->reload_requested = 1;
-        return throw_text(ctx, "flow reload requested at checkpoint");
+        return throw_uncatchable(ctx, "flow reload requested at checkpoint");
     }
     if (rc < 0) return throw_text(ctx, "checkpoint failed");
     return JS_UNDEFINED;
@@ -798,6 +845,7 @@ FLOW_BRIDGE_EXPORT FlowBridgeVm *flow_bridge_vm_new(const FlowBridgeHost *host, 
     JS_SetMemoryLimit(vm->rt, mem_limit);
     JS_SetMaxStackSize(vm->rt, stack_limit);
     JS_SetInterruptHandler(vm->rt, interrupt_handler, vm);
+    JS_SetHostPromiseRejectionTracker(vm->rt, promise_rejection_tracker, vm);
     vm->js = JS_NewContext(vm->rt);
     if (!vm->js) {
         JS_FreeRuntime(vm->rt);
@@ -810,7 +858,10 @@ FLOW_BRIDGE_EXPORT FlowBridgeVm *flow_bridge_vm_new(const FlowBridgeHost *host, 
 
 FLOW_BRIDGE_EXPORT void flow_bridge_vm_free(FlowBridgeVm *vm) {
     if (!vm) return;
-    if (vm->rt) JS_SetInterruptHandler(vm->rt, NULL, NULL);
+    if (vm->rt) {
+        JS_SetHostPromiseRejectionTracker(vm->rt, NULL, NULL);
+        JS_SetInterruptHandler(vm->rt, NULL, NULL);
+    }
     if (vm->js) {
         if (!JS_IsUndefined(vm->cached_ctx)) {
             JS_FreeValue(vm->js, vm->cached_ctx);
@@ -843,6 +894,9 @@ FLOW_BRIDGE_EXPORT int flow_bridge_vm_eval(FlowBridgeVm *vm, const char *source,
     buf[len] = '\0';
     if (vm->host.now_ms_fn) vm->start_ms = vm->host.now_ms_fn(vm->host.opaque);
     vm->interrupt_reason = 0;
+    vm->reload_requested = 0;
+    vm->hook_checkpoint_denied = 0;
+    vm->has_unhandled_rejection = 0;
     JSValue v = JS_Eval(vm->js, buf, len, filename ? filename : "<flow>", JS_EVAL_TYPE_GLOBAL);
     free(buf);
     if (JS_IsException(v)) {
@@ -856,6 +910,7 @@ FLOW_BRIDGE_EXPORT int flow_bridge_vm_eval(FlowBridgeVm *vm, const char *source,
 static int call_entry(FlowBridgeVm *vm, const char *entry, const char *state_json, size_t state_len) {
     JSContext *ctx = vm->js;
     vm->reload_requested = 0;
+    vm->has_unhandled_rejection = 0;
     JSValue global = JS_GetGlobalObject(ctx);
     JSValue fn = JS_GetPropertyStr(ctx, global, entry);
     if (JS_IsException(fn)) {
@@ -912,7 +967,11 @@ static int call_entry(FlowBridgeVm *vm, const char *entry, const char *state_jso
     JS_FreeValue(ctx, fn);
     JS_FreeValue(ctx, global);
     if (vm->reload_requested) {
-        if (!JS_IsException(res)) JS_FreeValue(ctx, res);
+        if (JS_IsException(res)) {
+            JS_FreeValue(ctx, JS_GetException(ctx));
+        } else {
+            JS_FreeValue(ctx, res);
+        }
         return -3;
     }
     if (JS_IsException(res)) {
@@ -922,10 +981,14 @@ static int call_entry(FlowBridgeVm *vm, const char *entry, const char *state_jso
     // 运行 Promise 微任务队列：async flow 的 await 续体在 job queue 中，必须显式抽干。
     int jobs_rc = drain_jobs(vm);
     if (vm->reload_requested) {
-        if (!JS_IsException(res)) JS_FreeValue(ctx, res);
+        if (JS_IsException(res)) {
+            JS_FreeValue(ctx, JS_GetException(ctx));
+        } else {
+            JS_FreeValue(ctx, res);
+        }
         return -3;
     }
-    if (jobs_rc < 0) {
+    if (jobs_rc < 0 || vm->has_unhandled_rejection) {
         if (!JS_IsException(res)) JS_FreeValue(ctx, res);
         return -1;
     }
@@ -973,8 +1036,8 @@ static int validator_eval_compile(JSContext *ctx, const char *source, size_t len
     JSValue v = JS_Eval(ctx, buf, len, filename ? filename : "<flow>", JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
     if (JS_IsException(v)) {
         rc = -1;
+        JSValue exc = JS_GetException(ctx);
         if (err_out && err_cap > 0) {
-            JSValue exc = JS_GetException(ctx);
             size_t elen = 0;
             const char *s = JS_ToCStringLen2(ctx, &elen, exc, false);
             if (s) {
@@ -983,8 +1046,8 @@ static int validator_eval_compile(JSContext *ctx, const char *source, size_t len
                 err_out[n] = '\0';
                 JS_FreeCString(ctx, s);
             }
-            JS_FreeValue(ctx, exc);
         }
+        JS_FreeValue(ctx, exc);
     } else {
         JS_FreeValue(ctx, v);
     }
@@ -1053,6 +1116,9 @@ FLOW_BRIDGE_EXPORT int flow_bridge_vm_call_hook(FlowBridgeVm *vm, const char *na
     }
     if (vm->host.now_ms_fn) vm->start_ms = vm->host.now_ms_fn(vm->host.opaque);
     vm->interrupt_reason = 0;
+    vm->reload_requested = 0;
+    vm->hook_checkpoint_denied = 0;
+    vm->has_unhandled_rejection = 0;
     char name_z[128];
     memcpy(name_z, name, name_len);
     name_z[name_len] = '\0';
@@ -1125,6 +1191,19 @@ FLOW_BRIDGE_EXPORT int flow_bridge_vm_call_hook(FlowBridgeVm *vm, const char *na
     JS_FreeValue(ctx, fn);
     JS_FreeValue(ctx, hooks);
     JS_FreeValue(ctx, global);
+    if (vm->hook_checkpoint_denied) {
+        vm->hook_depth = 0;
+        vm->hook_checkpoint_denied = 0;
+        vm->reload_requested = 0;
+        if (JS_IsException(res)) {
+            JS_FreeValue(ctx, JS_GetException(ctx));
+        } else {
+            JS_FreeValue(ctx, res);
+        }
+        const char *msg = "checkpoint is not allowed inside flow hooks";
+        set_err(vm, msg, strlen(msg));
+        return -4;
+    }
     if (JS_IsException(res)) {
         vm->hook_depth = 0;
         capture_exception(vm);
@@ -1132,13 +1211,15 @@ FLOW_BRIDGE_EXPORT int flow_bridge_vm_call_hook(FlowBridgeVm *vm, const char *na
     }
     int jobs_rc = drain_jobs(vm);
     vm->hook_depth = 0;
-    if (vm->reload_requested) {
+    if (vm->hook_checkpoint_denied || vm->reload_requested) {
+        vm->hook_checkpoint_denied = 0;
+        vm->reload_requested = 0;
         JS_FreeValue(ctx, res);
         const char *msg = "checkpoint is not allowed inside flow hooks";
         set_err(vm, msg, strlen(msg));
         return -4;
     }
-    if (jobs_rc < 0) {
+    if (jobs_rc < 0 || vm->has_unhandled_rejection) {
         JS_FreeValue(ctx, res);
         return -1;
     }

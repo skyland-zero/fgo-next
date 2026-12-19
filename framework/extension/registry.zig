@@ -123,7 +123,7 @@ pub const EventRegistry = struct {
             try api.writeJsonStringContent(w, ev.kind);
             try w.writeAll("\",\"label\":\"");
             try api.writeJsonStringContent(w, ev.label);
-            try w.print(",\"default_enabled\":{s}}}", .{if (ev.default_enabled) "true" else "false"});
+            try w.print("\",\"default_enabled\":{s}}}", .{if (ev.default_enabled) "true" else "false"});
         }
         try w.writeAll("]");
     }
@@ -141,6 +141,8 @@ pub const Lifecycle = struct {
     on_connected: ?*const fn (ptr: *anyopaque) void = null,
     on_task_finished: ?*const fn (ptr: *anyopaque) void = null,
     on_shutdown: ?*const fn (ptr: *anyopaque) void = null,
+    /// 可选：游戏侧过滤或格式化进度通知文案。返回 null 表示抑制通知；否则返回写入 buf 的切片。
+    format_progress: ?*const fn (ptr: *anyopaque, stage: []const u8, count: i64, buf: []u8) ?[]const u8 = null,
 };
 
 pub const LogObserver = struct {
@@ -154,3 +156,27 @@ pub const ContextInit = struct {
     ptr: *anyopaque,
     init_fn: ContextInitFn,
 };
+
+test "EventRegistry.writeListJson 输出合法 JSON 且正确转义" {
+    const alloc = std.testing.allocator;
+    var reg = EventRegistry.init(alloc);
+    defer reg.deinit();
+    try std.testing.expect(reg.register(.{ .kind = "start", .label = "开始\"测试\"\\1", .default_enabled = true }));
+    try std.testing.expect(reg.register(.{ .kind = "stop", .label = "停止", .default_enabled = false }));
+
+    var aw = std.Io.Writer.Allocating.init(alloc);
+    defer aw.deinit();
+    try reg.writeListJson(&aw.writer);
+
+    var parsed = try std.json.parseFromSlice(std.json.Value, alloc, aw.writer.buffered(), .{});
+    defer parsed.deinit();
+    try std.testing.expect(parsed.value == .array);
+    try std.testing.expectEqual(@as(usize, 2), parsed.value.array.items.len);
+    const first = parsed.value.array.items[0].object;
+    try std.testing.expectEqualStrings("start", first.get("kind").?.string);
+    try std.testing.expectEqualStrings("开始\"测试\"\\1", first.get("label").?.string);
+    try std.testing.expect(first.get("default_enabled").?.bool);
+    const second = parsed.value.array.items[1].object;
+    try std.testing.expectEqualStrings("stop", second.get("kind").?.string);
+    try std.testing.expect(!second.get("default_enabled").?.bool);
+}

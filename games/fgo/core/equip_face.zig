@@ -57,9 +57,10 @@ pub fn fillRegionFeature(img: *const vision.RgbaImage, region: Rect, out: []f32)
 }
 
 pub fn templateFeature(ctx: *const Ctx, alloc: Allocator, name: []const u8, out: []f32) bool {
+    _ = alloc;
     const store = ctx.deps.templates orelse return false;
-    const img = store.loadImage(name) catch return false;
-    defer alloc.free(img.pix);
+    var img = store.loadImage(name) catch return false;
+    defer img.deinit(store.allocator);
     return fillFeatureRect(
         &img,
         0,

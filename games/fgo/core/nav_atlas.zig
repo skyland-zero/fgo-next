@@ -46,7 +46,7 @@ pub const Camera = struct {
             error.OutOfMemory => return error.OutOfMemory,
             else => return error.AtlasMissing,
         };
-        errdefer atlas.deinit(alloc);
+        errdefer atlas.deinit(store.allocator);
         if (atlas.width == 0 or atlas.height == 0) return error.AtlasMissing;
         const api = opencv_shim.load(io, alloc, null) catch return error.MatcherUnavailable;
         const matcher = opencv_shim.Matcher.init(alloc, api, &atlas, 4) catch

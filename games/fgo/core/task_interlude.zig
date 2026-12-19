@@ -1077,6 +1077,10 @@ const Runner = struct {
         }
         const profile = if (directive.force_safe) battle_mod.BattleProfile.safe else task_farm.battleProfile(self.opts.battle_profile);
         const result = task_farm.fightOnceFull(ctx, self.mode, self.cfg, &self.plan, self.opts.max_turn, profile, directive, if (self.strategies) |*s| s else null, self.opts.skip_story, self.progress);
+        if (result.aborted or ctx.isCancelled()) {
+            ctx.log("warn", "本场战斗被中止或取消，跳过撤退与失败记录并停止幕间");
+            return .failed;
+        }
         if (result.exceeded) {
             ctx.log("error", "单场回合数超限，停止幕间");
             return .failed;
@@ -1084,6 +1088,10 @@ const Runner = struct {
         if (!result.won) {
             if (self.stop_before_settle) {
                 ctx.log("error", "强化任务战斗败北，停止并保留现场");
+                return .failed;
+            }
+            if (!self.refresh() or !self.detect.isBattleDefeated()) {
+                ctx.log("error", "战斗未获胜且当前画面未识别到败北提示，停机保留现场（不盲点撤退或记录跳过）");
                 return .failed;
             }
             ctx.logf("warn", "本场败北，自动撤退并记录跳过: list='{s}' map='{s}'", .{
@@ -1606,6 +1614,7 @@ pub fn run(ctx: *context.Context, opts_in: task_farm.FarmOptions, progress: task
     }
 
     const limit = if (opts_in.max_challenges > 0) opts_in.max_challenges else 0;
+    var failed = false;
     while (!ctx.isCancelled() and (limit == 0 or r.completed < limit)) {
         var kind: EnterKind = undefined;
         if (selected_at_start) {
@@ -1616,29 +1625,49 @@ pub fn run(ctx: *context.Context, opts_in: task_farm.FarmOptions, progress: task
                 ctx.log("info", "已扫描幕间列表，没有可挑战的已开启幕间");
                 break;
             };
-            kind = r.enter(target) orelse break;
+            kind = r.enter(target) orelse {
+                failed = true;
+                break;
+            };
         }
 
         if (kind == .map) continue; // 进入专属地图不计次
-        if (kind == .map) continue; // 进入专属地图不计次
         var enter_battle = (kind == .battle);
         if (kind == .story) {
-            if (!r.clearDialogs()) break;
+            if (!r.clearDialogs()) {
+                failed = true;
+                break;
+            }
             if (opts_in.skip_story) {
                 // 幕间前段剧情播完可能直接接助战选择/战斗，必须允许跳出至战斗流而非干等到超时。
-                if (!r.skipDialogue(true)) break;
-            } else if (!r.waitStoryDone()) break;
-            if (!r.refresh()) break;
+                if (!r.skipDialogue(true)) {
+                    failed = true;
+                    break;
+                }
+            } else if (!r.waitStoryDone()) {
+                failed = true;
+                break;
+            }
+            if (!r.refresh()) {
+                failed = true;
+                break;
+            }
             enter_battle = r.detect.isChooseFriend() or r.detect.isBattleFormation() or
                 r.detect.isTurnBegin() or r.detect.areCommandCardsVisible() or
                 Runner.isInSettle(ctx, &r.detect);
             if (!enter_battle) {
-                if (!r.backToList()) break;
+                if (!r.backToList()) {
+                    failed = true;
+                    break;
+                }
             }
         }
         var retreated = false;
         if (enter_battle) {
-            if (!r.clearDialogs()) break;
+            if (!r.clearDialogs()) {
+                failed = true;
+                break;
+            }
             if (!r.handleRestrictedFormation()) {
                 if (r.skip_current) {
                     r.skip_current = false;
@@ -1646,17 +1675,27 @@ pub fn run(ctx: *context.Context, opts_in: task_farm.FarmOptions, progress: task
                     // 受限编队页 → 助战选择 → 关卡详情 → 列表：有界连续返回，
                     // 仅确认到中断弹窗模板时点「是」；再交给 reenterFromHome。
                     r.backOutToInterludeArea();
-                    if (!r.reenterFromHome(true)) break;
+                    if (!r.reenterFromHome(true)) {
+                        failed = true;
+                        break;
+                    }
                     continue;
                 }
+                failed = true;
                 break;
             }
             switch (r.fightAndSettle()) {
-                .failed => break,
+                .failed => {
+                    failed = true;
+                    break;
+                },
                 .retreated => {
                     retreated = true;
                     progress.set(progress.ptr, "败北撤退跳过中", r.completed);
-                    if (!r.exitToInterludeListAfterRetreat()) break;
+                    if (!r.exitToInterludeListAfterRetreat()) {
+                        failed = true;
+                        break;
+                    }
                 },
                 .skipped => {
                     r.skip_current = false;
@@ -1665,11 +1704,17 @@ pub fn run(ctx: *context.Context, opts_in: task_farm.FarmOptions, progress: task
                     // 受限编队页 → 助战选择 → 关卡详情 → 列表：有界连续返回，
                     // 仅确认到中断弹窗模板时点「是」；再交给 reenterFromHome。
                     r.backOutToInterludeArea();
-                    if (!r.reenterFromHome(true)) break;
+                    if (!r.reenterFromHome(true)) {
+                        failed = true;
+                        break;
+                    }
                 },
                 .won => {
                     r.battles += 1;
-                    if (!r.backToList()) break;
+                    if (!r.backToList()) {
+                        failed = true;
+                        break;
+                    }
                 },
             }
         }
@@ -1689,7 +1734,7 @@ pub fn run(ctx: *context.Context, opts_in: task_farm.FarmOptions, progress: task
     }
     ctx.logf("info", "幕间结束（完成 {d} 个，战斗 {d} 场）", .{ r.completed, r.battles });
     progress.set(progress.ptr, "已停止", r.completed);
-    return true;
+    return !failed and !ctx.isCancelled();
 }
 
 // ---- 选项与幂等语义单测（用户指定跑单测时才执行） ----

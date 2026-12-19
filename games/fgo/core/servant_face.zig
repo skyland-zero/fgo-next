@@ -274,9 +274,10 @@ pub fn fillTemplateEyeFeature(
     name: []const u8,
     out: []f32,
 ) bool {
+    _ = alloc;
     const store = ctx.deps.templates orelse return false;
-    const img = store.loadImage(name) catch return false;
-    defer alloc.free(img.pix);
+    var img = store.loadImage(name) catch return false;
+    defer img.deinit(store.allocator);
     const iw: f64 = @floatFromInt(img.width);
     const ih: f64 = @floatFromInt(img.height);
     const rel = maafgo_eye_region;
@@ -361,8 +362,8 @@ pub fn templateFeature(
         out.* = try alloc.alloc(f32, dim);
     }
     const store = ctx.deps.templates orelse return false;
-    const img = store.loadImage(name) catch return false;
-    defer alloc.free(img.pix);
+    var img = store.loadImage(name) catch return false;
+    defer img.deinit(store.allocator);
     const iw: f64 = @floatFromInt(img.width);
     const ih: f64 = @floatFromInt(img.height);
     return fillColorFeatureRect(

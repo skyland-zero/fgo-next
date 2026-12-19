@@ -13,6 +13,7 @@
 
 const std = @import("std");
 const context = @import("fgo_next").context;
+const list_scale = @import("list_scale.zig");
 const detect_mod = @import("detect.zig");
 const vision = @import("fgo_next").vision;
 const keys = @import("keys.zig");
@@ -107,7 +108,7 @@ pub fn parseStackCount(s: []const u8) ?i64 {
             if (last_pos == null or p > last_pos.?) last_pos = p;
         }
     }
-    const start = if (last_pos) |p| p + (if (s[p] == '×') @as(usize, 3) else 1) else 0;
+    const start = if (last_pos) |p| p + (if (std.mem.startsWith(u8, s[p..], "×")) @as(usize, "×".len) else 1) else 0;
     var digits: [32]u8 = undefined;
     var n: usize = 0;
     var i = start;
@@ -313,9 +314,11 @@ const Runner = struct {
         }
         // 主界面证据已确认 → 点礼物盒图标（MaaFgo target (429,671)，无弹窗前提）。
         for (0..3) |attempt| {
+            if (self.ctx.isCancelled()) return false;
             self.tapRect(gift_icon_center, "主界面礼物盒图标");
             self.sleep(1200);
             for (0..6) |_| {
+                if (self.ctx.isCancelled()) return false;
                 if (!self.refresh()) return false;
                 if (self.inGiftbox()) {
                     self.ctx.log("info", "已进入礼物盒界面");
@@ -339,6 +342,7 @@ const Runner = struct {
         const c = star_centers[idx];
         const roi = Rect{ .x = c.x - 30, .y = c.y - 30, .w = 60, .h = 60 };
         for (0..3) |_| {
+            if (self.ctx.isCancelled()) return false;
             if (!self.refresh()) return false;
             const hit = self.ctx.match(name, roi, th_button).found;
             const rgb = self.avgColor(roi);
@@ -384,6 +388,7 @@ const Runner = struct {
         // 面板可能保留上次滚动位置：先回顶（MaaFgo 筛上划），由已确认面板派生端点。
         for (0..3) |_| {
             const before = self.snapshot() orelse return false;
+            defer self.ctx.deps.allocator.free(before);
             const a = pointIn(filter_panel, 0.988, 0.5625); // MaaFgo 筛上划 (1089,400)→(1089,600)
             const b = pointIn(filter_panel, 0.988, 0.979);
             const n1 = vision.toNormalized(a.x, a.y);
@@ -392,6 +397,7 @@ const Runner = struct {
             self.sleep(700);
             if (!self.refresh()) return false;
             const after = self.snapshot() orelse return false;
+            defer self.ctx.deps.allocator.free(after);
             const img = self.ctx.frame().?;
             if (diffRatio(before, after, img.width, .{ .x = 180, .y = 130, .w = 920, .h = 460 }) < 0.002) break;
         }
@@ -533,6 +539,7 @@ const Runner = struct {
 
     fn handleClaim(self: *Runner) Claim {
         for (0..8) |_| {
+            if (self.ctx.isCancelled()) return .none;
             if (!self.refresh()) return .none;
             if (self.detect.isNetworkError()) {
                 self.ctx.log("warn", "网络错误，点击重连确认");
@@ -592,10 +599,11 @@ const Runner = struct {
         const scrolls: i64 = @max(0, self.opts.mail_scrolls_per_batch);
         const select_limit: i64 = std.math.clamp(self.opts.mail_max_select, 1, 99);
         for (0..@intCast(batches)) |batch| {
+            if (self.ctx.isCancelled()) return;
             var picked_total: i64 = 0;
             var still: usize = 0;
             var page: i64 = 0;
-            while (page <= scrolls) : (page += 1) {
+            while (page <= scrolls and !self.ctx.isCancelled()) : (page += 1) {
                 if (!self.refresh()) return;
                 if (self.holdingFull()) {
                     self.tapRect(gift_full_close_center, "持有上限关闭");
@@ -609,6 +617,7 @@ const Runner = struct {
                 picked_total += self.scanPage(select_limit - picked_total);
                 if (picked_total >= select_limit or page == scrolls) break;
                 const before = self.snapshot() orelse return;
+                defer self.ctx.deps.allocator.free(before);
                 const a = pointIn(list_region, 0.622, 0.711); // FGO-py mail 翻页 (400,600)→(400,200) 同域
                 const b = pointIn(list_region, 0.622, 0.061);
                 const n1 = vision.toNormalized(a.x, a.y);
@@ -617,6 +626,7 @@ const Runner = struct {
                 self.sleep(900);
                 if (!self.refresh()) return;
                 const after = self.snapshot() orelse return;
+                defer self.ctx.deps.allocator.free(after);
                 const img = self.ctx.frame().?;
                 if (diffRatio(before, after, img.width, list_region) < 0.01) {
                     still += 1;
@@ -646,6 +656,7 @@ const Runner = struct {
     fn runAll(self: *Runner) void {
         var streak: usize = 0;
         for (0..200) |_| {
+            if (self.ctx.isCancelled()) return;
             if (!self.refresh()) return;
             if (self.holdingFull()) {
                 self.tapRect(gift_full_close_center, "持有上限关闭");
@@ -700,7 +711,7 @@ pub fn run(ctx: *context.Context, opts_in: task_farm.FarmOptions, progress: task
     if (!r.navigateGiftbox()) return false;
     // 礼物盒列表同样有左下角图标大小切换：尽量切密排（状态无法确认时仅告警，
     // 本任务 OCR 列位按既有校准布局，密排适配待真机复核后收紧为强制）。
-    if (!ctx.ensureDenseList()) {
+    if (!list_scale.ensureDenseList(ctx)) {
         ctx.log("warn", "礼物盒列表未能确认密排（图标缩放按钮未识别），按当前布局继续（待真机校准）");
     }
     if (!r.applyFilter()) return false;
@@ -725,6 +736,7 @@ test "parseStackCount" {
     try std.testing.expectEqual(@as(?i64, 1), parseStackCount("睿智的业火 ×1"));
     try std.testing.expectEqual(@as(?i64, 41), parseStackCount("× 41"));
     try std.testing.expectEqual(@as(?i64, 320), parseStackCount("火×320"));
+    try std.testing.expectEqual(@as(?i64, 320), parseStackCount("火×320 剩1"));
     try std.testing.expect(parseStackCount("没有数字") == null);
 }
 
@@ -750,8 +762,17 @@ test "diffRatio 同帧为 0，改像素为正" {
     @memset(a, 0);
     @memset(b, 0);
     try std.testing.expectEqual(@as(f64, 0), diffRatio(a, b, 1280, list_region));
+    // ROI 外部变化不应计入差异。
     for (0..100) |y| {
         for (0..100) |x| {
+            const i = (y * 1280 + x) * 4;
+            b[i] = 255;
+        }
+    }
+    try std.testing.expectEqual(@as(f64, 0), diffRatio(a, b, 1280, list_region));
+    // ROI 内部（list_region: x>=73, y>=166）变化应计为正差异。
+    for (200..300) |y| {
+        for (200..300) |x| {
             const i = (y * 1280 + x) * 4;
             b[i] = 255;
         }

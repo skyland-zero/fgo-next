@@ -23,6 +23,7 @@ const HANDLE = std.os.windows.HANDLE;
 
 extern "kernel32" fn LoadLibraryExW(lpLibFileName: [*:0]const u16, hFile: ?HANDLE, dwFlags: u32) ?HANDLE;
 extern "kernel32" fn GetProcAddress(hModule: HANDLE, lpProcName: [*:0]const u8) usize;
+extern "kernel32" fn FreeLibrary(hLibModule: HANDLE) i32;
 
 const LOAD_WITH_ALTERED_SEARCH_PATH: u32 = 0x0000_0008;
 
@@ -80,6 +81,7 @@ fn loadNemu(allocator: std.mem.Allocator, io: std.Io, lib_path: []const u8) devi
     defer allocator.free(path16);
 
     const lib = LoadLibraryExW(path16.ptr, null, LOAD_WITH_ALTERED_SEARCH_PATH) orelse return error.DeviceUnavailable;
+    errdefer _ = FreeLibrary(lib);
     const hexec: HANDLE = lib;
     var api: Api = undefined;
     api.connect = try bindOrFail(FnConnect, hexec, "nemu_connect");
@@ -558,6 +560,9 @@ pub const MuMuDevice = struct {
     root: []const u8,
 
     mu: std.Io.Mutex = .init,
+    /// 手势/按键序列锁（锁序固定 input_mu -> mu）：sleep 期间释放 mu，
+    /// 避免 500–620 ms 滑动阻塞 capture_display，同时保证单次 IPC 调用仍串行。
+    input_mu: std.Io.Mutex = .init,
     width: i32 = 0,
     height: i32 = 0,
 
@@ -678,7 +683,7 @@ pub const MuMuDevice = struct {
             if (std.fmt.bufPrint(&buf, "nemu_capture_display(探测尺寸) 返回 {d}", .{ret})) |m| self.setLastErrorCopy(m) else |_| {}
             return error.DeviceUnavailable;
         }
-        if (w <= 0 or h <= 0) {
+        if (w <= 0 or h <= 0 or w > 20000 or h > 20000) {
             self.setLastErrorCopy("nemu 返回无效分辨率");
             return error.BadFrame;
         }
@@ -695,7 +700,9 @@ pub const MuMuDevice = struct {
         while (attempt < 2) : (attempt += 1) {
             const w: u32 = @intCast(self.width);
             const h: u32 = @intCast(self.height);
-            const total: usize = @as(usize, w) * h * 4;
+            const wh = std.math.mul(usize, w, h) catch return error.BadFrame;
+            const total = std.math.mul(usize, wh, 4) catch return error.BadFrame;
+            const buf_len_i32 = std.math.cast(i32, total) orelse return error.BadFrame;
             if (dst.width != w or dst.height != h or dst.pix.len != total) {
                 const fresh = allocator.alloc(u8, total) catch return error.OutOfMemory;
                 if (dst.pix.len > 0) allocator.free(dst.pix);
@@ -705,14 +712,14 @@ pub const MuMuDevice = struct {
             }
             var cw: i32 = self.width;
             var ch: i32 = self.height;
-            const ret = api.capture_display(self.handle, disp, @intCast(dst.pix.len), &cw, &ch, dst.pix.ptr);
+            const ret = api.capture_display(self.handle, disp, buf_len_i32, &cw, &ch, dst.pix.ptr);
             if (ret != 0) {
                 var buf: [96]u8 = undefined;
                 if (std.fmt.bufPrint(&buf, "nemu_capture_display 返回 {d}", .{ret})) |m| self.setLastErrorCopy(m) else |_| {}
                 return error.DeviceUnavailable;
             }
             if (cw == self.width and ch == self.height) return;
-            if (cw <= 0 or ch <= 0) {
+            if (cw <= 0 or ch <= 0 or cw > 20000 or ch > 20000) {
                 self.setLastErrorCopy("nemu 返回无效分辨率");
                 return error.BadFrame;
             }
@@ -752,21 +759,32 @@ pub const MuMuDevice = struct {
         try self.captureIntoLocked(allocator, dst);
     }
 
-    /// 整段手势在 mu 内完成：down → move 插值（仍是 touch_down）→ 可选终点保持 → up；中途失败也补 up。
-    fn touchGestureLocked(self: *MuMuDevice, x1: f64, y1: f64, x2: f64, y2: f64, ms: i32, hold_ms: i32) device.CallError!void {
-        const api = self.api.?;
-        try self.probeSizeLocked();
-        const disp = self.resolveDisplayLocked();
-        const pointer: i32 = 1; // MuMu 从 1 开始（MAA 同款换算）
-        const ax = device_adb.normToPx(x1, self.width);
-        const ay = device_adb.normToPx(y1, self.height);
-        const bx = device_adb.normToPx(x2, self.width);
-        const by = device_adb.normToPx(y2, self.height);
+    /// 整段手势在 input_mu 内串行化（防止多手势交错），每次 IPC 调用单独持 mu，
+    /// sleep 期间释放 mu 让 capture_display 不被 500–620 ms 滑动阻塞。
+    fn touchGesture(self: *MuMuDevice, x1: f64, y1: f64, x2: f64, y2: f64, ms: i32, hold_ms: i32) device.CallError!void {
+        const api = self.api orelse return error.DeviceUnavailable;
+        self.input_mu.lockUncancelable(self.io);
+        defer self.input_mu.unlock(self.io);
 
-        var up_err: ?device.CallError = null;
-        if (api.touch_down(self.handle, disp, pointer, ax, ay) != 0) {
-            self.setLastErrorCopy("nemu touch_down 失败");
-            return error.DeviceUnavailable;
+        var disp: u32 = 0;
+        var ax: i32 = 0;
+        var ay: i32 = 0;
+        var bx: i32 = 0;
+        var by: i32 = 0;
+        const pointer: i32 = 1; // MuMu 从 1 开始（MAA 同款换算）
+        {
+            self.mu.lockUncancelable(self.io);
+            defer self.mu.unlock(self.io);
+            try self.probeSizeLocked();
+            disp = self.resolveDisplayLocked();
+            ax = device_adb.normToPx(x1, self.width);
+            ay = device_adb.normToPx(y1, self.height);
+            bx = device_adb.normToPx(x2, self.width);
+            by = device_adb.normToPx(y2, self.height);
+            if (api.touch_down(self.handle, disp, pointer, ax, ay) != 0) {
+                self.setLastErrorCopy("nemu touch_down 失败");
+                return error.DeviceUnavailable;
+            }
         }
         if (ms > 0) {
             const steps: i32 = @max(2, @divTrunc(ms, 16));
@@ -775,57 +793,58 @@ pub const MuMuDevice = struct {
                 const t = @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(steps));
                 const cx: i32 = @intFromFloat(@as(f64, @floatFromInt(ax)) + (@as(f64, @floatFromInt(bx)) - @as(f64, @floatFromInt(ax))) * t);
                 const cy: i32 = @intFromFloat(@as(f64, @floatFromInt(ay)) + (@as(f64, @floatFromInt(by)) - @as(f64, @floatFromInt(ay))) * t);
+                self.mu.lockUncancelable(self.io);
                 _ = api.touch_down(self.handle, disp, pointer, cx, cy);
+                self.mu.unlock(self.io);
                 self.io.sleep(std.Io.Duration.fromMilliseconds(16), .awake) catch {};
             }
         }
         if (hold_ms > 0) {
             self.io.sleep(std.Io.Duration.fromMilliseconds(hold_ms), .awake) catch {};
         }
+        self.mu.lockUncancelable(self.io);
+        defer self.mu.unlock(self.io);
         if (api.touch_up(self.handle, disp, pointer) != 0) {
-            up_err = error.DeviceUnavailable;
             self.setLastErrorCopy("nemu touch_up 失败");
+            return error.DeviceUnavailable;
         }
-        if (up_err) |e| return e;
     }
 
     fn tapFn(ptr: *anyopaque, x: f64, y: f64) device.CallError!void {
-        const self = selfOf(ptr);
-        self.mu.lockUncancelable(self.io);
-        defer self.mu.unlock(self.io);
-        try self.touchGestureLocked(x, y, x, y, 0, 0);
+        return selfOf(ptr).touchGesture(x, y, x, y, 0, 0);
     }
 
     fn swipeFn(ptr: *anyopaque, x1: f64, y1: f64, x2: f64, y2: f64, ms: i32) device.CallError!void {
-        const self = selfOf(ptr);
-        self.mu.lockUncancelable(self.io);
-        defer self.mu.unlock(self.io);
-        try self.touchGestureLocked(x1, y1, x2, y2, ms, 0);
+        return selfOf(ptr).touchGesture(x1, y1, x2, y2, ms, 0);
     }
 
     fn swipeHoldFn(ptr: *anyopaque, x1: f64, y1: f64, x2: f64, y2: f64, ms: i32, hold_ms: i32) device.CallError!void {
-        const self = selfOf(ptr);
-        self.mu.lockUncancelable(self.io);
-        defer self.mu.unlock(self.io);
-        try self.touchGestureLocked(x1, y1, x2, y2, ms, hold_ms);
+        return selfOf(ptr).touchGesture(x1, y1, x2, y2, ms, hold_ms);
     }
 
     fn keyFn(ptr: *anyopaque, android_key: i32) device.CallError!void {
         const self = selfOf(ptr);
         const api = self.api orelse return error.DeviceUnavailable;
-        self.mu.lockUncancelable(self.io);
-        defer self.mu.unlock(self.io);
+        self.input_mu.lockUncancelable(self.io);
+        defer self.input_mu.unlock(self.io);
 
         const linux_key = mapAndroidKey(android_key) orelse blk: {
             std.debug.print("[warn] MuMu 未知 Android 按键码 {d}，直传\n", .{android_key});
             break :blk android_key;
         };
-        const disp = self.resolveDisplayLocked();
-        if (api.key_down(self.handle, disp, linux_key) != 0) {
-            self.setLastErrorCopy("nemu key_down 失败");
-            return error.DeviceUnavailable;
+        var disp: u32 = 0;
+        {
+            self.mu.lockUncancelable(self.io);
+            defer self.mu.unlock(self.io);
+            disp = self.resolveDisplayLocked();
+            if (api.key_down(self.handle, disp, linux_key) != 0) {
+                self.setLastErrorCopy("nemu key_down 失败");
+                return error.DeviceUnavailable;
+            }
         }
         self.io.sleep(std.Io.Duration.fromMilliseconds(30), .awake) catch {};
+        self.mu.lockUncancelable(self.io);
+        defer self.mu.unlock(self.io);
         if (api.key_up(self.handle, disp, linux_key) != 0) {
             self.setLastErrorCopy("nemu key_up 失败");
             return error.DeviceUnavailable;

@@ -632,16 +632,23 @@ fn hsvOrangeRatio(ctx: *context.Context, roi: Rect) f64 {
     return @as(f64, @floatFromInt(count)) / @as(f64, @floatFromInt(total));
 }
 
+const AnchorPt = struct {
+    dx: u16,
+    dy: u16,
+    r: f32,
+    g: f32,
+    b: f32,
+};
+
 const Anchor = struct {
     w: usize,
     h: usize,
-    rgb: []f32,
-    mask: []bool,
+    /// 仅保存非绿幕有效像素，消除 anchorScore 内层 mask 分支与逐像素越界检查。
+    pts: []AnchorPt,
     norm: f64,
 
     fn deinit(self: *Anchor, alloc: std.mem.Allocator) void {
-        alloc.free(self.rgb);
-        alloc.free(self.mask);
+        alloc.free(self.pts);
         self.* = undefined;
     }
 };
@@ -650,45 +657,48 @@ fn loadAnchor(ctx: *context.Context) !Anchor {
     const alloc = ctx.deps.allocator;
     var img = try ctx.templateImage("inventory/rarity1_0");
     defer img.deinit(alloc);
-    const n: usize = @as(usize, img.width) * img.height;
-    const rgb = try alloc.alloc(f32, n * 3);
-    errdefer alloc.free(rgb);
-    const mask = try alloc.alloc(bool, n);
-    errdefer alloc.free(mask);
+    var pts: std.ArrayList(AnchorPt) = .empty;
+    errdefer pts.deinit(alloc);
     var norm_sq: f64 = 0;
-    for (0..n) |i| {
-        const p = img.pix[i * 4 ..][0..3];
-        const green = p[1] >= 250 and p[0] <= 5 and p[2] <= 5;
-        mask[i] = !green;
-        for (0..3) |c| {
-            const x: f32 = if (green) 0 else @floatFromInt(p[c]);
-            rgb[i * 3 + c] = x;
-            norm_sq += @as(f64, x) * x;
+    for (0..img.height) |yy| {
+        for (0..img.width) |xx| {
+            const p = img.pix[(yy * img.width + xx) * 4 ..][0..3];
+            const green = p[1] >= 250 and p[0] <= 5 and p[2] <= 5;
+            if (green) continue;
+            const rf: f32 = @floatFromInt(p[0]);
+            const gf: f32 = @floatFromInt(p[1]);
+            const bf: f32 = @floatFromInt(p[2]);
+            norm_sq += @as(f64, rf) * rf + @as(f64, gf) * gf + @as(f64, bf) * bf;
+            try pts.append(alloc, .{
+                .dx = @intCast(xx),
+                .dy = @intCast(yy),
+                .r = rf,
+                .g = gf,
+                .b = bf,
+            });
         }
     }
     if (norm_sq <= 0) return error.EmptyMask;
-    return .{ .w = img.width, .h = img.height, .rgb = rgb, .mask = mask, .norm = @sqrt(norm_sq) };
+    return .{ .w = img.width, .h = img.height, .pts = try pts.toOwnedSlice(alloc), .norm = @sqrt(norm_sq) };
 }
 
 /// MaaFgo TM_CCORR_NORMED（带绿幕 mask）的单点分数。
 fn anchorScore(a: *const Anchor, frame: *const vision.RgbaImage, ox: i32, oy: i32) f64 {
+    if (ox < 0 or oy < 0) return 0;
+    const ux: usize = @intCast(ox);
+    const uy: usize = @intCast(oy);
+    if (ux + a.w > frame.width or uy + a.h > frame.height) return 0;
+    const row_bytes: usize = @as(usize, frame.width) * 4;
+    const base = frame.pix[uy * row_bytes + ux * 4 ..];
     var num: f64 = 0;
     var den: f64 = 0;
-    for (0..a.h) |yy| {
-        const fy: usize = @intCast(oy + @as(i32, @intCast(yy)));
-        if (fy >= frame.height) return 0;
-        for (0..a.w) |xx| {
-            const idx = yy * a.w + xx;
-            if (!a.mask[idx]) continue;
-            const fx: usize = @intCast(ox + @as(i32, @intCast(xx)));
-            if (fx >= frame.width) return 0;
-            const p = frame.pix[(fy * frame.width + fx) * 4 ..][0..3];
-            for (0..3) |c| {
-                const iv: f64 = @floatFromInt(p[c]);
-                num += @as(f64, a.rgb[idx * 3 + c]) * iv;
-                den += iv * iv;
-            }
-        }
+    for (a.pts) |pt| {
+        const off = @as(usize, pt.dy) * row_bytes + @as(usize, pt.dx) * 4;
+        const ir: f64 = @floatFromInt(base[off + 0]);
+        const ig: f64 = @floatFromInt(base[off + 1]);
+        const ib: f64 = @floatFromInt(base[off + 2]);
+        num += @as(f64, pt.r) * ir + @as(f64, pt.g) * ig + @as(f64, pt.b) * ib;
+        den += ir * ir + ig * ig + ib * ib;
     }
     if (den <= 0) return 0;
     return num / (a.norm * @sqrt(den));
@@ -1442,7 +1452,7 @@ fn writeEquipOutput(ctx: *context.Context, path: []const u8, observed: *const st
     defer alloc.free(bytes);
     const tmp = std.fmt.allocPrint(alloc, "{s}.tmp", .{path}) catch return false;
     defer alloc.free(tmp);
-    if (std.mem.lastIndexOfScalar(u8, path, '/')) |slash| {
+    if (std.mem.lastIndexOfAny(u8, path, "/\\")) |slash| {
         std.Io.Dir.cwd().createDirPath(io, path[0..slash]) catch {};
     }
     var f = std.Io.Dir.cwd().createFile(io, tmp, .{}) catch return false;
@@ -1468,7 +1478,7 @@ fn scanEquips(ctx: *context.Context, db: *const EquipDb, anchor: *const Anchor, 
     var pages: i64 = 0;
     var bottom_streak: usize = 0;
     var content_streak: usize = 0;
-    var prev_sig: ?Signature = null;
+    var null_streak: usize = 0;
     var complete = false;
     ctx.logf("info", "开始礼装库扫描：模式 {s}，上限 {d} 页，输出 {s}", .{ if (bond) "仅羁绊" else "全部四五星", max_pages, path });
 
@@ -1481,9 +1491,15 @@ fn scanEquips(ctx: *context.Context, db: *const EquipDb, anchor: *const Anchor, 
             if (!refreshOk(ctx) or !smallIconsVisible(ctx)) return false;
         }
         const origins = (rowOrigins(ctx, alloc, anchor) catch return false) orelse {
+            null_streak += 1;
+            if (null_streak >= 10) {
+                ctx.log("error", "连续 10 次未识别到礼装网格相位，停机");
+                return false;
+            }
             _ = ctx.sleepMs(800);
             continue;
         };
+        null_streak = 0;
         defer alloc.free(origins);
         var hits = equipStableHits(ctx, db, origins, alloc, anchor) catch return false;
         var it = hits.valueIterator();
@@ -1503,11 +1519,18 @@ fn scanEquips(ctx: *context.Context, db: *const EquipDb, anchor: *const Anchor, 
         }
 
         const bottom = scrollThumbBottom(ctx, alloc) catch null;
+        if (bottom != null and bottom.? >= 690) bottom_streak += 1 else bottom_streak = 0;
+        const before_sig = pageSignature(ctx, alloc) catch null;
+        const s = vision.toNormalized(1204, equip_swipe_top);
+        const e = vision.toNormalized(1204, equip_swipe_bottom);
+        ctx.swipe(s.x, s.y, e.x, e.y, 400) catch {};
+        _ = ctx.sleepMs(900);
+        if (!refreshOk(ctx)) return false;
+        const after_sig = pageSignature(ctx, alloc) catch null;
         var diff: f64 = 1;
-        if (prev_sig) |*sig| {
-            if (pageSignature(ctx, alloc) catch null) |s| diff = Signature.diffMean(sig, &s);
+        if (before_sig) |*bs| {
+            if (after_sig) |*as| diff = Signature.diffMean(bs, as);
         }
-        if (bottom != null and bottom.? >= 705) bottom_streak += 1 else bottom_streak = 0;
         if (diff <= 0.012) content_streak += 1 else content_streak = 0;
         if (bottom_streak >= 3 and content_streak >= 3) {
             complete = true;
@@ -1518,11 +1541,6 @@ fn scanEquips(ctx: *context.Context, db: *const EquipDb, anchor: *const Anchor, 
             complete = true;
             break;
         }
-        const s = vision.toNormalized(1204, equip_swipe_top);
-        const e = vision.toNormalized(1204, equip_swipe_bottom);
-        ctx.swipe(s.x, s.y, e.x, e.y, 400) catch {};
-        _ = ctx.sleepMs(900);
-        prev_sig = pageSignature(ctx, alloc) catch null;
     }
     if (!complete) ctx.log("warn", "礼装扫描未在页数上限内确认到底，输出标记为未完成");
     progress.set(progress.ptr, "已停止", pages);
@@ -1572,7 +1590,7 @@ fn writeOutput(ctx: *context.Context, path: []const u8, observed: *const std.Str
 
     const tmp = std.fmt.allocPrint(alloc, "{s}.tmp", .{path}) catch return false;
     defer alloc.free(tmp);
-    if (std.mem.lastIndexOfScalar(u8, path, '/')) |slash| {
+    if (std.mem.lastIndexOfAny(u8, path, "/\\")) |slash| {
         const dir = path[0..slash];
         std.Io.Dir.cwd().createDirPath(io, dir) catch {};
     }
@@ -1605,7 +1623,7 @@ fn scanServants(ctx: *context.Context, db: *const Db, anchor: *const Anchor, opt
     var pages: i64 = 0;
     var bottom_streak: usize = 0;
     var content_streak: usize = 0;
-    var prev_sig: ?Signature = null;
+    var null_streak: usize = 0;
     var complete = false;
     ctx.logf("info", "开始从者库扫描：上限 {d} 页，输出 {s}", .{ max_pages, path });
 
@@ -1624,10 +1642,16 @@ fn scanServants(ctx: *context.Context, db: *const Db, anchor: *const Anchor, opt
             ctx.logf("error", "行相位识别失败: {s}", .{@errorName(err)});
             return false;
         } orelse {
+            null_streak += 1;
+            if (null_streak >= 10) {
+                ctx.log("error", "连续 10 次未识别到星级网格相位，停机");
+                return false;
+            }
             ctx.log("warn", "未识别到星级网格相位，等待画面稳定后重试");
             _ = ctx.sleepMs(800);
             continue;
         };
+        null_streak = 0;
         defer alloc.free(origins);
         var hits = stableHits(ctx, db, origins, alloc, anchor) catch |err| {
             ctx.logf("error", "头像识别失败: {s}", .{@errorName(err)});
@@ -1651,26 +1675,27 @@ fn scanServants(ctx: *context.Context, db: *const Db, anchor: *const Anchor, opt
         }
 
         const bottom = scrollThumbBottom(ctx, alloc) catch null;
-        var diff: f64 = 1;
-        if (prev_sig) |*sig| {
-            const now = pageSignature(ctx, alloc) catch null;
-            if (now) |s| diff = Signature.diffMean(sig, &s);
-        }
-        if (bottom != null and bottom.? >= 705) {
+        if (bottom != null and bottom.? >= 690) {
             bottom_streak += 1;
         } else {
             bottom_streak = 0;
+        }
+        const before_sig = pageSignature(ctx, alloc) catch null;
+        const s = vision.toNormalized(1204, 560);
+        const e = vision.toNormalized(1204, 310);
+        ctx.swipe(s.x, s.y, e.x, e.y, 1000) catch {};
+        _ = ctx.sleepMs(1200);
+        if (!refreshOk(ctx)) return false;
+        const after_sig = pageSignature(ctx, alloc) catch null;
+        var diff: f64 = 1;
+        if (before_sig) |*bs| {
+            if (after_sig) |*as| diff = Signature.diffMean(bs, as);
         }
         if (diff <= 0.012) content_streak += 1 else content_streak = 0;
         if (bottom_streak >= 3 and content_streak >= 3) {
             complete = true;
             break;
         }
-        const s = vision.toNormalized(1204, 560);
-        const e = vision.toNormalized(1204, 310);
-        ctx.swipe(s.x, s.y, e.x, e.y, 1000) catch {};
-        _ = ctx.sleepMs(1200);
-        prev_sig = pageSignature(ctx, alloc) catch null;
     }
 
     if (!complete) {
@@ -2112,7 +2137,7 @@ fn writeRosterFile(ctx: *context.Context, path: []const u8, records: *const std.
 
     const tmp = std.fmt.allocPrint(alloc, "{s}.tmp", .{path}) catch return false;
     defer alloc.free(tmp);
-    if (std.mem.lastIndexOfScalar(u8, path, '/')) |slash| {
+    if (std.mem.lastIndexOfAny(u8, path, "/\\")) |slash| {
         const dir = path[0..slash];
         std.Io.Dir.cwd().createDirPath(io, dir) catch {};
     }
@@ -2192,7 +2217,7 @@ fn jsonValI64(v: std.json.Value) i64 {
 }
 
 /// 读取断点检查点并恢复已完成从者（kind 不符/文件不存在/损坏时返回 0，忽略检查点）。
-fn loadRosterCheckpoint(ctx: *context.Context, path: []const u8, records: *std.StringHashMap(RosterRecord)) usize {
+fn loadRosterCheckpoint(ctx: *context.Context, str_alloc: std.mem.Allocator, path: []const u8, records: *std.StringHashMap(RosterRecord)) usize {
     const alloc = ctx.deps.allocator;
     const io = ctx.deps.io;
     const ck = checkpointPathAlloc(alloc, path) catch return 0;
@@ -2263,10 +2288,10 @@ fn loadRosterCheckpoint(ctx: *context.Context, path: []const u8, records: *std.S
             else => {},
         };
 
-        const id = alloc.dupe(u8, id_s) catch continue;
-        const name = alloc.dupe(u8, name_s) catch continue;
-        const class_name = alloc.dupe(u8, class_s) catch continue;
-        const tmpl = alloc.dupe(u8, tmpl_s) catch continue;
+        const id = str_alloc.dupe(u8, id_s) catch continue;
+        const name = str_alloc.dupe(u8, name_s) catch continue;
+        const class_name = str_alloc.dupe(u8, class_s) catch continue;
+        const tmpl = str_alloc.dupe(u8, tmpl_s) catch continue;
         const rec = RosterRecord{
             .id = id,
             .collection_no = @intCast(collection_no),
@@ -2423,13 +2448,16 @@ fn scanRosterServants(ctx: *context.Context, db: *const Db, anchor: *const Ancho
 
     var records: std.StringHashMap(RosterRecord) = .init(alloc);
     defer records.deinit();
-    const resumed = loadRosterCheckpoint(ctx, path, &records);
+    var cp_arena = std.heap.ArenaAllocator.init(alloc);
+    defer cp_arena.deinit();
+    const resumed = loadRosterCheckpoint(ctx, cp_arena.allocator(), path, &records);
     if (resumed > 0) ctx.logf("info", "从检查点恢复 {d} 名已完成从者", .{resumed});
 
     var pages: i64 = 0;
     var total_hits: usize = 0;
     var zero_streak: usize = 0;
     var scroll_streak: usize = 0;
+    var null_streak: usize = 0;
     var complete = false;
     var early_stop = false;
 
@@ -2444,10 +2472,16 @@ fn scanRosterServants(ctx: *context.Context, db: *const Db, anchor: *const Ancho
             ctx.logf("error", "行相位识别失败: {s}", .{@errorName(err)});
             return false;
         } orelse {
+            null_streak += 1;
+            if (null_streak >= 10) {
+                ctx.log("error", "连续 10 次未识别到星级网格相位，停机");
+                return false;
+            }
             ctx.log("warn", "未识别到星级网格相位，等待画面稳定后重试");
             _ = ctx.sleepMs(800);
             continue;
         };
+        null_streak = 0;
         defer alloc.free(origins);
         var hits = stableHits(ctx, db, origins, alloc, anchor) catch |err| {
             ctx.logf("error", "头像识别失败: {s}", .{@errorName(err)});
@@ -2647,4 +2681,35 @@ pub fn run(ctx: *context.Context, opts: task_farm.FarmOptions, progress: task_fa
 test "inventory-scan 选项默认值" {
     const opts = task_farm.FarmOptions{};
     try std.testing.expect(@as(i64, opts.inventory_max_pages) >= 1);
+}
+
+test "anchorScore 仅统计非绿幕像素且越界返回 0" {
+    const alloc = std.testing.allocator;
+    const pts = [_]AnchorPt{
+        .{ .dx = 0, .dy = 0, .r = 255, .g = 0, .b = 0 },
+        .{ .dx = 1, .dy = 1, .r = 0, .g = 0, .b = 255 },
+    };
+    const a = Anchor{
+        .w = 2,
+        .h = 2,
+        .pts = @constCast(&pts),
+        .norm = @sqrt(@as(f64, 255 * 255 + 255 * 255)),
+    };
+    const pix = try alloc.alloc(u8, 4 * 4 * 4);
+    defer alloc.free(pix);
+    @memset(pix, 0);
+    // 在 (1,1) 放置匹配像素；(2,1) 填满亮绿（被 mask 跳过不应拉低分数）。
+    const p00 = (1 * 4 + 1) * 4;
+    pix[p00 + 0] = 255;
+    pix[p00 + 3] = 255;
+    const p10 = (1 * 4 + 2) * 4;
+    pix[p10 + 1] = 255;
+    pix[p10 + 3] = 255;
+    const p11 = (2 * 4 + 2) * 4;
+    pix[p11 + 2] = 255;
+    pix[p11 + 3] = 255;
+    const frame = vision.RgbaImage{ .width = 4, .height = 4, .pix = pix };
+    try std.testing.expectApproxEqAbs(@as(f64, 1.0), anchorScore(&a, &frame, 1, 1), 1e-12);
+    try std.testing.expectEqual(@as(f64, 0.0), anchorScore(&a, &frame, 3, 1));
+    try std.testing.expectEqual(@as(f64, 0.0), anchorScore(&a, &frame, -1, 0));
 }

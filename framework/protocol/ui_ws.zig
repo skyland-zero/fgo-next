@@ -33,16 +33,22 @@ fn nowMs(io: std.Io) i64 {
     return @intCast(@divTrunc(std.Io.Timestamp.now(io, .awake).toNanoseconds(), 1_000_000));
 }
 
-fn sendText(session: *Session, text: []const u8) void {
+fn sendText(session: *Session, text: []const u8) bool {
     session.write_mutex.lockUncancelable(session.engine.io);
     defer session.write_mutex.unlock(session.engine.io);
-    session.ws.writeMessage(text, .text) catch {};
+    session.ws.writeMessage(text, .text) catch {
+        session.stop.store(true, .release);
+        return false;
+    };
+    return true;
 }
 
 fn sendPong(session: *Session, data: []const u8) void {
     session.write_mutex.lockUncancelable(session.engine.io);
     defer session.write_mutex.unlock(session.engine.io);
-    session.ws.writeMessage(data, .pong) catch {};
+    session.ws.writeMessage(data, .pong) catch {
+        session.stop.store(true, .release);
+    };
 }
 
 fn sendResultError(session: *Session, id: i64, message: []const u8) void {
@@ -52,7 +58,7 @@ fn sendResultError(session: *Session, id: i64, message: []const u8) void {
     w.print("{{\"v\":1,\"type\":\"result\",\"id\":{d},\"ok\":false,\"error\":\"", .{id}) catch return;
     api.writeJsonStringContent(w, message) catch return;
     w.writeAll("\"}") catch return;
-    sendText(session, aw.writer.buffered());
+    _ = sendText(session, aw.writer.buffered());
 }
 
 fn sendResultRaw(session: *Session, id: i64, raw_json: []const u8) void {
@@ -66,15 +72,15 @@ fn sendResultRaw(session: *Session, id: i64, raw_json: []const u8) void {
         w.writeAll(raw_json) catch return;
     }
     w.writeAll("}") catch return;
-    sendText(session, aw.writer.buffered());
+    _ = sendText(session, aw.writer.buffered());
 }
 
-fn sendFrame(session: *Session) void {
-    if (!session.frames_enabled.load(.acquire)) return;
+fn sendFrame(session: *Session) bool {
+    if (!session.frames_enabled.load(.acquire)) return false;
     var seq: u64 = 0;
-    const jpg = session.engine.latestFrameCopy(&seq) orelse return;
+    const jpg = session.engine.latestFrameCopy(&seq) orelse return false;
     defer session.engine.allocator.free(jpg);
-    if (seq == session.last_frame_seq.load(.monotonic)) return;
+    if (seq == session.last_frame_seq.load(.monotonic)) return false;
     session.last_frame_seq.store(seq, .monotonic);
     var header: [9]u8 = undefined;
     header[0] = 1;
@@ -82,29 +88,33 @@ fn sendFrame(session: *Session) void {
     var bufs = [2][]const u8{ header[0..], jpg };
     session.write_mutex.lockUncancelable(session.engine.io);
     defer session.write_mutex.unlock(session.engine.io);
-    session.ws.writeMessageVec(&bufs, .binary) catch {};
+    session.ws.writeMessageVec(&bufs, .binary) catch {
+        session.stop.store(true, .release);
+        return false;
+    };
+    return true;
 }
 
-fn sendEvent(session: *Session, seq: u64, event: []const u8, data: []const u8) void {
+fn sendEvent(session: *Session, seq: u64, event: []const u8, data: []const u8) bool {
     var aw = std.Io.Writer.Allocating.init(alloc);
     defer aw.deinit();
     const w = &aw.writer;
-    w.print("{{\"v\":1,\"type\":\"event\",\"seq\":{d},\"event\":\"", .{seq}) catch return;
-    api.writeJsonStringContent(w, event) catch return;
-    w.writeAll("\",\"data\":") catch return;
+    w.print("{{\"v\":1,\"type\":\"event\",\"seq\":{d},\"event\":\"", .{seq}) catch return false;
+    api.writeJsonStringContent(w, event) catch return false;
+    w.writeAll("\",\"data\":") catch return false;
     if (data.len == 0) {
-        w.writeAll("null") catch return;
+        w.writeAll("null") catch return false;
     } else {
-        w.writeAll(data) catch return;
+        w.writeAll(data) catch return false;
     }
-    w.writeAll("}") catch return;
-    sendText(session, aw.writer.buffered());
+    w.writeAll("}") catch return false;
+    return sendText(session, aw.writer.buffered());
 }
 
 fn sendHello(session: *Session, last_seq: u64) void {
     const out = std.fmt.allocPrint(alloc, "{{\"v\":1,\"type\":\"hello\",\"protocol\":{d},\"server\":\"automation\",\"seq\":{d}}}", .{ api.protocol_version, last_seq }) catch return;
     defer alloc.free(out);
-    sendText(session, out);
+    _ = sendText(session, out);
 }
 
 fn sendSnapshot(session: *Session, last_seq: u64) void {
@@ -122,7 +132,7 @@ fn sendSnapshot(session: *Session, last_seq: u64) void {
     w.writeAll(",\"tasks\":") catch return;
     w.writeAll(tasks) catch return;
     w.writeAll("}") catch return;
-    sendText(session, aw.writer.buffered());
+    _ = sendText(session, aw.writer.buffered());
 }
 
 fn eventLoop(session: *Session, start_seq: u64) void {
@@ -132,25 +142,28 @@ fn eventLoop(session: *Session, start_seq: u64) void {
         if (session.engine.waitEventAfter(cursor, alloc, 1000)) |maybe| {
             if (maybe) |ev| {
                 defer alloc.free(ev.data);
+                var sent = false;
                 if (std.mem.eql(u8, ev.event, "frame")) {
-                    if (session.frames_enabled.load(.acquire)) sendFrame(session);
+                    if (session.frames_enabled.load(.acquire)) sent = sendFrame(session);
                 } else if (std.mem.eql(u8, ev.event, "log")) {
-                    if (session.logs_enabled.load(.acquire)) sendEvent(session, ev.id, ev.event, ev.data);
+                    if (session.logs_enabled.load(.acquire)) sent = sendEvent(session, ev.id, ev.event, ev.data);
                 } else {
-                    sendEvent(session, ev.id, ev.event, ev.data);
+                    sent = sendEvent(session, ev.id, ev.event, ev.data);
                 }
                 cursor = ev.id;
-                last_heartbeat = nowMs(session.engine.io);
-                continue;
+                if (sent) {
+                    last_heartbeat = nowMs(session.engine.io);
+                    continue;
+                }
+                if (session.stop.load(.acquire)) break;
             }
         } else |_| {
-            // 引擎关闭或事件等待失败：退出推送线程，读线程会因连接关闭自然结束。
-            session.engine.io.sleep(.fromMilliseconds(200), .awake) catch {};
-            continue;
+            // 引擎关闭或事件等待失败：退出推送线程。
+            break;
         }
         const now = nowMs(session.engine.io);
         if (now - last_heartbeat >= 5000) {
-            sendText(session, "{\"v\":1,\"type\":\"ping\"}");
+            if (!sendText(session, "{\"v\":1,\"type\":\"ping\"}")) break;
             last_heartbeat = now;
         }
     }
@@ -247,9 +260,9 @@ fn handleText(session: *Session, text: []const u8) void {
         sendResultRaw(session, id, raw);
     } else if (std.mem.eql(u8, cmd, "devices")) {
         const raw = session.engine.devicesJson(alloc) catch {
-            const msg = session.engine.lastErrorDup(alloc) catch "devices unavailable";
-            defer alloc.free(msg);
-            sendResultError(session, id, msg);
+            const owned_msg = session.engine.lastErrorDup(alloc) catch null;
+            defer if (owned_msg) |m| alloc.free(m);
+            sendResultError(session, id, owned_msg orelse "devices unavailable");
             return;
         };
         defer alloc.free(raw);
@@ -257,9 +270,9 @@ fn handleText(session: *Session, text: []const u8) void {
     } else if (std.mem.eql(u8, cmd, "connect")) {
         const serial = argString(args, "serial") orelse "";
         session.engine.connect(serial) catch {
-            const msg = session.engine.lastErrorDup(alloc) catch "connect failed";
-            defer alloc.free(msg);
-            sendResultError(session, id, msg);
+            const owned_msg = session.engine.lastErrorDup(alloc) catch null;
+            defer if (owned_msg) |m| alloc.free(m);
+            sendResultError(session, id, owned_msg orelse "connect failed");
             return;
         };
         sendResultRaw(session, id, "{\"ok\":true}");
@@ -278,9 +291,9 @@ fn handleText(session: *Session, text: []const u8) void {
         };
         defer alloc.free(args_json);
         session.engine.startTaskJson(task_id, interval, args_json) catch {
-            const msg = session.engine.lastErrorDup(alloc) catch "start failed";
-            defer alloc.free(msg);
-            sendResultError(session, id, msg);
+            const owned_msg = session.engine.lastErrorDup(alloc) catch null;
+            defer if (owned_msg) |m| alloc.free(m);
+            sendResultError(session, id, owned_msg orelse "start failed");
             return;
         };
         sendResultRaw(session, id, "{\"ok\":true}");
@@ -370,9 +383,9 @@ fn handleText(session: *Session, text: []const u8) void {
     } else if (std.mem.eql(u8, cmd, "capture")) {
         var seq: u64 = 0;
         const jpg = session.engine.captureFresh(&seq) catch {
-            const msg = session.engine.lastErrorDup(alloc) catch "capture failed";
-            defer alloc.free(msg);
-            sendResultError(session, id, msg);
+            const owned_msg = session.engine.lastErrorDup(alloc) catch null;
+            defer if (owned_msg) |m| alloc.free(m);
+            sendResultError(session, id, owned_msg orelse "capture failed");
             return;
         };
         defer alloc.free(jpg);

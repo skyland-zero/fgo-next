@@ -25,7 +25,7 @@ pub fn handle(eng: *engine_mod.Engine, body: *std.http.BodyWriter, last_event_id
     var cursor: u64 = blk: {
         if (last_event_id) |lid| {
             const oldest = eng.oldestEventId();
-            if (lid + 1 < oldest) break :blk oldest - 1;
+            if (oldest > 0 and lid < oldest - 1) break :blk oldest - 1;
             break :blk lid;
         }
         break :blk eng.lastEventId();
@@ -42,30 +42,28 @@ pub fn handle(eng: *engine_mod.Engine, body: *std.http.BodyWriter, last_event_id
         try flushBoth(body);
     }
 
-    var idle_seconds: u64 = 0;
+    var last_write_ms: i64 = @intCast(@divTrunc(std.Io.Timestamp.now(eng.io, .awake).toNanoseconds(), 1_000_000));
     while (true) {
         if (eng.waitEventAfter(cursor, alloc, 1000)) |maybe| {
             if (maybe) |ev| {
                 defer alloc.free(ev.data);
-                // 未显式订阅帧的 SSE 客户端只关心日志/状态，跳过 frame 事件避免无谓转发。
-                if (std.mem.eql(u8, ev.event, "frame") and !frames_enabled) {
-                    cursor = ev.id;
+                cursor = ev.id;
+                // 未显式订阅帧的 SSE 客户端只关心日志/状态，跳过 frame 事件时仍按时间检查心跳。
+                if (!(std.mem.eql(u8, ev.event, "frame") and !frames_enabled)) {
+                    try body.writer.print("id: {d}\nevent: {s}\ndata: {s}\n\n", .{ ev.id, ev.event, ev.data });
+                    try flushBoth(body);
+                    last_write_ms = @intCast(@divTrunc(std.Io.Timestamp.now(eng.io, .awake).toNanoseconds(), 1_000_000));
                     continue;
                 }
-                try body.writer.print("id: {d}\nevent: {s}\ndata: {s}\n\n", .{ ev.id, ev.event, ev.data });
-                try flushBoth(body);
-                cursor = ev.id;
-                idle_seconds = 0;
-                continue;
             }
         } else |_| {
             return;
         }
-        idle_seconds += 1;
-        if (idle_seconds >= 5) {
+        const now_ms: i64 = @intCast(@divTrunc(std.Io.Timestamp.now(eng.io, .awake).toNanoseconds(), 1_000_000));
+        if (now_ms - last_write_ms >= 5000) {
             try body.writer.writeAll(": hb\n\n");
             try flushBoth(body);
-            idle_seconds = 0;
+            last_write_ms = now_ms;
         }
     }
 }

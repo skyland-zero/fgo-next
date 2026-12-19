@@ -78,12 +78,20 @@ pub const Runtime = struct {
     io: std.Io,
     vm: ?svm.Vm = null,
     arena: std.heap.ArenaAllocator,
+    /// 回合级 patch arena：每次 applyTurn 重置，防止长回合战斗在 self.arena 中无限累积。
+    turn_arena: std.heap.ArenaAllocator,
     source_path: []u8 = &.{},
     rule_count: usize = 0,
     snapshot_hash: u64 = 0,
     has_snapshot: bool = false,
     has_failed_hash: bool = false,
     last_failed_hash: u64 = 0,
+    /// 最近一次成功加载的 (custom_path, manifest+全部 bundle 路径与 mtime/size) 摘要；
+    /// refreshCtx 未变化时跳过整包读盘与哈希。
+    stat_sig: u64 = 0,
+    has_stat_sig: bool = false,
+    stat_custom_path: []u8 = &.{},
+    stat_paths: std.ArrayList([]u8) = .empty,
     read_failure_logged: bool = false,
     last_ctx: ?*context.Context = null,
     active_id: []const u8 = "",
@@ -95,7 +103,17 @@ pub const Runtime = struct {
             .allocator = allocator,
             .io = io,
             .arena = std.heap.ArenaAllocator.init(allocator),
+            .turn_arena = std.heap.ArenaAllocator.init(allocator),
         };
+    }
+
+    fn clearStatCache(self: *Runtime) void {
+        if (self.stat_custom_path.len > 0) self.allocator.free(self.stat_custom_path);
+        self.stat_custom_path = &.{};
+        for (self.stat_paths.items) |p| self.allocator.free(p);
+        self.stat_paths.clearRetainingCapacity();
+        self.has_stat_sig = false;
+        self.stat_sig = 0;
     }
 
     pub fn deinit(self: *Runtime) void {
@@ -103,6 +121,9 @@ pub const Runtime = struct {
         self.vm = null;
         if (self.source_path.len > 0) self.allocator.free(self.source_path);
         self.source_path = &.{};
+        self.clearStatCache();
+        self.stat_paths.deinit(self.allocator);
+        self.turn_arena.deinit();
         self.arena.deinit();
         self.* = undefined;
     }
@@ -134,7 +155,105 @@ pub const Runtime = struct {
         _ = self.refreshInternal(ctx, custom_path, tdir);
     }
 
+    fn currentStatSig(self: *const Runtime, custom_path: []const u8) ?u64 {
+        if (!self.has_stat_sig or self.vm == null) return null;
+        if (!std.mem.eql(u8, self.stat_custom_path, custom_path)) return null;
+        if (self.stat_paths.items.len == 0) return null;
+        var h: u64 = 14695981039346656037;
+        for (self.stat_paths.items) |p| {
+            const st = std.Io.Dir.cwd().statFile(self.io, p, .{}) catch return null;
+            hashUpdate(&h, p);
+            const mtime_ns: i96 = st.mtime.toNanoseconds();
+            hashUpdate(&h, std.mem.asBytes(&mtime_ns));
+            hashUpdate(&h, std.mem.asBytes(&st.size));
+        }
+        return h;
+    }
+
+    fn saveStatCache(self: *Runtime, custom_path: []const u8, src: *const LoadedSource) void {
+        var next_paths: std.ArrayList([]u8) = .empty;
+        errdefer {
+            for (next_paths.items) |p| self.allocator.free(p);
+            next_paths.deinit(self.allocator);
+        }
+        const next_custom = self.allocator.dupe(u8, custom_path) catch return;
+        errdefer self.allocator.free(next_custom);
+        var h: u64 = 14695981039346656037;
+        if (src.has_manifest) {
+            const st = std.Io.Dir.cwd().statFile(self.io, src.label, .{}) catch {
+                self.allocator.free(next_custom);
+                return;
+            };
+            const mp = self.allocator.dupe(u8, src.label) catch {
+                self.allocator.free(next_custom);
+                return;
+            };
+            next_paths.append(self.allocator, mp) catch {
+                self.allocator.free(mp);
+                self.allocator.free(next_custom);
+                return;
+            };
+            hashUpdate(&h, mp);
+            const mtime_ns: i96 = st.mtime.toNanoseconds();
+            hashUpdate(&h, std.mem.asBytes(&mtime_ns));
+            hashUpdate(&h, std.mem.asBytes(&st.size));
+            const base_dir = std.Io.Dir.path.dirname(src.label) orelse ".";
+            for (src.bundles) |b| {
+                const full = std.fs.path.join(self.allocator, &.{ base_dir, b.file }) catch {
+                    for (next_paths.items) |p| self.allocator.free(p);
+                    next_paths.deinit(self.allocator);
+                    self.allocator.free(next_custom);
+                    return;
+                };
+                const bst = std.Io.Dir.cwd().statFile(self.io, full, .{}) catch {
+                    self.allocator.free(full);
+                    for (next_paths.items) |p| self.allocator.free(p);
+                    next_paths.deinit(self.allocator);
+                    self.allocator.free(next_custom);
+                    return;
+                };
+                next_paths.append(self.allocator, full) catch {
+                    self.allocator.free(full);
+                    for (next_paths.items) |p| self.allocator.free(p);
+                    next_paths.deinit(self.allocator);
+                    self.allocator.free(next_custom);
+                    return;
+                };
+                hashUpdate(&h, full);
+                const bm: i96 = bst.mtime.toNanoseconds();
+                hashUpdate(&h, std.mem.asBytes(&bm));
+                hashUpdate(&h, std.mem.asBytes(&bst.size));
+            }
+        } else {
+            const st = std.Io.Dir.cwd().statFile(self.io, src.label, .{}) catch {
+                self.allocator.free(next_custom);
+                return;
+            };
+            const mp = self.allocator.dupe(u8, src.label) catch {
+                self.allocator.free(next_custom);
+                return;
+            };
+            next_paths.append(self.allocator, mp) catch {
+                self.allocator.free(mp);
+                self.allocator.free(next_custom);
+                return;
+            };
+            hashUpdate(&h, mp);
+            const mtime_ns: i96 = st.mtime.toNanoseconds();
+            hashUpdate(&h, std.mem.asBytes(&mtime_ns));
+            hashUpdate(&h, std.mem.asBytes(&st.size));
+        }
+        self.clearStatCache();
+        self.stat_custom_path = next_custom;
+        self.stat_paths = next_paths;
+        self.stat_sig = h;
+        self.has_stat_sig = true;
+    }
+
     fn refreshInternal(self: *Runtime, ctx: ?*context.Context, custom_path: []const u8, templates_dir: []const u8) bool {
+        if (self.currentStatSig(custom_path)) |sig| {
+            if (sig == self.stat_sig) return true;
+        }
         var diag: LoadDiag = .{};
         var src = self.loadSource(custom_path, templates_dir, &diag) catch |err| {
             if (ctx) |c| {
@@ -152,7 +271,10 @@ pub const Runtime = struct {
         defer src.deinit();
         self.read_failure_logged = false;
 
-        if (self.has_snapshot and self.vm != null and self.snapshot_hash == src.hash) return true;
+        if (self.has_snapshot and self.vm != null and self.snapshot_hash == src.hash) {
+            self.saveStatCache(custom_path, &src);
+            return true;
+        }
         if (self.has_failed_hash and self.last_failed_hash == src.hash) return false;
 
         const had_vm = self.vm != null;
@@ -168,6 +290,7 @@ pub const Runtime = struct {
             }
             return false;
         };
+        self.saveStatCache(custom_path, &src);
         if (ctx) |c| {
             c.techLogf("info", "{s}关卡策略包: {d} 条策略 ({s})", .{
                 if (had_vm) "热更新" else "已加载",
@@ -303,19 +426,7 @@ pub const Runtime = struct {
     }
 
     fn installSource(self: *Runtime, src: *const LoadedSource, diag: *LoadDiag) !void {
-        // compile-only 语法校验：整个策略包复用单一 JSRuntime/JSContext。
-        var val = svm.SyntaxValidator.init(self.allocator) catch |err| {
-            diag.set("策略校验 VM 初始化失败（{s}；检查 flow_quickjs.dll）", .{@errorName(err)});
-            return err;
-        };
-        defer val.deinit();
-        for (src.bundles) |b| {
-            var syntax_err: [512]u8 = undefined;
-            if (!val.check(b.source, b.file, &syntax_err)) {
-                diag.set("策略包 {s} 语法校验失败: {s}", .{ b.file, std.mem.sliceTo(&syntax_err, 0) });
-                return error.InvalidBundleSyntax;
-            }
-        }
+        // 直接在独立临时 VM 上 eval（失败由 errdefer 丢弃，不影响旧 VM），消除 SyntaxValidator 双倍编译。
         var vm = svm.Vm.init(self.allocator, self.io, .{}) catch |err| {
             diag.set("策略 VM 初始化失败（{s}；检查 flow_quickjs.dll）", .{@errorName(err)});
             return err;
@@ -455,7 +566,7 @@ pub const Runtime = struct {
         return null;
     }
 
-    fn requestPatch(self: *Runtime, ctx: *context.Context, hook_name: []const u8, state_json: []const u8) ?types.DirectivePatch {
+    fn requestPatch(self: *Runtime, ctx: *context.Context, hook_name: []const u8, state_json: []const u8, patch_alloc: std.mem.Allocator) ?types.DirectivePatch {
         const vm = if (self.vm) |*v| v else return null;
         if (self.active_id.len == 0) return null;
         var tmp = std.heap.ArenaAllocator.init(self.allocator);
@@ -496,7 +607,7 @@ pub const Runtime = struct {
         const patch_v = obj.get("patch") orelse return null;
         if (patch_v == .null) return null;
         var diag: types.Diag = .{};
-        const patch = types.parsePatch(self.arena.allocator(), patch_v, &diag) catch {
+        const patch = types.parsePatch(patch_alloc, patch_v, &diag) catch {
             ctx.techLogf("error", "[TS] 策略 {s} {s} patch 非法: {s}", .{ self.active_id, hook_name, diag.text() });
             return null;
         };
@@ -520,14 +631,14 @@ pub const Runtime = struct {
     /// 战斗开始 hook：一次性合并进 directive（之后作为 base_directive 生效）。
     pub fn applyBattleStart(self: *Runtime, ctx: *context.Context, directive: *types.BattleDirective) void {
         if (!self.hasOnBattleStart()) return;
-        const patch = self.requestPatch(ctx, "onBattleStart", self.info_json) orelse return;
+        const patch = self.requestPatch(ctx, "onBattleStart", self.info_json, self.arena.allocator()) orelse return;
         if (types.applyPatch(directive, patch)) self.logPatch(ctx, "onBattleStart", directive);
     }
 
     /// 波次开始 hook：应用并返回 patch 供调用方在后续回合重放；返回 null 表示不改。
     pub fn invokeWaveStart(self: *Runtime, ctx: *context.Context, state_json: []const u8, directive: *types.BattleDirective) ?types.DirectivePatch {
         if (!self.hasOnWaveStart()) return null;
-        const patch = self.requestPatch(ctx, "onWaveStart", state_json) orelse return null;
+        const patch = self.requestPatch(ctx, "onWaveStart", state_json, self.arena.allocator()) orelse return null;
         if (types.applyPatch(directive, patch)) self.logPatch(ctx, "onWaveStart", directive);
         return patch;
     }
@@ -535,7 +646,8 @@ pub const Runtime = struct {
     /// 回合开始 hook：仅影响当前回合（下一回合由 applyStageDirective 从 base 重建后重新调用）。
     pub fn applyTurn(self: *Runtime, ctx: *context.Context, state_json: []const u8, directive: *types.BattleDirective) void {
         if (!self.hasOnTurn()) return;
-        const patch = self.requestPatch(ctx, "onTurn", state_json) orelse return;
+        _ = self.turn_arena.reset(.retain_capacity);
+        const patch = self.requestPatch(ctx, "onTurn", state_json, self.turn_arena.allocator()) orelse return;
         if (types.applyPatch(directive, patch)) self.logPatch(ctx, "onTurn", directive);
     }
 };
@@ -611,7 +723,10 @@ const dispatch_prelude_js =
     \\    var b = globalThis.__fgoStrategyBundles;
     \\    return Array.isArray(b) ? b : [];
     \\  }
+    \\  var cachedEntries = null;
+    \\  var cachedById = null;
     \\  function list() {
+    \\    if (cachedEntries) return cachedEntries;
     \\    var out = [];
     \\    var bs = bundles();
     \\    for (var i = 0; i < bs.length; i++) {
@@ -619,6 +734,7 @@ const dispatch_prelude_js =
     \\      if (!Array.isArray(arr)) continue;
     \\      for (var j = 0; j < arr.length; j++) out.push({ strategy: arr[j], category: bs[i].category || "general" });
     \\    }
+    \\    cachedEntries = out;
     \\    return out;
     \\  }
     \\  function cloneArray(v) { return Array.isArray(v) ? v.slice() : []; }
@@ -698,7 +814,13 @@ const dispatch_prelude_js =
     \\        if (!s || typeof s !== "object") continue;
     \\        if (typeof s.match === "function") {
     \\          var ok = false;
-    \\          try { ok = !!s.match(info); } catch (err) { throw new Error("strategy " + s.id + " match failed: " + (err && err.message ? err.message : String(err))); }
+    \\          try {
+    \\            var matched = s.match(info);
+    \\            if (matched && (typeof matched === "object" || typeof matched === "function") && typeof matched.then === "function") {
+    \\              throw new Error("async strategy match is not supported");
+    \\            }
+    \\            ok = !!matched;
+    \\          } catch (err) { throw new Error("strategy " + s.id + " match failed: " + (err && err.message ? err.message : String(err))); }
     \\          if (!ok) continue;
     \\        }
     \\        var hasKeys = Array.isArray(s.keys) && s.keys.length > 0;
@@ -711,11 +833,16 @@ const dispatch_prelude_js =
     \\    return null;
     \\  }
     \\  function findByStrategyId(id) {
-    \\    var entries = list();
-    \\    for (var i = 0; i < entries.length; i++) {
-    \\      if (entries[i].strategy && entries[i].strategy.id === id) return entries[i].strategy;
+    \\    if (!cachedById) {
+    \\      var map = Object.create(null);
+    \\      var entries = list();
+    \\      for (var i = 0; i < entries.length; i++) {
+    \\        var s = entries[i].strategy;
+    \\        if (s && typeof s.id === "string" && s.id.length > 0 && !(s.id in map)) map[s.id] = s;
+    \\      }
+    \\      cachedById = map;
     \\    }
-    \\    return null;
+    \\    return cachedById[id] || null;
     \\  }
     \\  function handle(req) {
     \\    if (!req || typeof req !== "object") return { ok: false, error: "request must be an object" };
@@ -724,9 +851,7 @@ const dispatch_prelude_js =
     \\      var errs = validate();
     \\      if (errs.length > 0) return { ok: false, error: errs.join("; ") };
     \\      var entries = list();
-    \\      var ids = [];
-    \\      for (var i = 0; i < entries.length; i++) ids.push(entries[i].strategy.id);
-    \\      return { ok: true, count: entries.length, ids: ids };
+    \\      return { ok: true, count: entries.length };
     \\    }
     \\    if (op === "match") {
     \\      var found = findMatch(req);
@@ -742,6 +867,9 @@ const dispatch_prelude_js =
     \\      if (typeof fn !== "function") return { ok: false, error: "hook not defined: " + hook };
     \\      try {
     \\        var patch = fn.call(s, req.state);
+    \\        if (patch && (typeof patch === "object" || typeof patch === "function") && typeof patch.then === "function") {
+    \\          return { ok: false, error: "async strategy hook is not supported: " + hook };
+    \\        }
     \\        if (patch === undefined || patch === null) return { ok: true, patch: null };
     \\        return { ok: true, patch: patch };
     \\      } catch (err) {

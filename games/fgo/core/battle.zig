@@ -131,10 +131,12 @@ fn applyTurnHookDecision(self: *Battle, ctx: *context.Context, raw: []const u8) 
                 self.opts.profile = .fast;
                 self.classic.profile = .fast;
                 self.smart.profile = .fast;
+                if (self.plan_turn) |*pt| pt.profile = .fast;
             } else if (std.mem.eql(u8, val.string, "safe")) {
                 self.opts.profile = .safe;
                 self.classic.profile = .safe;
                 self.smart.profile = .safe;
+                if (self.plan_turn) |*pt| pt.profile = .safe;
             } else {
                 ctx.log("error", "流程 onTurn.profile 仅支持 fast/safe，停止战斗");
                 return .failed;

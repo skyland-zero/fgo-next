@@ -177,19 +177,20 @@ pub fn probe(ctx: *const context.Context, alloc: Allocator, screen_is_ap_recover
     var body_raw: []const u8 = "";
     var title_raw: []const u8 = "";
     var button_raw: []const u8 = "";
+    const ocr_alloc = ctx.deps.allocator;
     if (ctx.ocrTextBatch(&probe_rois)) |batch| {
         body_raw = batch[0];
         title_raw = batch[1];
         button_raw = batch[2];
-        alloc.free(batch);
+        ocr_alloc.free(batch);
     } else |_| {
         body_raw = ctx.ocrText(probe_rois[0]) catch "";
         title_raw = ctx.ocrText(probe_rois[1]) catch "";
         button_raw = ctx.ocrText(probe_rois[2]) catch "";
     }
-    defer if (body_raw.len > 0) alloc.free(body_raw);
-    defer if (title_raw.len > 0) alloc.free(title_raw);
-    defer if (button_raw.len > 0) alloc.free(button_raw);
+    defer if (body_raw.len > 0) ocr_alloc.free(body_raw);
+    defer if (title_raw.len > 0) ocr_alloc.free(title_raw);
+    defer if (button_raw.len > 0) ocr_alloc.free(button_raw);
 
     const body = try compact(alloc, body_raw);
     defer alloc.free(body);

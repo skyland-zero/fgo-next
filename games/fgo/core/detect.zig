@@ -79,6 +79,7 @@ pub const Detect = struct {
     card_order: [max_chunk_cache_entries]i32 = @splat(0),
     card_order_len: usize = 0,
     coarse: [16]?CoarseTmpl = @splat(null),
+    coarse_epoch: u64 = 0,
 
     const max_chunk_cache_entries: usize = 24;
 
@@ -211,16 +212,33 @@ pub const Detect = struct {
 
     const CoarseRoi = struct { w: usize, h: usize };
 
+    fn clearCoarse(self: *Detect) void {
+        const alloc = self.ctx.deps.allocator;
+        for (&self.coarse) |*slot| {
+            if (slot.*) |*e| {
+                alloc.free(e.name);
+                alloc.free(e.rgb);
+                if (e.mask) |m| alloc.free(m);
+            }
+            slot.* = null;
+        }
+    }
+
     /// 取（或首次构建）模板的 1/3 粗模板缓存：不透明或含足够全不透明 3×3 块的带掩膜模板均支持
     /// （稀疏细描边模板返回 null 走精确匹配）；构建时优先复用已有 raw，已释放则临时解码，不 pin 缓存。
     fn coarseEntry(self: *const Detect, name: []const u8) ?*const CoarseTmpl {
         const me = @constCast(self);
+        const store = self.ctx.deps.templates orelse return null;
+        const ep = store.evictionEpoch();
+        if (ep != me.coarse_epoch) {
+            me.clearCoarse();
+            me.coarse_epoch = ep;
+        }
         for (&me.coarse) |*slot| {
             if (slot.*) |*e| {
                 if (std.mem.eql(u8, e.name, name)) return e;
             }
         }
-        const store = self.ctx.deps.templates orelse return null;
         const alloc = self.ctx.deps.allocator;
         var temp_img = store.loadImage(name) catch return null;
         defer temp_img.deinit(alloc);
@@ -1872,11 +1890,16 @@ pub const Detect = struct {
         }
         if (has_unknown) {
             const grp = self.getCardGroup();
-            for (0..5) |i| {
-                if (unknown_mask[i]) out[i] = 3 + grp[i];
-            }
+            applyCardGroupFallback(&out, unknown_mask, grp);
         }
         return out;
+    }
+
+    /// 把 getCardGroup() 的簇号回填到未识别从者的卡位；255 等失败哨兵跳过，防止 3 + grp u8 溢出。
+    pub fn applyCardGroupFallback(out: *[5]u8, unknown_mask: [5]bool, grp: [5]u8) void {
+        for (0..5) |i| {
+            if (unknown_mask[i] and grp[i] < 252) out[i] = 3 + grp[i];
+        }
     }
 
     /// 场上第 pos 位从者的职阶（125% 档模板；无命中 null）。
@@ -2312,8 +2335,13 @@ test "敌方选中态：蓝框颜色判据与上下尖 ROI 同时命中" {
     defer detect.deinit();
     setupDetectFrame(alloc, &store, &ctx);
     const frame = &ctx.frame_img.?;
+    // 蓝框颜色判据不能用全彩伪随机噪声底纹（约 11% 随机像素落入青蓝色相区会淹没 min_hits=30）。
+    // 改用中性深灰底 + 红色负样本块模拟未选中画面。
+    fillRect(frame, rr(0, 0, 1280, 720), .{ 40, 40, 40 });
+    fillRect(frame, Detect.single_row_target_rois[1].top, .{ 255, 30, 30 });
+    fillRect(frame, Detect.single_row_target_rois[1].left, .{ 255, 30, 30 });
 
-    // 未选中：初始噪声帧不应误判（允许偶发噪声 0~1 像素，远低于阈值）。
+    // 未选中：深灰底与红色负样本均不应误判。
     for (0..3) |pos| try std.testing.expect(!detect.isEnemyTargeted(pos));
 
     // 仅上尖命中而无左尖不算选中。
@@ -2333,4 +2361,13 @@ test "敌方选中态：蓝框颜色判据与上下尖 ROI 同时命中" {
     fillRect(frame, Detect.double_row_target_rois[4].left, .{ 44, 118, 207 });
     try std.testing.expect(detect.isEnemyTargeted(4));
     try std.testing.expect(!detect.isEnemyTargeted(5));
+}
+
+test "applyCardGroupFallback 遇到 255 失败哨兵不溢出" {
+    var out = [_]u8{ 0, 1, 2, 0, 1 };
+    const unknown = [_]bool{ true, false, true, true, true };
+    const grp = [_]u8{ 255, 0, 252, 2, 0 };
+    Detect.applyCardGroupFallback(&out, unknown, grp);
+    // 255 与 252 被跳过保持原值；known 位不变；有效簇号 0..251 映射为 3 + grp。
+    try std.testing.expectEqualSlices(u8, &.{ 0, 1, 2, 5, 3 }, &out);
 }

@@ -12,6 +12,7 @@ const context = @import("fgo_next").context;
 const detect_mod = @import("detect.zig");
 const keys = @import("keys.zig");
 const vision = @import("fgo_next").vision;
+const templates_mod = @import("fgo_next").templates;
 const mystic_code = @import("mystic_code.zig");
 
 pub const Config = struct {
@@ -947,17 +948,45 @@ fn detectCeMlbStar(img: *const vision.RgbaImage, hit_y: i32) bool {
     return gold_px >= 10 and peak_px >= 5;
 }
 
-fn scanCardCraftEssence(ctx: *const context.Context, card: *ScannedCard) void {
-    const store = ctx.deps.templates orelse return;
-    const img = ctx.frame() orelse return;
+const CePrecomp = struct {
+    spec: SupportCeSpec,
+    tmpl: *const vision.Template,
+    coarse: CeTemplateStats,
+    fine: ?CeTemplateStats,
+};
+
+fn buildCePrecomp(store: *templates_mod.TemplateStore, out: *[support_ce_catalog.len]?CePrecomp) void {
+    for (support_ce_catalog, 0..) |spec, i| {
+        const tmpl = store.loadPinned(spec.tmpl) catch {
+            out[i] = null;
+            continue;
+        };
+        const coarse = computeCeTemplateStats(tmpl, 4) orelse {
+            out[i] = null;
+            continue;
+        };
+        out[i] = .{
+            .spec = spec,
+            .tmpl = tmpl,
+            .coarse = coarse,
+            .fine = computeCeTemplateStats(tmpl, 2),
+        };
+    }
+}
+
+fn scanCardCraftEssence(
+    img: *const vision.RgbaImage,
+    precomp: []const ?CePrecomp,
+    card: *ScannedCard,
+) void {
     if (card.hit.y + 132 > @as(i32, @intCast(img.height))) return;
     card.ce_mlb = detectCeMlbStar(img, card.hit.y);
 
     var best_score: f64 = 0.68;
     var best_spec: ?SupportCeSpec = null;
-    for (support_ce_catalog) |spec| {
-        const tmpl = store.loadPinned(spec.tmpl) catch continue;
-        const coarse_stats = computeCeTemplateStats(tmpl, 4) orelse continue;
+    for (precomp) |entry_opt| {
+        const entry = entry_opt orelse continue;
+        const tmpl = entry.tmpl;
         var coarse_best: f64 = -1;
         var best_fx: i32 = 55;
         var best_fy: i32 = card.hit.y + 89;
@@ -965,7 +994,7 @@ fn scanCardCraftEssence(ctx: *const context.Context, card: *ScannedCard) void {
         while (dy <= 94) : (dy += 2) {
             var fx: i32 = 54;
             while (fx <= 62) : (fx += 2) {
-                const s = ceStripeNccWithStats(img, tmpl, &coarse_stats, fx, card.hit.y + dy, 4);
+                const s = ceStripeNccWithStats(img, tmpl, &entry.coarse, fx, card.hit.y + dy, 4);
                 if (s > coarse_best) {
                     coarse_best = s;
                     best_fx = fx;
@@ -974,7 +1003,7 @@ fn scanCardCraftEssence(ctx: *const context.Context, card: *ScannedCard) void {
             }
         }
         if (coarse_best < 0.54) continue;
-        const fine_stats = computeCeTemplateStats(tmpl, 2) orelse continue;
+        const fine_stats = entry.fine orelse continue;
         var ox: i32 = best_fx - 1;
         while (ox <= best_fx + 1) : (ox += 1) {
             var oy: i32 = best_fy - 1;
@@ -982,7 +1011,7 @@ fn scanCardCraftEssence(ctx: *const context.Context, card: *ScannedCard) void {
                 const fine = ceStripeNccWithStats(img, tmpl, &fine_stats, ox, oy, 2);
                 if (fine > best_score) {
                     best_score = fine;
-                    best_spec = spec;
+                    best_spec = entry.spec;
                 }
             }
         }
@@ -1057,6 +1086,11 @@ fn scanVisibleSupportCards(
         }
         alloc.free(ocr);
     }
+
+    // 整屏共享预计算礼装模板与粗/细统计（避免每张卡重复锁 TemplateStore 与重算 22 个礼装统计）。
+    var ce_precomp: [support_ce_catalog.len]?CePrecomp = @splat(null);
+    if (ctx.deps.templates) |store| buildCePrecomp(store, &ce_precomp);
+    const ce_frame = ctx.frame();
 
     // 第二阶段：整屏可见卡片的姓名/NP/等级/技能一次批 OCR（同宽 ROI 跨卡片成组）。
     var prim_rois: std.ArrayList(vision.Rect) = .empty;
@@ -1153,7 +1187,7 @@ fn scanVisibleSupportCards(
                     card.skills_ten = tens;
                 }
             }
-            scanCardCraftEssence(ctx, &card);
+            if (ce_frame) |img| scanCardCraftEssence(img, &ce_precomp, &card);
             card.score = scoreServantCandidate(&card, team, srows, mrows);
         }
         out[count] = card;
@@ -1216,14 +1250,14 @@ fn chooseManualServant(
             var y_scan: i32 = 160;
             while (y_scan + 45 <= 720) {
                 const hit = detect.findSupportRef(.{ .x = 1050, .y = y_scan, .w = 165, .h = 720 - y_scan }) orelse break;
-                const name_y = hit.y + 42;
+                const name_y = hit.y + 62;
                 if (name_y + 20 <= 720) {
                     var pair: [2]vision.Rect = undefined;
-                    pair[0] = .{ .x = 340, .y = name_y, .w = 300, .h = @min(34, 720 - name_y) };
+                    pair[0] = .{ .x = 230, .y = name_y, .w = 520, .h = @min(34, 720 - name_y) };
                     var pair_n: usize = 1;
-                    const np_y = hit.y + 77;
+                    const np_y = hit.y + 99;
                     if (np_y + 18 <= 720) {
-                        pair[1] = .{ .x = 340, .y = np_y, .w = 350, .h = @min(34, 720 - np_y) };
+                        pair[1] = .{ .x = 360, .y = np_y, .w = 440, .h = @min(30, 720 - np_y) };
                         pair_n = 2;
                     }
                     var pair_got: [2]?[]u8 = .{ null, null };
@@ -1528,37 +1562,32 @@ pub fn choose(ctx: *context.Context, detect: *detect_mod.Detect, cfg: *const Con
             }
 
             if (best) |b| {
+                // 切 tab 或翻页后绝不能直接点击旧坐标 b.hit：回到对应 tab 重扫当前帧并按 collection_no 核验命中。
                 if (b.tab) |bt| {
-                    if (activeSupportTab(ctx) != bt) {
-                        switchTab(ctx, bt);
-                        var back_cards: [4]ScannedCard = undefined;
-                        const bn = scanVisibleSupportCards(ctx, detect, lrows, srows, mrows, team_mod.cache(ctx), &back_cards);
-                        var top_pick: ?ScannedCard = null;
-                        for (back_cards[0..bn]) |c| {
-                            if (top_pick == null or c.score > top_pick.?.score) top_pick = c;
-                        }
-                        if (top_pick) |tp| {
-                            team_mod.cache(ctx).support_np_lv = @intCast(std.math.clamp(tp.np_lv, 1, 5));
-                            team_mod.cache(ctx).support_skills_ten = @intCast(std.math.clamp(tp.skills_ten, 0, 3));
-                            ctx.techLogf("info", "智能助战选人：需求={s} 择优「{s}」(宝{d}/Lv{d}/310:{d}/{s}{s}, 分={d})", .{
-                                needLabel(team_mod.cache(ctx).need), tp.name, tp.np_lv, tp.card_lv, tp.skills_ten,
-                                if (tp.ce_name.len > 0) tp.ce_name else "未录礼装",
-                                if (tp.ce_mlb) "[满破]" else "",
-                                tp.score,
-                            });
-                            return tapSupportCardHit(ctx, tp.hit);
-                        }
-                    }
+                    if (activeSupportTab(ctx) != bt) switchTab(ctx, bt);
                 }
-                team_mod.cache(ctx).support_np_lv = @intCast(std.math.clamp(b.np_lv, 1, 5));
-                team_mod.cache(ctx).support_skills_ten = @intCast(std.math.clamp(b.skills_ten, 0, 3));
-                ctx.techLogf("info", "智能助战选人：需求={s} 择优「{s}」(宝{d}/Lv{d}/310:{d}/{s}{s}, 分={d})", .{
-                    needLabel(team_mod.cache(ctx).need), b.name, b.np_lv, b.card_lv, b.skills_ten,
-                    if (b.ce_name.len > 0) b.ce_name else "未录礼装",
-                    if (b.ce_mlb) "[满破]" else "",
-                    b.score,
-                });
-                return tapSupportCardHit(ctx, b.hit);
+                var live_cards: [4]ScannedCard = undefined;
+                const ln = scanVisibleSupportCards(ctx, detect, lrows, srows, mrows, team_mod.cache(ctx), &live_cards);
+                var live_pick: ?ScannedCard = null;
+                for (live_cards[0..ln]) |c| {
+                    if (b.collection_no != 0 and c.collection_no == b.collection_no) {
+                        live_pick = c;
+                        break;
+                    }
+                    if (live_pick == null or c.score > live_pick.?.score) live_pick = c;
+                }
+                if (live_pick) |tp| {
+                    team_mod.cache(ctx).support_np_lv = @intCast(std.math.clamp(tp.np_lv, 1, 5));
+                    team_mod.cache(ctx).support_skills_ten = @intCast(std.math.clamp(tp.skills_ten, 0, 3));
+                    ctx.techLogf("info", "智能助战选人：需求={s} 择优「{s}」(宝{d}/Lv{d}/310:{d}/{s}{s}, 分={d})", .{
+                        needLabel(team_mod.cache(ctx).need), tp.name, tp.np_lv, tp.card_lv, tp.skills_ten,
+                        if (tp.ce_name.len > 0) tp.ce_name else "未录礼装",
+                        if (tp.ce_mlb) "[满破]" else "",
+                        tp.score,
+                    });
+                    return tapSupportCardHit(ctx, tp.hit);
+                }
+                ctx.log("warn", "助战候选重扫未在当前可见页命中，跳过旧坐标（fail-closed）");
             }
 
             if (detect.findSupportRef(.{ .x = 1050, .y = 160, .w = 165, .h = 560 })) |p| {

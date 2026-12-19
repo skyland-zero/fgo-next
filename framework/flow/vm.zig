@@ -201,7 +201,7 @@ pub const Vm = struct {
     }
 
     fn templateAllowed(self: *const Vm, name: []const u8) bool {
-        if (name.len == 0) return false;
+        if (!@import("../vision/templates.zig").TemplateStore.isSafeTemplateName(name)) return false;
         for (self.allowed_templates) |prefix| {
             if (prefix.len == 0) return true;
             if (std.mem.startsWith(u8, name, prefix)) return true;

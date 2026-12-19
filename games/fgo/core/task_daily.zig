@@ -165,13 +165,8 @@ fn openSummonPage(ctx: *context.Context) bool {
             } else if (findAny(ctx, &.{ "fpcontinue", "summonfinish" }, r_result_buttons, 0.05)) |p| {
                 tapAt(ctx, p);
             } else {
-                const d = ctx.match("summon/decide", r_decide, 0.15);
-                if (d.found) {
-                    tapAt(ctx, .{ .x = d.x, .y = d.y });
-                } else {
-                    // 页面切换中可能瞬时无按钮，继续下一轮；6 步后由 waitMain 超时兜底。
-                    ctx.log("warn", "非主界面，暂未识别到返回/结果按钮，重试中（不盲按返回键）");
-                }
+                // 页面切换中可能瞬时无按钮，继续下一轮；不点 summon/decide（防止误触付费/圣晶石确认框）。
+                ctx.log("warn", "非主界面，暂未识别到返回/结果按钮，重试中（不盲按返回键或决定键）");
             }
             _ = ctx.sleepMs(1200);
         }
@@ -298,12 +293,7 @@ fn returnToMain(ctx: *context.Context) bool {
             _ = ctx.sleepMs(800);
             continue;
         }
-        const d = ctx.match("summon/decide", r_decide, 0.15);
-        if (d.found) {
-            tapAt(ctx, .{ .x = d.x, .y = d.y });
-            _ = ctx.sleepMs(800);
-            continue;
-        }
+        // 回主界面阶段严禁点击 summon/decide，防止在未知确认框上误消耗圣晶石。
         if (ctx.match("summon/back", r_back, 0.05).found) {
             const b = ctx.match("summon/back", r_back, 0.05);
             tapAt(ctx, .{ .x = b.x, .y = b.y });
@@ -664,14 +654,15 @@ test "daily 免费1抽：菜单→召唤→免费按钮→决定→结果→主�
     for (&frames) |*f| f.* = blankFrame(alloc) catch return error.SkipZigTest;
     defer freeFrames(alloc, &frames);
     // 0 主界面（MENU）；1 抽屉（召唤入口）；2 召唤页（剧情/常驻免费1抽）；
-    // 3 决定弹窗；4 抽卡结果（fpcontinue 按钮）；5 返回中的抽卡页；6 回主界面。
+    // 3 决定弹窗；4 抽卡结果（fpcontinue + summon/back）；5/6 回主界面。
     pastePixels(alloc, &store, &frames[0], "menu", 1105, 614) catch return error.SkipZigTest;
     pastePixels(alloc, &store, &frames[1], "summon/entry", 600, 540) catch return error.SkipZigTest;
     pastePixels(alloc, &store, &frames[2], "storysummon", 600, 490) catch return error.SkipZigTest;
     pastePixels(alloc, &store, &frames[2], "summon/free_1", 900, 500) catch return error.SkipZigTest;
     pastePixels(alloc, &store, &frames[3], "summon/decide", 760, 470) catch return error.SkipZigTest;
     pastePixels(alloc, &store, &frames[4], "fpcontinue", 650, 620) catch return error.SkipZigTest;
-    pastePixels(alloc, &store, &frames[5], "fpcontinue", 650, 620) catch return error.SkipZigTest;
+    pastePixels(alloc, &store, &frames[4], "summon/back", 20, 20) catch return error.SkipZigTest;
+    pastePixels(alloc, &store, &frames[5], "menu", 1105, 614) catch return error.SkipZigTest;
     pastePixels(alloc, &store, &frames[6], "menu", 1105, 614) catch return error.SkipZigTest;
 
     var fake = ScriptedDevice{ .alloc = alloc, .frames = &frames };
@@ -690,11 +681,12 @@ test "daily 免费1抽：菜单→召唤→免费按钮→决定→结果→主�
     defer ctx.deinit();
 
     try std.testing.expect(runDailyPermanent(&ctx));
-    try std.testing.expect(fake.taps.items.len >= 4);
+    try std.testing.expect(fake.taps.items.len >= 5);
     // 免费按钮命中中心 (1003,532) 附近。
     try std.testing.expect(@abs(fake.taps.items[2][0] - 1003) <= 3);
     try std.testing.expect(@abs(fake.taps.items[2][1] - 532) <= 3);
-    try std.testing.expect(fake.keys.items.len >= 1);
+    // returnToMain 不再盲按返回键，必须走 summon/back 命中点击。
+    try std.testing.expectEqual(@as(usize, 0), fake.keys.items.len);
 }
 
 test "daily 免费友情：切卡池到友情页后点免费10连" {
@@ -716,6 +708,7 @@ test "daily 免费友情：切卡池到友情页后点免费10连" {
     pastePixels(alloc, &store, &frames[3], "summon/free_fp10", 900, 500) catch return error.SkipZigTest;
     pastePixels(alloc, &store, &frames[4], "summon/decide", 760, 470) catch return error.SkipZigTest;
     pastePixels(alloc, &store, &frames[5], "fpcontinue", 650, 620) catch return error.SkipZigTest;
+    pastePixels(alloc, &store, &frames[5], "summon/back", 20, 20) catch return error.SkipZigTest;
     pastePixels(alloc, &store, &frames[6], "menu", 1105, 614) catch return error.SkipZigTest;
 
     var fake = ScriptedDevice{ .alloc = alloc, .frames = &frames };
@@ -734,8 +727,40 @@ test "daily 免费友情：切卡池到友情页后点免费10连" {
     defer ctx.deinit();
 
     try std.testing.expect(runDailyFp(&ctx));
-    // 菜单、召唤入口、左箭头、免费10连、决定，共 5 次点击。
-    try std.testing.expect(fake.taps.items.len >= 5);
+    // 菜单、召唤入口、左箭头、免费10连、决定、返回，共 6 次点击。
+    try std.testing.expect(fake.taps.items.len >= 6);
     try std.testing.expect(@abs(fake.taps.items[3][0] - 991) <= 3);
     try std.testing.expect(@abs(fake.taps.items[3][1] - 528) <= 3);
+}
+
+test "daily returnToMain 严禁点击 summon/decide 或盲按返回键" {
+    const alloc = std.testing.allocator;
+    var store = @import("fgo_next").templates.TemplateStore.init(alloc, std.testing.io, "games/fgo/templates");
+    defer store.deinit();
+    store.setFallback("games/fgo/templates");
+    store.region = "cn";
+
+    var frames: [1]vision.RgbaImage = undefined;
+    frames[0] = blankFrame(alloc) catch return error.SkipZigTest;
+    defer freeFrames(alloc, &frames);
+    pastePixels(alloc, &store, &frames[0], "summon/decide", 760, 470) catch return error.SkipZigTest;
+
+    var fake = ScriptedDevice{ .alloc = alloc, .frames = &frames };
+    defer fake.taps.deinit(alloc);
+    defer fake.keys.deinit(alloc);
+    var token: context.CancelToken = .{};
+    var ctx = context.Context.init(.{
+        .allocator = alloc,
+        .io = std.testing.io,
+        .device = fake.asDevice(),
+        .templates = &store,
+        .token = &token,
+        .interval_ms = 10,
+        .log_fn = testLog,
+    });
+    defer ctx.deinit();
+
+    try std.testing.expect(!returnToMain(&ctx));
+    try std.testing.expectEqual(@as(usize, 0), fake.taps.items.len);
+    try std.testing.expectEqual(@as(usize, 0), fake.keys.items.len);
 }

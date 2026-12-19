@@ -33,12 +33,16 @@ fn hookStop(ptr: *anyopaque) void {
     eng.stopTask();
 }
 fn hookLogs(ptr: *anyopaque, alloc: std.mem.Allocator, n: usize) anyerror![]u8 {
+    if (n == 0) return alloc.dupe(u8, "（暂无日志）");
     const eng: *engine_mod.Engine = @ptrCast(@alignCast(ptr));
     var cursor: u64 = 0;
-    var lines = std.ArrayList(u8).empty;
-    defer lines.deinit(alloc);
-    var count: usize = 0;
-    while (count < n) {
+    var recent = std.ArrayList([]u8).empty;
+    defer {
+        for (recent.items) |m| alloc.free(m);
+        recent.deinit(alloc);
+    }
+    var head: usize = 0;
+    while (true) {
         const ev = (try eng.eventAfter(cursor, alloc)) orelse break;
         defer alloc.free(ev.data);
         cursor = ev.id;
@@ -48,11 +52,27 @@ fn hookLogs(ptr: *anyopaque, alloc: std.mem.Allocator, n: usize) anyerror![]u8 {
         if (parsed.value != .object) continue;
         const msg = parsed.value.object.get("message") orelse continue;
         if (msg != .string) continue;
-        try lines.appendSlice(alloc, msg.string);
-        try lines.append(alloc, '\n');
-        count += 1;
+        const copy = try alloc.dupe(u8, msg.string);
+        if (recent.items.len < n) {
+            recent.append(alloc, copy) catch {
+                alloc.free(copy);
+                return error.OutOfMemory;
+            };
+        } else {
+            alloc.free(recent.items[head]);
+            recent.items[head] = copy;
+            head = (head + 1) % n;
+        }
     }
-    if (lines.items.len == 0) try lines.appendSlice(alloc, "（暂无日志）");
+    if (recent.items.len == 0) return alloc.dupe(u8, "（暂无日志）");
+    var lines = std.ArrayList(u8).empty;
+    defer lines.deinit(alloc);
+    var i: usize = 0;
+    while (i < recent.items.len) : (i += 1) {
+        const idx = if (recent.items.len < n) i else (head + i) % n;
+        try lines.appendSlice(alloc, recent.items[idx]);
+        try lines.append(alloc, '\n');
+    }
     return lines.toOwnedSlice(alloc);
 }
 
@@ -192,7 +212,9 @@ pub fn main(init: std.process.Init) !void {
     var server = listen_block: {
         var attempt: u32 = 0;
         while (attempt < 10) : (attempt += 1) {
-            const p: u16 = @intCast(@as(u32, listen_addr.port) + attempt);
+            const p_u32 = @as(u32, listen_addr.port) + attempt;
+            if (p_u32 > std.math.maxInt(u16)) return error.AddressInUse;
+            const p: u16 = @intCast(p_u32);
             var addr = makeIpAddress(listen_addr, p);
             if (addr.listen(io, .{ .reuse_address = true })) |srv| {
                 chosen_port = p;
@@ -229,6 +251,7 @@ pub fn main(init: std.process.Init) !void {
     // 通知中枢：可插拔渠道（飞书为第一个实现），配置多类型时全部推送。
     var hub = notify_mod.Hub.init(page, io, &eng);
     hub.registerBuilder("feishu", notify_feishu.buildChannel);
+    hub.setRegistrar(notify_feishu.registrar());
     if (notify_config.len > 0) hub.setConfigPath(notify_config);
     notify_mod.global_hub = &hub;
     feishu_ws.hooks = .{
@@ -276,4 +299,21 @@ test "解析监听地址" {
     try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 0 }, &b.bytes);
 
     try std.testing.expectError(error.InvalidAddr, parseListenAddr("127.0.0.1"));
+}
+
+test "hookLogs 返回最新 N 条且按时间正序" {
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+    var eng = engine_mod.Engine.init(alloc, io, "adb", "test-fixtures/templates");
+    defer eng.deinit();
+    eng.publishLog("info", "L1");
+    eng.publishLog("info", "L2");
+    eng.publishLog("info", "L3");
+    eng.publishLog("info", "L4");
+    const last2 = try hookLogs(&eng, alloc, 2);
+    defer alloc.free(last2);
+    try std.testing.expectEqualStrings("L3\nL4\n", last2);
+    const zero = try hookLogs(&eng, alloc, 0);
+    defer alloc.free(zero);
+    try std.testing.expectEqualStrings("（暂无日志）", zero);
 }

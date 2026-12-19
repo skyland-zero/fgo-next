@@ -23,10 +23,15 @@ pub const timeout_app: i64 = 15;
 pub const timeout_devices: i64 = 10;
 pub const timeout_wm_size: i64 = 5;
 
-/// Io.Timeout 的秒级便捷构造（Clock.Duration = raw Io.Duration + clock）。
-fn timeoutOf(secs: i64) std.Io.Timeout {
-    return .{ .duration = .{ .raw = std.Io.Duration.fromSeconds(secs), .clock = .awake } };
+/// Io.Timeout 的绝对截止时间构造，避免 std.process.run 每次读块重置相对超时。
+fn timeoutOf(io: std.Io, secs: i64) std.Io.Timeout {
+    const now = std.Io.Timestamp.now(io, .awake);
+    return .{ .deadline = .{ .raw = now.addDuration(.fromSeconds(secs)), .clock = .awake } };
 }
+
+const max_adb_stdout_bytes: usize = 64 << 20;
+const max_adb_stderr_bytes: usize = 1 << 20;
+const max_screencap_bytes: usize = 64 << 20;
 
 pub const RawDevice = struct {
     serial: []const u8,
@@ -106,7 +111,9 @@ pub const AdbDevice = struct {
     fn runCapture(self: *AdbDevice, argv: []const []const u8, timeout_secs: i64) device.CallError![]u8 {
         const res = std.process.run(self.allocator, self.io, .{
             .argv = argv,
-            .timeout = timeoutOf(timeout_secs),
+            .timeout = timeoutOf(self.io, timeout_secs),
+            .stdout_limit = .limited(max_adb_stdout_bytes),
+            .stderr_limit = .limited(max_adb_stderr_bytes),
         }) catch |err| {
             switch (err) {
                 error.Timeout => {
@@ -188,9 +195,20 @@ pub const AdbDevice = struct {
         var reader = std.Io.Reader.fixed(gz);
         var window: [flate.max_window_len]u8 = undefined;
         var decomp = flate.Decompress.init(&reader, .gzip, &window);
-        _ = decomp.reader.streamRemaining(&aw.writer) catch |err| {
-            return if (err == error.WriteFailed) error.OutOfMemory else error.BadFrame;
-        };
+        // 限制解压上限，防止损坏/恶意 gzip 流耗尽内存。
+        var total: usize = 0;
+        var chunk: [16 * 1024]u8 = undefined;
+        while (true) {
+            var vecs = [_][]u8{&chunk};
+            const n = decomp.reader.readVec(&vecs) catch |err| switch (err) {
+                error.EndOfStream => break,
+                else => return error.BadFrame,
+            };
+            if (n == 0) break;
+            if (n > max_screencap_bytes -| total) return error.BadFrame;
+            aw.writer.writeAll(chunk[0..n]) catch return error.OutOfMemory;
+            total += n;
+        }
         return parseScreencapSlice(aw.written());
     }
 
@@ -296,7 +314,7 @@ pub const AdbDevice = struct {
 pub fn listDevices(allocator: std.mem.Allocator, io: std.Io, adb_path: []const u8) device.CallError![]RawDevice {
     const res = std.process.run(allocator, io, .{
         .argv = &.{ adb_path, "devices" },
-        .timeout = timeoutOf(timeout_devices),
+        .timeout = timeoutOf(io, timeout_devices),
     }) catch |err| {
         return switch (err) {
             error.Timeout => error.Timeout,
@@ -370,31 +388,35 @@ pub fn parseWmSize(output: []const u8) ?[2]i32 {
     return null;
 }
 
-/// adb input text 把空格当分隔符，旧版约定转义成 %s。
+/// adb input text 把空格当分隔符，并经 Android /system/bin/sh 执行：
+/// 空格替换为 %s，再整体用 POSIX 单引号包裹转义（避免 & ; | $ ` 等触发 shell 注入）。
 pub fn escapeInputText(allocator: std.mem.Allocator, s: []const u8) ![]u8 {
-    var spaces: usize = 0;
-    for (s) |ch| {
-        if (ch == ' ') spaces += 1;
-    }
-    const out = try allocator.alloc(u8, s.len + spaces);
-    var j: usize = 0;
+    var aw = std.Io.Writer.Allocating.init(allocator);
+    errdefer aw.deinit();
+    const w = &aw.writer;
+    try w.writeByte('\'');
     for (s) |ch| {
         if (ch == ' ') {
-            out[j] = '%';
-            out[j + 1] = 's';
-            j += 2;
+            try w.writeAll("%s");
+        } else if (ch == '\'') {
+            try w.writeAll("'\\''");
+        } else if (ch == '\r' or ch == '\n' or ch == 0) {
+            continue;
         } else {
-            out[j] = ch;
-            j += 1;
+            try w.writeByte(ch);
         }
     }
-    return out;
+    try w.writeByte('\'');
+    return aw.toOwnedSlice();
 }
 
-/// 归一化坐标 → 像素（截断；先钳到 0..1）。
+/// 归一化坐标 → 像素（非有限数/NaN 钳回 0；有效范围 0..dim-1）。
 pub fn normToPx(v: f64, dim: i32) i32 {
+    if (dim <= 0 or !std.math.isFinite(v)) return 0;
     const clamped = std.math.clamp(v, 0.0, 1.0);
-    return @intFromFloat(clamped * @as(f64, @floatFromInt(dim)));
+    const max_px: i32 = dim - 1;
+    const px: i32 = @intFromFloat(clamped * @as(f64, @floatFromInt(dim)));
+    return @min(px, max_px);
 }
 
 const ScreencapSlice = struct {
@@ -410,7 +432,8 @@ fn parseScreencapSlice(raw: []const u8) device.CallError!ScreencapSlice {
     const h = std.mem.readInt(u32, raw[4..8], .little);
     if (w == 0 or h == 0 or w > 20000 or h > 20000) return error.BadFrame;
     const pix_len: usize = @intCast(@as(u64, w) * h * 4);
-    if (raw.len < pix_len) return error.BadFrame;
+    // 必须至少包含 12 字节帧头 + 全部像素，防止截断帧把帧头字节混入首行像素。
+    if (pix_len > raw.len - 12) return error.BadFrame;
     return .{ .w = w, .h = h, .off = raw.len - pix_len, .pix_len = pix_len };
 }
 
@@ -420,8 +443,9 @@ pub fn decodeScreencap(allocator: std.mem.Allocator, gz: []const u8) device.Call
     var reader = std.Io.Reader.fixed(gz);
     var window: [flate.max_window_len]u8 = undefined;
     var decomp = flate.Decompress.init(&reader, .gzip, &window);
-    const raw = decomp.reader.allocRemaining(allocator, .unlimited) catch |err| {
-        return if (err == error.OutOfMemory) error.OutOfMemory else error.BadFrame;
+    const raw = decomp.reader.allocRemaining(allocator, .limited(max_screencap_bytes)) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.BadFrame,
     };
 
     const info = parseScreencapSlice(raw) catch |err| {
@@ -474,20 +498,40 @@ test "解析 wm size 输出" {
     try std.testing.expectEqual(@as(?[2]i32, null), parseWmSize("garbage"));
 }
 
-test "input text 空格转义" {
+test "input text 空格与 shell 元字符转义" {
     const testing = std.testing;
     const out = try escapeInputText(testing.allocator, "hello brave world");
     defer testing.allocator.free(out);
-    try testing.expectEqualStrings("hello%sbrave%sworld", out);
+    try testing.expectEqualStrings("'hello%sbrave%sworld'", out);
+
+    const injected = try escapeInputText(testing.allocator, "a';id;$(x)\n\x00b");
+    defer testing.allocator.free(injected);
+    try testing.expectEqualStrings("'a'\\'';id;$(x)b'", injected);
 }
 
 test "归一化坐标换算" {
     try std.testing.expectEqual(@as(i32, 360), normToPx(0.5, 720));
     try std.testing.expectEqual(@as(i32, 0), normToPx(0.0, 720));
-    try std.testing.expectEqual(@as(i32, 720), normToPx(1.0, 720));
+    try std.testing.expectEqual(@as(i32, 719), normToPx(1.0, 720));
     try std.testing.expectEqual(@as(i32, 0), normToPx(-0.5, 720));
-    try std.testing.expectEqual(@as(i32, 720), normToPx(1.5, 720));
+    try std.testing.expectEqual(@as(i32, 719), normToPx(1.5, 720));
+    try std.testing.expectEqual(@as(i32, 0), normToPx(std.math.nan(f64), 720));
+    try std.testing.expectEqual(@as(i32, 0), normToPx(std.math.inf(f64), 720));
     try std.testing.expectEqual(@as(i32, 640), normToPx(0.5, 1280));
+}
+
+test "parseScreencapSlice 拒绝截断帧头泄漏进像素" {
+    var truncated: [16]u8 = @splat(0);
+    std.mem.writeInt(u32, truncated[0..4], 2, .little);
+    std.mem.writeInt(u32, truncated[4..8], 2, .little);
+    try std.testing.expectError(error.BadFrame, parseScreencapSlice(&truncated));
+
+    var valid: [28]u8 = @splat(0);
+    std.mem.writeInt(u32, valid[0..4], 2, .little);
+    std.mem.writeInt(u32, valid[4..8], 2, .little);
+    const info = try parseScreencapSlice(&valid);
+    try std.testing.expectEqual(@as(usize, 12), info.off);
+    try std.testing.expectEqual(@as(usize, 16), info.pix_len);
 }
 
 fn gzipCompressForTest(allocator: std.mem.Allocator, data: []const u8) ![]u8 {

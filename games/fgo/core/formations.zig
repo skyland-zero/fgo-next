@@ -218,7 +218,16 @@ pub fn loadConfig(allocator: std.mem.Allocator, io: std.Io, path_override: ?[]co
     };
     defer allocator.free(raw);
     var cfg = Config.initDefault();
-    parseConfig(allocator, raw, &cfg) catch {
+    parseConfig(allocator, raw, &cfg) catch |err| {
+        // 损坏文件不静默丢弃：先尽力备份为 .corrupt，防止后续 saveConfig 覆盖原数据。
+        if (std.fmt.allocPrint(allocator, "{s}.corrupt", .{path})) |bak_path| {
+            defer allocator.free(bak_path);
+            if (std.Io.Dir.cwd().createFile(io, bak_path, .{ .truncate = true })) |bak| {
+                defer bak.close(io);
+                bak.writeStreamingAll(io, raw) catch {};
+            } else |_| {}
+        } else |_| {}
+        std.debug.print("[warn] 编队配置解析失败({s})，已备份为 {s}.corrupt 并回退默认值\n", .{ @errorName(err), path });
         return Config.initDefault();
     };
     return cfg;
@@ -488,4 +497,26 @@ test "默认编队与 JSON 往返" {
     try testing.expectEqual(@as(u8, 1), parsed.formations[0].slot);
     try testing.expectEqualStrings("智能编队", parsed.formations[9].nameSlice());
     try testing.expect(parsed.formations[0].slots[2].support);
+}
+
+test "loadConfig 损坏配置会备份为 .corrupt" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+    const p = "logs/formations-corrupt-test.json";
+    const bak = "logs/formations-corrupt-test.json.corrupt";
+    std.Io.Dir.cwd().createDirPath(io, "logs") catch {};
+    defer {
+        std.Io.Dir.cwd().deleteFile(io, p) catch {};
+        std.Io.Dir.cwd().deleteFile(io, bak) catch {};
+    }
+    const f = try std.Io.Dir.cwd().createFile(io, p, .{ .truncate = true });
+    try f.writeStreamingAll(io, "{broken json");
+    f.close(io);
+
+    const cfg = loadConfig(alloc, io, p);
+    try testing.expectEqual(@as(u8, 1), cfg.formations[0].slot);
+    const saved = try std.Io.Dir.cwd().readFileAlloc(io, bak, alloc, .limited(1024));
+    defer alloc.free(saved);
+    try testing.expectEqualStrings("{broken json", saved);
 }

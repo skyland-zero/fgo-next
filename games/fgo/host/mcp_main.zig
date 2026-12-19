@@ -120,18 +120,23 @@ pub fn main(init: std.process.Init) !void {
     var game_host = fgo.GameHost.init(&eng);
     fgo_game.install(&game_host);
 
-    if (auto_connect.len > 0) {
-        eng.connect(auto_connect) catch {
-            std.debug.print("[warn] auto-connect {s} failed: {s}\n", .{ auto_connect, eng.lastErrorDup(alloc) catch "unknown" });
-        };
-    }
-
     var hub = fgo.notify.Hub.init(alloc, io, &eng);
     hub.registerBuilder("feishu", fgo.notify_feishu.buildChannel);
     eng.attachLogSource(&hub);
     hub.start();
     defer hub.deinit();
     eng.notify_hub = &hub;
+    defer eng.notify_hub = null;
+    // LIFO：先停任务（仍可安全发收尾通知）→ 置空 notify_hub → 销毁 hub → 销毁 eng。
+    defer eng.stopTask();
+
+    if (auto_connect.len > 0) {
+        eng.connect(auto_connect) catch {
+            const msg = eng.lastErrorDup(alloc) catch null;
+            defer if (msg) |m| alloc.free(m);
+            std.debug.print("[warn] auto-connect {s} failed: {s}\n", .{ auto_connect, msg orelse "unknown" });
+        };
+    }
 
     try mcp.run(&eng, io, alloc, screenshot_dir, &hub, &.{fgo_game.mcp_extension});
 }

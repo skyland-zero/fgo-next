@@ -23,6 +23,9 @@ const FeishuChannel = struct {
     token: []u8 = &.{},
     token_expire_ms: i64 = 0,
     mutex: std.Io.Mutex = .init,
+    /// 复用 HTTPS 连接池（与 self.mutex 独立，避免网络往返阻塞 statusJson/setError）。
+    http_mutex: std.Io.Mutex = .init,
+    http_client: ?std.http.Client = null,
     last_progress_ms: std.atomic.Value(i64) = .init(0),
     last_error: []u8 = &.{},
     ws_running: std.atomic.Value(bool) = .init(false),
@@ -248,6 +251,7 @@ const FeishuChannel = struct {
         if (self.cfg_raw.len > 0) alloc.free(self.cfg_raw);
         if (self.token.len > 0) alloc.free(self.token);
         if (self.last_error.len > 0) alloc.free(self.last_error);
+        if (self.http_client) |*hc| hc.deinit();
         alloc.destroy(self);
     }
 };
@@ -364,23 +368,66 @@ fn tsNowMs(io: std.Io) i64 {
 
 // ---------------------------------------------------------------- 出站
 
-fn tenantToken(self: *FeishuChannel, c: api.NotifyChannelConfig) ![]const u8 {
-    self.mutex.lockUncancelable(self.io);
-    defer self.mutex.unlock(self.io);
-    const now = nowMs(self.io);
-    if (self.token.len > 0 and now < self.token_expire_ms) return self.token;
+fn chRequest(self: *FeishuChannel, method: std.http.Method, url: []const u8, body: []const u8, headers: []const std.http.Header) ![]u8 {
+    var all = std.ArrayList(std.http.Header).empty;
+    defer all.deinit(self.allocator);
+    try all.append(self.allocator, .{ .name = "content-type", .value = "application/json; charset=utf-8" });
+    for (headers) |h| try all.append(self.allocator, h);
+
+    self.http_mutex.lockUncancelable(self.io);
+    defer self.http_mutex.unlock(self.io);
+    if (self.http_client == null) {
+        self.http_client = .{ .allocator = self.allocator, .io = self.io };
+    }
+    var aw = std.Io.Writer.Allocating.init(self.allocator);
+    errdefer aw.deinit();
+    const res = self.http_client.?.fetch(.{
+        .location = .{ .url = url },
+        .method = method,
+        .payload = body,
+        .extra_headers = all.items,
+        .response_writer = &aw.writer,
+    }) catch |err| {
+        // 连接异常时重置复用客户端，避免下次继续命中坏连接。
+        self.http_client.?.deinit();
+        self.http_client = null;
+        return err;
+    };
+    const resp_body = try aw.toOwnedSlice();
+    if (res.status != .ok and res.status != .created) {
+        const snippet = resp_body[0..@min(resp_body.len, 400)];
+        std.debug.print("[notify] HTTP {s} {s} {s}: {s}\n", .{ @tagName(res.status), @tagName(method), url, snippet });
+        self.allocator.free(resp_body);
+        return error.HttpFailed;
+    }
+    return resp_body;
+}
+
+/// 返回拥有独立内存的 tenant_access_token（调用方 free）；网络请求在 self.mutex 外执行。
+fn tenantToken(self: *FeishuChannel, c: api.NotifyChannelConfig) ![]u8 {
+    const now0 = nowMs(self.io);
+    {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (self.token.len > 0 and now0 < self.token_expire_ms) return self.allocator.dupe(u8, self.token);
+    }
     const body = try std.fmt.allocPrint(self.allocator, "{{\"app_id\":\"{s}\",\"app_secret\":\"{s}\"}}", .{ c.app_id, c.app_secret });
     defer self.allocator.free(body);
     const url = std.fmt.allocPrint(self.allocator, "{s}/open-apis/auth/v3/tenant_access_token/internal", .{hostFor(c.domain)}) catch return error.OutOfMemory;
     defer self.allocator.free(url);
-    const raw = try postJson(self.allocator, self.io, url, body, &.{});
+    const raw = try chRequest(self, .POST, url, body, &.{});
     defer self.allocator.free(raw);
     const tok = try jsonField(self.allocator, raw, "tenant_access_token");
+    errdefer self.allocator.free(tok);
     const expire = jsonInt(raw, "expire");
+    const ret = try self.allocator.dupe(u8, tok);
+
+    self.mutex.lockUncancelable(self.io);
+    defer self.mutex.unlock(self.io);
     if (self.token.len > 0) self.allocator.free(self.token);
     self.token = tok;
-    self.token_expire_ms = now + @max(@as(i64, 60), expire - 300) * 1000;
-    return self.token;
+    self.token_expire_ms = nowMs(self.io) + @max(@as(i64, 60), expire - 300) * 1000;
+    return ret;
 }
 
 /// 供长连接 bootstrap 使用：取一份新的 tenant_access_token（调用方 free）。
@@ -415,6 +462,7 @@ fn sendApp(self: *FeishuChannel, c: api.NotifyChannelConfig, text: []const u8) !
 fn sendAppRaw(self: *FeishuChannel, c: api.NotifyChannelConfig, msg_type: []const u8, content_json: []const u8) !void {
     if (c.app_id.len == 0 or c.app_secret.len == 0) return error.NotConfigured;
     const token = try tenantToken(self, c);
+    defer self.allocator.free(token);
     var body = std.Io.Writer.Allocating.init(self.allocator);
     defer body.deinit();
     const w = &body.writer;
@@ -431,7 +479,7 @@ fn sendAppRaw(self: *FeishuChannel, c: api.NotifyChannelConfig, msg_type: []cons
     const headers = [_]std.http.Header{.{ .name = "authorization", .value = auth }};
     const url = try std.fmt.allocPrint(self.allocator, "{s}/open-apis/im/v1/messages?receive_id_type={s}", .{ hostFor(c.domain), c.receive_id_type });
     defer self.allocator.free(url);
-    const raw = try postJson(self.allocator, self.io, url, body.writer.buffered(), &headers);
+    const raw = try chRequest(self, .POST, url, body.writer.buffered(), &headers);
     defer self.allocator.free(raw);
     if (jsonInt(raw, "code") != 0) return error.ApiRejected;
 }
@@ -450,6 +498,7 @@ fn extractMessageId(alloc: std.mem.Allocator, raw: []const u8) ![]u8 {
 fn sendAppCardCreate(self: *FeishuChannel, c: api.NotifyChannelConfig, card_json: []const u8) ![]u8 {
     if (c.app_id.len == 0 or c.app_secret.len == 0) return error.NotConfigured;
     const token = try tenantToken(self, c);
+    defer self.allocator.free(token);
     var body = std.Io.Writer.Allocating.init(self.allocator);
     defer body.deinit();
     const w = &body.writer;
@@ -463,7 +512,7 @@ fn sendAppCardCreate(self: *FeishuChannel, c: api.NotifyChannelConfig, card_json
     const headers = [_]std.http.Header{.{ .name = "authorization", .value = auth }};
     const url = try std.fmt.allocPrint(self.allocator, "{s}/open-apis/im/v1/messages?receive_id_type={s}", .{ hostFor(c.domain), c.receive_id_type });
     defer self.allocator.free(url);
-    const raw = try postJson(self.allocator, self.io, url, body.writer.buffered(), &headers);
+    const raw = try chRequest(self, .POST, url, body.writer.buffered(), &headers);
     defer self.allocator.free(raw);
     if (jsonInt(raw, "code") != 0) return error.ApiRejected;
     return extractMessageId(self.allocator, raw);
@@ -472,6 +521,7 @@ fn sendAppCardCreate(self: *FeishuChannel, c: api.NotifyChannelConfig, card_json
 fn sendAppCardUpdate(self: *FeishuChannel, c: api.NotifyChannelConfig, message_id: []const u8, card_json: []const u8) !void {
     if (c.app_id.len == 0 or c.app_secret.len == 0) return error.NotConfigured;
     const token = try tenantToken(self, c);
+    defer self.allocator.free(token);
     var body = std.Io.Writer.Allocating.init(self.allocator);
     defer body.deinit();
     try body.writer.writeAll("{\"content\":\"");
@@ -482,23 +532,34 @@ fn sendAppCardUpdate(self: *FeishuChannel, c: api.NotifyChannelConfig, message_i
     const headers = [_]std.http.Header{.{ .name = "authorization", .value = auth }};
     const url = try std.fmt.allocPrint(self.allocator, "{s}/open-apis/im/v1/messages/{s}", .{ hostFor(c.domain), message_id });
     defer self.allocator.free(url);
-    const raw = try patchJson(self.allocator, self.io, url, body.writer.buffered(), &headers);
+    const raw = try chRequest(self, .PATCH, url, body.writer.buffered(), &headers);
     defer self.allocator.free(raw);
     if (jsonInt(raw, "code") != 0) return error.ApiRejected;
 }
 
+/// 计算飞书自定义机器人 Webhook 签名：key = "{timestamp}\n{secret}"，msg = ""，HMAC-SHA256 后 Base64。
+pub fn computeWebhookSign(out: *[44]u8, timestamp_s: i64, secret: []const u8) ![]const u8 {
+    var key_buf: [512]u8 = undefined;
+    const sign_src = std.fmt.bufPrint(&key_buf, "{d}\n{s}", .{ timestamp_s, secret }) catch return error.SecretTooLong;
+    var digest: [32]u8 = undefined;
+    std.crypto.auth.hmac.sha2.HmacSha256.create(&digest, "", sign_src);
+    return std.base64.standard.Encoder.encode(out, &digest);
+}
+
 fn appendWebhookSign(self: *FeishuChannel, c: api.NotifyChannelConfig, w: *std.Io.Writer) !void {
     if (c.webhook_secret.len == 0) return;
-    const ts = std.fmt.allocPrint(self.allocator, "{d}", .{std.Io.Timestamp.now(self.io, .awake).toSeconds()}) catch return error.OutOfMemory;
-    defer self.allocator.free(ts);
-    const sign_src = std.fmt.allocPrint(self.allocator, "{s}\n{s}", .{ ts, c.webhook_secret }) catch return error.OutOfMemory;
-    defer self.allocator.free(sign_src);
-    var digest: [32]u8 = undefined;
-    std.crypto.auth.hmac.sha2.HmacSha256.create(&digest, sign_src, c.webhook_secret);
-    const enc_len = std.base64.standard.Encoder.calcSize(digest.len);
-    const sign = try self.allocator.alloc(u8, enc_len);
-    defer self.allocator.free(sign);
-    _ = std.base64.standard.Encoder.encode(sign, &digest);
+    const ts_val = std.Io.Timestamp.now(self.io, .real).toSeconds();
+    var ts_buf: [32]u8 = undefined;
+    const ts = std.fmt.bufPrint(&ts_buf, "{d}", .{ts_val}) catch return error.OutOfMemory;
+    var sign_buf: [44]u8 = undefined;
+    const sign = computeWebhookSign(&sign_buf, ts_val, c.webhook_secret) catch blk: {
+        // 超长 secret 回退堆分配，保持语义一致。
+        const sign_src = std.fmt.allocPrint(self.allocator, "{d}\n{s}", .{ ts_val, c.webhook_secret }) catch return error.OutOfMemory;
+        defer self.allocator.free(sign_src);
+        var digest: [32]u8 = undefined;
+        std.crypto.auth.hmac.sha2.HmacSha256.create(&digest, "", sign_src);
+        break :blk std.base64.standard.Encoder.encode(&sign_buf, &digest);
+    };
     try w.writeAll(",\"timestamp\":\"");
     try w.writeAll(ts);
     try w.writeAll("\",\"sign\":\"");
@@ -516,7 +577,7 @@ fn sendWebhook(self: *FeishuChannel, c: api.NotifyChannelConfig, text: []const u
     try w.writeAll("\"}");
     try appendWebhookSign(self, c, w);
     try w.writeAll("}");
-    const raw = try postJson(self.allocator, self.io, c.webhook_url, body.writer.buffered(), &.{});
+    const raw = try chRequest(self, .POST, c.webhook_url, body.writer.buffered(), &.{});
     defer self.allocator.free(raw);
 }
 
@@ -529,7 +590,7 @@ fn sendWebhookInteractive(self: *FeishuChannel, c: api.NotifyChannelConfig, card
     try w.writeAll(card_json);
     try appendWebhookSign(self, c, w);
     try w.writeAll("}");
-    const raw = try postJson(self.allocator, self.io, c.webhook_url, body.writer.buffered(), &.{});
+    const raw = try chRequest(self, .POST, c.webhook_url, body.writer.buffered(), &.{});
     defer self.allocator.free(raw);
 }
 
@@ -616,6 +677,32 @@ fn urlEncode(alloc: std.mem.Allocator, s: []const u8) ![]u8 {
     return aw.toOwnedSlice();
 }
 
+const pending_alloc = std.heap.smp_allocator;
+
+fn freePendingLocked() void {
+    if (pending) |*p| {
+        pending_alloc.free(p.session);
+        pending_alloc.free(p.device_code);
+        pending_alloc.free(p.user_code);
+        pending_alloc.free(p.url);
+        pending_alloc.free(p.poll_host);
+        pending = null;
+    }
+}
+
+pub fn freeRegisterBegin(alloc: std.mem.Allocator, r: api.NotifyRegisterBegin) void {
+    if (r.session.len > 0) alloc.free(r.session);
+    if (r.url.len > 0) alloc.free(r.url);
+    if (r.user_code.len > 0) alloc.free(r.user_code);
+}
+
+pub fn freeRegisterPoll(alloc: std.mem.Allocator, r: api.NotifyRegisterPoll) void {
+    if (r.app_id.len > 0) alloc.free(r.app_id);
+    if (r.app_secret.len > 0) alloc.free(r.app_secret);
+    if (r.open_id.len > 0) alloc.free(r.open_id);
+    if (r.message.len > 0) alloc.free(r.message);
+}
+
 pub fn registerBegin(alloc: std.mem.Allocator, io: std.Io) !api.NotifyRegisterBegin {
     const form = "action=begin&archetype=PersonalAgent&auth_method=client_secret&request_user_info=open_id%20tenant_brand";
     const form_headers = [_]std.http.Header{.{ .name = "content-type", .value = "application/x-www-form-urlencoded" }};
@@ -624,7 +711,9 @@ pub fn registerBegin(alloc: std.mem.Allocator, io: std.Io) !api.NotifyRegisterBe
     const raw = try postForm(alloc, io, reg_url, form, &form_headers);
     defer alloc.free(raw);
     const device_code = try jsonField(alloc, raw, "device_code");
+    defer alloc.free(device_code);
     const user_code = try jsonField(alloc, raw, "user_code");
+    defer alloc.free(user_code);
     var expires = jsonInt(raw, "expire_in");
     if (expires == 0) expires = jsonInt(raw, "expires_in");
     const interval = jsonInt(raw, "interval");
@@ -634,42 +723,48 @@ pub fn registerBegin(alloc: std.mem.Allocator, io: std.Io) !api.NotifyRegisterBe
     const enc_name = try urlEncode(alloc, "automation 助手");
     defer alloc.free(enc_name);
     const url = try std.fmt.allocPrint(alloc, "https://open.feishu.cn/page/launcher?user_code={s}&from=sdk&tp=sdk&source=automation&name={s}&createOnly=true&addons={s}", .{ user_code, enc_name, enc_addons });
+    defer alloc.free(url);
 
     const session = try std.fmt.allocPrint(alloc, "reg-{d}", .{std.Io.Timestamp.now(io, .awake).toNanoseconds()});
+    defer alloc.free(session);
+
+    // 全局 pending 统一用 pending_alloc 管理，避免跨分配器释放与部分失败泄漏。
+    const p_session = try pending_alloc.dupe(u8, session);
+    errdefer pending_alloc.free(p_session);
+    const p_device_code = try pending_alloc.dupe(u8, device_code);
+    errdefer pending_alloc.free(p_device_code);
+    const p_user_code = try pending_alloc.dupe(u8, user_code);
+    errdefer pending_alloc.free(p_user_code);
+    const p_url = try pending_alloc.dupe(u8, url);
+    errdefer pending_alloc.free(p_url);
+    const p_host = try pending_alloc.dupe(u8, accountHost());
+    errdefer pending_alloc.free(p_host);
+
+    const out_session = try alloc.dupe(u8, session);
+    errdefer alloc.free(out_session);
+    const out_url = try alloc.dupe(u8, url);
+    errdefer alloc.free(out_url);
+    const out_user_code = try alloc.dupe(u8, user_code);
+    errdefer alloc.free(out_user_code);
+
     pending_mutex.lockUncancelable(io);
     defer pending_mutex.unlock(io);
-    if (pending) |*p| {
-        alloc.free(p.session);
-        alloc.free(p.device_code);
-        alloc.free(p.user_code);
-        alloc.free(p.url);
-        alloc.free(p.poll_host);
-        p.* = .{
-            .session = session,
-            .device_code = device_code,
-            .user_code = alloc.dupe(u8, user_code) catch user_code,
-            .url = url,
-            .expires_ms = tsNowMs(io) + @max(@as(i64, 60), expires) * 1000,
-            .interval_ms = @max(@as(i64, 1), interval) * 1000,
-            .poll_host = try alloc.dupe(u8, accountHost()),
-        };
-    } else {
-        pending = .{
-            .session = session,
-            .device_code = device_code,
-            .user_code = try alloc.dupe(u8, user_code),
-            .url = url,
-            .expires_ms = tsNowMs(io) + @max(@as(i64, 60), expires) * 1000,
-            .interval_ms = @max(@as(i64, 1), interval) * 1000,
-            .poll_host = try alloc.dupe(u8, accountHost()),
-        };
-    }
+    freePendingLocked();
+    pending = .{
+        .session = p_session,
+        .device_code = p_device_code,
+        .user_code = p_user_code,
+        .url = p_url,
+        .expires_ms = tsNowMs(io) + @max(@as(i64, 60), expires) * 1000,
+        .interval_ms = @max(@as(i64, 1), interval) * 1000,
+        .poll_host = p_host,
+    };
     return .{
-        .session = try alloc.dupe(u8, session),
-        .url = try alloc.dupe(u8, url),
-        .user_code = try alloc.dupe(u8, user_code),
+        .session = out_session,
+        .url = out_url,
+        .user_code = out_user_code,
         .expires_in = expires,
-        .interval_s = @divTrunc(interval, 1000),
+        .interval_s = @max(@as(i64, 1), interval),
     };
 }
 
@@ -677,15 +772,15 @@ pub fn registerPoll(alloc: std.mem.Allocator, io: std.Io, session: []const u8) !
     pending_mutex.lockUncancelable(io);
     const pend = pending orelse {
         pending_mutex.unlock(io);
-        return .{ .state = "error", .message = "没有进行中的扫码注册" };
+        return .{ .state = "error", .message = try alloc.dupe(u8, "没有进行中的扫码注册") };
     };
     if (!std.mem.eql(u8, pend.session, session)) {
         pending_mutex.unlock(io);
-        return .{ .state = "error", .message = "注册会话不匹配" };
+        return .{ .state = "error", .message = try alloc.dupe(u8, "注册会话不匹配") };
     }
     if (tsNowMs(io) >= pend.expires_ms) {
         pending_mutex.unlock(io);
-        return .{ .state = "expired", .message = "二维码已过期，请重新生成" };
+        return .{ .state = "expired", .message = try alloc.dupe(u8, "二维码已过期，请重新生成") };
     }
     const form = try std.fmt.allocPrint(alloc, "action=poll&device_code={s}", .{pend.device_code});
     const host = try alloc.dupe(u8, pend.poll_host);
@@ -699,16 +794,16 @@ pub fn registerPoll(alloc: std.mem.Allocator, io: std.Io, session: []const u8) !
     // RFC8628 的 poll 在未确认时用 HTTP 400 返回 authorization_pending，
     // 因此这里必须收下非 2xx 响应体再解析 error 字段。
     const result = postFormRaw(alloc, io, url, form, &form_headers) catch |err| {
-        return .{ .state = "error", .message = @errorName(err) };
+        return .{ .state = "error", .message = try alloc.dupe(u8, @errorName(err)) };
     };
     const raw = result.body;
     defer alloc.free(raw);
 
     var parsed = std.json.parseFromSlice(std.json.Value, alloc, raw, .{}) catch {
-        return .{ .state = "error", .message = "bad response" };
+        return .{ .state = "error", .message = try alloc.dupe(u8, "bad response") };
     };
     defer parsed.deinit();
-    if (parsed.value != .object) return .{ .state = "error", .message = "bad response" };
+    if (parsed.value != .object) return .{ .state = "error", .message = try alloc.dupe(u8, "bad response") };
 
     var code: []const u8 = "";
     if (parsed.value.object.get("error")) |v| {
@@ -731,11 +826,13 @@ pub fn registerPoll(alloc: std.mem.Allocator, io: std.Io, session: []const u8) !
             "error";
         return .{ .state = state, .message = try alloc.dupe(u8, msg) };
     }
-    const app_id_v = parsed.value.object.get("client_id") orelse parsed.value.object.get("app_id") orelse return .{ .state = "error", .message = "响应缺少 client_id" };
-    const app_secret_v = parsed.value.object.get("client_secret") orelse return .{ .state = "error", .message = "响应缺少 client_secret" };
-    if (app_id_v != .string or app_secret_v != .string) return .{ .state = "error", .message = "凭证字段类型异常" };
+    const app_id_v = parsed.value.object.get("client_id") orelse parsed.value.object.get("app_id") orelse return .{ .state = "error", .message = try alloc.dupe(u8, "响应缺少 client_id") };
+    const app_secret_v = parsed.value.object.get("client_secret") orelse return .{ .state = "error", .message = try alloc.dupe(u8, "响应缺少 client_secret") };
+    if (app_id_v != .string or app_secret_v != .string) return .{ .state = "error", .message = try alloc.dupe(u8, "凭证字段类型异常") };
     const app_id = try alloc.dupe(u8, app_id_v.string);
+    errdefer alloc.free(app_id);
     const app_secret = try alloc.dupe(u8, app_secret_v.string);
+    errdefer alloc.free(app_secret);
     var open_id: []u8 = &.{};
     if (parsed.value.object.get("user_info")) |ui| {
         if (ui == .object) {
@@ -747,14 +844,7 @@ pub fn registerPoll(alloc: std.mem.Allocator, io: std.Io, session: []const u8) !
     // 消费掉一次性注册码。
     pending_mutex.lockUncancelable(io);
     defer pending_mutex.unlock(io);
-    if (pending) |*p| {
-        alloc.free(p.session);
-        alloc.free(p.device_code);
-        alloc.free(p.user_code);
-        alloc.free(p.url);
-        alloc.free(p.poll_host);
-        pending = null;
-    }
+    freePendingLocked();
     return .{ .state = "success", .app_id = app_id, .app_secret = app_secret, .open_id = open_id };
 }
 
@@ -763,13 +853,12 @@ pub fn registerCancel(io: std.Io, session: []const u8) void {
     defer pending_mutex.unlock(io);
     const p = pending orelse return;
     if (!std.mem.eql(u8, p.session, session)) return;
-    const alloc = std.heap.smp_allocator;
-    alloc.free(p.session);
-    alloc.free(p.device_code);
-    alloc.free(p.user_code);
-    alloc.free(p.url);
-    alloc.free(p.poll_host);
-    pending = null;
+    freePendingLocked();
+}
+
+pub fn markWsStopped(ch_ptr: *anyopaque) void {
+    const self: *FeishuChannel = @ptrCast(@alignCast(ch_ptr));
+    self.ws_running.store(false, .release);
 }
 
 // ---------------------------------------------------------------- 渠道构建
@@ -826,4 +915,36 @@ pub fn channelConfig(ch_ptr: *anyopaque, alloc: std.mem.Allocator) api.NotifyCha
 pub fn channelIsApp(ch_ptr: *anyopaque, alloc: std.mem.Allocator) bool {
     const c = channelConfig(ch_ptr, alloc);
     return std.mem.eql(u8, c.mode, "app");
+}
+
+/// 向 Hub 注册飞书扫码建应用实现，使 http_server 保持渠道无关。
+pub fn registrar() notify.Registrar {
+    return .{
+        .kind = "feishu",
+        .default_id = "feishu-main",
+        .default_mode = "app",
+        .default_domain = "feishu",
+        .beginFn = registerBegin,
+        .freeBeginFn = freeRegisterBegin,
+        .pollFn = registerPoll,
+        .freePollFn = freeRegisterPoll,
+        .cancelFn = registerCancel,
+    };
+}
+
+test "computeWebhookSign 对齐飞书 HMAC-SHA256 规范" {
+    var out: [44]u8 = undefined;
+    const got = try computeWebhookSign(&out, 1700000000, "test-secret");
+    var expected_digest: [32]u8 = undefined;
+    std.crypto.auth.hmac.sha2.HmacSha256.create(&expected_digest, "", "1700000000\ntest-secret");
+    var expected: [44]u8 = undefined;
+    const want = std.base64.standard.Encoder.encode(&expected, &expected_digest);
+    try std.testing.expectEqualStrings(want, got);
+
+    // 与旧的错误参数顺序（msg=sign_src, key=secret）结果必须不同。
+    var wrong_digest: [32]u8 = undefined;
+    std.crypto.auth.hmac.sha2.HmacSha256.create(&wrong_digest, "1700000000\ntest-secret", "test-secret");
+    var wrong: [44]u8 = undefined;
+    const wrong_b64 = std.base64.standard.Encoder.encode(&wrong, &wrong_digest);
+    try std.testing.expect(!std.mem.eql(u8, wrong_b64, got));
 }

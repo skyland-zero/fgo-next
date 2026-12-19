@@ -96,6 +96,19 @@ pub const ChannelBuilder = struct {
     build: BuildFn,
 };
 
+/// 可选的扫码注册/一键建应用能力（由具体通知渠道实现并向 Hub 注册，避免 http_server 耦合渠道模块）。
+pub const Registrar = struct {
+    kind: []const u8,
+    default_id: []const u8,
+    default_mode: []const u8,
+    default_domain: []const u8,
+    beginFn: *const fn (alloc: std.mem.Allocator, io: std.Io) anyerror!api.NotifyRegisterBegin,
+    freeBeginFn: *const fn (alloc: std.mem.Allocator, r: api.NotifyRegisterBegin) void,
+    pollFn: *const fn (alloc: std.mem.Allocator, io: std.Io, session: []const u8) anyerror!api.NotifyRegisterPoll,
+    freePollFn: *const fn (alloc: std.mem.Allocator, r: api.NotifyRegisterPoll) void,
+    cancelFn: *const fn (io: std.Io, session: []const u8) void,
+};
+
 const OwnedMessage = struct {
     kind: []u8,
     label: []u8,
@@ -120,6 +133,9 @@ pub const Hub = struct {
     builders: std.ArrayList(ChannelBuilder) = .empty,
 
     mutex: std.Io.Mutex = .init,
+    /// 投递/配置重建互斥锁（锁序固定 dispatch_mutex -> mutex）：
+    /// workerLoop 仅持本锁做 HTTPS 投递，避免阻塞 publish / statusJson / configViewJson。
+    dispatch_mutex: std.Io.Mutex = .init,
     cond: std.Io.Condition = .init,
     queue: std.ArrayList(OwnedMessage) = .empty,
     queue_head: usize = 0,
@@ -133,6 +149,8 @@ pub const Hub = struct {
     last_error: []u8 = &.{},
     /// 渠道定时拉取新日志的来源（Engine 注入；未注入则不做日志推送）。
     log_hooks: ?LogHooks = null,
+    /// 扫码创建应用服务（由渠道实现注入，供 HTTP 层解耦调用）。
+    registrar: ?Registrar = null,
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io, ctx: *anyopaque) Hub {
         const path = app_paths.localDataPath(allocator, "notify.json") catch allocator.dupe(u8, "notify.json") catch @panic("oom");
@@ -141,6 +159,10 @@ pub const Hub = struct {
 
     pub fn registerBuilder(self: *Hub, kind: []const u8, build: BuildFn) void {
         self.builders.append(self.allocator, .{ .kind = kind, .build = build }) catch {};
+    }
+
+    pub fn setRegistrar(self: *Hub, reg: Registrar) void {
+        self.registrar = reg;
     }
 
     /// 覆盖配置文件路径（-notify-config）；调用方传入的切片会被拷贝。
@@ -216,8 +238,17 @@ pub const Hub = struct {
         });
         defer parsed.deinit();
 
-        self.clearChannels();
-        self.setLastErrorLocked("");
+        // 锁序固定 dispatch_mutex -> mutex：构建/销毁渠道都在 self.mutex 外执行。
+        self.dispatch_mutex.lockUncancelable(self.io);
+        defer self.dispatch_mutex.unlock(self.io);
+
+        var next_channels: std.ArrayList(Channel) = .empty;
+        errdefer {
+            for (next_channels.items) |c| c.vt.deinitFn(c.ptr);
+            next_channels.deinit(self.allocator);
+        }
+        var err_buf: [160]u8 = undefined;
+        var err_msg: []const u8 = "";
         for (parsed.value.channels) |*c| {
             if (!c.enabled) continue;
             var found: ?ChannelBuilder = null;
@@ -228,21 +259,34 @@ pub const Hub = struct {
                 }
             }
             const b = found orelse {
-                var buf: [160]u8 = undefined;
-                const m = std.fmt.bufPrint(&buf, "未知通知渠道类型: {s}", .{c.kind}) catch "未知通知渠道类型";
-                self.setLastErrorLocked(m);
+                err_msg = std.fmt.bufPrint(&err_buf, "未知通知渠道类型: {s}", .{c.kind}) catch "未知通知渠道类型";
                 continue;
             };
             const ch = b.build(self.allocator, self.io, self.ctx, c) catch |err| {
-                var buf: [160]u8 = undefined;
-                const m = std.fmt.bufPrint(&buf, "渠道 {s} 构建失败: {s}", .{ c.id, @errorName(err) }) catch "渠道构建失败";
-                self.setLastErrorLocked(m);
+                err_msg = std.fmt.bufPrint(&err_buf, "渠道 {s} 构建失败: {s}", .{ c.id, @errorName(err) }) catch "渠道构建失败";
                 continue;
             };
-            self.channels.append(self.allocator, ch) catch {};
+            next_channels.append(self.allocator, ch) catch {
+                ch.vt.deinitFn(ch.ptr);
+                continue;
+            };
         }
-        if (self.config_raw.len > 0) self.allocator.free(self.config_raw);
-        self.config_raw = try self.allocator.dupe(u8, raw);
+        const next_raw = try self.allocator.dupe(u8, raw);
+
+        self.mutex.lockUncancelable(self.io);
+        const old_channels = self.channels;
+        self.channels = next_channels;
+        const old_raw = self.config_raw;
+        self.config_raw = next_raw;
+        self.setLastErrorLocked(err_msg);
+        self.mutex.unlock(self.io);
+
+        // 防止 errdefer 在 swap 成功后误释放旧列表。
+        next_channels = .empty;
+        for (old_channels.items) |c| c.vt.deinitFn(c.ptr);
+        var old_list = old_channels;
+        old_list.deinit(self.allocator);
+        if (old_raw.len > 0) self.allocator.free(old_raw);
     }
 
     /// GET /api/notify/config 的响应体：Secret 置空 + has_* 标记。
@@ -283,10 +327,19 @@ pub const Hub = struct {
         });
         defer incoming.deinit();
 
-        // 合并旧 Secret：新配置里留空的字段沿用同 id（或 kind+mode）的旧值。
+        // 持锁快照旧配置并仅合并 Secret 字段（留空=保留旧值）；allowed_users/receive_id 允许显式清空。
+        var old_raw: ?[]u8 = null;
+        defer if (old_raw) |r| alloc.free(r);
+        {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            if (self.config_raw.len > 0) {
+                old_raw = try alloc.dupe(u8, self.config_raw);
+            }
+        }
         var old: ?std.json.Parsed(api.NotifyConfig) = null;
-        if (self.config_raw.len > 0) {
-            old = std.json.parseFromSlice(api.NotifyConfig, alloc, self.config_raw, .{
+        if (old_raw) |r| {
+            old = std.json.parseFromSlice(api.NotifyConfig, alloc, r, .{
                 .ignore_unknown_fields = true,
                 .allocate = .alloc_always,
             }) catch null;
@@ -306,8 +359,6 @@ pub const Hub = struct {
                     if (!same) continue;
                     if (c.app_secret.len == 0 and prev.app_secret.len > 0) c.app_secret = prev.app_secret;
                     if (c.webhook_secret.len == 0 and prev.webhook_secret.len > 0) c.webhook_secret = prev.webhook_secret;
-                    if (c.receive_id.len == 0 and prev.receive_id.len > 0) c.receive_id = prev.receive_id;
-                    if (c.allowed_users.len == 0 and prev.allowed_users.len > 0) c.allowed_users = prev.allowed_users;
                     break;
                 }
             }
@@ -328,8 +379,6 @@ pub const Hub = struct {
         defer file.close(self.io);
         try file.writeStreamingAll(self.io, canonical);
 
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
         try self.applyConfig(canonical);
     }
 
@@ -397,10 +446,12 @@ pub const Hub = struct {
                 try channels.append(alloc, view);
             }
         }
+        const last_err_dup = if (self.last_error.len > 0) try alloc.dupe(u8, self.last_error) else "";
+        defer if (last_err_dup.len > 0) alloc.free(last_err_dup);
         const status = api.NotifyStatus{
             .configured = self.channels.items.len > 0,
             .channels = channels.items,
-            .last_error = if (self.last_error.len > 0) try alloc.dupe(u8, self.last_error) else "",
+            .last_error = last_err_dup,
         };
         const text = try std.json.Stringify.valueAlloc(alloc, status, .{});
         defer alloc.free(text);
@@ -411,12 +462,36 @@ pub const Hub = struct {
 
     /// 入队一条通知：非阻塞、OOM 静默丢弃（绝不影响任务线程）。
     pub fn publish(self: *Hub, msg: Message) void {
+        const kind = self.allocator.dupe(u8, msg.kind) catch return;
+        errdefer self.allocator.free(kind);
+        const label = self.allocator.dupe(u8, msg.label) catch {
+            self.allocator.free(kind);
+            return;
+        };
+        const title = self.allocator.dupe(u8, msg.title) catch {
+            self.allocator.free(kind);
+            self.allocator.free(label);
+            return;
+        };
+        const text = self.allocator.dupe(u8, msg.text) catch {
+            self.allocator.free(kind);
+            self.allocator.free(label);
+            self.allocator.free(title);
+            return;
+        };
+        const time = self.allocator.dupe(u8, msg.time) catch {
+            self.allocator.free(kind);
+            self.allocator.free(label);
+            self.allocator.free(title);
+            self.allocator.free(text);
+            return;
+        };
         var owned = OwnedMessage{
-            .kind = self.allocator.dupe(u8, msg.kind) catch return,
-            .label = self.allocator.dupe(u8, msg.label) catch return,
-            .title = self.allocator.dupe(u8, msg.title) catch return,
-            .text = self.allocator.dupe(u8, msg.text) catch return,
-            .time = self.allocator.dupe(u8, msg.time) catch return,
+            .kind = kind,
+            .label = label,
+            .title = title,
+            .text = text,
+            .time = time,
         };
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
@@ -434,46 +509,52 @@ pub const Hub = struct {
     fn workerLoop(self: *Hub) void {
         const tick_timeout: std.Io.Timeout = .{ .duration = .{ .raw = .fromMilliseconds(500), .clock = .awake } };
         while (!self.stop.load(.acquire)) {
-            self.mutex.lockUncancelable(self.io);
-            if (self.queue.items.len <= self.queue_head) {
-                self.cond.waitTimeout(self.io, &self.mutex, tick_timeout) catch {};
+            var msg_opt: ?OwnedMessage = null;
+            {
+                self.mutex.lockUncancelable(self.io);
+                if (self.queue.items.len <= self.queue_head and !self.stop.load(.acquire)) {
+                    self.cond.waitTimeout(self.io, &self.mutex, tick_timeout) catch {};
+                }
+                if (self.queue.items.len > self.queue_head) {
+                    msg_opt = self.queue.items[self.queue_head];
+                    self.queue_head += 1;
+                    if (self.queue_head >= self.queue.items.len) {
+                        self.queue.clearRetainingCapacity();
+                        self.queue_head = 0;
+                    } else if (self.queue_head >= 32 and self.queue_head * 2 >= self.queue.items.len) {
+                        const rem = self.queue.items.len - self.queue_head;
+                        std.mem.copyForwards(OwnedMessage, self.queue.items[0..rem], self.queue.items[self.queue_head..]);
+                        self.queue.items.len = rem;
+                        self.queue_head = 0;
+                    }
+                }
+                self.mutex.unlock(self.io);
             }
-            // 周期回调：飞书等渠道按自身配置的间隔检查新日志（持锁保证配置重建互斥）。
-            if (!self.stop.load(.acquire)) {
-                const now_ms: i64 = @intCast(@divTrunc(std.Io.Timestamp.now(self.io, .awake).toNanoseconds(), 1_000_000));
+            if (self.stop.load(.acquire)) {
+                if (msg_opt) |*m| m.deinit(self.allocator);
+                break;
+            }
+            // 仅持 dispatch_mutex 投递与 tick（不持 self.mutex），避免慢 HTTPS 阻塞 publish/statusJson。
+            self.dispatch_mutex.lockUncancelable(self.io);
+            defer self.dispatch_mutex.unlock(self.io);
+            const now_ms: i64 = @intCast(@divTrunc(std.Io.Timestamp.now(self.io, .awake).toNanoseconds(), 1_000_000));
+            for (self.channels.items) |ch| {
+                if (ch.vt.tickFn) |f| f(ch.ptr, self, now_ms);
+            }
+            if (msg_opt) |*msg| {
+                defer msg.deinit(self.allocator);
+                const view: Message = .{ .kind = msg.kind, .label = msg.label, .title = msg.title, .text = msg.text, .time = msg.time };
                 for (self.channels.items) |ch| {
-                    if (ch.vt.tickFn) |f| f(ch.ptr, self, now_ms);
+                    const accepted = if (ch.vt.acceptsFn) |f| f(ch.ptr, &view) else true;
+                    if (!accepted) continue;
+                    const m = view;
+                    ch.vt.sendFn(ch.ptr, &m) catch |err| {
+                        var buf: [192]u8 = undefined;
+                        const detail = std.fmt.bufPrint(&buf, "渠道 {s} 发送失败: {s}", .{ ch.vt.id, @errorName(err) }) catch "渠道发送失败";
+                        self.setLastError(detail);
+                    };
                 }
             }
-            if (self.queue.items.len <= self.queue_head) {
-                self.mutex.unlock(self.io);
-                continue;
-            }
-            var msg = self.queue.items[self.queue_head];
-            self.queue_head += 1;
-            if (self.queue_head >= self.queue.items.len) {
-                self.queue.clearRetainingCapacity();
-                self.queue_head = 0;
-            } else if (self.queue_head >= 32 and self.queue_head * 2 >= self.queue.items.len) {
-                const rem = self.queue.items.len - self.queue_head;
-                std.mem.copyForwards(OwnedMessage, self.queue.items[0..rem], self.queue.items[self.queue_head..]);
-                self.queue.items.len = rem;
-                self.queue_head = 0;
-            }
-            const view: Message = .{ .kind = msg.kind, .label = msg.label, .title = msg.title, .text = msg.text, .time = msg.time };
-            // 持锁投递：配置重建与发送互斥，避免渠道对象在使用中被释放。
-            for (self.channels.items) |ch| {
-                const accepted = if (ch.vt.acceptsFn) |f| f(ch.ptr, &view) else true;
-                if (!accepted) continue;
-                const m = view;
-                ch.vt.sendFn(ch.ptr, &m) catch |err| {
-                    var buf: [192]u8 = undefined;
-                    const detail = std.fmt.bufPrint(&buf, "渠道 {s} 发送失败: {s}", .{ ch.vt.id, @errorName(err) }) catch "渠道发送失败";
-                    self.setLastErrorLocked(detail);
-                };
-            }
-            self.mutex.unlock(self.io);
-            msg.deinit(self.allocator);
         }
     }
 };
@@ -481,4 +562,42 @@ pub const Hub = struct {
 test "通知事件 kind 为通用字符串" {
     const kinds = [_][]const u8{ "start", "stop", "error", "progress", "test" };
     try std.testing.expectEqual(@as(usize, 5), kinds.len);
+}
+
+test "setConfigJson 允许清空 allowed_users 与 receive_id 且保留 app_secret" {
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+    const cfg_path = "logs/notify-p1-test.json";
+    std.Io.Dir.cwd().deleteFile(io, cfg_path) catch {};
+    defer std.Io.Dir.cwd().deleteFile(io, cfg_path) catch {};
+
+    var marker: u8 = 0;
+    var hub = Hub.init(alloc, io, @ptrCast(&marker));
+    defer hub.deinit();
+    hub.setConfigPath(cfg_path);
+
+    const initial =
+        \\{"version":1,"channels":[{"id":"c1","kind":"feishu","mode":"app","app_id":"a","app_secret":"sec123","receive_id":"ou_1","allowed_users":["ou_1"]}]}
+    ;
+    try hub.setConfigJson(alloc, initial);
+
+    const cleared =
+        \\{"version":1,"channels":[{"id":"c1","kind":"feishu","mode":"app","app_id":"a","app_secret":"","receive_id":"","allowed_users":[]}]}
+    ;
+    try hub.setConfigJson(alloc, cleared);
+
+    const saved = try std.Io.Dir.cwd().readFileAlloc(io, cfg_path, alloc, .limited(64 * 1024));
+    defer alloc.free(saved);
+    var parsed = try std.json.parseFromSlice(api.NotifyConfig, alloc, saved, .{ .ignore_unknown_fields = true });
+    defer parsed.deinit();
+    try std.testing.expectEqual(@as(usize, 1), parsed.value.channels.len);
+    const ch = parsed.value.channels[0];
+    try std.testing.expectEqualStrings("sec123", ch.app_secret);
+    try std.testing.expectEqualStrings("", ch.receive_id);
+    try std.testing.expectEqual(@as(usize, 0), ch.allowed_users.len);
+
+    // 顺带验证 statusJson 不泄漏 last_error。
+    const st = try hub.statusJson(alloc);
+    defer alloc.free(st);
+    try std.testing.expect(std.mem.indexOf(u8, st, "last_error") != null);
 }

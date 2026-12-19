@@ -341,13 +341,14 @@ pub fn normalizeNameAlloc(alloc: std.mem.Allocator, raw: []const u8) ![]u8 {
             continue;
         }
         if (b == 0xEF and i + 2 < raw.len) {
-            if (raw[i + 1] == 0xBC and raw[i + 2] >= 0x81 and raw[i + 2] <= 0xBF) {
-                const c = raw[i + 2] - 0x60;
-                try out.append(alloc, if (c >= 'A' and c <= 'Z') c + 32 else c);
+            // 先排除全角破折号 － (0x8D) 与全角冒号 ： (0x9A)，它们落在 0x81..0xBF 区间内。
+            if (raw[i + 1] == 0xBC and (raw[i + 2] == 0x8D or raw[i + 2] == 0x9A)) {
                 i += 3;
                 continue;
             }
-            if (raw[i + 1] == 0xBC and (raw[i + 2] == 0x8D or raw[i + 2] == 0x9A)) {
+            if (raw[i + 1] == 0xBC and raw[i + 2] >= 0x81 and raw[i + 2] <= 0xBF) {
+                const c = raw[i + 2] - 0x60;
+                try out.append(alloc, if (c >= 'A' and c <= 'Z') c + 32 else c);
                 i += 3;
                 continue;
             }
@@ -372,11 +373,14 @@ pub fn getServantMeta() []const ServantMetaRow {
     defer unlockCache();
     if (!servant_meta_ready.load(.monotonic)) {
         if (loadServantMeta(cache_alloc)) |rows| {
-            servant_meta_idx.ensureTotalCapacity(cache_alloc, @intCast(rows.len)) catch {};
-            for (rows, 0..) |r, i| servant_meta_idx.putAssumeCapacity(r.id, i);
-            servant_meta_rows = rows;
+            if (servant_meta_idx.ensureTotalCapacity(cache_alloc, @intCast(rows.len))) |_| {
+                for (rows, 0..) |r, i| servant_meta_idx.putAssumeCapacity(r.id, i);
+                servant_meta_rows = rows;
+                servant_meta_ready.store(true, .release);
+            } else |_| {
+                cache_alloc.free(rows);
+            }
         } else |_| {}
-        servant_meta_ready.store(true, .release);
     }
     return servant_meta_rows;
 }
@@ -397,11 +401,14 @@ pub fn getServantData() []const ServantRow {
     defer unlockCache();
     if (!servant_data_ready.load(.monotonic)) {
         if (loadServantData(cache_alloc)) |rows| {
-            servant_data_idx.ensureTotalCapacity(cache_alloc, @intCast(rows.len)) catch {};
-            for (rows, 0..) |r, i| servant_data_idx.putAssumeCapacity(r.id, i);
-            servant_data_rows = rows;
+            if (servant_data_idx.ensureTotalCapacity(cache_alloc, @intCast(rows.len))) |_| {
+                for (rows, 0..) |r, i| servant_data_idx.putAssumeCapacity(r.id, i);
+                servant_data_rows = rows;
+                servant_data_ready.store(true, .release);
+            } else |_| {
+                cache_alloc.free(rows);
+            }
         } else |_| {}
-        servant_data_ready.store(true, .release);
     }
     return servant_data_rows;
 }
@@ -423,17 +430,20 @@ fn ensureServantListCache() void {
     defer unlockCache();
     if (!servant_list_ready.load(.monotonic)) {
         if (loadServantList(cache_alloc)) |rows| {
-            servant_list_idx.ensureTotalCapacity(cache_alloc, @intCast(rows.len)) catch {};
-            for (rows, 0..) |r, i| servant_list_idx.putAssumeCapacity(r.id, i);
-            if (cache_alloc.alloc([]const u8, rows.len)) |norms| {
-                for (rows, 0..) |r, i| {
-                    norms[i] = normalizeNameAlloc(cache_alloc, r.name) catch "";
-                }
-                servant_list_norm_names = norms;
-            } else |_| {}
-            servant_list_rows = rows;
+            if (servant_list_idx.ensureTotalCapacity(cache_alloc, @intCast(rows.len))) |_| {
+                for (rows, 0..) |r, i| servant_list_idx.putAssumeCapacity(r.id, i);
+                if (cache_alloc.alloc([]const u8, rows.len)) |norms| {
+                    for (rows, 0..) |r, i| {
+                        norms[i] = normalizeNameAlloc(cache_alloc, r.name) catch "";
+                    }
+                    servant_list_norm_names = norms;
+                } else |_| {}
+                servant_list_rows = rows;
+                servant_list_ready.store(true, .release);
+            } else |_| {
+                cache_alloc.free(rows);
+            }
         } else |_| {}
-        servant_list_ready.store(true, .release);
     }
 }
 
@@ -463,11 +473,14 @@ pub fn getServantStats() []const ServantStatsRow {
     defer unlockCache();
     if (!servant_stats_ready.load(.monotonic)) {
         if (loadServantStats(cache_alloc)) |rows| {
-            servant_stats_idx.ensureTotalCapacity(cache_alloc, @intCast(rows.len)) catch {};
-            for (rows, 0..) |r, i| servant_stats_idx.putAssumeCapacity(r.id, i);
-            servant_stats_rows = rows;
+            if (servant_stats_idx.ensureTotalCapacity(cache_alloc, @intCast(rows.len))) |_| {
+                for (rows, 0..) |r, i| servant_stats_idx.putAssumeCapacity(r.id, i);
+                servant_stats_rows = rows;
+                servant_stats_ready.store(true, .release);
+            } else |_| {
+                cache_alloc.free(rows);
+            }
         } else |_| {}
-        servant_stats_ready.store(true, .release);
     }
     return servant_stats_rows;
 }
@@ -488,11 +501,14 @@ pub fn getEquipList() []const EquipListRow {
     defer unlockCache();
     if (!equip_list_ready.load(.monotonic)) {
         if (loadEquipList(cache_alloc)) |rows| {
-            equip_list_idx.ensureTotalCapacity(cache_alloc, @intCast(rows.len)) catch {};
-            for (rows, 0..) |r, i| equip_list_idx.putAssumeCapacity(r.id, i);
-            equip_list_rows = rows;
+            if (equip_list_idx.ensureTotalCapacity(cache_alloc, @intCast(rows.len))) |_| {
+                for (rows, 0..) |r, i| equip_list_idx.putAssumeCapacity(r.id, i);
+                equip_list_rows = rows;
+                equip_list_ready.store(true, .release);
+            } else |_| {
+                cache_alloc.free(rows);
+            }
         } else |_| {}
-        equip_list_ready.store(true, .release);
     }
     return equip_list_rows;
 }
@@ -560,4 +576,11 @@ test "equiplist 解析与查找" {
     const e = findEquipListById(rows, "9400180").?;
     try std.testing.expectEqual(@as(i32, 18), e.collection_no);
     try std.testing.expectEqual(@as(i32, 3), e.rarity);
+}
+
+test "normalizeNameAlloc 去除全角破折号与冒号并小写全角字母" {
+    const alloc = std.testing.allocator;
+    const got = try normalizeNameAlloc(alloc, "Ａ－Ｂ：Ｃ");
+    defer alloc.free(got);
+    try std.testing.expectEqualStrings("abc", got);
 }

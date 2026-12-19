@@ -30,7 +30,7 @@ const PROCESSENTRY32W = extern struct {
 extern "kernel32" fn CreateToolhelp32Snapshot(dwFlags: u32, th32ProcessID: u32) HANDLE;
 extern "kernel32" fn Process32FirstW(hSnapshot: HANDLE, lppe: *PROCESSENTRY32W) i32;
 extern "kernel32" fn Process32NextW(hSnapshot: HANDLE, lppe: *PROCESSENTRY32W) i32;
-extern "kernel32" fn OpenProcess(dwDesiredAccess: u32, bInheritHandle: i32, dwProcessId: u32) HANDLE;
+extern "kernel32" fn OpenProcess(dwDesiredAccess: u32, bInheritHandle: i32, dwProcessId: u32) ?HANDLE;
 extern "kernel32" fn QueryFullProcessImageNameW(hProcess: HANDLE, dwFlags: u32, lpExeName: [*]u16, lpdwSize: *u32) i32;
 extern "kernel32" fn CloseHandle(hObject: HANDLE) i32;
 
@@ -54,8 +54,8 @@ fn eqlAsciiIgnoreCase(a: []const u8, b: []const u8) bool {
 }
 
 fn processImagePath(allocator: std.mem.Allocator, pid: u32) !?[]u8 {
-    const h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-    if (h == invalidHandle()) return null;
+    // Win32 OpenProcess 失败返回 NULL（不同于 CreateToolhelp32Snapshot 的 INVALID_HANDLE_VALUE）。
+    const h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) orelse return null;
     defer _ = CloseHandle(h);
 
     var buf: [1024]u16 = undefined;
@@ -119,4 +119,9 @@ test "进程快照不崩（有无 MuMu 都不失败）" {
         try std.testing.expect(p.len > 0);
         try std.testing.expect(eqlAsciiIgnoreCase(p[p.len - 4 ..], "MuMu"));
     }
+}
+
+test "processImagePath 对无效 PID 返回 null（OpenProcess 失败返回 NULL）" {
+    const got = try processImagePath(std.testing.allocator, 0);
+    try std.testing.expectEqual(@as(?[]u8, null), got);
 }

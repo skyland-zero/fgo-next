@@ -34,13 +34,39 @@
 //   void ocv_destroy(void* handle)
 #include <opencv2/imgproc.hpp>
 #include <algorithm>
-#include <cstdint>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
+#include <limits>
+#include <mutex>
 #include <vector>
 
 struct Hay { cv::Mat img3; };
 struct Tmpl { cv::Mat img3; cv::Mat mask; };
+struct MatchCand { float v; int x; int y; };
+
+static std::mutex g_threads_mu;
+
+static inline bool rectInBounds(int rx, int ry, int rw, int rh, int cols, int rows) {
+    if (rx < 0 || ry < 0 || rw <= 0 || rh <= 0) return false;
+    return (int64_t)rx + (int64_t)rw <= (int64_t)cols &&
+           (int64_t)ry + (int64_t)rh <= (int64_t)rows;
+}
+
+static inline bool tmplFitsInRoi(int tw, int th, int rw, int rh) {
+    return tw > 0 && th > 0 && tw <= rw && th <= rh;
+}
+
+// Per-thread flat buffer backing CV_32F matchTemplate results so alternating
+// ROI sizes never reallocate after reaching the high-water mark.
+static cv::Mat borrowResultMat(int rw, int rh, int tw, int th) {
+    const int resW = rw - tw + 1;
+    const int resH = rh - th + 1;
+    const size_t needed = (size_t)resW * (size_t)resH;
+    thread_local std::vector<float> tl_result_buf;
+    if (tl_result_buf.size() < needed) tl_result_buf.resize(needed);
+    return cv::Mat(resH, resW, CV_32F, tl_result_buf.data());
+}
 
 static int findMinFinite(const cv::Mat& result, int rx, int ry,
                          double* outScore, int* outX, int* outY) {
@@ -70,43 +96,64 @@ int ocv_abi_version() { return 7; }
 // 一旦在 ocv_create 之前被 resize 触发就会常驻一批空闲 worker；调用方 load 后
 // 立刻调用本函数（ABI v6）即可避免。
 int ocv_set_threads(int threads) {
-    cv::setNumThreads(threads);
-    return 0;
+    try {
+        std::lock_guard<std::mutex> lk(g_threads_mu);
+        cv::setNumThreads(threads);
+        return 0;
+    } catch (...) {
+        return 1;
+    }
 }
 
 int ocv_update(void* handle, const unsigned char* rgba, int w, int h) {
-    if (handle == nullptr || rgba == nullptr || w <= 0 || h <= 0) return 1;
-    Hay* hay = static_cast<Hay*>(handle);
-    cv::Mat m4(h, w, CV_8UC4, const_cast<unsigned char*>(rgba));
-    cv::cvtColor(m4, hay->img3, cv::COLOR_RGBA2RGB);
-    return 0;
+    try {
+        if (handle == nullptr || rgba == nullptr || w <= 0 || h <= 0) return 1;
+        Hay* hay = static_cast<Hay*>(handle);
+        cv::Mat m4(h, w, CV_8UC4, const_cast<unsigned char*>(rgba));
+        cv::cvtColor(m4, hay->img3, cv::COLOR_RGBA2RGB);
+        return 0;
+    } catch (...) {
+        return 3;
+    }
 }
 
 void* ocv_create(const unsigned char* rgba, int w, int h, int threads) {
-    if (threads > 0) cv::setNumThreads(threads);
-    Hay* hay = new Hay();
-    if (ocv_update(hay, rgba, w, h) != 0) { delete hay; return nullptr; }
-    return hay;
+    try {
+        if (rgba == nullptr || w <= 0 || h <= 0) return nullptr;
+        if (threads > 0) {
+            std::lock_guard<std::mutex> lk(g_threads_mu);
+            cv::setNumThreads(threads);
+        }
+        Hay* hay = new Hay();
+        if (ocv_update(hay, rgba, w, h) != 0) { delete hay; return nullptr; }
+        return hay;
+    } catch (...) {
+        return nullptr;
+    }
 }
 
 void* ocv_tmpl_create(const unsigned char* rgb, const unsigned char* mask, int tw, int th) {
-    if (rgb == nullptr || mask == nullptr || tw <= 0 || th <= 0) return nullptr;
-    Tmpl* t = new Tmpl();
-    cv::Mat src(th, tw, CV_8UC3, const_cast<unsigned char*>(rgb));
-    src.copyTo(t->img3);
-    const size_t n = (size_t)tw * (size_t)th;
-    size_t on = 0;
-    for (size_t i = 0; i < n; ++i) if (mask[i] != 0) ++on;
-    if (on == 0) { delete t; return nullptr; }
-    if (on < n) {
-        t->mask.create(th, tw, CV_8UC1);
-        for (int y = 0; y < th; ++y) {
-            unsigned char* row = t->mask.ptr<unsigned char>(y);
-            for (int x = 0; x < tw; ++x)
-                row[x] = mask[(size_t)y * tw + x] != 0 ? 255 : 0;
+    try {
+        if (rgb == nullptr || mask == nullptr || tw <= 0 || th <= 0) return nullptr;
+        Tmpl* t = new Tmpl();
+        cv::Mat src(th, tw, CV_8UC3, const_cast<unsigned char*>(rgb));
+        src.copyTo(t->img3);
+        const size_t n = (size_t)tw * (size_t)th;
+        size_t on = 0;
+        for (size_t i = 0; i < n; ++i) if (mask[i] != 0) ++on;
+        if (on == 0) { delete t; return nullptr; }
+        if (on < n) {
+            t->mask.create(th, tw, CV_8UC1);
+            for (int y = 0; y < th; ++y) {
+                unsigned char* row = t->mask.ptr<unsigned char>(y);
+                for (int x = 0; x < tw; ++x)
+                    row[x] = mask[(size_t)y * tw + x] != 0 ? 255 : 0;
+            }
         }
+        return t;
+    } catch (...) {
+        return nullptr;
     }
-    return t;
 }
 
 void ocv_tmpl_destroy(void* handle) {
@@ -115,155 +162,244 @@ void ocv_tmpl_destroy(void* handle) {
 
 int ocv_match_tmpl(void* handle, void* tmpl_handle, int rx, int ry, int rw, int rh,
                    double* outScore, int* outX, int* outY) {
-    if (handle == nullptr || tmpl_handle == nullptr || outScore == nullptr ||
-        outX == nullptr || outY == nullptr) return 1;
-    Hay* hay = static_cast<Hay*>(handle);
-    Tmpl* t = static_cast<Tmpl*>(tmpl_handle);
-    if (rx < 0 || ry < 0 || rw <= 0 || rh <= 0 ||
-        rx + rw > hay->img3.cols || ry + rh > hay->img3.rows ||
-        t->img3.cols > rw || t->img3.rows > rh) return 2;
-    cv::Mat roi = hay->img3(cv::Rect(rx, ry, rw, rh));
-    cv::Mat result;
-    if (t->mask.empty()) cv::matchTemplate(roi, t->img3, result, cv::TM_SQDIFF_NORMED);
-    else cv::matchTemplate(roi, t->img3, result, cv::TM_SQDIFF_NORMED, t->mask);
-    return findMinFinite(result, rx, ry, outScore, outX, outY);
+    try {
+        if (handle == nullptr || tmpl_handle == nullptr || outScore == nullptr ||
+            outX == nullptr || outY == nullptr) return 1;
+        Hay* hay = static_cast<Hay*>(handle);
+        Tmpl* t = static_cast<Tmpl*>(tmpl_handle);
+        if (!rectInBounds(rx, ry, rw, rh, hay->img3.cols, hay->img3.rows) ||
+            !tmplFitsInRoi(t->img3.cols, t->img3.rows, rw, rh)) return 2;
+        cv::Mat roi = hay->img3(cv::Rect(rx, ry, rw, rh));
+        cv::Mat result = borrowResultMat(rw, rh, t->img3.cols, t->img3.rows);
+        if (t->mask.empty()) cv::matchTemplate(roi, t->img3, result, cv::TM_SQDIFF_NORMED);
+        else cv::matchTemplate(roi, t->img3, result, cv::TM_SQDIFF_NORMED, t->mask);
+        return findMinFinite(result, rx, ry, outScore, outX, outY);
+    } catch (...) {
+        return 3;
+    }
 }
 
 int ocv_count_components(void* handle, void* tmpl_handle, int rx, int ry, int rw, int rh,
                          double threshold, int* outCount) {
-    if (handle == nullptr || tmpl_handle == nullptr || outCount == nullptr) return 1;
-    Hay* hay = static_cast<Hay*>(handle);
-    Tmpl* t = static_cast<Tmpl*>(tmpl_handle);
-    if (rx < 0 || ry < 0 || rw <= 0 || rh <= 0 ||
-        rx + rw > hay->img3.cols || ry + rh > hay->img3.rows ||
-        t->img3.cols > rw || t->img3.rows > rh) return 2;
-    cv::Mat roi = hay->img3(cv::Rect(rx, ry, rw, rh));
-    cv::Mat result;
-    if (t->mask.empty()) cv::matchTemplate(roi, t->img3, result, cv::TM_SQDIFF_NORMED);
-    else cv::matchTemplate(roi, t->img3, result, cv::TM_SQDIFF_NORMED, t->mask);
-    const int gw = result.cols, gh = result.rows;
-    if (gw <= 0 || gh <= 0) { *outCount = 0; return 0; }
-    const size_t total = (size_t)gw * (size_t)gh;
-    std::vector<uint8_t> on(total, 0);
-    for (int y = 0; y < gh; ++y) {
-        const float* row = result.ptr<float>(y);
-        for (int x = 0; x < gw; ++x) {
-            const float v = row[x];
-            if (std::isfinite(v) && (double)v < threshold) on[(size_t)y * gw + x] = 1;
+    try {
+        if (handle == nullptr || tmpl_handle == nullptr || outCount == nullptr) return 1;
+        Hay* hay = static_cast<Hay*>(handle);
+        Tmpl* t = static_cast<Tmpl*>(tmpl_handle);
+        if (!rectInBounds(rx, ry, rw, rh, hay->img3.cols, hay->img3.rows) ||
+            !tmplFitsInRoi(t->img3.cols, t->img3.rows, rw, rh)) return 2;
+        cv::Mat roi = hay->img3(cv::Rect(rx, ry, rw, rh));
+        cv::Mat result = borrowResultMat(rw, rh, t->img3.cols, t->img3.rows);
+        if (t->mask.empty()) cv::matchTemplate(roi, t->img3, result, cv::TM_SQDIFF_NORMED);
+        else cv::matchTemplate(roi, t->img3, result, cv::TM_SQDIFF_NORMED, t->mask);
+        const int gw = result.cols, gh = result.rows;
+        if (gw <= 0 || gh <= 0) { *outCount = 0; return 0; }
+        // 1-pixel zero-padded uint8 mask keeps the flood-fill working set 4x smaller
+        // than float and removes both bounds branches and div/mod per pop.
+        const size_t stride = (size_t)gw + 2;
+        const size_t padded_h = (size_t)gh + 2;
+        const size_t total = stride * padded_h;
+        if (total > (size_t)std::numeric_limits<uint32_t>::max()) return 3;
+        thread_local std::vector<uint8_t> tl_on;
+        thread_local std::vector<uint32_t> tl_stack;
+        if (tl_on.size() < total) tl_on.resize(total);
+        uint8_t* const on = tl_on.data();
+        std::memset(on, 0, stride);
+        std::memset(on + (size_t)(gh + 1) * stride, 0, stride);
+        for (int y = 0; y < gh; ++y) {
+            const float* srow = result.ptr<float>(y);
+            uint8_t* orow = on + (size_t)(y + 1) * stride;
+            orow[0] = 0;
+            orow[gw + 1] = 0;
+            for (int x = 0; x < gw; ++x) {
+                const float v = srow[x];
+                orow[x + 1] = (std::isfinite(v) && (double)v < threshold) ? 1 : 0;
+            }
         }
-    }
-    int count = 0;
-    std::vector<int> stack;
-    for (int start = 0; start < (int)total; ++start) {
-        if (!on[start]) continue;
-        ++count;
-        on[start] = 0;
-        stack.push_back(start);
-        while (!stack.empty()) {
-            const int cur = stack.back();
-            stack.pop_back();
-            const int cx = cur % gw;
-            const int cy = cur / gw;
-            if (cx + 1 < gw) { const int ni = cur + 1; if (on[ni]) { on[ni] = 0; stack.push_back(ni); } }
-            if (cx > 0) { const int ni = cur - 1; if (on[ni]) { on[ni] = 0; stack.push_back(ni); } }
-            if (cy + 1 < gh) { const int ni = cur + gw; if (on[ni]) { on[ni] = 0; stack.push_back(ni); } }
-            if (cy > 0) { const int ni = cur - gw; if (on[ni]) { on[ni] = 0; stack.push_back(ni); } }
+        const uint32_t ustride = (uint32_t)stride;
+        tl_stack.clear();
+        int count = 0;
+        for (int y = 1; y <= gh; ++y) {
+            uint8_t* orow = on + (size_t)y * stride;
+            for (int x = 1; x <= gw; ++x) {
+                if (!orow[x]) continue;
+                ++count;
+                orow[x] = 0;
+                tl_stack.push_back((uint32_t)((size_t)y * stride + (size_t)x));
+                while (!tl_stack.empty()) {
+                    const uint32_t cur = tl_stack.back();
+                    tl_stack.pop_back();
+                    if (on[cur + 1]) { on[cur + 1] = 0; tl_stack.push_back(cur + 1); }
+                    if (on[cur - 1]) { on[cur - 1] = 0; tl_stack.push_back(cur - 1); }
+                    if (on[cur + ustride]) { on[cur + ustride] = 0; tl_stack.push_back(cur + ustride); }
+                    if (on[cur - ustride]) { on[cur - ustride] = 0; tl_stack.push_back(cur - ustride); }
+                }
+            }
         }
+        *outCount = count;
+        return 0;
+    } catch (...) {
+        return 3;
     }
-    *outCount = count;
-    return 0;
 }
 
 int ocv_match_all(void* handle, void* tmpl_handle, int rx, int ry, int rw, int rh,
                   double threshold, int max_count,
                   double* outScores, int* outX, int* outY, int* outCount) {
-    if (outCount) *outCount = 0;
-    if (handle == nullptr || tmpl_handle == nullptr || outCount == nullptr) return 1;
-    if (max_count < 0 || max_count > 256) return 2;
-    if (max_count > 0 && (outScores == nullptr || outX == nullptr || outY == nullptr)) return 1;
-    if (!(threshold > 0.0) || !std::isfinite(threshold)) return 2;
-    Hay* hay = static_cast<Hay*>(handle);
-    Tmpl* t = static_cast<Tmpl*>(tmpl_handle);
-    if (rx < 0 || ry < 0 || rw <= 0 || rh <= 0 ||
-        rx + rw > hay->img3.cols || ry + rh > hay->img3.rows ||
-        t->img3.cols > rw || t->img3.rows > rh) return 2;
-    if (max_count == 0) return 0;
-    cv::Mat roi = hay->img3(cv::Rect(rx, ry, rw, rh));
-    cv::Mat result;
-    if (t->mask.empty()) cv::matchTemplate(roi, t->img3, result, cv::TM_SQDIFF_NORMED);
-    else cv::matchTemplate(roi, t->img3, result, cv::TM_SQDIFF_NORMED, t->mask);
-    struct Cand { float v; int x; int y; };
-    std::vector<Cand> cands;
-    for (int y = 0; y < result.rows; ++y) {
-        const float* row = result.ptr<float>(y);
-        for (int x = 0; x < result.cols; ++x) {
-            const float v = row[x];
-            if (std::isfinite(v) && (double)v < threshold) cands.push_back({v, x, y});
+    try {
+        if (outCount) *outCount = 0;
+        if (handle == nullptr || tmpl_handle == nullptr || outCount == nullptr) return 1;
+        if (max_count < 0 || max_count > 256) return 2;
+        if (max_count > 0 && (outScores == nullptr || outX == nullptr || outY == nullptr)) return 1;
+        if (!(threshold > 0.0) || !std::isfinite(threshold)) return 2;
+        Hay* hay = static_cast<Hay*>(handle);
+        Tmpl* t = static_cast<Tmpl*>(tmpl_handle);
+        if (!rectInBounds(rx, ry, rw, rh, hay->img3.cols, hay->img3.rows) ||
+            !tmplFitsInRoi(t->img3.cols, t->img3.rows, rw, rh)) return 2;
+        if (max_count == 0) return 0;
+        cv::Mat roi = hay->img3(cv::Rect(rx, ry, rw, rh));
+        cv::Mat result = borrowResultMat(rw, rh, t->img3.cols, t->img3.rows);
+        if (t->mask.empty()) cv::matchTemplate(roi, t->img3, result, cv::TM_SQDIFF_NORMED);
+        else cv::matchTemplate(roi, t->img3, result, cv::TM_SQDIFF_NORMED, t->mask);
+        const int gw = result.cols, gh = result.rows;
+        thread_local std::vector<MatchCand> tl_cands;
+        thread_local std::vector<MatchCand> tl_chosen;
+        thread_local std::vector<uint8_t> tl_suppressed;
+        tl_cands.clear();
+        tl_chosen.clear();
+        for (int y = 0; y < gh; ++y) {
+            const float* row = result.ptr<float>(y);
+            for (int x = 0; x < gw; ++x) {
+                const float v = row[x];
+                if (std::isfinite(v) && (double)v < threshold) tl_cands.push_back({v, x, y});
+            }
         }
-    }
-    std::stable_sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) {
-        if (a.v != b.v) return a.v < b.v;
-        if (a.y != b.y) return a.y < b.y;
-        return a.x < b.x;
-    });
-    std::vector<Cand> chosen;
-    chosen.reserve((size_t)max_count);
-    const int tw = t->img3.cols, th = t->img3.rows;
-    for (const Cand& c : cands) {
-        bool overlap = false;
-        for (const Cand& s : chosen) {
-            if (std::abs(c.x - s.x) < tw && std::abs(c.y - s.y) < th) { overlap = true; break; }
+        const size_t n_cands = tl_cands.size();
+        if (n_cands > 0) {
+            if (tl_chosen.capacity() < (size_t)max_count) tl_chosen.reserve((size_t)max_count);
+            const int tw = t->img3.cols, th = t->img3.rows;
+            // For dense candidate sets, an O(1) suppression byte grid avoids O(N * max_count)
+            // overlap scans, and chunked nth_element+sort stops as soon as max_count winners
+            // are selected (strict total order on (v, y, x) keeps output identical).
+            const bool use_supp = (n_cands > (size_t)max_count * 64);
+            uint8_t* supp = nullptr;
+            if (use_supp) {
+                const size_t grid_n = (size_t)gw * (size_t)gh;
+                if (tl_suppressed.size() < grid_n) tl_suppressed.resize(grid_n);
+                supp = tl_suppressed.data();
+                std::memset(supp, 0, grid_n);
+            }
+            auto candLess = [](const MatchCand& a, const MatchCand& b) {
+                if (a.v != b.v) return a.v < b.v;
+                if (a.y != b.y) return a.y < b.y;
+                return a.x < b.x;
+            };
+            size_t lo = 0;
+            size_t chunk = std::max<size_t>(1024, (size_t)max_count * 16);
+            while (lo < n_cands && (int)tl_chosen.size() < max_count) {
+                const size_t hi = (n_cands - lo <= chunk) ? n_cands : (lo + chunk);
+                if (hi < n_cands) {
+                    std::nth_element(tl_cands.begin() + lo, tl_cands.begin() + hi,
+                                     tl_cands.end(), candLess);
+                }
+                std::sort(tl_cands.begin() + lo, tl_cands.begin() + hi, candLess);
+                for (size_t i = lo; i < hi; ++i) {
+                    const MatchCand& c = tl_cands[i];
+                    if (use_supp) {
+                        if (supp[(size_t)c.y * gw + c.x]) continue;
+                    } else {
+                        bool overlap = false;
+                        for (const MatchCand& s : tl_chosen) {
+                            if (std::abs(c.x - s.x) < tw && std::abs(c.y - s.y) < th) {
+                                overlap = true;
+                                break;
+                            }
+                        }
+                        if (overlap) continue;
+                    }
+                    tl_chosen.push_back(c);
+                    if ((int)tl_chosen.size() >= max_count) break;
+                    if (use_supp) {
+                        const int x0 = std::max(0, c.x - tw + 1);
+                        const int x1 = std::min(gw - 1, c.x + tw - 1);
+                        const int y0 = std::max(0, c.y - th + 1);
+                        const int y1 = std::min(gh - 1, c.y + th - 1);
+                        for (int sy = y0; sy <= y1; ++sy) {
+                            std::memset(supp + (size_t)sy * gw + x0, 1, (size_t)(x1 - x0 + 1));
+                        }
+                    }
+                }
+                lo = hi;
+                chunk = (chunk < n_cands / 2) ? (chunk * 2) : n_cands;
+            }
         }
-        if (overlap) continue;
-        chosen.push_back(c);
-        if ((int)chosen.size() >= max_count) break;
+        std::sort(tl_chosen.begin(), tl_chosen.end(), [](const MatchCand& a, const MatchCand& b) {
+            if (a.y != b.y) return a.y < b.y;
+            return a.x < b.x;
+        });
+        for (size_t i = 0; i < tl_chosen.size(); ++i) {
+            outScores[i] = (double)tl_chosen[i].v;
+            outX[i] = rx + tl_chosen[i].x;
+            outY[i] = ry + tl_chosen[i].y;
+        }
+        *outCount = (int)tl_chosen.size();
+        return 0;
+    } catch (...) {
+        if (outCount) *outCount = 0;
+        return 3;
     }
-    std::sort(chosen.begin(), chosen.end(), [](const Cand& a, const Cand& b) {
-        if (a.y != b.y) return a.y < b.y;
-        return a.x < b.x;
-    });
-    for (size_t i = 0; i < chosen.size(); ++i) {
-        outScores[i] = (double)chosen[i].v;
-        outX[i] = rx + chosen[i].x;
-        outY[i] = ry + chosen[i].y;
-    }
-    *outCount = (int)chosen.size();
-    return 0;
 }
 
 int ocv_match(void* handle, const unsigned char* templRgba, int tw, int th,
               int rx, int ry, int rw, int rh, double* outScore, int* outX, int* outY) {
-    if (handle == nullptr || templRgba == nullptr) return 1;
-    Hay* hay = static_cast<Hay*>(handle);
-    cv::Mat t4(th, tw, CV_8UC4, const_cast<unsigned char*>(templRgba));
-    cv::Mat t3;
-    cv::cvtColor(t4, t3, cv::COLOR_RGBA2RGB);
-    cv::Mat mask(th, tw, CV_8UC1);
-    int maskN = 0;
-    for (int y = 0; y < th; ++y)
-        for (int x = 0; x < tw; ++x) {
-            bool on = templRgba[((size_t)y * tw + x) * 4 + 3] > 127;
-            mask.at<uint8_t>(y, x) = on ? 255 : 0;
-            maskN += on ? 1 : 0;
+    try {
+        if (handle == nullptr || templRgba == nullptr || outScore == nullptr ||
+            outX == nullptr || outY == nullptr) return 1;
+        if (tw <= 0 || th <= 0) return 2;
+        Hay* hay = static_cast<Hay*>(handle);
+        if (!rectInBounds(rx, ry, rw, rh, hay->img3.cols, hay->img3.rows) ||
+            !tmplFitsInRoi(tw, th, rw, rh)) return 2;
+        cv::Mat t4(th, tw, CV_8UC4, const_cast<unsigned char*>(templRgba));
+        cv::Mat t3;
+        cv::cvtColor(t4, t3, cv::COLOR_RGBA2RGB);
+        const size_t n = (size_t)tw * (size_t)th;
+        cv::Mat mask(th, tw, CV_8UC1);
+        size_t maskN = 0;
+        for (int y = 0; y < th; ++y) {
+            unsigned char* mrow = mask.ptr<unsigned char>(y);
+            const unsigned char* srow = templRgba + (size_t)y * (size_t)tw * 4;
+            for (int x = 0; x < tw; ++x) {
+                const bool on = srow[(size_t)x * 4 + 3] > 127;
+                mrow[x] = on ? 255 : 0;
+                maskN += on ? 1 : 0;
+            }
         }
-    cv::Mat useMask = (maskN == tw * th) ? cv::Mat() : mask;
-    cv::Mat roi = hay->img3(cv::Rect(rx, ry, rw, rh));
-    cv::Mat result;
-    cv::matchTemplate(roi, t3, result, cv::TM_SQDIFF_NORMED, useMask);
-    return findMinFinite(result, rx, ry, outScore, outX, outY);
+        if (maskN == 0) return 2;
+        cv::Mat roi = hay->img3(cv::Rect(rx, ry, rw, rh));
+        cv::Mat result = borrowResultMat(rw, rh, tw, th);
+        if (maskN == n) cv::matchTemplate(roi, t3, result, cv::TM_SQDIFF_NORMED);
+        else cv::matchTemplate(roi, t3, result, cv::TM_SQDIFF_NORMED, mask);
+        return findMinFinite(result, rx, ry, outScore, outX, outY);
+    } catch (...) {
+        return 3;
+    }
 }
 
 int ocv_resize(const unsigned char* rgba, int w, int h, int nw, int nh,
                unsigned char* out) {
-    if (rgba == nullptr || out == nullptr || w <= 0 || h <= 0 || nw <= 0 || nh <= 0) return 1;
-    if (w == nw && h == nh) {
-        if (rgba != out) std::memcpy(out, rgba, (size_t)w * (size_t)h * 4);
+    try {
+        if (rgba == nullptr || out == nullptr || w <= 0 || h <= 0 || nw <= 0 || nh <= 0) return 1;
+        if (w == nw && h == nh) {
+            if (rgba != out) std::memcpy(out, rgba, (size_t)w * (size_t)h * 4);
+            return 0;
+        }
+        if (rgba == out) return 2;
+        cv::Mat src(h, w, CV_8UC4, const_cast<unsigned char*>(rgba));
+        cv::Mat dst(nh, nw, CV_8UC4, out);
+        cv::resize(src, dst, dst.size(), 0, 0, cv::INTER_CUBIC);
         return 0;
+    } catch (...) {
+        return 3;
     }
-    cv::Mat src(h, w, CV_8UC4, const_cast<unsigned char*>(rgba));
-    cv::Mat dst(nh, nw, CV_8UC4, out);
-    cv::resize(src, dst, dst.size(), 0, 0, cv::INTER_CUBIC);
-    return 0;
 }
 
 static void swapRowsInPlace(unsigned char* buf, int w, int h) {
@@ -287,35 +423,44 @@ static void swapRowsInPlace(unsigned char* buf, int w, int h) {
 // 否则直接缩放后翻转目标行，避免先复制/翻转 14.7 MB 全分辨率源帧；输出与 flipRows + ocv_resize 等价。
 int ocv_resize_flipped(const unsigned char* rgba, int w, int h, int nw, int nh,
                        unsigned char* out) {
-    if (rgba == nullptr || out == nullptr || w <= 0 || h <= 0 || nw <= 0 || nh <= 0) return 1;
-    if (w == nw && h == nh) {
-        if (rgba == out) {
-            swapRowsInPlace(out, nw, nh);
+    try {
+        if (rgba == nullptr || out == nullptr || w <= 0 || h <= 0 || nw <= 0 || nh <= 0) return 1;
+        if (w == nw && h == nh) {
+            if (rgba == out) {
+                swapRowsInPlace(out, nw, nh);
+                return 0;
+            }
+            const size_t row_bytes = (size_t)nw * 4;
+            for (int y = 0; y < nh; ++y) {
+                std::memcpy(out + (size_t)y * row_bytes,
+                            rgba + (size_t)(h - 1 - y) * row_bytes,
+                            row_bytes);
+            }
             return 0;
         }
-        const size_t row_bytes = (size_t)nw * 4;
-        for (int y = 0; y < nh; ++y) {
-            std::memcpy(out + (size_t)y * row_bytes,
-                        rgba + (size_t)(h - 1 - y) * row_bytes,
-                        row_bytes);
-        }
+        if (rgba == out) return 2;
+        cv::Mat src(h, w, CV_8UC4, const_cast<unsigned char*>(rgba));
+        cv::Mat dst(nh, nw, CV_8UC4, out);
+        cv::resize(src, dst, dst.size(), 0, 0, cv::INTER_CUBIC);
+        swapRowsInPlace(out, nw, nh);
         return 0;
+    } catch (...) {
+        return 3;
     }
-    cv::Mat src(h, w, CV_8UC4, const_cast<unsigned char*>(rgba));
-    cv::Mat dst(nh, nw, CV_8UC4, out);
-    cv::resize(src, dst, dst.size(), 0, 0, cv::INTER_CUBIC);
-    swapRowsInPlace(out, nw, nh);
-    return 0;
 }
 
 int ocv_crop(const unsigned char* rgba, int w, int h, int x, int y, int cw, int ch,
              unsigned char* out) {
-    if (rgba == nullptr || out == nullptr || w <= 0 || h <= 0 || cw <= 0 || ch <= 0) return 1;
-    if (x < 0 || y < 0 || x + cw > w || y + ch > h) return 2;
-    cv::Mat src(h, w, CV_8UC4, const_cast<unsigned char*>(rgba));
-    cv::Mat dst(ch, cw, CV_8UC4, out);
-    src(cv::Rect(x, y, cw, ch)).copyTo(dst);
-    return 0;
+    try {
+        if (rgba == nullptr || out == nullptr || w <= 0 || h <= 0 || cw <= 0 || ch <= 0) return 1;
+        if (!rectInBounds(x, y, cw, ch, w, h)) return 2;
+        cv::Mat src(h, w, CV_8UC4, const_cast<unsigned char*>(rgba));
+        cv::Mat dst(ch, cw, CV_8UC4, out);
+        src(cv::Rect(x, y, cw, ch)).copyTo(dst);
+        return 0;
+    } catch (...) {
+        return 3;
+    }
 }
 
 void ocv_destroy(void* handle) { delete static_cast<Hay*>(handle); }

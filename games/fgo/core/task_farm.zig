@@ -288,7 +288,7 @@ fn firstIntIn(text: []const u8) ?i64 {
 }
 
 pub fn eatApple(ctx: *context.Context, left: *i64, kind: i64) bool {
-    if (left.* == 0) {
+    if (left.* <= 0) {
         // 源语义：无苹果额度时点确认钮（弹 AP 恢复窗）后由调用方停机。
         keys.tapCenter(ctx, keys.appleNoneRect());
         return false;
@@ -673,6 +673,10 @@ pub fn run(ctx: *context.Context, opts_in: FarmOptions, progress: Progress) void
         battles_done += 1;
         ctx.logf("info", "第 {d} 场战斗", .{battles_done});
         const result = fightOnceFull(ctx, mode, cfg, &plan, opts.max_turn, eff_profile, directive, &strategies, opts.skip_story, progress);
+        if (result.aborted or ctx.isCancelled()) {
+            ctx.log("warn", "本场战斗被中止或取消，跳过败北/结算操作并停止刷本");
+            break;
+        }
         if (result.exceeded) {
             ctx.log("error", "单场回合数超限，停止刷本");
             break;
@@ -682,6 +686,16 @@ pub fn run(ctx: *context.Context, opts_in: FarmOptions, progress: Progress) void
             ctx.log("info", "胜利，识别驱动推进结算");
             settleBattle(ctx);
         } else {
+            var det = detect_mod.Detect.init(ctx);
+            defer det.deinit();
+            _ = ctx.refresh() catch {
+                ctx.log("error", "败北分支刷新画面失败，停机保留现场");
+                break;
+            };
+            if (!det.isBattleDefeated()) {
+                ctx.log("error", "战斗未获胜且当前画面未识别到败北提示，停机保留现场（不盲点续关）");
+                break;
+            }
             defeated += 1;
             ctx.log("warn", "本场败北，执行败北画面操作");
             keys.tapCenter(ctx, keys.defeatedRects()[0]);

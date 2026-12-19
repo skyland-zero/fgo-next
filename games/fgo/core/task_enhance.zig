@@ -11,6 +11,7 @@
 
 const std = @import("std");
 const context = @import("fgo_next").context;
+const list_scale = @import("list_scale.zig");
 const vision = @import("fgo_next").vision;
 const tables = @import("tables.zig");
 const servant_face = @import("servant_face.zig");
@@ -297,9 +298,9 @@ fn navigateToEnhance(ctx: *context.Context) bool {
 /// 在强化从者列表里按头像模板定位目标从者（找不到则有界翻页）。
 /// 技能/追加页身份核验（2026-12-17）：技能页左下角只有攻击力/生命值数字、无等级显示，
 /// 用 HP+ATK 配对指纹（任意等级 1..120 同时模糊命中数值表同一级）确认从者身份。
-/// 无数值表行时回落 true 不拦截（与强化页核验一致）。
+/// 无数值表行时 fail-closed 返回 false，避免在身份无法核验时误强化目标。
 fn statsPairMatches(ctx: *context.Context, row: *const tables.ServantListRow, stats_rows: []const tables.ServantStatsRow) bool {
-    const srow = tables.findServantStats(stats_rows, row.id) orelse return true;
+    const srow = tables.findServantStats(stats_rows, row.id) orelse return false;
     var attempt: usize = 0;
     while (attempt < 3) : (attempt += 1) {
         if (attempt > 0) {
@@ -320,10 +321,14 @@ fn statsPairMatches(ctx: *context.Context, row: *const tables.ServantListRow, st
         }
         const dview = digits[0..dn];
         ctx.logf("debug", "skill verify pair digits=[{s}]", .{dview});
+        var hp_it = std.mem.splitScalar(u8, srow.hp_raw, ',');
+        var atk_it = std.mem.splitScalar(u8, srow.atk_raw, ',');
         var lv: i64 = 1;
         while (lv <= 120) : (lv += 1) {
-            const hp_exp = tables.statAtLevel(srow.hp_raw, lv) orelse continue;
-            const atk_exp = tables.statAtLevel(srow.atk_raw, lv) orelse continue;
+            const hp_part = hp_it.next() orelse break;
+            const atk_part = atk_it.next() orelse break;
+            const hp_exp = std.fmt.parseInt(i64, hp_part, 10) catch continue;
+            const atk_exp = std.fmt.parseInt(i64, atk_part, 10) catch continue;
             var hp_buf: [32]u8 = undefined;
             var atk_buf: [32]u8 = undefined;
             const hp_need = std.fmt.bufPrint(&hp_buf, "{d}", .{hp_exp}) catch continue;
@@ -431,10 +436,11 @@ fn selectServant(ctx: *context.Context, catalog: []const tables.ServantListRow, 
         ctx.logf("error", "图鉴表中没有从者 id {s}，停机", .{id});
         return false;
     };
-    const stats_rows = tables.loadServantStats(ctx.deps.allocator) catch &.{};
-    defer {
-        if (stats_rows.len > 0) ctx.deps.allocator.free(stats_rows);
-    }
+    const stats_rows = tables.loadServantStats(ctx.deps.allocator) catch {
+        ctx.log("error", "从者数值表加载失败，身份核验 fail-closed 停机");
+        return false;
+    };
+    defer ctx.deps.allocator.free(stats_rows);
     // 残留在素材选择页时先退出回强化页。
     if (ctx.matchInfoQuiet("enhance/clear_all", clear_all_roi, 0.30).hit.found) {
         _ = tapHit(ctx, "enhance/close_btn", Rect{ .x = 0, .y = 0, .w = 220, .h = 110 }, "关闭素材页");
@@ -506,7 +512,7 @@ fn selectServant(ctx: *context.Context, catalog: []const tables.ServantListRow, 
             }
         }
     }
-    if (!ctx.ensureDenseList()) {
+    if (!list_scale.ensureDenseList(ctx)) {
         ctx.log("error", "从者选择列表未能切到密排，停机保留现场（请确认停留在从者选择列表后重试）");
         return false;
     }
@@ -680,13 +686,13 @@ fn selectServant(ctx: *context.Context, catalog: []const tables.ServantListRow, 
                     statsPairMatches(ctx, row, stats_rows)
                 else blk: {
                     if (lvl_now < 1) break :blk false;
-                    const srow = tables.findServantStats(stats_rows, row.id) orelse break :blk true;
-                    const hp_exp = tables.statAtLevel(srow.hp_raw, lvl_now) orelse break :blk true;
-                    const atk_exp = tables.statAtLevel(srow.atk_raw, lvl_now) orelse break :blk true;
+                    const srow = tables.findServantStats(stats_rows, row.id) orelse break :blk false;
+                    const hp_exp = tables.statAtLevel(srow.hp_raw, lvl_now) orelse break :blk false;
+                    const atk_exp = tables.statAtLevel(srow.atk_raw, lvl_now) orelse break :blk false;
                     var hp_buf: [32]u8 = undefined;
                     var atk_buf: [32]u8 = undefined;
-                    const hp_need = std.fmt.bufPrint(&hp_buf, "{d}", .{hp_exp}) catch break :blk true;
-                    const atk_need = std.fmt.bufPrint(&atk_buf, "{d}", .{atk_exp}) catch break :blk true;
+                    const hp_need = std.fmt.bufPrint(&hp_buf, "{d}", .{hp_exp}) catch break :blk false;
+                    const atk_need = std.fmt.bufPrint(&atk_buf, "{d}", .{atk_exp}) catch break :blk false;
                     var ok = false;
                     var attempt: usize = 0;
                     while (attempt < 3 and !ok) : (attempt += 1) {
@@ -763,8 +769,9 @@ fn selectServant(ctx: *context.Context, catalog: []const tables.ServantListRow, 
 fn skipResult(ctx: *context.Context) void {
     // 结果动画期间先等回强化页（空槽 slot_mark 命中 = 已落回），期间见「请点击」就点掉（含溢出提示弹窗）。
     var i: usize = 0;
-    while (i < 90) : (i += 1) {
+    while (i < 90 and !ctx.isCancelled()) : (i += 1) {
         _ = ctx.sleepMs(500);
+        if (ctx.isCancelled()) return;
         if (!refreshOk(ctx)) return;
         if (ctx.matchInfoQuiet("enhance/overflow_close", Rect{ .x = 480, .y = 520, .w = 360, .h = 140 }, 0.05).hit.found) {
             _ = tapHit(ctx, "enhance/overflow_close", Rect{ .x = 480, .y = 520, .w = 360, .h = 140 }, "关闭溢出提示");
@@ -885,12 +892,13 @@ fn openMaterialScreen(ctx: *context.Context) bool {
 /// 清空预选素材并确认槽位为空（对齐 MaaFgo：清不掉就停机让用户手动清）。
 fn clearPreselected(ctx: *context.Context) bool {
     if (!refreshOk(ctx)) return false;
-    if (!hit(ctx, "enhance/slot_mark", slot_roi)) return true;
+    // enhance/slot_mark 匹配的是空槽位「+」：命中说明已为空，未命中说明有预选素材待清除。
+    if (hit(ctx, "enhance/slot_mark", slot_roi)) return true;
     if (!openMaterialScreen(ctx)) {
         ctx.log("error", "未能进入素材选择页确认预选素材，停机；请在游戏中点「清除全部选择」后重试");
         return false;
     }
-    _ = ctx.ensureDenseList();
+    _ = list_scale.ensureDenseList(ctx);
     if (tapHit(ctx, "enhance/clear_all", clear_all_roi, "清除全部选择")) {
         _ = ctx.sleepMs(700);
         _ = refreshOk(ctx);
@@ -923,7 +931,7 @@ fn selectMaterialsManual(ctx: *context.Context, opts: task_farm.FarmOptions) Fee
         ctx.log("error", "手动选材未能进入素材选择页，停机");
         return .failed;
     }
-    if (!ctx.ensureDenseList()) {
+    if (!list_scale.ensureDenseList(ctx)) {
         ctx.log("error", "手动选材未能切到密排列表，停机");
         return .failed;
     }
@@ -983,6 +991,7 @@ fn selectMaterialsManual(ctx: *context.Context, opts: task_farm.FarmOptions) Fee
         const e = vision.toNormalized(600, 200);
         ctx.swipe(s.x, s.y, e.x, e.y, 800) catch {};
         _ = ctx.sleepMs(500);
+        if (!refreshOk(ctx)) return .failed;
         swipes += 1;
     }
     if (selected == 0) return .empty;
@@ -1016,8 +1025,9 @@ fn upgradeOnce(ctx: *context.Context, mode: Mode) StopReason {
     if (!confirmed) confirmed = ctx.matchInfoQuiet("enhance/confirm_btn_wide", full, 0.08).hit.found and tapHit(ctx, "enhance/confirm_btn_wide", full, "强化决定宽");
     if (!confirmed) return .failed;
     _ = ctx.sleepMs(1200);
-    // 限时从者等二次确认框（仅 enhance 有）。
+    // 限时从者等二次确认框（仅 enhance 有）：先刷新画面避免匹配旧帧。
     if (mode == .enhance) {
+        if (!refreshOk(ctx)) return .failed;
         _ = tapHit(ctx, "enhance/execute_btn", full, "实行确认");
     }
     skipResult(ctx);
@@ -1049,10 +1059,11 @@ fn runSkillLike(ctx: *context.Context, opts: task_farm.FarmOptions, progress: ta
             return false;
         };
         if (!navigateToSkillLike(ctx, mode)) return false;
-        const stats_rows = tables.loadServantStats(ctx.deps.allocator) catch &.{};
-        defer {
-            if (stats_rows.len > 0) ctx.deps.allocator.free(stats_rows);
-        }
+        const stats_rows = tables.loadServantStats(ctx.deps.allocator) catch {
+            ctx.log("error", "从者数值表加载失败，身份核验 fail-closed 停机");
+            return false;
+        };
+        defer ctx.deps.allocator.free(stats_rows);
         if (statsPairMatches(ctx, row, stats_rows)) {
             ctx.logf("info", "已在{s}页选中目标从者 {s}（数值配对核验通过）", .{ if (mode == .skill_up) "技能强化" else "追加技能", row.name });
         } else if (!selectServant(ctx, catalog, opts.enhance_servant_id, false, mode)) {
@@ -1166,8 +1177,10 @@ fn runSkillLike(ctx: *context.Context, opts: task_farm.FarmOptions, progress: ta
                 if (unlock_allowed) {
                     _ = tapHit(ctx, "enhance/unlock_btn", full, "解放追加技能");
                     _ = ctx.sleepMs(500);
+                    if (!refreshOk(ctx)) return false;
                     _ = tapHit(ctx, "enhance/confirm_btn", full, "解放确认");
                     _ = ctx.sleepMs(800);
+                    if (!refreshOk(ctx)) return false;
                 } else {
                     ctx.log("info", "追加技能未解锁且未开启解放，跳过该技能");
                     reason = "locked_skip";

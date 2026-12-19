@@ -231,9 +231,10 @@ pub const Monitor = struct {
             if (stopped) break;
             self.sampleOnce();
         }
-        // 收尾：写 meta.json 并清理旧 run（仍在采样线程）。
+        // 收尾：先刷新最新计数（补足不足 1s 的尾段），再写 meta.json 并清理旧 run。
         if (self.store) |store| {
             self.mutex.lockUncancelable(self.io);
+            if (self.counters) |counters| self.last_tot = counters.totals();
             const stats = self.statsLocked();
             const count = self.seq;
             self.mutex.unlock(self.io);
@@ -250,10 +251,15 @@ pub const Monitor = struct {
         const wall_ms = realMs(self.io);
 
         self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-        if (self.stop_flag or self.ring.len == 0) return;
+        if (self.stop_flag or self.ring.len == 0) {
+            self.mutex.unlock(self.io);
+            return;
+        }
         const dt_ns = now - self.last_ns;
-        if (dt_ns <= 0) return;
+        if (dt_ns <= 0) {
+            self.mutex.unlock(self.io);
+            return;
+        }
         const dt_f: f64 = @floatFromInt(dt_ns);
 
         var s: api.PerfSample = .{};
@@ -348,10 +354,12 @@ pub const Monitor = struct {
 
         self.ring[@intCast(self.seq % self.ring.len)] = s;
         self.seq += 1;
-        // 落盘在采样线程内完成（持锁期间，任务线程不竞争此锁）。
-        if (self.store) |store| store.appendSample(s);
+        const store_opt = self.store;
         self.last_ns = now;
         self.last_tot = tot;
+        self.mutex.unlock(self.io);
+        // 磁盘写盘放在 mutex 外执行（store 自身持锁），不阻塞任务查询/收尾。
+        if (store_opt) |store| store.appendSample(s);
     }
 
     fn statsLocked(self: *const Monitor) api.PerfStats {

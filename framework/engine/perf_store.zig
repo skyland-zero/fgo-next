@@ -47,6 +47,7 @@ const MetaLine = struct {
 pub const Store = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    mutex: std.Io.Mutex = .init,
     dir: []u8,
     enabled: bool = true,
     file: ?std.Io.File = null,
@@ -66,7 +67,7 @@ pub const Store = struct {
 
     pub fn deinit(self: *Store) void {
         self.closeCurrent();
-        if (self.dir.len > 0 and !std.mem.eql(u8, self.dir, default_dir)) self.allocator.free(self.dir);
+        if (self.dir.len > 0) self.allocator.free(self.dir);
         if (self.task_name.len > 0) self.allocator.free(self.task_name);
         self.task_name = &.{};
     }
@@ -109,23 +110,30 @@ pub const Store = struct {
 
     /// 采样线程在任务启动时调用：创建新样本文件。
     pub fn beginRun(self: *Store, run_id: u64, task_name: []const u8) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
         self.closeCurrent();
         if (!self.enabled or !self.ensureDir()) return;
         var tbuf: [32]u8 = undefined;
         const ts = stamp(self.io, &tbuf);
         const base = std.fmt.allocPrint(self.allocator, "perf-{d}-{s}", .{ run_id, ts }) catch return;
+        var name_buf: [256]u8 = undefined;
+        const path = std.fmt.bufPrint(&name_buf, "{s}/{s}.jsonl", .{ self.dir, base }) catch {
+            self.allocator.free(base);
+            return;
+        };
+        const f = std.Io.Dir.cwd().createFile(self.io, path, .{ .truncate = true }) catch {
+            self.allocator.free(base);
+            return;
+        };
         self.base = base;
         if (self.task_name.len > 0) self.allocator.free(self.task_name);
         self.task_name = self.allocator.dupe(u8, task_name) catch &.{};
         self.run_id = run_id;
         self.started_ms = @intCast(@divTrunc(std.Io.Timestamp.now(self.io, .real).toNanoseconds(), std.time.ns_per_ms));
-
-        var name_buf: [256]u8 = undefined;
-        const path = std.fmt.bufPrint(&name_buf, "{s}/{s}.jsonl", .{ self.dir, base }) catch return;
-        const f = std.Io.Dir.cwd().createFile(self.io, path, .{ .truncate = false, .read = true }) catch return;
         self.file = f;
         self.file_size = 0;
-        const start = StartLine{ .run_id = run_id, .task = jsonName(self.task_name), .started_ms = self.started_ms };
+        const start = StartLine{ .run_id = run_id, .task = self.task_name, .started_ms = self.started_ms };
         const line = std.json.Stringify.valueAlloc(self.allocator, start, .{}) catch return;
         defer self.allocator.free(line);
         self.writeLine("{s}\n", .{line});
@@ -133,6 +141,8 @@ pub const Store = struct {
 
     /// 追加一条样本（JSONL 一行）。只在采样线程调用。
     pub fn appendSample(self: *Store, s: api.PerfSample) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
         if (!self.enabled) return;
         const line = std.json.Stringify.valueAlloc(self.allocator, s, .{}) catch return;
         defer self.allocator.free(line);
@@ -150,6 +160,8 @@ pub const Store = struct {
 
     /// 任务收尾（采样线程退出前调用）：写 meta.json、关闭文件、清理旧 run。
     pub fn finishRun(self: *Store, stats: api.PerfStats, sample_count: u64) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
         if (!self.enabled or self.base.len == 0) {
             self.closeCurrent();
             return;
@@ -161,18 +173,27 @@ pub const Store = struct {
         }
         const ended_ms: i64 = @intCast(@divTrunc(std.Io.Timestamp.now(self.io, .real).toNanoseconds(), std.time.ns_per_ms));
         var name_buf: [256]u8 = undefined;
-        const path = std.fmt.bufPrint(&name_buf, "{s}/{s}.meta.json", .{ self.dir, self.base }) catch return;
-        const f = std.Io.Dir.cwd().createFile(self.io, path, .{ .truncate = true, .read = true }) catch return;
+        const path = std.fmt.bufPrint(&name_buf, "{s}/{s}.meta.json", .{ self.dir, self.base }) catch {
+            self.closeCurrent();
+            return;
+        };
+        const f = std.Io.Dir.cwd().createFile(self.io, path, .{ .truncate = true }) catch {
+            self.closeCurrent();
+            return;
+        };
         defer f.close(self.io);
         const meta = MetaLine{
             .run_id = self.run_id,
-            .task = jsonName(self.task_name),
+            .task = self.task_name,
             .started_ms = self.started_ms,
             .ended_ms = ended_ms,
             .sample_count = sample_count,
             .stats = stats,
         };
-        const text = std.json.Stringify.valueAlloc(self.allocator, meta, .{}) catch return;
+        const text = std.json.Stringify.valueAlloc(self.allocator, meta, .{}) catch {
+            self.closeCurrent();
+            return;
+        };
         defer self.allocator.free(text);
         f.writePositionalAll(self.io, text, 0) catch {};
         self.pruneLocked();
@@ -207,22 +228,27 @@ pub const Store = struct {
         while (k + keep_runs < n) : (k += 1) {
             const stem = metas[k].name[0 .. metas[k].name.len - ".meta.json".len];
             var del_buf: [256]u8 = undefined;
-            const meta_path = std.fmt.bufPrint(&del_buf, "{s}/{s}", .{ self.dir, metas[k].name }) catch continue;
-            std.Io.Dir.cwd().deleteFile(self.io, meta_path) catch {};
-            const json_path = std.fmt.bufPrint(&del_buf, "{s}/{s}.jsonl", .{ self.dir, stem }) catch continue;
-            std.Io.Dir.cwd().deleteFile(self.io, json_path) catch {};
-            self.allocator.free(metas[k].name);
+            if (std.fmt.bufPrint(&del_buf, "{s}/{s}", .{ self.dir, metas[k].name })) |meta_path| {
+                std.Io.Dir.cwd().deleteFile(self.io, meta_path) catch {};
+            } else |_| {}
+            if (std.fmt.bufPrint(&del_buf, "{s}/{s}.jsonl", .{ self.dir, stem })) |json_path| {
+                std.Io.Dir.cwd().deleteFile(self.io, json_path) catch {};
+            } else |_| {}
         }
-        i = 0;
-        while (i < n) : (i += 1) {
-            if (i >= k) self.allocator.free(metas[i].name);
-        }
+        for (metas[0..n]) |m| self.allocator.free(m.name);
     }
 
     /// 列出已完成 run 的摘要 JSON（api.PerfRunList）。只读 .meta.json。
     pub fn listRunsJson(self: *Store, alloc: std.mem.Allocator) ![]u8 {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
         var runs: std.ArrayList(api.PerfRunSummary) = .empty;
-        defer runs.deinit(alloc);
+        defer {
+            for (runs.items) |r| {
+                if (r.task_name.len > 0) alloc.free(r.task_name);
+            }
+            runs.deinit(alloc);
+        }
         const empty = api.PerfRunList{ .dir = self.dir };
         if (!self.enabled) return std.json.Stringify.valueAlloc(alloc, empty, .{});
         var dir = std.Io.Dir.cwd().openDir(self.io, self.dir, .{ .iterate = true }) catch
@@ -238,9 +264,10 @@ pub const Store = struct {
             const parsed = std.json.parseFromSlice(MetaJson, alloc, data, .{ .ignore_unknown_fields = true }) catch continue;
             defer parsed.deinit();
             const m = parsed.value;
+            const task_copy = alloc.dupe(u8, m.task) catch "";
             runs.append(alloc, .{
                 .run_id = m.run_id,
-                .task_name = alloc.dupe(u8, m.task) catch "",
+                .task_name = task_copy,
                 .started_ms = m.started_ms,
                 .ended_ms = m.ended_ms,
                 .sample_count = m.sample_count,
@@ -250,7 +277,10 @@ pub const Store = struct {
                 .frame_avg = m.stats.frame_avg,
                 .match_avg = m.stats.match_avg,
                 .ocr_avg = m.stats.ocr_avg,
-            }) catch continue;
+            }) catch {
+                if (task_copy.len > 0) alloc.free(task_copy);
+                continue;
+            };
         }
         std.mem.sort(api.PerfRunSummary, runs.items, {}, struct {
             fn lessThan(_: void, a: api.PerfRunSummary, b: api.PerfRunSummary) bool {
@@ -263,6 +293,8 @@ pub const Store = struct {
 
     /// 读取指定 run 的样本与统计 JSON（api.PerfHistory）。
     pub fn historyJson(self: *Store, alloc: std.mem.Allocator, run_id: u64, since: u64, limit: usize) ![]u8 {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
         var result = api.PerfHistory{ .run_id = run_id };
         if (!self.enabled) return std.json.Stringify.valueAlloc(alloc, result, .{});
         var dir = std.Io.Dir.cwd().openDir(self.io, self.dir, .{ .iterate = true }) catch
@@ -271,47 +303,72 @@ pub const Store = struct {
         var prefix_buf: [32]u8 = undefined;
         const prefix = std.fmt.bufPrint(&prefix_buf, "perf-{d}-", .{run_id}) catch
             return std.json.Stringify.valueAlloc(alloc, result, .{});
-        var meta_data: ?[]u8 = null;
-        var sample_path: ?[]u8 = null;
-        defer if (meta_data) |d| alloc.free(d);
-        defer if (sample_path) |p| alloc.free(p);
+        // 选中最新的同 stem（perf-<id>-<ts>）的 meta.json 与 jsonl，避免跨重启错配或漏释放。
+        var chosen_stem: ?[]u8 = null;
+        defer if (chosen_stem) |s| alloc.free(s);
         var it = dir.iterate();
         while (it.next(self.io) catch null) |entry| {
             if (!std.mem.startsWith(u8, entry.name, prefix)) continue;
-            const full = std.fmt.allocPrint(alloc, "{s}/{s}", .{ self.dir, entry.name }) catch continue;
-            if (std.mem.endsWith(u8, entry.name, ".meta.json")) {
-                meta_data = std.Io.Dir.cwd().readFileAlloc(self.io, full, alloc, .limited(256 * 1024)) catch null;
-                if (meta_data == null) alloc.free(full);
-            } else if (std.mem.endsWith(u8, entry.name, ".jsonl")) {
-                sample_path = full;
-            } else alloc.free(full);
+            if (!std.mem.endsWith(u8, entry.name, ".meta.json")) continue;
+            const stem = entry.name[0 .. entry.name.len - ".meta.json".len];
+            if (chosen_stem == null or std.mem.order(u8, stem, chosen_stem.?) == .gt) {
+                const next = alloc.dupe(u8, stem) catch continue;
+                if (chosen_stem) |old| alloc.free(old);
+                chosen_stem = next;
+            }
         }
-        if (meta_data == null) return std.json.Stringify.valueAlloc(alloc, result, .{});
-        const meta = std.json.parseFromSlice(MetaJson, alloc, meta_data.?, .{ .ignore_unknown_fields = true }) catch
+        const stem = chosen_stem orelse return std.json.Stringify.valueAlloc(alloc, result, .{});
+        const meta_path = std.fmt.allocPrint(alloc, "{s}/{s}.meta.json", .{ self.dir, stem }) catch
+            return std.json.Stringify.valueAlloc(alloc, result, .{});
+        defer alloc.free(meta_path);
+        const meta_data = std.Io.Dir.cwd().readFileAlloc(self.io, meta_path, alloc, .limited(256 * 1024)) catch
+            return std.json.Stringify.valueAlloc(alloc, result, .{});
+        defer alloc.free(meta_data);
+        const meta = std.json.parseFromSlice(MetaJson, alloc, meta_data, .{ .ignore_unknown_fields = true }) catch
             return std.json.Stringify.valueAlloc(alloc, result, .{});
         defer meta.deinit();
         result.task_name = meta.value.task;
         result.sample_count = meta.value.sample_count;
         result.stats = meta.value.stats;
 
+        const sample_path = std.fmt.allocPrint(alloc, "{s}/{s}.jsonl", .{ self.dir, stem }) catch
+            return std.json.Stringify.valueAlloc(alloc, result, .{});
+        defer alloc.free(sample_path);
         var samples: std.ArrayList(api.PerfSample) = .empty;
         defer samples.deinit(alloc);
-        if (sample_path) |path| {
-            const data_opt = std.Io.Dir.cwd().readFileAlloc(self.io, path, alloc, .limited(256 * 1024 * 1024)) catch null;
-            if (data_opt) |data| {
-                defer alloc.free(data);
-                var lines = std.mem.splitScalar(u8, data, '\n');
-                var idx: u64 = 0;
-                const cap: usize = if (limit == 0) 300 else @min(limit, 1800);
-                while (lines.next()) |line| {
-                    if (line.len == 0) continue;
-                    if (idx < since) { idx += 1; continue; }
-                    if (samples.items.len >= cap) break;
-                    const parsed = std.json.parseFromSlice(api.PerfSample, alloc, line, .{ .ignore_unknown_fields = true }) catch { idx += 1; continue; };
-                    defer parsed.deinit();
-                    samples.append(alloc, parsed.value) catch {};
+        const file_opt = std.Io.Dir.cwd().openFile(self.io, sample_path, .{}) catch null;
+        if (file_opt) |file| {
+            defer file.close(self.io);
+            var rbuf: [16 * 1024]u8 = undefined;
+            var freader = file.reader(self.io, &rbuf);
+            var idx: u64 = 0;
+            const cap: usize = if (limit == 0) 300 else @min(limit, 1800);
+            while (true) {
+                const line_opt = freader.interface.takeDelimiter('\n') catch |err| switch (err) {
+                    error.StreamTooLong => {
+                        // 超长异常行丢弃到行尾后继续，避免中止分页查询。
+                        _ = freader.interface.discardDelimiterInclusive('\n') catch break;
+                        continue;
+                    },
+                    else => break,
+                };
+                const line = line_opt orelse break;
+                const trimmed = std.mem.trimEnd(u8, line, "\r");
+                if (trimmed.len == 0) continue;
+                // 跳过 {"kind":"start",...} 表头行，否则 ignore_unknown_fields 会把它解析成全 0 样本。
+                if (std.mem.indexOf(u8, trimmed, "\"kind\":\"start\"") != null) continue;
+                if (idx < since) {
                     idx += 1;
+                    continue;
                 }
+                if (samples.items.len >= cap) break;
+                const parsed = std.json.parseFromSlice(api.PerfSample, alloc, trimmed, .{ .ignore_unknown_fields = true }) catch {
+                    idx += 1;
+                    continue;
+                };
+                defer parsed.deinit();
+                samples.append(alloc, parsed.value) catch {};
+                idx += 1;
             }
             result.resync = since == 0;
             result.samples = samples.items;
@@ -331,4 +388,31 @@ test "Store 关闭开关下不写文件" {
     s.beginRun(1, "test");
     s.appendSample(.{});
     s.finishRun(.{}, 0);
+}
+
+test "Store historyJson 跳过 start 表头行且 listRunsJson/historyJson 零泄漏" {
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+    const dir = "logs/perf-unit-p1";
+    std.Io.Dir.cwd().deleteTree(io, dir) catch {};
+    defer std.Io.Dir.cwd().deleteTree(io, dir) catch {};
+
+    var s = Store.init(alloc, io, dir);
+    defer s.deinit();
+    s.beginRun(42, "demo-task");
+    s.appendSample(.{ .elapsed_ms = 1000, .cpu_pct = 12.5, .mem_mb = 80.0 });
+    s.appendSample(.{ .elapsed_ms = 2000, .cpu_pct = 15.0, .mem_mb = 82.0 });
+    s.finishRun(.{ .cpu_avg = 13.75 }, 2);
+
+    const list_json = try s.listRunsJson(alloc);
+    defer alloc.free(list_json);
+    try std.testing.expect(std.mem.indexOf(u8, list_json, "demo-task") != null);
+
+    const hist_json = try s.historyJson(alloc, 42, 0, 10);
+    defer alloc.free(hist_json);
+    var parsed = try std.json.parseFromSlice(api.PerfHistory, alloc, hist_json, .{ .ignore_unknown_fields = true });
+    defer parsed.deinit();
+    try std.testing.expectEqual(@as(usize, 2), parsed.value.samples.len);
+    try std.testing.expectEqual(@as(u64, 1000), parsed.value.samples[0].elapsed_ms);
+    try std.testing.expectEqual(@as(u64, 2000), parsed.value.samples[1].elapsed_ms);
 }

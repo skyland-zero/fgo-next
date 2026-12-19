@@ -14,10 +14,16 @@ pub const Request = struct {
     /// 底层请求；读取 body 会作废 head 切片，调用方读完 body 后勿再使用 path/target。
     raw: *std.http.Server.Request,
 
+    pub const max_body_bytes: usize = 1 << 20;
+
     pub fn readBody(self: *const Request, alloc: std.mem.Allocator) ![]u8 {
         var buf: [4096]u8 = undefined;
         const r = try self.raw.readerExpectContinue(&buf);
-        return r.allocRemaining(alloc, .unlimited) catch return error.OutOfMemory;
+        return r.allocRemaining(alloc, .limited(max_body_bytes)) catch |err| switch (err) {
+            error.StreamTooLong => return error.PayloadTooLarge,
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return error.ReadFailed,
+        };
     }
 
     pub fn queryParam(self: *const Request, name: []const u8) ?[]const u8 {

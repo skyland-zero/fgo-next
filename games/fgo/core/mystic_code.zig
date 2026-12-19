@@ -176,6 +176,7 @@ pub fn isMasterSkillOnCooldown(ctx: *context.Context, skill_index: usize) ?bool 
     defer cache_lock.unlock();
     ensureCacheStoreLocked(store);
     if (!digits_cache_ready) {
+        digits_cache_len = 0;
         for (digit_template_names, 0..) |name, i| {
             var tmpl = loadGreenMaskedPrepared(ctx, name) orelse {
                 clearDigitsCacheLocked();
@@ -183,6 +184,7 @@ pub fn isMasterSkillOnCooldown(ctx: *context.Context, skill_index: usize) ?bool 
             };
             _ = &tmpl;
             digits_cache[i] = tmpl;
+            digits_cache_len = i + 1;
         }
         digits_cache_ready = true;
     }
@@ -200,6 +202,7 @@ pub fn isMasterSkillOnCooldown(ctx: *context.Context, skill_index: usize) ?bool 
             return true;
         }
     }
+    if (!std.math.isFinite(best)) return null;
     ctx.logf("debug", "御主技能{d} 未见 CD 数字：best score={d:.4} >= {d:.2}", .{
         skill_index + 1, best, digit_match_threshold,
     });
@@ -327,14 +330,15 @@ var cache_lock = SpinLock{};
 var cached_store: usize = 0;
 var cached_epoch: u64 = 0;
 var digits_cache: [digit_template_names.len]vision.Template = undefined;
+var digits_cache_len: usize = 0;
 var digits_cache_ready = false;
 var menu_open_cache: ?vision.Template = null;
 var equip_cache: std.ArrayList(EquipTmplEntry) = .empty;
 var equip_cache_ready = false;
 
 fn clearDigitsCacheLocked() void {
-    if (!digits_cache_ready) return;
-    for (&digits_cache) |*t| vision.deinitTemplate(cache_alloc, t);
+    for (digits_cache[0..digits_cache_len]) |*t| vision.deinitTemplate(cache_alloc, t);
+    digits_cache_len = 0;
     digits_cache_ready = false;
 }
 

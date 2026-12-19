@@ -10,7 +10,6 @@ const api = @import("api.zig");
 const engine_mod = @import("../engine/engine.zig");
 const sse = @import("sse.zig");
 const notify_mod = @import("../notify/notify.zig");
-const notify_feishu = @import("../notify/notify_feishu.zig");
 const ui_ws = @import("ui_ws.zig");
 const http_extension = @import("http_extension.zig");
 
@@ -31,47 +30,126 @@ pub const ConnectionContext = struct {
 const version_body =
     "{\"impl\":\"zig\",\"protocol\":2,\"version\":\"0.1.0\"}\n";
 
-fn jsonResponse(req: *std.http.Server.Request, status: std.http.Status, body: []const u8, keep_alive: bool) void {
-    const headers = [_]std.http.Header{
-        .{ .name = "content-type", .value = "application/json" },
-        .{ .name = "access-control-allow-origin", .value = "*" },
-        .{ .name = "access-control-allow-headers", .value = "X-Api-Token, Content-Type" },
-    };
-    req.respond(body, .{
-        .status = status,
-        .keep_alive = keep_alive,
-        .extra_headers = &headers,
-    }) catch {};
+pub const max_request_body_bytes: usize = 1 << 20;
+
+fn allowedCorsOrigin(req: *std.http.Server.Request) ?[]const u8 {
+    var it = req.iterateHeaders();
+    while (it.next()) |h| {
+        if (std.ascii.eqlIgnoreCase(h.name, "origin")) {
+            return if (isAllowedOrigin(h.value)) h.value else null;
+        }
+    }
+    return null;
 }
 
-fn errorBody(alloc: std.mem.Allocator, msg: []const u8) []const u8 {
-    var aw = std.Io.Writer.Allocating.init(alloc);
-    errdefer aw.deinit();
-    const w = &aw.writer;
-    w.writeAll("{\"error\":\"") catch return "{\"error\":\"internal\"}\n";
-    api.writeJsonStringContent(w, msg) catch return "{\"error\":\"internal\"}\n";
-    w.writeAll("\"}\n") catch return "{\"error\":\"internal\"}\n";
-    return aw.toOwnedSlice() catch "{\"error\":\"internal\"}\n";
+/// 仅允许本机回环 Origin（无 Origin 的原生/CLI/NSH 客户端在调用处放行）。
+pub fn isAllowedOrigin(origin: []const u8) bool {
+    if (origin.len == 0) return true;
+    const rest = if (std.mem.startsWith(u8, origin, "http://"))
+        origin["http://".len..]
+    else if (std.mem.startsWith(u8, origin, "https://"))
+        origin["https://".len..]
+    else
+        return false;
+    return isLoopbackHostPort(rest);
+}
+
+/// 校验 Host 或 Origin 主机部分是否为本机回环地址（localhost / 127.0.0.1 / [::1]，可带端口）。
+pub fn isLoopbackHostPort(host_port: []const u8) bool {
+    if (host_port.len == 0) return false;
+    var host = host_port;
+    if (host[0] == '[') {
+        const end = std.mem.indexOfScalar(u8, host, ']') orelse return false;
+        const inner = host[1..end];
+        if (!std.mem.eql(u8, inner, "::1")) return false;
+        const tail = host[end + 1 ..];
+        if (tail.len == 0) return true;
+        return tail[0] == ':' and isValidPortDigits(tail[1..]);
+    }
+    if (std.mem.indexOfScalar(u8, host_port, ':')) |colon| {
+        host = host_port[0..colon];
+        if (!isValidPortDigits(host_port[colon + 1 ..])) return false;
+    }
+    return std.mem.eql(u8, host, "localhost") or std.mem.eql(u8, host, "127.0.0.1");
+}
+
+fn isValidPortDigits(s: []const u8) bool {
+    if (s.len == 0 or s.len > 5) return false;
+    for (s) |ch| {
+        if (ch < '0' or ch > '9') return false;
+    }
+    const p = std.fmt.parseInt(u32, s, 10) catch return false;
+    return p >= 1 and p <= 65535;
+}
+
+fn originAndHostAllowed(req: *std.http.Server.Request) bool {
+    var it = req.iterateHeaders();
+    while (it.next()) |h| {
+        if (std.ascii.eqlIgnoreCase(h.name, "origin")) {
+            if (!isAllowedOrigin(h.value)) return false;
+        } else if (std.ascii.eqlIgnoreCase(h.name, "host")) {
+            if (!isLoopbackHostPort(h.value)) return false;
+        }
+    }
+    return true;
+}
+
+fn jsonResponse(req: *std.http.Server.Request, status: std.http.Status, body: []const u8, keep_alive: bool) void {
+    const cors = allowedCorsOrigin(req);
+    if (cors) |orig| {
+        const headers = [_]std.http.Header{
+            .{ .name = "content-type", .value = "application/json" },
+            .{ .name = "access-control-allow-origin", .value = orig },
+            .{ .name = "access-control-allow-headers", .value = "X-Api-Token, Content-Type" },
+            .{ .name = "access-control-allow-methods", .value = "GET, POST, OPTIONS" },
+            .{ .name = "vary", .value = "Origin" },
+        };
+        req.respond(body, .{ .status = status, .keep_alive = keep_alive, .extra_headers = &headers }) catch {};
+    } else {
+        const headers = [_]std.http.Header{
+            .{ .name = "content-type", .value = "application/json" },
+        };
+        req.respond(body, .{ .status = status, .keep_alive = keep_alive, .extra_headers = &headers }) catch {};
+    }
 }
 
 fn respondError(req: *std.http.Server.Request, alloc: std.mem.Allocator, status: std.http.Status, msg: []const u8, keep_alive: bool) void {
-    const eb = errorBody(alloc, msg);
-    defer alloc.free(eb);
-    jsonResponse(req, status, eb, keep_alive);
+    var aw = std.Io.Writer.Allocating.init(alloc);
+    defer aw.deinit();
+    const w = &aw.writer;
+    const ok = blk: {
+        w.writeAll("{\"error\":\"") catch break :blk false;
+        api.writeJsonStringContent(w, msg) catch break :blk false;
+        w.writeAll("\"}\n") catch break :blk false;
+        break :blk true;
+    };
+    if (ok) {
+        jsonResponse(req, status, w.buffered(), keep_alive);
+    } else {
+        // OOM 回退使用静态字面量，绝不传入 alloc.free。
+        jsonResponse(req, status, "{\"error\":\"internal\"}\n", keep_alive);
+    }
 }
 
 fn binaryJpegResponse(req: *std.http.Server.Request, body: []const u8, seq_str: []const u8, keep_alive: bool) void {
-    const headers = [_]std.http.Header{
-        .{ .name = "content-type", .value = "image/jpeg" },
-        .{ .name = "cache-control", .value = "no-store" },
-        .{ .name = "access-control-allow-origin", .value = "*" },
-        .{ .name = "x-frame-seq", .value = seq_str },
-    };
-    req.respond(body, .{
-        .status = .ok,
-        .keep_alive = keep_alive,
-        .extra_headers = &headers,
-    }) catch {};
+    const cors = allowedCorsOrigin(req);
+    if (cors) |orig| {
+        const headers = [_]std.http.Header{
+            .{ .name = "content-type", .value = "image/jpeg" },
+            .{ .name = "cache-control", .value = "no-store" },
+            .{ .name = "access-control-allow-origin", .value = orig },
+            .{ .name = "vary", .value = "Origin" },
+            .{ .name = "x-frame-seq", .value = seq_str },
+        };
+        req.respond(body, .{ .status = .ok, .keep_alive = keep_alive, .extra_headers = &headers }) catch {};
+    } else {
+        const headers = [_]std.http.Header{
+            .{ .name = "content-type", .value = "image/jpeg" },
+            .{ .name = "cache-control", .value = "no-store" },
+            .{ .name = "x-frame-seq", .value = seq_str },
+        };
+        req.respond(body, .{ .status = .ok, .keep_alive = keep_alive, .extra_headers = &headers }) catch {};
+    }
 }
 
 /// 从 target 的查询串取无符号整数参数（缺失/非法回 0）。
@@ -90,7 +168,11 @@ fn queryU64(target: []const u8, name: []const u8) u64 {
 fn readRequestBody(req: *std.http.Server.Request, alloc: std.mem.Allocator) ![]u8 {
     var buf: [4096]u8 = undefined;
     const r = try req.readerExpectContinue(&buf);
-    return r.allocRemaining(alloc, .unlimited) catch return error.OutOfMemory;
+    return r.allocRemaining(alloc, .limited(max_request_body_bytes)) catch |err| switch (err) {
+        error.StreamTooLong => return error.PayloadTooLarge,
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.ReadFailed,
+    };
 }
 
 /// 从 JSON 请求体里取 serial 字段（手写解析：连接请求仅此一字段，空体/缺项回空串）。
@@ -178,7 +260,10 @@ fn tokenOk(req: *std.http.Server.Request, token: []const u8) bool {
     var it = req.iterateHeaders();
     while (it.next()) |h| {
         if (std.ascii.eqlIgnoreCase(h.name, "x-api-token")) {
-            return std.mem.eql(u8, h.value, token);
+            if (h.value.len != token.len) return false;
+            var diff: u8 = 0;
+            for (h.value, token) |a, b| diff |= a ^ b;
+            return diff == 0;
         }
     }
     return false;
@@ -191,8 +276,8 @@ fn dtoJson(alloc: std.mem.Allocator, value: anytype) ![]u8 {
     return std.fmt.allocPrint(alloc, "{s}\n", .{text});
 }
 
-/// 扫码成功后把新应用凭证写进飞书渠道配置：默认私聊扫码人，并加入白名单。
-fn applyRegisteredApp(hub: *notify_mod.Hub, alloc: std.mem.Allocator, r: api.NotifyRegisterPoll) !void {
+/// 扫码成功后把新应用凭证写进对应渠道配置：默认私聊扫码人，并加入白名单。
+fn applyRegisteredApp(hub: *notify_mod.Hub, alloc: std.mem.Allocator, reg: notify_mod.Registrar, r: api.NotifyRegisterPoll) !void {
     const view = try hub.configViewJson(alloc);
     defer alloc.free(view);
     var parsed = try std.json.parseFromSlice(api.NotifyConfig, alloc, view, .{
@@ -206,18 +291,18 @@ fn applyRegisteredApp(hub: *notify_mod.Hub, alloc: std.mem.Allocator, r: api.Not
     try channels.appendSlice(alloc, parsed.value.channels);
     var idx: ?usize = null;
     for (channels.items, 0..) |c, i| {
-        if (std.mem.eql(u8, c.kind, "feishu")) {
+        if (std.mem.eql(u8, c.kind, reg.kind)) {
             idx = i;
             break;
         }
     }
     if (idx == null) {
         try channels.append(alloc, .{
-            .id = "feishu-main",
-            .kind = "feishu",
+            .id = reg.default_id,
+            .kind = reg.kind,
             .enabled = true,
-            .mode = "app",
-            .domain = "feishu",
+            .mode = reg.default_mode,
+            .domain = reg.default_domain,
             .receive_id_type = "open_id",
             .realtime = true,
         });
@@ -225,8 +310,8 @@ fn applyRegisteredApp(hub: *notify_mod.Hub, alloc: std.mem.Allocator, r: api.Not
     }
     const c = &channels.items[idx.?];
     c.enabled = true;
-    c.mode = "app";
-    c.domain = "feishu";
+    c.mode = reg.default_mode;
+    c.domain = reg.default_domain;
     c.app_id = r.app_id;
     c.app_secret = r.app_secret;
     c.receive_id_type = "open_id";
@@ -242,9 +327,16 @@ fn applyRegisteredApp(hub: *notify_mod.Hub, alloc: std.mem.Allocator, r: api.Not
         }
         if (!exists) {
             var users = std.ArrayList([]const u8).empty;
+            defer users.deinit(alloc);
             try users.appendSlice(alloc, c.allowed_users);
             try users.append(alloc, r.open_id);
-            c.allowed_users = users.items;
+            c.allowed_users = try alloc.dupe([]const u8, users.items);
+            defer alloc.free(c.allowed_users);
+            parsed.value.channels = channels.items;
+            const body = try std.json.Stringify.valueAlloc(alloc, parsed.value, .{});
+            defer alloc.free(body);
+            try hub.setConfigJson(alloc, body);
+            return;
         }
     }
     parsed.value.channels = channels.items;
@@ -325,6 +417,11 @@ fn handleRequest(
     const path_end = std.mem.indexOfScalar(u8, target, '?') orelse target.len;
     const path = target[0..path_end];
     const method = req.head.method;
+
+    if (!originAndHostAllowed(req)) {
+        respondError(req, alloc, .forbidden, "origin or host rejected", false);
+        return false;
+    }
 
     if (method == .OPTIONS) {
         jsonResponse(req, .no_content, "", keep_alive);
@@ -514,8 +611,9 @@ fn handleRequest(
         rw.writeAll("}\n") catch {};
         jsonResponse(req, .ok, rw.buffered(), keep_alive);
     } else if (method == .POST and std.mem.eql(u8, path, api.connect_route)) {
-        const body = readRequestBody(req, alloc) catch {
-            respondError(req, alloc, .bad_request, "请求体读取失败", false);
+        const body = readRequestBody(req, alloc) catch |err| {
+            const st: std.http.Status = if (err == error.PayloadTooLarge) .payload_too_large else .bad_request;
+            respondError(req, alloc, st, if (err == error.PayloadTooLarge) "请求体过大" else "请求体读取失败", false);
             return false;
         };
         defer alloc.free(body);
@@ -535,8 +633,9 @@ fn handleRequest(
         };
         jsonResponse(req, .ok, "{\"ok\":true}\n", keep_alive);
     } else if (method == .POST and std.mem.eql(u8, path, api.task_start_route)) {
-        const body = readRequestBody(req, alloc) catch {
-            respondError(req, alloc, .bad_request, "请求体读取失败", false);
+        const body = readRequestBody(req, alloc) catch |err| {
+            const st: std.http.Status = if (err == error.PayloadTooLarge) .payload_too_large else .bad_request;
+            respondError(req, alloc, st, if (err == error.PayloadTooLarge) "请求体过大" else "请求体读取失败", false);
             return false;
         };
         defer alloc.free(body);
@@ -576,8 +675,9 @@ fn handleRequest(
             defer alloc.free(body);
             jsonResponse(req, .ok, body, keep_alive);
         } else if (method == .POST and std.mem.eql(u8, path, api.notify_config_route)) {
-            const body = readRequestBody(req, alloc) catch {
-                respondError(req, alloc, .bad_request, "请求体读取失败", false);
+            const body = readRequestBody(req, alloc) catch |err| {
+                const st: std.http.Status = if (err == error.PayloadTooLarge) .payload_too_large else .bad_request;
+                respondError(req, alloc, st, if (err == error.PayloadTooLarge) "请求体过大" else "请求体读取失败", false);
                 return false;
             };
             defer alloc.free(body);
@@ -602,17 +702,22 @@ fn handleRequest(
             defer if (body.len > 0) alloc.free(body);
             const text = extractStringField(alloc, body, "text") catch alloc.dupe(u8, "") catch "";
             defer if (text.len > 0) alloc.free(text);
-            hub.sendTest(if (text.len > 0) text else "飞书通知连通测试");
+            hub.sendTest(if (text.len > 0) text else "通知连通测试");
             const resp_ka = keep_alive and body_ok;
             jsonResponse(req, .ok, "{\"ok\":true}\n", resp_ka);
             return resp_ka;
         } else if (method == .POST and std.mem.eql(u8, path, api.notify_register_begin_route)) {
-            const r = notify_feishu.registerBegin(alloc, ctx.cfg.engine.io) catch |err| {
+            const reg = hub.registrar orelse {
+                respondError(req, alloc, .not_implemented, "未注册扫码创建应用服务", keep_alive);
+                return keep_alive;
+            };
+            const r = reg.beginFn(alloc, ctx.cfg.engine.io) catch |err| {
                 var ebuf: [192]u8 = undefined;
                 const emsg = std.fmt.bufPrint(&ebuf, "生成二维码失败: {s}", .{@errorName(err)}) catch "生成二维码失败";
                 respondError(req, alloc, .internal_server_error, emsg, keep_alive);
                 return keep_alive;
             };
+            defer reg.freeBeginFn(alloc, r);
             const body = dtoJson(alloc, r) catch {
                 respondError(req, alloc, .internal_server_error, "响应生成失败", keep_alive);
                 return keep_alive;
@@ -620,19 +725,25 @@ fn handleRequest(
             defer alloc.free(body);
             jsonResponse(req, .ok, body, keep_alive);
         } else if (method == .POST and std.mem.eql(u8, path, api.notify_register_poll_route)) {
-            const body = readRequestBody(req, alloc) catch {
-                respondError(req, alloc, .bad_request, "请求体读取失败", false);
+            const reg = hub.registrar orelse {
+                respondError(req, alloc, .not_implemented, "未注册扫码创建应用服务", keep_alive);
+                return keep_alive;
+            };
+            const body = readRequestBody(req, alloc) catch |err| {
+                const st: std.http.Status = if (err == error.PayloadTooLarge) .payload_too_large else .bad_request;
+                respondError(req, alloc, st, if (err == error.PayloadTooLarge) "请求体过大" else "请求体读取失败", false);
                 return false;
             };
             defer alloc.free(body);
             const session = extractStringField(alloc, body, "session") catch alloc.dupe(u8, "") catch "";
             defer if (session.len > 0) alloc.free(session);
-            const r = notify_feishu.registerPoll(alloc, ctx.cfg.engine.io, session) catch {
+            const r = reg.pollFn(alloc, ctx.cfg.engine.io, session) catch {
                 respondError(req, alloc, .internal_server_error, "轮询失败", keep_alive);
                 return keep_alive;
             };
+            defer reg.freePollFn(alloc, r);
             if (std.mem.eql(u8, r.state, "success")) {
-                applyRegisteredApp(hub, alloc, r) catch {
+                applyRegisteredApp(hub, alloc, reg, r) catch {
                     respondError(req, alloc, .internal_server_error, "凭证已取得但保存配置失败", keep_alive);
                     return keep_alive;
                 };
@@ -646,6 +757,10 @@ fn handleRequest(
             defer alloc.free(out);
             jsonResponse(req, .ok, out, keep_alive);
         } else if (method == .POST and std.mem.eql(u8, path, api.notify_register_cancel_route)) {
+            const reg = hub.registrar orelse {
+                respondError(req, alloc, .not_implemented, "未注册扫码创建应用服务", keep_alive);
+                return keep_alive;
+            };
             var body_ok = true;
             const body = readRequestBody(req, alloc) catch blk: {
                 body_ok = false;
@@ -654,22 +769,25 @@ fn handleRequest(
             defer if (body.len > 0) alloc.free(body);
             const session = extractStringField(alloc, body, "session") catch alloc.dupe(u8, "") catch "";
             defer if (session.len > 0) alloc.free(session);
-            notify_feishu.registerCancel(ctx.cfg.engine.io, session);
+            reg.cancelFn(ctx.cfg.engine.io, session);
             const resp_ka = keep_alive and body_ok;
             jsonResponse(req, .ok, "{\"ok\":true}\n", resp_ka);
             return resp_ka;
-        } else if (std.mem.eql(u8, path, api.notify_config_route) or
-            std.mem.eql(u8, path, api.notify_status_route) or
-            std.mem.eql(u8, path, api.notify_test_route) or
-            std.mem.eql(u8, path, api.notify_register_begin_route) or
-            std.mem.eql(u8, path, api.notify_register_poll_route) or
-            std.mem.eql(u8, path, api.notify_register_cancel_route))
-        {
+        } else if (isKnownCoreRoute(path) or isKnownNotifyRoute(path)) {
             respondError(req, alloc, .method_not_allowed, "method not allowed", keep_alive);
         } else {
             respondError(req, alloc, .not_found, "not found", keep_alive);
         }
-    } else if (std.mem.eql(u8, path, api.version_route) or
+    } else if (isKnownCoreRoute(path)) {
+        respondError(req, alloc, .method_not_allowed, "method not allowed", keep_alive);
+    } else {
+        respondError(req, alloc, .not_found, "not found", keep_alive);
+    }
+    return keep_alive;
+}
+
+fn isKnownCoreRoute(path: []const u8) bool {
+    return std.mem.eql(u8, path, api.version_route) or
         std.mem.eql(u8, path, api.game_route) or
         std.mem.eql(u8, path, api.status_route) or
         std.mem.eql(u8, path, api.devices_route) or
@@ -682,13 +800,16 @@ fn handleRequest(
         std.mem.eql(u8, path, api.connect_route) or
         std.mem.eql(u8, path, api.task_start_route) or
         std.mem.eql(u8, path, api.task_stop_route) or
-        std.mem.eql(u8, path, api.reload_route))
-    {
-        respondError(req, alloc, .method_not_allowed, "method not allowed", keep_alive);
-    } else {
-        respondError(req, alloc, .not_found, "not found", keep_alive);
-    }
-    return keep_alive;
+        std.mem.eql(u8, path, api.reload_route);
+}
+
+fn isKnownNotifyRoute(path: []const u8) bool {
+    return std.mem.eql(u8, path, api.notify_config_route) or
+        std.mem.eql(u8, path, api.notify_status_route) or
+        std.mem.eql(u8, path, api.notify_test_route) or
+        std.mem.eql(u8, path, api.notify_register_begin_route) or
+        std.mem.eql(u8, path, api.notify_register_poll_route) or
+        std.mem.eql(u8, path, api.notify_register_cancel_route);
 }
 
 test "extractSerial 解析连接请求体" {
@@ -717,4 +838,29 @@ test "extractStringField 取嵌套 opts 字段" {
     const iv = try extractStringField(testing.allocator, body, "interval");
     defer testing.allocator.free(iv);
     try testing.expectEqualStrings("150", iv);
+}
+
+test "isAllowedOrigin 与 isLoopbackHostPort 拦截跨站与非法 Host" {
+    try std.testing.expect(isAllowedOrigin(""));
+    try std.testing.expect(isAllowedOrigin("http://localhost:3000"));
+    try std.testing.expect(isAllowedOrigin("https://127.0.0.1:60715"));
+    try std.testing.expect(isAllowedOrigin("http://[::1]:8080"));
+    try std.testing.expect(isLoopbackHostPort("127.0.0.1:60715"));
+    try std.testing.expect(isLoopbackHostPort("localhost"));
+
+    try std.testing.expect(!isAllowedOrigin("https://evil.com"));
+    try std.testing.expect(!isAllowedOrigin("http://127.0.0.1.evil.com"));
+    try std.testing.expect(!isAllowedOrigin("javascript:alert(1)"));
+    try std.testing.expect(!isLoopbackHostPort("127.0.0.1:99999"));
+    try std.testing.expect(!isLoopbackHostPort("example.com"));
+}
+
+test "isKnownCoreRoute 与 isKnownNotifyRoute 覆盖核心与通知路由" {
+    try std.testing.expect(isKnownCoreRoute(api.status_route));
+    try std.testing.expect(isKnownCoreRoute(api.task_start_route));
+    try std.testing.expect(isKnownCoreRoute(api.reload_route));
+    try std.testing.expect(isKnownNotifyRoute(api.notify_config_route));
+    try std.testing.expect(isKnownNotifyRoute(api.notify_register_poll_route));
+    try std.testing.expect(!isKnownCoreRoute("/api/does-not-exist"));
+    try std.testing.expect(!isKnownNotifyRoute("/api/does-not-exist"));
 }

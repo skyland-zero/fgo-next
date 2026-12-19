@@ -815,8 +815,8 @@ pub const ClassicTurn = struct {
             } else 0;
             keys.tapCenter(ctx, keys.orderSlotRect(p));
             _ = ctx.sleepMs(300);
-            const mx = @max(self.servant[0], @max(self.servant[1], self.servant[2]));
-            const second_idx: usize = @intCast(@max(0, @min(5, m.swap_to - mx)));
+            // to_slot 为 0..5 物理编队槽位（后排 3..5），不再减 mx 避免错位或减员后钳位到 0。
+            const second_idx: usize = @intCast(to_slot);
             keys.tapCenter(ctx, keys.orderSlotRect(second_idx));
             _ = ctx.sleepMs(300);
             keys.tapCenter(ctx, keys.orderConfirmRect());
@@ -1972,12 +1972,11 @@ pub const Turn = struct {
                 }
             }
             const chosen = best_dec orelse break;
-            cast_count += 1;
             self.detect.ctx.logf("debug", "决策trace: 从者{}技能{} target_slot={} prio={} enemy_tgt={}", .{
                 best_pos + 1, best_skill + 1, chosen.target_slot + 1, chosen.prio, chosen.enemy_target != null,
             });
-            self.castServantSkillFast(best_pos, best_skill, chosen.target_slot, chosen.untargeted_known);
-            {
+            if (self.castServantSkillFast(best_pos, best_skill, chosen.target_slot, chosen.untargeted_known)) {
+                cast_count += 1;
                 const bm = self.battleMetaOf(best_pos);
                 const tags: u32 = if (bm) |b| b.skills[best_skill].tags else 0;
                 const offense_buff = (tags & 0x0F) != 0;
@@ -2173,6 +2172,11 @@ pub const Turn = struct {
         std.mem.swap(i32, &tc.servant_classes[front_slot], &tc.servant_classes[back_slot]);
         std.mem.swap(u8, &tc.servant_np_lvs[front_slot], &tc.servant_np_lvs[back_slot]);
         std.mem.swap([3]u8, &tc.servant_skill_lvs[front_slot], &tc.servant_skill_lvs[back_slot]);
+        if (tc.support_slot == @as(i32, @intCast(front_slot))) {
+            tc.support_slot = @intCast(back_slot);
+        } else if (tc.support_slot == @as(i32, @intCast(back_slot))) {
+            tc.support_slot = @intCast(front_slot);
+        }
         self.servant_id[front_slot] = tc.servant_ids[front_slot];
         self.servant_class[front_slot] = tc.servant_classes[front_slot];
         self.servant_np_lv[front_slot] = @max(1, tc.servant_np_lvs[front_slot]);
@@ -2814,13 +2818,13 @@ pub const Turn = struct {
         }
     }
 
-    fn castServantSkillFast(self: *Turn, pos: usize, skill: usize, target_slot: usize, untargeted_known: bool) void {
+    fn castServantSkillFast(self: *Turn, pos: usize, skill: usize, target_slot: usize, untargeted_known: bool) bool {
         const ctx = self.detect.ctx;
         keys.tapCenter(ctx, keys.servantSkillRect(pos, skill));
         _ = ctx.sleepMs(if (self.profile == .fast) 95 else 260);
         refreshOrLog(ctx);
 
-        if (handleSkillModalOrFailure(ctx, &self.detect, self.profile, pos, skill, &self.countdown_s[pos])) return;
+        if (handleSkillModalOrFailure(ctx, &self.detect, self.profile, pos, skill, &self.countdown_s[pos])) return false;
 
         const target_kind: u8 = if (self.battleMetaOf(pos)) |b|
             b.skills[skill].target_kind
@@ -2836,7 +2840,7 @@ pub const Turn = struct {
             self.cancelSkillOptionMenu();
             self.countdown_s[pos][skill] = 1;
             waitTurnBeginFast(ctx, &self.detect, self.profile);
-            return;
+            return false;
         }
 
         // 敌方单体技能：识别选中覆盖层后由 ensureEnemyTargeted 幂等选敌
@@ -2854,7 +2858,7 @@ pub const Turn = struct {
             self.countdown_s[pos][skill] = 1;
             accelerateSkillAnim(ctx, self.profile);
             waitTurnBeginFast(ctx, &self.detect, self.profile);
-            return;
+            return true;
         }
 
         // 友方单体技能：把逻辑槽位映射为当前实际目标列（前排减员/限编不错位）。
@@ -2883,6 +2887,7 @@ pub const Turn = struct {
         self.countdown_s[pos][skill] = 1;
         accelerateSkillAnim(ctx, self.profile);
         waitTurnBeginFast(ctx, &self.detect, self.profile);
+        return true;
     }
 
     /// Turn 选卡评分（修正首卡色 bug、加入 Mighty Chain/多怪切目标/高血连携与 ATK 权重）。

@@ -12,6 +12,7 @@ const ocr_mod = @import("fgo_next").ocr;
 const detect_mod = @import("detect.zig");
 const vision = @import("fgo_next").vision;
 const phase = @import("story_phase.zig");
+const nav_guard = @import("nav_guard.zig");
 
 const Rect = vision.Rect;
 const Allocator = std.mem.Allocator;
@@ -193,16 +194,25 @@ pub fn scanList(ctx: *const context.Context, alloc: Allocator, detect: *const de
     };
 }
 
+/// 判定 OCR 文本是否命中败北/续关/圣晶石/令咒危险弹窗（复用 nav_guard 词表）。
+pub fn isDefeatPromptText(text: []const u8) bool {
+    return nav_guard.containsDefeatRevivePrompt(text) or
+        containsAnyText(text, &.{ "续关", "复活" });
+}
+
 /// 观察当前帧。危险弹窗命中时返回零点击观察（defeat_prompt=true）。
 pub fn observe(ctx: *const context.Context, alloc: Allocator, detect: *const detect_mod.Detect) !phase.StoryPhaseObservation {
     var obs = phase.StoryPhaseObservation{ .screen = .unknown };
 
     // 危险弹窗：最高优先级，命中即零点击返回。
-    if (hasText(ctx, alloc, full, &.{ "败北", "续关", "复活", "召唤圣晶石", "使用令咒" })) {
-        obs.defeat_prompt = true;
-        return obs;
-    }
-    if (hasText(ctx, alloc, full, &.{ "AP 恢复", "行动力恢复", "体力恢复" })) {
+    if (ctx.ocrText(full)) |raw_text| {
+        defer ctx.deps.allocator.free(raw_text);
+        if (isDefeatPromptText(raw_text)) {
+            obs.defeat_prompt = true;
+            return obs;
+        }
+    } else |_| {}
+    if (hasText(ctx, ctx.deps.allocator, full, &.{ "AP 恢复", "行动力恢复", "体力恢复" })) {
         obs.screen = .ap_recovery;
         return obs;
     }
@@ -255,4 +265,17 @@ pub fn observe(ctx: *const context.Context, alloc: Allocator, detect: *const det
         obs.screen = .interlude_list;
     }
     return obs;
+}
+
+test "isDefeatPromptText 识别败北/圣晶石/令咒续关文案且不误报普通关卡" {
+    try std.testing.expect(isDefeatPromptText("战斗失败"));
+    try std.testing.expect(isDefeatPromptText("是否续关"));
+    try std.testing.expect(isDefeatPromptText("复活"));
+    try std.testing.expect(isDefeatPromptText("使用圣晶石继续"));
+    try std.testing.expect(isDefeatPromptText("消耗1个圣晶石"));
+    try std.testing.expect(isDefeatPromptText("消耗圣晶石"));
+    try std.testing.expect(isDefeatPromptText("使用令咒"));
+    try std.testing.expect(isDefeatPromptText("消耗令咒"));
+    try std.testing.expect(!isDefeatPromptText("第1节 完成 AP 40"));
+    try std.testing.expect(!isDefeatPromptText("剧情跳过"));
 }

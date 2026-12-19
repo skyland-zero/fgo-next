@@ -161,7 +161,20 @@ const Session = struct {
     ctx: *anyopaque,
     stop: std.atomic.Value(bool) = .init(false),
     thread: ?std.Thread = null,
+    /// 以下三项由 sessions_mutex 保护：协调外部 stop() join 与线程自清理（如 /bind）。
+    thread_id: ?std.Thread.Id = null,
+    self_destroy: bool = false,
+    client_mutex: std.Io.Mutex = .init,
     client: ?*websocket.Client = null,
+
+    fn shutdownSocket(self: *Session) void {
+        self.client_mutex.lockUncancelable(self.io);
+        defer self.client_mutex.unlock(self.io);
+        if (self.client) |c| {
+            // 仅 shutdown 唤醒阻塞中的 recv，不调用 close/deinit，避免与读线程并发释放 TLS 缓冲。
+            c.stream.stream.shutdown(self.io, .both) catch {};
+        }
+    }
 };
 
 var sessions_mutex: std.Io.Mutex = .init;
@@ -216,29 +229,92 @@ pub fn start(allocator: std.mem.Allocator, io: std.Io, channel: *anyopaque, ctx:
 }
 
 pub fn stop(io: std.Io, channel: *anyopaque) void {
+    const JoinItem = struct { s: *Session, th: ?std.Thread };
+    var to_join: std.ArrayList(JoinItem) = .empty;
+    defer to_join.deinit(std.heap.smp_allocator);
+    const cur_tid = std.Thread.getCurrentId();
+
     sessions_mutex.lockUncancelable(io);
-    defer sessions_mutex.unlock(io);
-    for (sessions.items) |s| {
-        if (s.channel == channel) s.stop.store(true, .release);
+    var i: usize = 0;
+    while (i < sessions.items.len) {
+        const s = sessions.items[i];
+        if (s.channel != channel) {
+            i += 1;
+            continue;
+        }
+        s.stop.store(true, .release);
+        s.shutdownSocket();
+        _ = sessions.orderedRemove(i);
+        const is_self = if (s.thread_id) |tid| tid == cur_tid else false;
+        if (is_self) {
+            // /bind 在 WS 线程内触发配置重载：不能 join 自身，交给 sessionLoop defer 自行回收。
+            s.self_destroy = true;
+            if (s.thread) |t| {
+                t.detach();
+                s.thread = null;
+            }
+        } else {
+            s.self_destroy = false;
+            const th = s.thread;
+            s.thread = null;
+            to_join.append(std.heap.smp_allocator, .{ .s = s, .th = th }) catch {
+                // 极端 OOM 时无法入队，仍原地 join 并释放，杜绝 UAF 与线程泄漏。
+                sessions_mutex.unlock(io);
+                if (th) |t| t.join();
+                s.allocator.destroy(s);
+                sessions_mutex.lockUncancelable(io);
+                i = 0;
+                continue;
+            };
+        }
+    }
+    sessions_mutex.unlock(io);
+
+    for (to_join.items) |item| {
+        if (item.th) |t| t.join();
+        item.s.allocator.destroy(item.s);
     }
 }
 
+fn finishSession(s: *Session) void {
+    sessions_mutex.lockUncancelable(s.io);
+    var should_destroy = false;
+    var removed = false;
+    for (sessions.items, 0..) |item, i| {
+        if (item == s) {
+            _ = sessions.orderedRemove(i);
+            removed = true;
+            break;
+        }
+    }
+    if (removed) {
+        if (s.thread) |t| {
+            t.detach();
+            s.thread = null;
+        }
+        // 自然退出时同步清掉 ws_running，避免 statusJson 持续误报 connected。
+        notify_feishu.markWsStopped(s.channel);
+        should_destroy = true;
+    } else {
+        should_destroy = s.self_destroy;
+    }
+    sessions_mutex.unlock(s.io);
+    if (should_destroy) s.allocator.destroy(s);
+}
+
 fn sessionLoop(s: *Session, host: []u8, port: u16, path: []const u8) void {
+    {
+        sessions_mutex.lockUncancelable(s.io);
+        s.thread_id = std.Thread.getCurrentId();
+        sessions_mutex.unlock(s.io);
+    }
     defer {
         s.allocator.free(host);
         s.allocator.free(@constCast(path));
     }
-    defer {
-        sessions_mutex.lockUncancelable(s.io);
-        for (sessions.items, 0..) |item, i| {
-            if (item == s) {
-                _ = sessions.orderedRemove(i);
-                break;
-            }
-        }
-        sessions_mutex.unlock(s.io);
-        s.allocator.destroy(s);
-    }
+    defer finishSession(s);
+
+    if (s.stop.load(.acquire)) return;
 
     var client = websocket.Client.init(s.io, s.allocator, .{
         .host = host,
@@ -247,24 +323,40 @@ fn sessionLoop(s: *Session, host: []u8, port: u16, path: []const u8) void {
         .max_size = 1 << 20,
     }) catch return;
     defer client.deinit();
-    s.client = &client;
+    {
+        s.client_mutex.lockUncancelable(s.io);
+        if (s.stop.load(.acquire)) {
+            s.client_mutex.unlock(s.io);
+            return;
+        }
+        s.client = &client;
+        s.client_mutex.unlock(s.io);
+    }
+    defer {
+        s.client_mutex.lockUncancelable(s.io);
+        s.client = null;
+        s.client_mutex.unlock(s.io);
+    }
     var host_header: [512]u8 = undefined;
     const hh = std.fmt.bufPrint(&host_header, "Host: {s}", .{host}) catch return;
     client.handshake(path, .{ .headers = hh, .timeout_ms = 10_000 }) catch return;
     client.readTimeout(1000) catch {};
 
-    var chunks = std.StringHashMap(std.ArrayList(u8)).init(s.allocator);
+    var chunks = std.StringHashMap(ChunkEntry).init(s.allocator);
     defer {
-        var it = chunks.valueIterator();
-        while (it.next()) |v| v.deinit(s.allocator);
+        var it = chunks.iterator();
+        while (it.next()) |entry| {
+            s.allocator.free(entry.key_ptr.*);
+            entry.value_ptr.deinit(s.allocator);
+        }
         chunks.deinit();
     }
 
     while (!s.stop.load(.acquire)) {
         const maybe = client.read() catch {
             if (s.stop.load(.acquire)) return;
-            // 读超时用于轮询停止标志；其它传输错误也先退避重连由上层重建。
-            continue;
+            // 连接断开或被 shutdown 时退出循环，防止在 Windows 上空转吃满 CPU。
+            return;
         };
         const msg = maybe orelse continue;
         defer client.done(msg);
@@ -275,34 +367,74 @@ fn sessionLoop(s: *Session, host: []u8, port: u16, path: []const u8) void {
             .text, .binary => {
                 const frame = decode(msg.data) catch continue;
                 if (frame.method == 1) {
-                    const payload = assemble(s, &chunks, frame) catch continue;
+                    const assembled = assemble(s.allocator, &chunks, frame) catch continue;
+                    defer if (assembled.owned) s.allocator.free(@constCast(assembled.data));
                     // 3 秒内 ACK：先回执再处理命令。
                     ackFrame(&client, &frame) catch {};
-                    if (payload.len > 0) handlePayload(s, payload) catch {};
+                    if (assembled.data.len > 0) handlePayload(s, assembled.data) catch {};
                 }
             },
         }
     }
 }
 
-fn assemble(s: *Session, chunks: *std.StringHashMap(std.ArrayList(u8)), frame: Frame) ![]const u8 {
-    if (frame.chunk_sum <= 1) return frame.payload;
-    if (frame.message_id.len == 0) return frame.payload;
-    const gop = try chunks.getOrPut(frame.message_id);
-    if (!gop.found_existing) {
-        gop.value_ptr.* = std.ArrayList(u8).empty;
-        const key = try s.allocator.dupe(u8, frame.message_id);
-        gop.key_ptr.* = key;
+const max_chunk_sum: usize = 64;
+
+const ChunkEntry = struct {
+    chunk_sum: usize,
+    received: usize = 0,
+    parts: [max_chunk_sum]?[]u8 = @splat(null),
+
+    fn deinit(self: *ChunkEntry, alloc: std.mem.Allocator) void {
+        for (&self.parts) |*p| {
+            if (p.*) |slice| {
+                alloc.free(slice);
+                p.* = null;
+            }
+        }
     }
-    const list = gop.value_ptr;
-    const chunk_start = frame.chunk_seq * 16384;
-    if (list.items.len < chunk_start) {
-        try list.resize(s.allocator, chunk_start);
+};
+
+const Assembled = struct {
+    data: []const u8 = "",
+    owned: bool = false,
+};
+
+fn assemble(alloc: std.mem.Allocator, chunks: *std.StringHashMap(ChunkEntry), frame: Frame) !Assembled {
+    if (frame.chunk_sum <= 1 or frame.message_id.len == 0) {
+        return .{ .data = frame.payload, .owned = false };
     }
-    if (chunk_start + frame.payload.len > list.items.len) try list.resize(s.allocator, chunk_start + frame.payload.len);
-    @memcpy(list.items[chunk_start .. chunk_start + frame.payload.len], frame.payload);
-    if (list.items.len < frame.chunk_sum * 16384) return "";
-    return list.items[0 .. frame.chunk_sum * 16384];
+    if (frame.chunk_sum > max_chunk_sum or frame.chunk_seq >= frame.chunk_sum) {
+        return error.BadChunk;
+    }
+    if (!chunks.contains(frame.message_id)) {
+        const key = try alloc.dupe(u8, frame.message_id);
+        errdefer alloc.free(key);
+        try chunks.put(key, .{ .chunk_sum = frame.chunk_sum });
+    }
+    const entry = chunks.getPtr(frame.message_id).?;
+    if (entry.chunk_sum != frame.chunk_sum) return error.BadChunk;
+    if (entry.parts[frame.chunk_seq] == null) {
+        entry.parts[frame.chunk_seq] = try alloc.dupe(u8, frame.payload);
+        entry.received += 1;
+    }
+    if (entry.received < entry.chunk_sum) return .{};
+
+    var total: usize = 0;
+    for (entry.parts[0..entry.chunk_sum]) |p| total += p.?.len;
+    const out = try alloc.alloc(u8, total);
+    var off: usize = 0;
+    for (entry.parts[0..entry.chunk_sum]) |p| {
+        const s = p.?;
+        @memcpy(out[off .. off + s.len], s);
+        off += s.len;
+    }
+    if (chunks.fetchRemove(frame.message_id)) |kv| {
+        var val = kv.value;
+        val.deinit(alloc);
+        alloc.free(kv.key);
+    }
+    return .{ .data = out, .owned = true };
 }
 
 fn ackFrame(client: *websocket.Client, frame: *const Frame) !void {
@@ -348,6 +480,7 @@ fn handlePayload(s: *Session, payload: []const u8) !void {
 
     var content = std.json.parseFromSlice(std.json.Value, alloc, content_v.string, .{}) catch return;
     defer content.deinit();
+    if (content.value != .object) return;
     const text_v = content.value.object.get("text") orelse return;
     if (text_v != .string) return;
     var text = std.mem.trim(u8, text_v.string, " \t\r\n");
@@ -428,8 +561,10 @@ fn handlePayload(s: *Session, payload: []const u8) !void {
         defer alloc.free(out);
         try reply(s, chat_id, out);
     } else if (std.mem.eql(u8, text, "/bind")) {
-        try bindChat(s, chat_id);
-        try reply(s, chat_id, "已把当前会话设为通知目标");
+        // 先回执再重载配置：setConfigJson 会重建并释放当前 channel，之后不得再访问 s.channel。
+        try reply(s, chat_id, "已把当前会话设为通知目标（正在应用配置）");
+        bindChat(s, chat_id) catch {};
+        return;
     }
 }
 
@@ -476,4 +611,97 @@ test "protobuf 帧编解码往返" {
     try std.testing.expectEqual(@as(usize, 2), got.headers_len);
     try std.testing.expectEqualStrings("om_1", got.message_id);
     try std.testing.expectEqualStrings("{\"code\":200}", got.payload);
+}
+
+fn dummyWaitLoop(s: *Session) void {
+    {
+        sessions_mutex.lockUncancelable(s.io);
+        s.thread_id = std.Thread.getCurrentId();
+        sessions_mutex.unlock(s.io);
+    }
+    defer finishSession(s);
+    while (!s.stop.load(.acquire)) {
+        s.io.sleep(.fromMilliseconds(10), .awake) catch {};
+    }
+}
+
+fn dummySelfStopLoop(s: *Session, done: *std.atomic.Value(bool)) void {
+    {
+        sessions_mutex.lockUncancelable(s.io);
+        s.thread_id = std.Thread.getCurrentId();
+        sessions_mutex.unlock(s.io);
+    }
+    defer {
+        finishSession(s);
+        done.store(true, .release);
+    }
+    stop(s.io, s.channel);
+}
+
+test "stop 外部停止会等待线程退出且无泄漏" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var marker: u8 = 0;
+    const s = try a.create(Session);
+    s.* = .{ .allocator = a, .io = io, .channel = @ptrCast(&marker), .ctx = @ptrCast(&marker) };
+    sessions_mutex.lockUncancelable(io);
+    try sessions.append(std.heap.smp_allocator, s);
+    s.thread = try std.Thread.spawn(.{ .stack_size = 1024 * 1024 }, dummyWaitLoop, .{s});
+    sessions_mutex.unlock(io);
+
+    stop(io, @ptrCast(&marker));
+    sessions_mutex.lockUncancelable(io);
+    const remaining = sessions.items.len;
+    sessions_mutex.unlock(io);
+    try std.testing.expectEqual(@as(usize, 0), remaining);
+}
+
+test "stop 在会话自身线程调用不死锁且正常回收" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var marker: u8 = 0;
+    var done = std.atomic.Value(bool).init(false);
+    const s = try a.create(Session);
+    s.* = .{ .allocator = a, .io = io, .channel = @ptrCast(&marker), .ctx = @ptrCast(&marker) };
+    sessions_mutex.lockUncancelable(io);
+    try sessions.append(std.heap.smp_allocator, s);
+    s.thread = try std.Thread.spawn(.{ .stack_size = 1024 * 1024 }, dummySelfStopLoop, .{ s, &done });
+    sessions_mutex.unlock(io);
+
+    var spins: usize = 0;
+    while (!done.load(.acquire) and spins < 500) : (spins += 1) {
+        io.sleep(.fromMilliseconds(10), .awake) catch {};
+    }
+    try std.testing.expect(done.load(.acquire));
+    // 让操作系统彻底完成 detached 线程收尾后再验泄漏（Session 本身已由 finishSession 释放）。
+    io.sleep(.fromMilliseconds(10), .awake) catch {};
+}
+
+test "assemble 支持乱序分片与小于 16KB 末片且零泄漏" {
+    const a = std.testing.allocator;
+    var chunks = std.StringHashMap(ChunkEntry).init(a);
+    defer {
+        var it = chunks.iterator();
+        while (it.next()) |e| {
+            a.free(e.key_ptr.*);
+            e.value_ptr.deinit(a);
+        }
+        chunks.deinit();
+    }
+
+    const r2 = try assemble(a, &chunks, .{ .message_id = "m1", .chunk_sum = 3, .chunk_seq = 2, .payload = "tail" });
+    try std.testing.expectEqual(@as(usize, 0), r2.data.len);
+    const r0 = try assemble(a, &chunks, .{ .message_id = "m1", .chunk_sum = 3, .chunk_seq = 0, .payload = "head-" });
+    try std.testing.expectEqual(@as(usize, 0), r0.data.len);
+    // 重复片被忽略，不提前完成。
+    const r0_dup = try assemble(a, &chunks, .{ .message_id = "m1", .chunk_sum = 3, .chunk_seq = 0, .payload = "BAD" });
+    try std.testing.expectEqual(@as(usize, 0), r0_dup.data.len);
+    const r1 = try assemble(a, &chunks, .{ .message_id = "m1", .chunk_sum = 3, .chunk_seq = 1, .payload = "mid-" });
+    defer if (r1.owned) a.free(@constCast(r1.data));
+    try std.testing.expect(r1.owned);
+    try std.testing.expectEqualStrings("head-mid-tail", r1.data);
+    try std.testing.expectEqual(@as(usize, 0), chunks.count());
+
+    try std.testing.expectError(error.BadChunk, assemble(a, &chunks, .{ .message_id = "m2", .chunk_sum = 65, .chunk_seq = 0, .payload = "x" }));
+    try std.testing.expectError(error.BadChunk, assemble(a, &chunks, .{ .message_id = "m3", .chunk_sum = 2, .chunk_seq = 2, .payload = "x" }));
 }

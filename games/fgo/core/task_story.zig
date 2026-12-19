@@ -76,7 +76,7 @@ const Runner = struct {
         var steps: u32 = 0;
         while (!self.ctx.isCancelled() and steps < 200) : (steps += 1) {
             if (!self.refresh()) {
-                if (!self.sleep(300)) return null;
+                if (self.sleep(300)) return null;
                 continue;
             }
             const obs = observe.observe(self.ctx, self.alloc, &self.detect) catch {

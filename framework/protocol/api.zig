@@ -86,16 +86,16 @@ pub const TaskDef = struct {
     group: []const u8 = "",
 };
 
-/// 通知渠道配置（kind 决定渠道实现，mode 仅 feishu 使用：app / webhook）。
+/// 通知渠道配置（kind 决定渠道实现，扩展字段由具体渠道解析）。
 /// 只增字段不改语义；Secret 在 GET 响应里置空并用 has_* 标记"已保存，留空不修改"。
 pub const NotifyChannelConfig = struct {
     id: []const u8 = "",
-    kind: []const u8 = "feishu",
+    kind: []const u8 = "",
     enabled: bool = true,
-    mode: []const u8 = "app",
+    mode: []const u8 = "",
     app_id: []const u8 = "",
     app_secret: []const u8 = "",
-    domain: []const u8 = "feishu",
+    domain: []const u8 = "",
     receive_id_type: []const u8 = "open_id",
     receive_id: []const u8 = "",
     webhook_url: []const u8 = "",
