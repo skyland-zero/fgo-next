@@ -139,9 +139,22 @@
       "networkerror"
     ],
     "native_tasks": [
-      "fgo.atlas-locate"
+      "fgo.atlas-locate",
+      "fgo.nav-query"
     ],
     "ocr": true
+  },
+  "nav_data": {
+    "templates": [],
+    "native_tasks": [
+      "fgo.nav-query"
+    ],
+    "ocr": false
+  },
+  "special_nav": {
+    "templates": [],
+    "native_tasks": [],
+    "ocr": false
   },
   "mission_claim": {
     "templates": [
@@ -221,7 +234,8 @@
     ],
     "native_tasks": [
       "fgo.quest-battle",
-      "fgo.atlas-locate"
+      "fgo.atlas-locate",
+      "fgo.nav-query"
     ],
     "ocr": true
   }

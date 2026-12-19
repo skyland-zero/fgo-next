@@ -122,6 +122,7 @@ export function runWeeklyMissions(
     }
 
     const navRes = navigateToQuest(ctx, {
+      questId: next.quest.id,
       chapter: next.quest.ch,
       place: next.quest.pl,
       questName: next.quest.n.split("·").pop(),

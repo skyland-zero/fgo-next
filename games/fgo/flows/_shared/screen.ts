@@ -20,6 +20,7 @@ export const SCREEN_TH = {
   backExclude: 0.03,
   back: 0.04,
   backMenu: 0.03,
+  manageRoom: 0.10,
   networkError: 0.05,
 } as const;
 
@@ -38,9 +39,11 @@ export function isMainInterface(ctx: FlowContext): boolean {
 }
 
 export interface FindBackOptions {
-  /** 可选额外返回模板（调用方需自行在 flow.json 声明对应前缀，如 "support/"）。 */
+  /** 可选额外返回模板（调用方需自行在 flow.json 声明对应前缀，如 "support/" / "popup/"）。 */
   includeSupportBack?: boolean;
   includeDetailClose?: boolean;
+  /** 章节地图左上「管理室」返回按钮（调用方需声明 "popup/"）。 */
+  includeManageRoom?: boolean;
   backThreshold?: number;
   roi?: Rect;
 }
@@ -54,6 +57,10 @@ export function findBack(ctx: FlowContext, opts?: FindBackOptions): Hit | null {
     const s = ctx.match("support/back_text", 0.10, roi);
     if (s) return s;
   }
+  if (opts?.includeManageRoom) {
+    const m = ctx.match("popup/manage_room_text", SCREEN_TH.manageRoom, roi);
+    if (m) return m;
+  }
   if (opts?.includeDetailClose) {
     const d = ctx.match("enhance/detail_close", 0.08, roi);
     if (d) return d;
@@ -64,17 +71,24 @@ export function findBack(ctx: FlowContext, opts?: FindBackOptions): Hit | null {
 export interface ReturnToMainOptions {
   maxSteps?: number;
   stepSleepMs?: number;
+  /** 可选：启用助战页/新地图左上「返回」（需声明 "support/"）。 */
+  includeSupportBack?: boolean;
+  /** 可选：启用章节地图左上「管理室」（需声明 "popup/"，且自动排除地图误判为主界面）。 */
+  includeManageRoom?: boolean;
+  /** 可选：启用详情页关闭按钮。 */
+  includeDetailClose?: boolean;
   /** 可选刷新回调；返回 false 时立即 fail-closed 退出。 */
   refresh?: () => boolean;
 }
 
 /**
- * 逐级点击左上「后退按钮 / 返回强化菜单」尝试回到主界面。
+ * 逐级点击左上「后退按钮 / 返回强化菜单」（可选加 support/back_text、popup/manage_room_text）尝试回到主界面。
  * 找不到可用返回入口或达到步数上限时 fail-closed 返回 false（不盲点）。
  */
 export function returnToMain(ctx: FlowContext, opts?: ReturnToMainOptions): boolean {
   const maxSteps = opts?.maxSteps ?? 4;
   const stepSleepMs = opts?.stepSleepMs ?? 1200;
+  const checkManageRoom = opts?.includeManageRoom === true;
   const doRefresh =
     opts?.refresh ??
     (() => {
@@ -86,23 +100,35 @@ export function returnToMain(ctx: FlowContext, opts?: ReturnToMainOptions): bool
       }
     });
 
+  const isAtMain = (): boolean => {
+    if (!isMainInterface(ctx)) return false;
+    // 章节地图右下角同样存在「菜单」且无「后退按钮」，开启 includeManageRoom 时须排除左上「管理室」。
+    if (checkManageRoom && ctx.match("popup/manage_room_text", SCREEN_TH.manageRoom, SCREEN_ROI.backBtn) !== null) {
+      return false;
+    }
+    return true;
+  };
+
   const waitMain = (ms: number): boolean => {
     const end = Date.now() + ms;
     for (;;) {
       if (ctx.cancelled()) return false;
       if (!doRefresh()) return false;
-      if (isMainInterface(ctx)) return true;
+      if (isAtMain()) return true;
       if (Date.now() >= end) return false;
       ctx.sleep(350);
     }
   };
   if (!doRefresh()) return false;
-  if (isMainInterface(ctx)) return true;
+  if (isAtMain()) return true;
   for (let i = 0; i < maxSteps; i++) {
     if (ctx.cancelled()) return false;
-    const back =
-      ctx.match("后退按钮", SCREEN_TH.backExclude, SCREEN_ROI.backBtn) ||
-      ctx.match("enhance/back_menu_btn", SCREEN_TH.backMenu, SCREEN_ROI.backMenu);
+    const back = findBack(ctx, {
+      includeSupportBack: opts?.includeSupportBack,
+      includeManageRoom: checkManageRoom,
+      includeDetailClose: opts?.includeDetailClose,
+      backThreshold: SCREEN_TH.backExclude,
+    });
     if (!back) {
       // 过渡/加载黑屏等一帧：最多再等 3s，等到主界面或可点返回入口。
       if (waitMain(3000)) return true;
@@ -114,7 +140,7 @@ export function returnToMain(ctx: FlowContext, opts?: ReturnToMainOptions): bool
     // 回主界面会有黑屏/加载过渡：轮询等待画面稳定，避免把过渡帧误判为无入口。
     if (waitMain(6000)) return true;
   }
-  return isMainInterface(ctx);
+  return isAtMain();
 }
 
 export interface NetworkErrorOptions {

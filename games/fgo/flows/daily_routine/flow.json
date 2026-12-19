@@ -262,7 +262,8 @@
     "native_tasks": [
       "fgo.login",
       "fgo.quest-battle",
-      "fgo.atlas-locate"
+      "fgo.atlas-locate",
+      "fgo.nav-query"
     ],
     "ocr": true,
     "limits": {

@@ -18,6 +18,7 @@ pub const task_meta = [_]fgo.flow_native_registry.TaskMeta{
     .{ .id = "fgo.servant-verify", .title = "核验已选从者（只读查询）", .description = "核验强化页当前已选从者就是目标：已选（无+框）、等级可读、HP/ATK 与数值表某级一致；argsJson {servant_id}；返回 JSON {ok,level,level_ok,plus_present,stats_ok,expected_hp?,expected_atk?}；不点击不改状态" },
     .{ .id = "fgo.servant-info", .title = "从者图鉴数据（只读查询）", .description = "按图鉴 id 返回从者静态数据；argsJson {servant_id}；返回 JSON {id,name,class,rarity}" },
     .{ .id = "fgo.atlas-locate", .title = "章节地图相机定位（只读查询）", .description = "裁剪当前帧中心 880×320 缩放到 0.3× 后在 map/atlas/<atlas>.png 内定位相机；argsJson {atlas:\"1-0\",threshold?:0.5}；返回 JSON {found,score,x?,y?,coord_w,coord_h}；不点击不改状态" },
+    .{ .id = "fgo.nav-query", .title = "国服导航离线表查询（只读查询）", .description = "查询由 Atlas Academy CN 生成的 world_nav.fnav（FNAV v2，懒加载+热更新）；argsJson {op:\"stats\"|\"list_wars\"|\"war\"|\"spot\"|\"find_spots\"|\"quest\", ...}；返回 <64KB JSON" },
 };
 
 pub fn getTaskMeta() []const fgo.flow_native_registry.TaskMeta {
@@ -63,6 +64,12 @@ pub fn register(host: *fgo.GameHost) void {
         .title = task_meta[7].title,
         .description = task_meta[7].description,
         .query = runAtlasLocateQuery,
+    });
+    host.registerNativeTask(.{
+        .id = task_meta[8].id,
+        .title = task_meta[8].title,
+        .description = task_meta[8].description,
+        .query = runNavQuery,
     });
     tasks.register(host);
 }
@@ -243,6 +250,16 @@ fn runAtlasLocateQuery(ctx: *fgo.context.Context, args_json: []const u8, out: *s
         ) catch return false;
     defer ctx.deps.allocator.free(json);
     out.appendSlice(ctx.deps.allocator, json) catch return false;
+    return true;
+}
+
+fn runNavQuery(ctx: *fgo.context.Context, args_json: []const u8, out: *std.ArrayList(u8)) bool {
+    const tdir = if (ctx.deps.templates) |t| t.dir else "";
+    const raw_args = if (args_json.len > 0) args_json else "{}";
+    core.nav_world.queryJson(ctx.deps.allocator, ctx.deps.io, tdir, raw_args, out) catch |err| {
+        ctx.techLogf("warn", "fgo.nav-query 失败: {s}", .{@errorName(err)});
+        return false;
+    };
     return true;
 }
 

@@ -56,7 +56,11 @@ const CLASS_TEMPLATE: { [k: string]: string } = {
 };
 
 export interface ArchiveOptions {
-  servantClass: string;
+  /** 取出种类："exp"=经验值种火（默认），"fou"=1~3★芙芙（强制排除 4★/5★）。 */
+  kind?: "exp" | "fou";
+  servantClass?: string;
+  star1?: boolean;
+  star2?: boolean;
   star3?: boolean;
   star4?: boolean;
   star5?: boolean;
@@ -72,18 +76,34 @@ export interface ArchiveResult {
 }
 
 export function runArchiveEmbers(ctx: FlowContext, optsIn: ArchiveOptions): ArchiveResult {
+  const kind: "exp" | "fou" = optsIn.kind === "fou" ? "fou" : "exp";
   const opts = {
+    kind,
     servantClass: (optsIn.servantClass || "").toLowerCase(),
+    star1: kind === "fou" ? optsIn.star1 !== false : false,
+    star2: kind === "fou" ? optsIn.star2 !== false : false,
     star3: optsIn.star3 !== false,
-    star4: optsIn.star4 !== false,
-    star5: optsIn.star5 !== false,
+    // 安全硬锁：芙芙模式严禁勾选 4★/5★。
+    star4: kind === "fou" ? false : optsIn.star4 !== false,
+    star5: kind === "fou" ? false : optsIn.star5 !== false,
     maxSelect: Math.max(1, Math.min(15, Math.trunc(optsIn.maxSelect ?? 15))),
-    label: optsIn.label || "保管室",
+    label: optsIn.label || (kind === "fou" ? "保管室(芙芙)" : "保管室"),
   };
   const tag = "[" + opts.label + "] ";
   const log = (level: "debug" | "info" | "warn" | "error", msg: string): void => ctx.log(level, tag + msg);
   const result: ArchiveResult = { ok: false, moved: 0, empty: false, reason: "" };
 
+  if (opts.kind === "fou") {
+    if (!opts.star1 && !opts.star2 && !opts.star3) {
+      result.reason = "未选择任何芙芙星级（1/2/3）";
+      log("error", result.reason);
+      return result;
+    }
+    // 保管室芙芙列表卡片几何与勾选确认尚未实机标定，暂 fail-closed 不盲点。
+    result.reason = "灵基保管室 1~3★ 芙芙取出尚未实机标定（已跳过，避免误选）";
+    log("warn", result.reason);
+    return result;
+  }
   if (!opts.star3 && !opts.star4 && !opts.star5) {
     result.reason = "未选择任何星级";
     log("error", result.reason);
@@ -196,7 +216,7 @@ export function runArchiveEmbers(ctx: FlowContext, optsIn: ArchiveOptions): Arch
   // ---- 打开筛选 ----
   let panelOpen = false;
   for (let i = 0; i < 3 && !panelOpen; i++) {
-    const fb = ctx.match("enhance/filter_btn", TH.button, R.filterBtn);
+    const fb = ctx.match("enhance/filter_btn_active", 0.01, R.filterBtn) || ctx.match("enhance/filter_btn", TH.button, R.filterBtn);
     if (!fb) {
       ctx.sleep(300);
       if (!refresh()) return result;
@@ -295,6 +315,12 @@ export function runArchiveEmbers(ctx: FlowContext, optsIn: ArchiveOptions): Arch
   }
   ctx.tapHit(classHit);
   ctx.sleep(220);
+  if (!refresh()) return result;
+  if (ctx.match(classTpl, TH.kind, R.full) !== null) {
+    result.reason = "职阶按钮点击后仍为未选中态 " + opts.servantClass;
+    log("error", result.reason);
+    return result;
+  }
 
   // 向下找「经验值」种类按钮
   let expHit: Hit | null = null;
@@ -313,6 +339,12 @@ export function runArchiveEmbers(ctx: FlowContext, optsIn: ArchiveOptions): Arch
   }
   ctx.tapHit(expHit);
   ctx.sleep(250);
+  if (!refresh()) return result;
+  if (ctx.match("archive/exp_btn", TH.kind, R.full) !== null) {
+    result.reason = "「经验值」种类按钮点击后仍为未选中态";
+    log("error", result.reason);
+    return result;
+  }
 
   const decideHit = (() => {
     if (!refresh()) return null;

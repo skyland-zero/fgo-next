@@ -25,8 +25,6 @@ const formation_mod = @import("formation.zig");
 
 /// 强化从者选人方式（对齐 MaaFgo）：link=星级/职介/名联动，all=全表搜索，current=当前已选。
 pub const ServantMode = enum { link, all, current };
-/// 强化素材选择方式：auto=游戏自动填充，manual=手动筛选种火（可选芙芙）。
-pub const MaterialMode = enum { auto, manual };
 /// 技能/追加技能强化模式：all=全部到目标等级，custom=逐槽位目标。
 pub const SlotMode = enum { all, custom };
 
@@ -98,15 +96,6 @@ pub const FarmOptions = struct {
     enhance_unlock_skills: bool = false,
     enhance_servant_mode: ServantMode = .link,
     enhance_exp_bonus: bool = false,
-    enhance_tidy_giftbox: bool = false,
-    enhance_stop_at_cap: bool = false,
-    enhance_material_mode: MaterialMode = .auto,
-    enhance_use_star1: bool = false,
-    enhance_use_star2: bool = false,
-    enhance_use_star3: bool = true,
-    enhance_use_star4: bool = true,
-    enhance_use_star5: bool = true,
-    enhance_include_fou: bool = false,
     skill_mode: SlotMode = .all,
     append_mode: SlotMode = .all,
     skill_targets: [3]i64 = .{ 10, 10, 10 },

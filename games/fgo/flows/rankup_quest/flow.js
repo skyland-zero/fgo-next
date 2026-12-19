@@ -117,6 +117,7 @@ var SCREEN_TH = {
   backExclude: 0.03,
   back: 0.04,
   backMenu: 0.03,
+  manageRoom: 0.1,
   networkError: 0.05
 };
 function isMainInterface(ctx) {
@@ -139,6 +140,11 @@ function findBack(ctx, opts) {
     const s = ctx.match("support/back_text", 0.1, roi);
     if (s)
       return s;
+  }
+  if (opts?.includeManageRoom) {
+    const m = ctx.match("popup/manage_room_text", SCREEN_TH.manageRoom, roi);
+    if (m)
+      return m;
   }
   if (opts?.includeDetailClose) {
     const d = ctx.match("enhance/detail_close", 0.08, roi);

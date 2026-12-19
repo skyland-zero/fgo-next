@@ -20,6 +20,7 @@ pub const mystic_code = @import("mystic_code.zig");
 pub const nav_atlas = @import("nav_atlas.zig");
 pub const nav_guard = @import("nav_guard.zig");
 pub const nav_route = @import("nav_route.zig");
+pub const nav_world = @import("nav_world.zig");
 pub const navigate = @import("navigate.zig");
 pub const places = @import("places.zig");
 pub const plan = @import("plan.zig");

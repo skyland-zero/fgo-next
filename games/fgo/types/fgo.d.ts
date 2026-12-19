@@ -54,7 +54,7 @@ export interface OcrLine {
 export type LogLevel = "debug" | "info" | "warn" | "error";
 
 export type NativeTaskId =
-  | "fgo.login"  | "fgo.daily-fp"  | "fgo.battle-once"  | "fgo.quest-battle"  | "fgo.servant-locate"  | "fgo.servant-verify"  | "fgo.servant-info"  | "fgo.atlas-locate";
+  | "fgo.login"  | "fgo.daily-fp"  | "fgo.battle-once"  | "fgo.quest-battle"  | "fgo.servant-locate"  | "fgo.servant-verify"  | "fgo.servant-info"  | "fgo.atlas-locate"  | "fgo.nav-query";
 
 export interface FlowContext {
   readonly runId: number;
@@ -139,4 +139,5 @@ export const nativeTasks: readonly { id: NativeTaskId; title: string; descriptio
   { id: "fgo.servant-verify", title: "核验已选从者（只读查询）", description: "核验强化页当前已选从者就是目标：已选（无+框）、等级可读、HP/ATK 与数值表某级一致；argsJson {servant_id}；返回 JSON {ok,level,level_ok,plus_present,stats_ok,expected_hp?,expected_atk?}；不点击不改状态" },
   { id: "fgo.servant-info", title: "从者图鉴数据（只读查询）", description: "按图鉴 id 返回从者静态数据；argsJson {servant_id}；返回 JSON {id,name,class,rarity}" },
   { id: "fgo.atlas-locate", title: "章节地图相机定位（只读查询）", description: "裁剪当前帧中心 880×320 缩放到 0.3× 后在 map/atlas/<atlas>.png 内定位相机；argsJson {atlas:\"1-0\",threshold?:0.5}；返回 JSON {found,score,x?,y?,coord_w,coord_h}；不点击不改状态" },
+  { id: "fgo.nav-query", title: "国服导航离线表查询（只读查询）", description: "查询由 Atlas Academy CN 生成的 world_nav.fnav（FNAV v2，懒加载+热更新）；argsJson {op:\"stats\"|\"list_wars\"|\"war\"|\"spot\"|\"find_spots\"|\"quest\", ...}；返回 <64KB JSON" },
 ];

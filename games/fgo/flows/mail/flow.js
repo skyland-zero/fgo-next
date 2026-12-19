@@ -151,6 +151,7 @@ var SCREEN_TH = {
   backExclude: 0.03,
   back: 0.04,
   backMenu: 0.03,
+  manageRoom: 0.1,
   networkError: 0.05
 };
 function isMainInterface(ctx) {
@@ -163,9 +164,33 @@ function isMainInterface(ctx) {
     return false;
   return true;
 }
+function findBack(ctx, opts) {
+  const roi = opts?.roi ?? SCREEN_ROI.backBtn;
+  const backTh = opts?.backThreshold ?? SCREEN_TH.back;
+  const h = ctx.match("后退按钮", backTh, roi);
+  if (h)
+    return h;
+  if (opts?.includeSupportBack) {
+    const s = ctx.match("support/back_text", 0.1, roi);
+    if (s)
+      return s;
+  }
+  if (opts?.includeManageRoom) {
+    const m = ctx.match("popup/manage_room_text", SCREEN_TH.manageRoom, roi);
+    if (m)
+      return m;
+  }
+  if (opts?.includeDetailClose) {
+    const d = ctx.match("enhance/detail_close", 0.08, roi);
+    if (d)
+      return d;
+  }
+  return ctx.match("enhance/back_menu_btn", SCREEN_TH.backMenu, SCREEN_ROI.backMenu);
+}
 function returnToMain(ctx, opts) {
   const maxSteps = opts?.maxSteps ?? 4;
   const stepSleepMs = opts?.stepSleepMs ?? 1200;
+  const checkManageRoom = opts?.includeManageRoom === true;
   const doRefresh = opts?.refresh ?? (() => {
     try {
       ctx.refresh();
@@ -174,6 +199,14 @@ function returnToMain(ctx, opts) {
       return false;
     }
   });
+  const isAtMain = () => {
+    if (!isMainInterface(ctx))
+      return false;
+    if (checkManageRoom && ctx.match("popup/manage_room_text", SCREEN_TH.manageRoom, SCREEN_ROI.backBtn) !== null) {
+      return false;
+    }
+    return true;
+  };
   const waitMain = (ms) => {
     const end = Date.now() + ms;
     for (;; ) {
@@ -181,7 +214,7 @@ function returnToMain(ctx, opts) {
         return false;
       if (!doRefresh())
         return false;
-      if (isMainInterface(ctx))
+      if (isAtMain())
         return true;
       if (Date.now() >= end)
         return false;
@@ -190,12 +223,17 @@ function returnToMain(ctx, opts) {
   };
   if (!doRefresh())
     return false;
-  if (isMainInterface(ctx))
+  if (isAtMain())
     return true;
   for (let i = 0;i < maxSteps; i++) {
     if (ctx.cancelled())
       return false;
-    const back = ctx.match("后退按钮", SCREEN_TH.backExclude, SCREEN_ROI.backBtn) || ctx.match("enhance/back_menu_btn", SCREEN_TH.backMenu, SCREEN_ROI.backMenu);
+    const back = findBack(ctx, {
+      includeSupportBack: opts?.includeSupportBack,
+      includeManageRoom: checkManageRoom,
+      includeDetailClose: opts?.includeDetailClose,
+      backThreshold: SCREEN_TH.backExclude
+    });
     if (!back) {
       if (waitMain(3000))
         return true;
@@ -208,7 +246,7 @@ function returnToMain(ctx, opts) {
     if (waitMain(6000))
       return true;
   }
-  return isMainInterface(ctx);
+  return isAtMain();
 }
 function isNetworkError(ctx, opts) {
   const name = opts?.template ?? "networkerror";
@@ -274,16 +312,20 @@ var CHOSEN_W = 60;
 var CHOSEN_H = 60;
 function resolveOpts(o) {
   const src = o || {};
+  const kind = src.kind === "fou" ? "fou" : "exp";
   return {
-    all: src.mode === "all",
+    kind,
+    all: kind === "fou" ? true : src.mode === "all",
     maxStack: asInt(src.maxStack, 10),
     maxSelect: asInt(src.maxSelect, 99),
+    star1: asBool(src.star1, kind === "fou"),
+    star2: asBool(src.star2, kind === "fou"),
     star3: asBool(src.star3, true),
-    star4: asBool(src.star4, true),
-    star5: asBool(src.star5, true),
+    star4: kind === "fou" ? false : asBool(src.star4, true),
+    star5: kind === "fou" ? false : asBool(src.star5, true),
     scrollsPerBatch: asInt(src.scrollsPerBatch, 10),
     maxBatches: asInt(src.maxBatches, 20),
-    label: asNonEmptyStr(src.label, "礼物盒"),
+    label: asNonEmptyStr(src.label, kind === "fou" ? "礼物盒(芙芙)" : "礼物盒"),
     dryRun: asBool(src.dryRun, false)
   };
 }
@@ -358,7 +400,12 @@ function runGiftbox(ctx, optsIn) {
   const result = { ok: false, claimedStacks: 0, claimedRounds: 0, stoppedFull: false };
   const tag = "[" + opts.label + "] ";
   const log = (level, msg) => ctx.log(level, tag + msg);
-  if (!opts.star3 && !opts.star4 && !opts.star5) {
+  if (opts.kind === "fou") {
+    if (!opts.star1 && !opts.star2 && !opts.star3) {
+      log("error", "芙芙模式没有选择任何星级（star1/2/3 至少开一个）");
+      return result;
+    }
+  } else if (!opts.star3 && !opts.star4 && !opts.star5) {
     log("error", "没有选择任何星级（star3/4/5 至少开一个）");
     return result;
   }
@@ -438,8 +485,120 @@ function runGiftbox(ctx, optsIn) {
     log("error", "星级 " + (idx + 3) + " 筛选状态调整失败");
     return false;
   };
+  const hitRect = (h) => ({
+    x: Math.max(0, Math.round(h.x - h.w / 2)),
+    y: Math.max(0, Math.round(h.y - h.h / 2)),
+    w: Math.max(1, Math.round(h.w)),
+    h: Math.max(1, Math.round(h.h))
+  });
+  const isSelectedBtn = (roi) => {
+    const rgb = avgColorU8(ctx, roi);
+    return buttonSelected(rgb.r, rgb.g, rgb.b);
+  };
+  const scrollFilterPanel = (toTop) => {
+    const diffRoi = { x: 180, y: 130, w: 920, h: 460 };
+    const from = toTop ? pointInRect(R.filterPanel, 0.988, 0.25) : pointInRect(R.filterPanel, 0.988, 0.81);
+    const to = toTop ? pointInRect(R.filterPanel, 0.988, 0.979) : pointInRect(R.filterPanel, 0.988, 0.15);
+    for (let i = 0;i < 4; i++) {
+      if (ctx.cancelled())
+        return false;
+      const before = ctx.snapshot(diffRoi);
+      swipePoints(ctx, from, to, 400);
+      ctx.sleep(650);
+      if (!refresh())
+        return false;
+      if (isRegionStill(ctx, before, diffRoi, 0.002))
+        break;
+    }
+    return true;
+  };
+  const applyFouFilter = () => {
+    const fouRoi = { x: 600, y: 185, w: 300, h: 95 };
+    const starRowRoi = { x: 180, y: 420, w: 920, h: 120 };
+    for (let pass = 0;pass < 2; pass++) {
+      if (!scrollFilterPanel(true))
+        return false;
+      const fouHit = ctx.match("archive/fou_btn", 0.015, fouRoi);
+      if (!fouHit) {
+        if (pass === 0) {
+          const rh = ctx.match("enhance/filter_reset", 0.14, R.filterResetBtn) || ctx.match("giftbox/初始设定按钮", 0.25, R.filterResetBtn);
+          if (rh) {
+            ctx.tapHit(rh);
+            ctx.sleep(600);
+            if (!refresh())
+              return false;
+            continue;
+          }
+        }
+        log("error", "礼物盒筛选面板未找到未选中态「芙芙」按钮（拒绝在旧筛选上领取）");
+        return false;
+      }
+      const fouBtnRect = hitRect(fouHit);
+      if (isSelectedBtn(fouBtnRect)) {
+        log("error", "礼物盒重置后「芙芙」按钮仍为选中态，拒绝继续");
+        return false;
+      }
+      ctx.tapHit(fouHit);
+      ctx.sleep(450);
+      if (!refresh())
+        return false;
+      if (!isSelectedBtn(fouBtnRect)) {
+        log("error", "礼物盒「芙芙」按钮点击后未切换为白底选中态，拒绝继续");
+        return false;
+      }
+      break;
+    }
+    if (!scrollFilterPanel(false))
+      return false;
+    const starSpecs = [
+      { tpl: "archive/star5", star: 5, want: false },
+      { tpl: "archive/star4", star: 4, want: false },
+      { tpl: "archive/star3", star: 3, want: opts.star3 },
+      { tpl: "archive/star2", star: 2, want: opts.star2 },
+      { tpl: "archive/star1", star: 1, want: opts.star1 }
+    ];
+    const rects = [];
+    for (const s of starSpecs) {
+      const h = ctx.match(s.tpl, 0.03, starRowRoi);
+      if (!h) {
+        log("error", "礼物盒筛选面板未找到星级按钮 " + s.tpl + "，拒绝继续");
+        return false;
+      }
+      const r = hitRect(h);
+      if (isSelectedBtn(r)) {
+        log("error", "礼物盒重置后 ★" + s.star + " 仍为选中态，拒绝继续");
+        return false;
+      }
+      rects.push({ star: s.star, want: s.want, rect: r });
+    }
+    for (const item of rects) {
+      if (!item.want)
+        continue;
+      ctx.tapRoi(item.rect);
+      ctx.sleep(320);
+      if (!refresh())
+        return false;
+      if (!isSelectedBtn(item.rect)) {
+        log("error", "礼物盒 ★" + item.star + " 点击后未切换为白底选中态，拒绝继续");
+        return false;
+      }
+    }
+    for (const item of rects) {
+      const sel = isSelectedBtn(item.rect);
+      if (item.star >= 4 && sel) {
+        log("error", "安全拦截：检测到礼物盒 ★" + item.star + " 处于选中态，立即中止");
+        return false;
+      }
+      if (item.star <= 3 && sel !== item.want) {
+        log("error", "礼物盒 ★" + item.star + " 最终选中态校验失败，立即中止");
+        return false;
+      }
+    }
+    log("info", "礼物盒已严格校验筛选：芙芙 + ★[" + (opts.star1 ? "1" : "") + (opts.star2 ? "2" : "") + (opts.star3 ? "3" : "") + "]（排除 4★/5★）");
+    return true;
+  };
   const applyFilter = () => {
-    log("info", "设置筛选：从者经验值 + 星级");
+    log("info", opts.kind === "fou" ? "设置筛选：1~3★芙芙（排除 4★/5★）" : "设置筛选：从者经验值 + 星级");
     if (!refresh())
       return false;
     ctx.tapRoi(R.filterBtnCenter);
@@ -459,19 +618,12 @@ function runGiftbox(ctx, optsIn) {
       log("error", "筛选面板打不开，终止整理");
       return false;
     }
-    const diffRoi = { x: 180, y: 130, w: 920, h: 460 };
-    for (let i = 0;i < 3; i++) {
-      const before = ctx.snapshot(diffRoi);
-      swipePoints(ctx, pointInRect(R.filterPanel, 0.988, 0.5625), pointInRect(R.filterPanel, 0.988, 0.979), 400);
-      ctx.sleep(700);
-      if (!refresh())
-        return false;
-      if (isRegionStill(ctx, before, diffRoi, 0.002))
-        break;
-    }
+    ctx.sleep(300);
+    if (!refresh())
+      return false;
     let resetDone = false;
     for (let i = 0;i < 4; i++) {
-      const hit = ctx.match("giftbox/初始设定按钮", 0.25, R.filterResetBtn);
+      const hit = ctx.match("enhance/filter_reset", 0.14, R.filterResetBtn) || ctx.match("giftbox/初始设定按钮", 0.25, R.filterResetBtn);
       if (!hit) {
         if (resetDone)
           break;
@@ -481,7 +633,7 @@ function runGiftbox(ctx, optsIn) {
         continue;
       }
       ctx.tapHit(hit);
-      ctx.sleep(500);
+      ctx.sleep(600);
       if (!refresh())
         return false;
       resetDone = true;
@@ -492,25 +644,32 @@ function runGiftbox(ctx, optsIn) {
       log("error", "筛选面板未找到「回到初始设定」按钮，拒绝在旧筛选上领取");
       return false;
     }
-    ctx.tapRoi(R.filterExpCenter);
-    ctx.sleep(500);
-    if (!refresh())
-      return false;
-    const expRgb = avgColorU8(ctx, R.filterExpRoi);
-    const expOcr = ocrText(ctx, R.filterExpRoi);
-    const expSel = buttonSelected(expRgb.r, expRgb.g, expRgb.b);
-    log("debug", "筛选-经验值核对：ocr=[" + expOcr + "] rgb=(" + expRgb.r + "," + expRgb.g + "," + expRgb.b + ") selected=" + expSel);
-    const expTextOk = expOcr.indexOf("经") >= 0 || expOcr.indexOf("验") >= 0 || expOcr.indexOf("值") >= 0;
-    if (!expTextOk || !expSel) {
-      log("error", "筛选面板位置异常：未读到/未选中「经验值」，终止");
-      return false;
-    }
-    swipePoints(ctx, pointInRect(R.filterPanel, 0.988, 0.81), pointInRect(R.filterPanel, 0.976, 0.283), 400);
-    ctx.sleep(1000);
-    const want = [opts.star3, opts.star4, opts.star5];
-    for (let i = 0;i < 3; i++) {
-      if (!setStar(i, want[i]))
+    if (opts.kind === "fou") {
+      if (!applyFouFilter())
         return false;
+    } else {
+      if (!scrollFilterPanel(true))
+        return false;
+      ctx.tapRoi(R.filterExpCenter);
+      ctx.sleep(500);
+      if (!refresh())
+        return false;
+      const expRgb = avgColorU8(ctx, R.filterExpRoi);
+      const expOcr = ocrText(ctx, R.filterExpRoi);
+      const expSel = buttonSelected(expRgb.r, expRgb.g, expRgb.b);
+      log("debug", "筛选-经验值核对：ocr=[" + expOcr + "] rgb=(" + expRgb.r + "," + expRgb.g + "," + expRgb.b + ") selected=" + expSel);
+      const expTextOk = expOcr.indexOf("经") >= 0 || expOcr.indexOf("验") >= 0 || expOcr.indexOf("值") >= 0;
+      if (!expTextOk || !expSel) {
+        log("error", "筛选面板位置异常：未读到/未选中「经验值」，终止");
+        return false;
+      }
+      if (!scrollFilterPanel(false))
+        return false;
+      const want = [opts.star3, opts.star4, opts.star5];
+      for (let i = 0;i < 3; i++) {
+        if (!setStar(i, want[i]))
+          return false;
+      }
     }
     const decide = ctx.match("giftbox/筛选面板决定按钮", TH_BUTTON, FULL);
     if (!decide) {
@@ -704,22 +863,22 @@ function runGiftbox(ctx, optsIn) {
     const selectLimit = Math.max(1, Math.min(99, opts.maxSelect));
     for (let batch = 0;batch < batches; batch++) {
       if (ctx.cancelled())
-        return;
+        return false;
       let pickedTotal = 0;
       let still = 0;
       for (let page = 0;page <= scrolls; page++) {
         if (ctx.cancelled())
-          return;
+          return false;
         if (!refresh())
-          return;
+          return false;
         if (holdingFull()) {
           ctx.tapRoi(R.giftFullCloseCenter);
           result.stoppedFull = true;
-          return;
+          return true;
         }
         if (ocrHas(ctx, R.emptyTextRoi, "没有符合")) {
           log("info", "筛选后没有符合条件的礼物，整理完成");
-          return;
+          return true;
         }
         pickedTotal += scanPage(selectLimit - pickedTotal, opts.dryRun);
         if (pickedTotal >= selectLimit || page === scrolls)
@@ -728,7 +887,7 @@ function runGiftbox(ctx, optsIn) {
         swipePoints(ctx, pointInRect(R.listRegion, 0.622, 0.711), pointInRect(R.listRegion, 0.622, 0.061), 400);
         ctx.sleep(900);
         if (!refresh())
-          return;
+          return false;
         if (isRegionStill(ctx, before, R.listRegion, 0.01)) {
           still++;
           if (still >= 2)
@@ -739,34 +898,35 @@ function runGiftbox(ctx, optsIn) {
       }
       if (opts.dryRun) {
         log("info", "[dry_run] 本批可领取 " + pickedTotal + " 堆（未勾选/未领取）");
-        return;
+        return true;
       }
       if (pickedTotal === 0) {
         log("info", "第 " + (batch + 1) + " 批未找到堆叠 <= " + opts.maxStack + " 的狗粮，整理完成");
-        return;
+        return true;
       }
       log("info", "第 " + (batch + 1) + " 批勾选 " + pickedTotal + " 堆，领取选中项目");
       ctx.tapRoi(R.selectedReceiveCenter);
       ctx.sleep(1000);
       const claim = handleClaim();
       if (claim === "full")
-        return;
+        return true;
       if (claim === "claimed")
         result.claimedStacks += pickedTotal;
       else {
         log("error", "点击领取后未见确认弹窗，停止以免重复点击");
-        return;
+        return false;
       }
     }
     log("warn", "达到最大批次数 " + batches + "，停止整理");
+    return true;
   };
   const runAll = () => {
     if (opts.dryRun) {
       if (!refresh())
-        return;
+        return false;
       if (holdingFull()) {
         log("warn", "[dry_run] 礼物盒已满提示可见");
-        return;
+        return true;
       }
       if (ctx.match("giftbox/全部领取按钮可领取", TH_BUTTON, R.allReceiveBtn)) {
         log("info", "[dry_run] 全部领取按钮可领取（未点击）");
@@ -775,18 +935,18 @@ function runGiftbox(ctx, optsIn) {
       } else {
         log("warn", "[dry_run] 未识别到全部领取按钮状态");
       }
-      return;
+      return true;
     }
     let streak = 0;
     for (let i = 0;i < 200; i++) {
       if (ctx.cancelled())
-        return;
+        return false;
       if (!refresh())
-        return;
+        return false;
       if (holdingFull()) {
         ctx.tapRoi(R.giftFullCloseCenter);
         result.stoppedFull = true;
-        return;
+        return true;
       }
       const allHit = ctx.match("giftbox/全部领取按钮可领取", TH_BUTTON, R.allReceiveBtn);
       if (allHit) {
@@ -794,32 +954,33 @@ function runGiftbox(ctx, optsIn) {
         ctx.sleep(2000);
         const claim = handleClaim();
         if (claim === "full")
-          return;
+          return true;
         if (claim === "claimed") {
           result.claimedStacks++;
           streak = 0;
         } else {
           if (ctx.match("giftbox/全部领取按钮已领完", TH_BUTTON, R.allReceiveBtn)) {
             log("info", "「全部领取」已不可用，筛选范围内狗粮领完");
-            return;
+            return true;
           }
           streak++;
           log("warn", "点击全部领取后未见弹窗（" + streak + "/2）");
           if (streak >= 2)
-            return;
+            return false;
         }
       } else {
         if (ctx.match("giftbox/全部领取按钮已领完", TH_BUTTON, R.allReceiveBtn)) {
           log("info", "「全部领取」已领完，整理完成");
-          return;
+          return true;
         }
         streak++;
         if (streak >= 2)
-          return;
+          return false;
       }
       ctx.sleep(500);
     }
     log("warn", "全部领取达到最大轮次，停止");
+    return true;
   };
   log("info", "开始整理礼物盒：模式=" + (opts.all ? "all" : "stack") + " 堆叠上限=" + opts.maxStack + " 每轮最多勾选=" + opts.maxSelect);
   if (!navigateGiftbox())
@@ -829,10 +990,12 @@ function runGiftbox(ctx, optsIn) {
   }
   if (!applyFilter())
     return result;
-  if (opts.all)
-    runAll();
-  else
-    runStack();
+  const completed = opts.all ? runAll() : runStack();
+  if (!completed) {
+    log("warn", "整理礼物盒未正常完成，已领取 " + result.claimedStacks + " 堆（" + result.claimedRounds + " 轮）");
+    result.ok = false;
+    return result;
+  }
   if (result.stoppedFull) {
     log("warn", "整理礼物盒中止：所持数量已达上限，已领取 " + result.claimedStacks + " 堆（" + result.claimedRounds + " 轮）");
   } else {

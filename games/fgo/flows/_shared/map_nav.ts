@@ -1,8 +1,28 @@
-import type { FlowContext, Hit, Rect } from "../../types/fgo";
+import type { FlowContext, Hit, OcrLine, Rect } from "../../types/fgo";
 import { findPlace } from "./data/places_data";
+import {
+  findNavSpotsByName,
+  getAllWarSpots,
+  getNavQuest,
+  getNavWar,
+  getSpotDisplayNames,
+  normalizeSpotLabel,
+  type NavSpot,
+} from "./nav_data";
 import { dismissSafePopups } from "./popup";
 import { isScrollbarAtBottom, scrollToTop } from "./scrollbar";
 import { handleNetworkError, isMainInterface, returnToMain } from "./screen";
+import {
+  ATLAS_KEY_TO_WAR_ID,
+  ATLAS_MAP_BINDINGS,
+  atlasToPlaceCoord,
+  CHAPTER_ENTRANCE_KEYS,
+  DEFAULT_ATLAS_TO_SCREEN_SCALE,
+  MICTLAN_ELEVATOR,
+  MICTLAN_SPOT_LAYERS,
+  ORDEAL_SPOT_OVERRIDES,
+  resolveWarNavMode,
+} from "./special_nav";
 
 // FGO 纯 TS 选关导航（替代 Zig `map-nav`，便于热重载持续校准）。
 // 复刻自 games/fgo/core/{navigate,nav_route}.zig 核心状态机：
@@ -33,9 +53,14 @@ export const NAV_ROI = {
   supportHeader: { x: 900, y: 0, w: 380, h: 95 } as Rect,
   // 实机 1-0-0 关卡卡标题「宅邸残迹」起点约 x=755，左扩到 720 避免裁字。
   questListAp: { x: 720, y: 100, w: 380, h: 540 } as Rect,
+  // 地图正文识别区域（避开顶栏与右侧边缘）
+  mapBody: { x: 32, y: 82, w: 1216, h: 600 } as Rect,
   // 实机：滑动本身可加快，松手前 holdMs 停驻消除惯性滑出视野。
   listSwipeFrom: { x: 950, y: 520 },
   listSwipeTo: { x: 950, y: 200 },
+  // LB7 右侧 9 层电梯栏 & 章节右上角标题区域（用于确认当前已位于目标地图）。
+  mictlanBar: { x: 1088, y: 80, w: 192, h: 520 } as Rect,
+  chapterHeader: { x: 640, y: 0, w: 640, h: 85 } as Rect,
 } as const;
 
 export const NAV_TH = {
@@ -67,10 +92,18 @@ const MAP_POLY: readonly { x: number; y: number }[] = [
 export type MapNavResult = "arrived" | "unavailable" | "cancelled" | "failed";
 
 export interface NavigateQuestOptions {
-  /** 章节键，对应 map/entrance/<ch>.png 与 map/atlas/<ch>.png（如 "1-0" 特异点 F 冬木）。 */
-  readonly chapter: string;
+  /** 章节键，对应 map/entrance/<ch>.png 与 map/atlas/<ch>.png（如 "1-0" 特异点 F 冬木）。可省略（当传 warId/questId 时自动推导）。 */
+  readonly chapter?: string;
   /** 地点路径，对应 places_data.ts（如 "1-0-0" 未确认坐标 X-A）。 */
   readonly place?: string;
+  /** Atlas warId（如 100 冬木 / 405 奏章Ⅳ；优先级高于从 chapter 反查）。 */
+  readonly warId?: number;
+  /** Atlas questId（传入后自动从 world_nav.fnav 反查 war/spot/坐标/关卡名/AP）。 */
+  readonly questId?: number;
+  /** Atlas spotId（与 warId 配合，避免重名地点歧义）。 */
+  readonly spotId?: number;
+  /** 可选目标地点名（匹配主名与 spotAdds 别名）。 */
+  readonly spotName?: string;
   /** 可选目标关卡中文名（同一地点含多个 Free 本时用 ocrLines 定位行）。 */
   readonly questName?: string;
   /** 可选 AP 安全上限（如冬木 X-A 传 3；若画面实读 AP 超过上限则 fail-closed）。 */
@@ -330,31 +363,298 @@ function panAndTapPlace(
 function isQuestListVisible(ctx: FlowContext, part: string): boolean {
   // 主界面「主线物语」卡片会让 map/quest_enter 误匹配到 0.058；须同时不在主界面且命中自由关卡角标/关闭按钮。
   if (isMainInterface(ctx)) return false;
-  const iconPart = part === "4" ? "3" : part;
+  const iconPart = part === "4" || !part ? "3" : part;
   if (ctx.match(`map/${iconPart}`, NAV_TH.freeIcon, NAV_ROI.questFreeCol) !== null) return true;
   return ctx.match("map/quest_enter", NAV_TH.questEnter, NAV_ROI.enterBtn) !== null;
 }
 
+function median(values: number[]): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+function findMatchingOcrLines(lines: OcrLine[], targetNames: readonly string[], excludeRightBarX?: number): OcrLine[] {
+  const norms = targetNames.map(normalizeSpotLabel).filter(Boolean);
+  if (norms.length === 0) return [];
+  const hits: OcrLine[] = [];
+  for (const ln of lines) {
+    if (excludeRightBarX !== undefined && ln.x >= excludeRightBarX) continue;
+    const txt = normalizeSpotLabel(ln.text);
+    if (!txt) continue;
+    if (norms.some((n) => txt === n)) hits.push(ln);
+  }
+  return hits;
+}
+
 /**
- * 尝试导航进入目标主线章节 + 地点 + Free 本，停在助战选择界面。
- * 章节/地点未开放或入口缺失时返回 "unavailable"，绝不盲点。
+ * 无 map/atlas/*.png 的通用 2D 地图导航（如奏章Ⅱ/Ⅲ/Ⅳ、87 张活动图）：
+ * 用可见地点名（含 spotAdds 别名）反推 Atlas -> 屏幕平移向量，带重名锚点消歧与防惯性拖图。
+ */
+function panWithLabelAnchors(
+  ctx: FlowContext,
+  warId: number,
+  target: NavSpot,
+  maxPans = 18,
+): "tapped" | "unavailable" | "cancelled" | "failed" {
+  const bundle = getAllWarSpots(ctx, warId, target.mapId);
+  if (!bundle || bundle.spots.length === 0) {
+    ctx.log("warn", `map_nav: Atlas war=${warId} map=${target.mapId} 无地点几何数据`);
+    return "unavailable";
+  }
+
+  // 构建归一化地名 -> 候选 spots（用于判定哪些画面地名是唯一锚点）。
+  const nameToSpots = new Map<string, NavSpot[]>();
+  for (const sp of bundle.spots) {
+    for (const nm of getSpotDisplayNames(sp)) {
+      const k = normalizeSpotLabel(nm);
+      if (!k) continue;
+      let arr = nameToSpots.get(k);
+      if (!arr) {
+        arr = [];
+        nameToSpots.set(k, arr);
+      }
+      arr.push(sp);
+    }
+  }
+
+  const targetNames = getSpotDisplayNames(target);
+  const scale = DEFAULT_ATLAS_TO_SCREEN_SCALE;
+  let lastSig = "";
+  let stagnant = 0;
+
+  for (let pan = 0; pan <= maxPans; pan++) {
+    if (ctx.cancelled()) return "cancelled";
+    ctx.refresh();
+    if (handleNetworkError(ctx)) {
+      pan--;
+      continue;
+    }
+    const lines = ctx.ocrLines(NAV_ROI.mapBody);
+    const sig = lines.map((l) => `${normalizeSpotLabel(l.text)}@${Math.round(l.x / 20)}:${Math.round(l.y / 20)}`).join("|");
+
+    // 采集同屏唯一锚点，反推当前视角偏移 offset = screen - scale * atlas。
+    const offX: number[] = [];
+    const offY: number[] = [];
+    for (const ln of lines) {
+      const key = normalizeSpotLabel(ln.text);
+      const cands = nameToSpots.get(key);
+      if (!cands || cands.length !== 1) continue;
+      const a = cands[0];
+      if (a.id === target.id && target.dupName) continue;
+      offX.push(ln.x + ln.w / 2 - a.x * scale);
+      offY.push(ln.y + ln.h / 2 - a.y * scale);
+    }
+
+    const directHits = findMatchingOcrLines(lines, targetNames);
+    if (directHits.length > 0) {
+      let chosen: OcrLine | null = null;
+      if (!target.dupName && directHits.length === 1) {
+        chosen = directHits[0];
+      } else if (offX.length > 0) {
+        // 重名地点强制用同屏唯一锚点 + Atlas 坐标投影消歧。
+        const predX = target.x * scale + median(offX);
+        const predY = target.y * scale + median(offY);
+        let bestDist = Infinity;
+        for (const h of directHits) {
+          const cx = h.x + h.w / 2;
+          const cy = h.y + h.h / 2;
+          const d = Math.hypot(cx - predX, cy - predY);
+          if (d < 140 && d < bestDist) {
+            bestDist = d;
+            chosen = h;
+          }
+        }
+      }
+      if (chosen) {
+        const cx = chosen.x + chosen.w / 2;
+        const cy = chosen.y + chosen.h / 2;
+        if (inMapPolygon(cx, cy)) {
+          ctx.log("info", `map_nav: 锚点导航命中「${chosen.text}」(spot=${target.id}, dup=${target.dupName}) (${Math.round(cx)},${Math.round(cy)})`);
+          ctx.tapRoi({ x: chosen.x, y: chosen.y, w: Math.max(20, chosen.w), h: Math.max(20, chosen.h) });
+          ctx.sleep(1300);
+          return "tapped";
+        }
+      } else if (target.dupName) {
+        ctx.log("warn", `map_nav: 重名地点「${target.name}」缺乏唯一邻近锚点，暂不盲点`);
+      }
+    }
+
+    if (pan >= maxPans) break;
+    if (sig && sig === lastSig) {
+      stagnant++;
+      if (stagnant >= 2) {
+        ctx.log("error", `map_nav: 锚点拖图连续停滞，未能定位 spot=${target.id}（${target.name}）`);
+        return "failed";
+      }
+    } else {
+      stagnant = 0;
+      lastSig = sig;
+    }
+
+    if (offX.length === 0) {
+      ctx.log("warn", `map_nav: 当前屏未找到唯一锚点（war=${warId} map=${target.mapId}），暂不盲拖`);
+      return "unavailable";
+    }
+    const predX = target.x * scale + median(offX);
+    const predY = target.y * scale + median(offY);
+    const d = computePanDrag(640, 360, predX, predY);
+    ctx.swipe(d.fromX / 1280, d.fromY / 720, d.toX / 1280, d.toY / 720, 260, 140);
+    ctx.sleep(450);
+  }
+  ctx.log("error", `map_nav: 锚点拖图超上限 (${maxPans})，未能定位 spot=${target.id}`);
+  return "failed";
+}
+
+/** LB7 纳维·米克特兰（war 311）9 层电梯直跳 + 屏蔽右侧层栏后按地名点击。 */
+function navigateMictlanSpot(
+  ctx: FlowContext,
+  spot: NavSpot,
+): "tapped" | "unavailable" | "cancelled" | "failed" {
+  const ov = MICTLAN_SPOT_LAYERS[spot.id];
+  if (!ov) {
+    ctx.log("warn", `map_nav: LB7 spot=${spot.id}（${spot.name}）未登记所在层，标记 unavailable`);
+    return "unavailable";
+  }
+  if (ctx.cancelled()) return "cancelled";
+  // 从终端刚点进 LB7 时有约 3s 加载动画，先等右侧电梯栏出现再切层。
+  let barReady = false;
+  for (let w = 0; w < 12 && !ctx.cancelled(); w++) {
+    ctx.refresh();
+    const barTxt = ctx.ocrLines(NAV_ROI.mictlanBar).map((l) => l.text).join(" ");
+    if (/第九层|第八层|第一层/.test(barTxt)) {
+      barReady = true;
+      break;
+    }
+    ctx.sleep(500);
+  }
+  if (!barReady) {
+    ctx.log("warn", "map_nav: LB7 右侧电梯栏未在超时内出现，fail-closed");
+    return "unavailable";
+  }
+  const ty = MICTLAN_ELEVATOR.tapY(ov.layer);
+  ctx.log("info", `map_nav: LB7 切换至第 ${ov.layer} 层（spot=${spot.id} ${spot.name}）`);
+  ctx.tapRoi({ x: MICTLAN_ELEVATOR.tapX - 18, y: ty - 16, w: 36, h: 32 });
+  ctx.sleep(2600);
+  if (ctx.cancelled()) return "cancelled";
+  ctx.refresh();
+  const names = getSpotDisplayNames(spot);
+  const lines = ctx.ocrLines({ x: 32, y: 82, w: MICTLAN_ELEVATOR.rightBarMinX - 32, h: 600 });
+  const hits = findMatchingOcrLines(lines, names, MICTLAN_ELEVATOR.rightBarMinX);
+  if (hits.length === 1) {
+    const h = hits[0];
+    ctx.tapRoi({ x: h.x, y: h.y, w: Math.max(20, h.w), h: Math.max(20, h.h) });
+    ctx.sleep(1300);
+    return "tapped";
+  }
+  if (ov.x !== undefined && ov.y !== undefined) {
+    ctx.tapRoi({ x: ov.x - 20, y: ov.y - 20, w: 40, h: 40 });
+    ctx.sleep(1300);
+    return "tapped";
+  }
+  if (hits.length === 0) {
+    const dump = lines.map((l) => `${l.text}@(${l.x},${l.y},${l.w}x${l.h})`).join(" | ");
+    ctx.log("warn", `map_nav: LB7 第 ${ov.layer} 层未唯一识别到「${spot.name}」（hits=0）lines=[${dump}]`);
+  } else {
+    ctx.log("warn", `map_nav: LB7 第 ${ov.layer} 层「${spot.name}」命中歧义（hits=${hits.length}），fail-closed`);
+  }
+  return "unavailable";
+}
+
+/**
+ * 尝试导航进入目标章节 + 地点 + 关卡，停在助战选择界面。
+ * - 支持传统 `{ chapter, place, questName, expectedMaxAp }`
+ * - 支持 Atlas 驱动 `{ warId?, questId?, spotId?, spotName?, expectedMaxAp? }`
+ * 章节/地点未开放、特例未校准或入口缺失时返回 "unavailable"，绝不盲点。
  */
 export function navigateToQuest(ctx: FlowContext, opts: NavigateQuestOptions): MapNavResult {
-  const ch = opts.chapter.trim();
-  if (!ch) {
-    ctx.log("error", "map_nav: chapter 为空");
+  let warId = opts.warId;
+  let questName = opts.questName?.trim() || "";
+  let expectedMaxAp = opts.expectedMaxAp;
+  let atlasSpot: NavSpot | null = null;
+
+  // 1) 若传入 questId，从 world_nav.fnav 反查归属 war / spot / 关卡名 / AP。
+  if (opts.questId !== undefined) {
+    const ql = getNavQuest(ctx, opts.questId);
+    if (!ql || !ql.found || !ql.quest || !ql.spot || ql.warId === undefined) {
+      ctx.log("warn", `map_nav: world_nav 未找到 questId=${opts.questId}，标记 unavailable`);
+      return "unavailable";
+    }
+    warId = warId ?? ql.warId;
+    atlasSpot = ql.spot;
+    if (!questName) questName = ql.quest.name;
+    if (expectedMaxAp === undefined && ql.quest.consume >= 0) {
+      expectedMaxAp = ql.quest.consume;
+    }
+  }
+
+  let ch = opts.chapter?.trim() || "";
+  if (warId === undefined && ch) {
+    warId = ATLAS_KEY_TO_WAR_ID[ch];
+  }
+  const binding = warId !== undefined ? ATLAS_MAP_BINDINGS[warId] : undefined;
+  if (!ch && binding) ch = binding.atlasKey;
+  if (!ch && warId !== undefined && CHAPTER_ENTRANCE_KEYS[warId]) {
+    ch = CHAPTER_ENTRANCE_KEYS[warId];
+  }
+
+  if (!ch && warId === undefined) {
+    ctx.log("error", "map_nav: chapter 与 warId/questId 不能同时为空");
     return "failed";
   }
-  const part = ch.split("-")[0];
+
+  // 2) 查询 Atlas war 元信息与特例路由模式。
+  const warRes = warId !== undefined ? getNavWar(ctx, warId, { includeQuests: false, limit: 1 }) : null;
+  const warMeta = warRes?.found ? warRes.war : undefined;
+  if (warMeta?.unreleasedCn) {
+    ctx.log("warn", `map_nav: war=${warId}（${warMeta.name}）在国服数据中尚未开放，跳过`);
+    return "unavailable";
+  }
+  const navMode =
+    warId !== undefined
+      ? resolveWarNavMode(warId, warMeta?.parentWarId, warMeta?.has2dMap)
+      : "map";
+
+  if (navMode === "list") {
+    ctx.log("warn", `map_nav: war=${warId} 属于列表型 UI（如冠位/圣诞/迦勒底之门），不走章节地图`);
+    return "unavailable";
+  }
+
+  // 若未由 questId 拿到 spot，尝试按 spotId / spotName 从 Atlas 解析。
+  if (!atlasSpot && warId !== undefined) {
+    if (opts.spotId !== undefined) {
+      const all = getAllWarSpots(ctx, warId);
+      atlasSpot = all?.spots.find((s) => s.id === opts.spotId) ?? null;
+    } else if (opts.spotName) {
+      const matches = findNavSpotsByName(ctx, warId, opts.spotName, undefined, false);
+      if (matches.length === 1) {
+        atlasSpot = matches[0];
+      } else if (matches.length > 1) {
+        ctx.log("warn", `map_nav: war=${warId} 地点名「${opts.spotName}」重名（${matches.length} 处），请传 spotId/questId 消歧`);
+        return "unavailable";
+      }
+    }
+  }
+
+  const part = ch ? ch.split("-")[0] : "";
   const placeKey = opts.place?.trim() || "";
   const placeEntry = placeKey
     ? findPlace("map", placeKey) || findPlace("mictlan", placeKey) || findPlace("ordael", placeKey)
     : null;
 
-  ctx.log("info", `map_nav: 导航目标 chapter=${ch} place=${placeKey || "(auto)"} quest=${opts.questName || ""}`);
+  ctx.log(
+    "info",
+    `map_nav: 导航目标 war=${warId ?? "-"} mode=${navMode} ch=${ch || "-"} place=${placeKey || "-"} spot=${atlasSpot?.id ?? "-"} quest=${questName || ""}`,
+  );
 
   ctx.refresh();
   if (isAtSupport(ctx)) return "arrived";
+
+  // list_only（大奥/虚数海沟/SE.RA.PH）：不自动跨层寻路；仅在用户已停留在列表页时直接选关。
+  if (navMode === "list_only" && !isQuestListVisible(ctx, part)) {
+    ctx.log("warn", `map_nav: war=${warId} 为迷宫/机关常驻物语（list_only），请先手动停在目标房间/列表`);
+    return "unavailable";
+  }
 
   // 若已在目标关卡列表或目标地图内，直接跳过前置导航。
   const alreadyOnQuestList = isQuestListVisible(ctx, part);
@@ -362,16 +662,34 @@ export function navigateToQuest(ctx: FlowContext, opts: NavigateQuestOptions): M
     !alreadyOnQuestList &&
     ctx.match("popup/manage_room_text", NAV_TH.manageRoom, NAV_ROI.manageRoom) !== null;
   let alreadyOnTargetMap = false;
-  if (onMapHeader) {
+  if (onMapHeader && navMode === "mictlan") {
+    const barText = ctx.ocrLines(NAV_ROI.mictlanBar).map((l) => l.text).join(" ");
+    alreadyOnTargetMap = /第九层|第八层|第一层/.test(barText);
+    if (alreadyOnTargetMap) {
+      ctx.log("info", "map_nav: 已确认当前位于 LB7（纳维·米克特兰）地图");
+    }
+  } else if (onMapHeader && ch && binding) {
     const loc = locateAtlas(ctx, ch);
     ctx.log(
       "info",
       `map_nav: 检测到地图「管理室」，atlas(${ch}) found=${loc?.found ?? false} score=${loc?.score.toFixed(3) ?? "null"} pos=(${loc?.x ?? "?"},${loc?.y ?? "?"}) err=${loc?.error ?? ""}`,
     );
     alreadyOnTargetMap = loc?.found === true;
+  } else if (!alreadyOnQuestList && !isMainInterface(ctx) && navMode === "map" && !ch && warMeta) {
+    // 奏章Ⅱ–Ⅳ 等新地图左上角为「返回」而非「管理室」，通过右上角标题核验是否已在目标章节内。
+    const headerTxt = normalizeSpotLabel(ctx.ocrLines(NAV_ROI.chapterHeader).map((l) => l.text).join(""));
+    const titleKey = normalizeSpotLabel(warMeta.name);
+    if (titleKey && headerTxt.indexOf(titleKey) >= 0) {
+      alreadyOnTargetMap = true;
+      ctx.log("info", `map_nav: 标题核验已位于 ${warMeta.name}（war=${warId}）地图，直接走锚点平移`);
+    }
   }
 
   if (!alreadyOnQuestList && !alreadyOnTargetMap) {
+    if (!ch) {
+      ctx.log("warn", `map_nav: war=${warId} 无章节入口模板（chapter），请先手动进入该章节地图`);
+      return "unavailable";
+    }
     // 若已在章节列表且能看到目标章节，直接点进；否则回主界面走标准入口链。
     const directCh = findEntranceOnScreen(ctx, `map/entrance/${ch}`);
     if (directCh) {
@@ -404,24 +722,61 @@ export function navigateToQuest(ctx: FlowContext, opts: NavigateQuestOptions): M
     }
   }
 
-  // 3) 章节地图阶段：用只读 fgo.atlas-locate 反查相机坐标并平移点击目标地点。
+  // 3) 章节地图阶段：按模式分流（mictlan / ordeal / Atlas+atlas-locate / Atlas 标签锚点 / 遗留 places_data）。
   if (!alreadyOnQuestList) {
     ctx.refresh();
     if (isAtSupport(ctx)) return "arrived";
-    if (
+
+    if (navMode === "ordeal") {
+      if (!atlasSpot || !ORDEAL_SPOT_OVERRIDES[atlasSpot.id]) {
+        ctx.log("warn", `map_nav: 白纸化地球 spot=${atlasSpot?.id ?? placeKey} 尚未登记实机地标覆写，标记 unavailable`);
+        return "unavailable";
+      }
+      const ov = ORDEAL_SPOT_OVERRIDES[atlasSpot.id];
+      const lx = 1142;
+      const ly = [230, 175, 120][ov.landmark];
+      ctx.tapRoi({ x: lx - 20, y: ly - 18, w: 40, h: 36 });
+      ctx.sleep(1600);
+      if (ov.x === undefined || ov.y === undefined) {
+        ctx.log("warn", `map_nav: 白纸化地球 spot=${atlasSpot.id} 缺少落点坐标`);
+        return "unavailable";
+      }
+      ctx.tapRoi({ x: ov.x - 20, y: ov.y - 20, w: 40, h: 40 });
+      ctx.sleep(1300);
+    } else if (navMode === "mictlan") {
+      if (!atlasSpot) {
+        ctx.log("warn", `map_nav: LB7 未提供 Atlas spot（请传 questId/spotId/spotName），标记 unavailable`);
+        return "unavailable";
+      }
+      const micRes = navigateMictlanSpot(ctx, atlasSpot);
+      if (micRes !== "tapped") return micRes;
+    } else if (
+      binding &&
+      ch &&
+      atlasSpot &&
+      atlasSpot.mapId === binding.mapId
+    ) {
+      const pt = atlasToPlaceCoord(binding, atlasSpot.x, atlasSpot.y);
+      const panRes = panAndTapPlace(ctx, ch, pt.x, pt.y, `${atlasSpot.id}:${atlasSpot.name}`);
+      if (panRes !== "tapped") return panRes;
+    } else if (
       placeEntry &&
       placeEntry.k === "map" &&
       placeEntry.x !== undefined &&
-      placeEntry.y !== undefined
+      placeEntry.y !== undefined &&
+      ch
     ) {
       const panRes = panAndTapPlace(ctx, ch, placeEntry.x, placeEntry.y, placeKey);
+      if (panRes !== "tapped") return panRes;
+    } else if (warId !== undefined && atlasSpot) {
+      const panRes = panWithLabelAnchors(ctx, warId, atlasSpot);
       if (panRes !== "tapped") return panRes;
     } else {
       const nodeHit =
         ctx.match("map/quest_node_mark", NAV_TH.nodeMark, NAV_ROI.nodeSearch) ||
         ctx.match("map/quest_node", NAV_TH.nodeMark, NAV_ROI.nodeSearch);
       if (!nodeHit) {
-        ctx.log("warn", `map_nav: 未在地图识别到可点击地点/atlas（${placeKey || ch}），标记 unavailable`);
+        ctx.log("warn", `map_nav: 未在地图识别到可点击地点/atlas（${placeKey || ch || warId}），标记 unavailable`);
         return "unavailable";
       }
       ctx.tapHit(nodeHit);
@@ -441,27 +796,27 @@ export function navigateToQuest(ctx: FlowContext, opts: NavigateQuestOptions): M
     ctx.sleep(400);
   }
   if (!sawList) {
-    ctx.log("warn", `map_nav: 点击地点 ${placeKey || ch} 后未识别到自由关卡列表，标记 unavailable`);
+    ctx.log("warn", `map_nav: 点击地点 ${placeKey || atlasSpot?.name || ch} 后未识别到自由关卡列表，标记 unavailable`);
     return "unavailable";
   }
 
   const enterHit = ctx.match("map/quest_enter", NAV_TH.questEnter, NAV_ROI.enterBtn);
-  if (opts.questName) {
+  if (questName) {
     const lines = ctx.ocrLines(NAV_ROI.questListAp);
-    const targetNorm = opts.questName.replace(/\s+/g, "");
+    const targetNorm = questName.replace(/\s+/g, "");
     const matchLine = lines.find((ln) => ln.text.replace(/\s+/g, "").indexOf(targetNorm) >= 0);
     if (!matchLine) {
-      ctx.log("warn", `map_nav: 关卡列表未识别到「${opts.questName}」（可能未开放），标记 unavailable`);
+      ctx.log("warn", `map_nav: 关卡列表未识别到「${questName}」（可能未开放），标记 unavailable`);
       return "unavailable";
     }
-    if (opts.expectedMaxAp !== undefined) {
+    if (expectedMaxAp !== undefined) {
       const ap = parseDisplayedAp(lines, matchLine.y);
-      if (ap === null || ap > opts.expectedMaxAp) {
+      if (ap === null || ap > expectedMaxAp) {
         const dump = lines.map((l) => `${l.text}@y${l.y}`).join(" | ");
-        ctx.log("error", `map_nav: 「${opts.questName}」(@y${matchLine.y}) AP=${ap ?? "未知"} 不满足 <= ${opts.expectedMaxAp}，fail-closed [${dump}]`);
+        ctx.log("error", `map_nav: 「${questName}」(@y${matchLine.y}) AP=${ap ?? "未知"} 不满足 <= ${expectedMaxAp}，fail-closed [${dump}]`);
         return "failed";
       }
-      ctx.log("info", `map_nav: 核验「${opts.questName}」AP=${ap} <= ${opts.expectedMaxAp}，点击进入`);
+      ctx.log("info", `map_nav: 核验「${questName}」AP=${ap} <= ${expectedMaxAp}，点击进入`);
     }
     ctx.tapRoi({
       x: matchLine.x,
@@ -471,15 +826,15 @@ export function navigateToQuest(ctx: FlowContext, opts: NavigateQuestOptions): M
     });
     ctx.sleep(1500);
   } else if (enterHit) {
-    if (opts.expectedMaxAp !== undefined) {
+    if (expectedMaxAp !== undefined) {
       const lines = ctx.ocrLines(NAV_ROI.questListAp);
       const ap = parseDisplayedAp(lines);
       if (ap === null) {
         ctx.log("error", "map_nav: 启用了 expectedMaxAp 但未能可靠读取画面 AP，fail-closed");
         return "failed";
       }
-      if (ap > opts.expectedMaxAp) {
-        ctx.log("error", `map_nav: 画面显示 AP=${ap} 超过上限 ${opts.expectedMaxAp}，拒绝进本`);
+      if (ap > expectedMaxAp) {
+        ctx.log("error", `map_nav: 画面显示 AP=${ap} 超过上限 ${expectedMaxAp}，拒绝进本`);
         return "failed";
       }
     }
@@ -499,7 +854,7 @@ export function navigateToQuest(ctx: FlowContext, opts: NavigateQuestOptions): M
     if (handleNetworkError(ctx)) continue;
     if (!retried && Date.now() > deadline - 5500 && isQuestListVisible(ctx, part)) {
       const again = ctx.match("map/quest_enter", NAV_TH.questEnter, NAV_ROI.enterBtn);
-      if (again && !opts.questName) {
+      if (again && !questName) {
         ctx.tapHit(again);
         retried = true;
       }

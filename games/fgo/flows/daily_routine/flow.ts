@@ -34,6 +34,7 @@ import { runWeeklyMissions } from "../_shared/weekly_missions";
 //   7. tree     → _shared/bronze_tree（剩余自然 AP 全换青铜果实）
 
 const FUYUKI_XA = {
+  questId: 93000001,
   chapter: "1-0",
   place: "1-0-0",
   questName: "宅邸残迹",

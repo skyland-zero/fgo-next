@@ -91,6 +91,7 @@ var SCREEN_TH = {
   backExclude: 0.03,
   back: 0.04,
   backMenu: 0.03,
+  manageRoom: 0.1,
   networkError: 0.05
 };
 function isMainInterface(ctx) {
@@ -103,9 +104,33 @@ function isMainInterface(ctx) {
     return false;
   return true;
 }
+function findBack(ctx, opts) {
+  const roi = opts?.roi ?? SCREEN_ROI.backBtn;
+  const backTh = opts?.backThreshold ?? SCREEN_TH.back;
+  const h = ctx.match("后退按钮", backTh, roi);
+  if (h)
+    return h;
+  if (opts?.includeSupportBack) {
+    const s = ctx.match("support/back_text", 0.1, roi);
+    if (s)
+      return s;
+  }
+  if (opts?.includeManageRoom) {
+    const m = ctx.match("popup/manage_room_text", SCREEN_TH.manageRoom, roi);
+    if (m)
+      return m;
+  }
+  if (opts?.includeDetailClose) {
+    const d = ctx.match("enhance/detail_close", 0.08, roi);
+    if (d)
+      return d;
+  }
+  return ctx.match("enhance/back_menu_btn", SCREEN_TH.backMenu, SCREEN_ROI.backMenu);
+}
 function returnToMain(ctx, opts) {
   const maxSteps = opts?.maxSteps ?? 4;
   const stepSleepMs = opts?.stepSleepMs ?? 1200;
+  const checkManageRoom = opts?.includeManageRoom === true;
   const doRefresh = opts?.refresh ?? (() => {
     try {
       ctx.refresh();
@@ -114,6 +139,14 @@ function returnToMain(ctx, opts) {
       return false;
     }
   });
+  const isAtMain = () => {
+    if (!isMainInterface(ctx))
+      return false;
+    if (checkManageRoom && ctx.match("popup/manage_room_text", SCREEN_TH.manageRoom, SCREEN_ROI.backBtn) !== null) {
+      return false;
+    }
+    return true;
+  };
   const waitMain = (ms) => {
     const end = Date.now() + ms;
     for (;; ) {
@@ -121,7 +154,7 @@ function returnToMain(ctx, opts) {
         return false;
       if (!doRefresh())
         return false;
-      if (isMainInterface(ctx))
+      if (isAtMain())
         return true;
       if (Date.now() >= end)
         return false;
@@ -130,12 +163,17 @@ function returnToMain(ctx, opts) {
   };
   if (!doRefresh())
     return false;
-  if (isMainInterface(ctx))
+  if (isAtMain())
     return true;
   for (let i = 0;i < maxSteps; i++) {
     if (ctx.cancelled())
       return false;
-    const back = ctx.match("后退按钮", SCREEN_TH.backExclude, SCREEN_ROI.backBtn) || ctx.match("enhance/back_menu_btn", SCREEN_TH.backMenu, SCREEN_ROI.backMenu);
+    const back = findBack(ctx, {
+      includeSupportBack: opts?.includeSupportBack,
+      includeManageRoom: checkManageRoom,
+      includeDetailClose: opts?.includeDetailClose,
+      backThreshold: SCREEN_TH.backExclude
+    });
     if (!back) {
       if (waitMain(3000))
         return true;
@@ -148,7 +186,7 @@ function returnToMain(ctx, opts) {
     if (waitMain(6000))
       return true;
   }
-  return isMainInterface(ctx);
+  return isAtMain();
 }
 function isNetworkError(ctx, opts) {
   const name = opts?.template ?? "networkerror";
@@ -169,6 +207,108 @@ var PLACES = [{ k: "list", p: "0" }, { k: "list", p: "1" }, { k: "list", p: "2" 
 var PLACE_INDEX = new Map(PLACES.map((e) => [e.k + ":" + e.p, e]));
 function findPlace(kind, path) {
   return PLACE_INDEX.get(kind + ":" + path) ?? null;
+}
+
+// games/fgo/flows/_shared/nav_data.ts
+var WF_UNRELEASED_CN = 1 << 0;
+var WF_HAS_2D_MAP = 1 << 1;
+var WF_BLANK_EARTH = 1 << 2;
+var WF_HAS_FREE_QUEST = 1 << 3;
+var WF_IS_EVENT = 1 << 4;
+var WF_MAIN_SCENARIO = 1 << 5;
+var SF_BLANK_EARTH = 1 << 0;
+var SF_GEO_DEG1000 = 1 << 1;
+var SF_DUP_NAME_ON_MAP = 1 << 2;
+var QF_RAID = 1 << 0;
+var QF_NO_CONTINUE = 1 << 1;
+var QF_HIGH_DIFF = 1 << 2;
+var QF_GRAND = 1 << 3;
+var warCache = new Map;
+var questCache = new Map;
+function callNavQuery(ctx, args) {
+  try {
+    const raw = ctx.callNative("fgo.nav-query", JSON.stringify(args));
+    if (!raw || typeof raw !== "object")
+      return null;
+    return raw;
+  } catch (err) {
+    ctx.log("warn", `nav_data: fgo.nav-query 失败: ${err instanceof Error ? err.message : String(err)}`);
+    return null;
+  }
+}
+function getNavWar(ctx, warId, opts) {
+  const key = `${warId}:${opts?.mapId ?? ""}:${opts?.includeQuests ? 1 : 0}:${opts?.includeRoads ? 1 : 0}:${opts?.offset ?? 0}:${opts?.limit ?? 160}`;
+  const cached = warCache.get(key);
+  if (cached)
+    return cached;
+  const res = callNavQuery(ctx, {
+    op: "war",
+    warId,
+    mapId: opts?.mapId,
+    includeQuests: opts?.includeQuests === true,
+    includeRoads: opts?.includeRoads === true,
+    offset: opts?.offset ?? 0,
+    limit: opts?.limit ?? 160
+  });
+  if (!res)
+    return null;
+  const typed = res;
+  if (typed.found)
+    warCache.set(key, typed);
+  return typed;
+}
+function getAllWarSpots(ctx, warId, mapId) {
+  const spots = [];
+  let war;
+  let maps = [];
+  let offset = 0;
+  for (let page = 0;page < 16; page++) {
+    const res = getNavWar(ctx, warId, { mapId, includeQuests: false, offset, limit: 160 });
+    if (!res || !res.found || !res.war)
+      return null;
+    war = res.war;
+    maps = res.maps ?? [];
+    const batch = res.spots ?? [];
+    if (batch.length === 0)
+      break;
+    for (const s of batch)
+      spots.push(s);
+    if (!res.truncated)
+      break;
+    offset += batch.length;
+  }
+  return war ? { war, maps, spots } : null;
+}
+function findNavSpotsByName(ctx, warId, name, mapId, includeQuests = true) {
+  const res = callNavQuery(ctx, { op: "find_spots", warId, name: name.trim(), mapId, includeQuests });
+  if (!res || res.found !== true || !Array.isArray(res.spots))
+    return [];
+  return res.spots;
+}
+function getNavQuest(ctx, questId) {
+  const cached = questCache.get(questId);
+  if (cached)
+    return cached;
+  const res = callNavQuery(ctx, { op: "quest", questId });
+  if (!res)
+    return null;
+  const typed = res;
+  if (typed.found)
+    questCache.set(questId, typed);
+  return typed;
+}
+function getSpotDisplayNames(spot) {
+  const out = [];
+  if (spot.name)
+    out.push(spot.name);
+  for (const al of spot.aliases) {
+    if (al && !out.includes(al))
+      out.push(al);
+  }
+  return out;
+}
+function normalizeSpotLabel(raw) {
+  return raw.replace(/\s+/g, "").replace(/[！-～]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 65248)).replace(/[－—–‐‑]/g, "-").toUpperCase();
 }
 
 // games/fgo/flows/_shared/popup.ts
@@ -328,6 +468,104 @@ function scrollToTop(ctx, opts) {
   return isScrollbarAtTop(ctx, o) ? "reached" : "fallback";
 }
 
+// games/fgo/flows/_shared/special_nav.ts
+var ATLAS_MAP_BINDINGS = {
+  100: { atlasKey: "1-0", mapId: 100, sx: 1.2504, ox: -77.7, sy: 1.2378, oy: -81.8 },
+  101: { atlasKey: "1-1", mapId: 101, sx: 1.2452, ox: -75.1, sy: 1.2375, oy: -84 },
+  102: { atlasKey: "1-2", mapId: 102, sx: 1.2471, ox: -77.1, sy: 1.2421, oy: -82.9 },
+  103: { atlasKey: "1-3", mapId: 103, sx: 1.2515, ox: -83.8, sy: 1.2443, oy: -87.6 },
+  104: { atlasKey: "1-4", mapId: 104, sx: 1.2491, ox: -77.9, sy: 1.2477, oy: -105.1 },
+  105: { atlasKey: "1-5", mapId: 105, sx: 1.2525, ox: -82.1, sy: 1.2566, oy: -95.8 },
+  106: { atlasKey: "1-6", mapId: 106, sx: 1.2491, ox: -79, sy: 1.2438, oy: -84.6 },
+  107: { atlasKey: "1-7", mapId: 107, sx: 1.2519, ox: -80.3, sy: 1.2569, oy: -92.1 },
+  201: { atlasKey: "2-0", mapId: 201, sx: 1.2525, ox: -82.2, sy: 1.2726, oy: -115.4 },
+  202: { atlasKey: "2-1", mapId: 20201, sx: 1.2493, ox: -78.8, sy: 1.2518, oy: -90.3 },
+  203: { atlasKey: "2-2", mapId: 20301, sx: 1.2495, ox: -78.3, sy: 1.2423, oy: -81.3 },
+  204: { atlasKey: "2-3", mapId: 20401, sx: 1.2506, ox: -79, sy: 1.2496, oy: -84.9 },
+  301: { atlasKey: "3-0", mapId: 301, sx: 1.2498, ox: -79.1, sy: 1.2569, oy: -89 },
+  302: { atlasKey: "3-1", mapId: 30201, sx: 1.252, ox: -81.7, sy: 1.2675, oy: -100.1 },
+  303: { atlasKey: "3-2", mapId: 30301, sx: 1.2471, ox: -75.9, sy: 1.2601, oy: -90.1 },
+  304: { atlasKey: "3-3", mapId: 30401, sx: 1.2525, ox: -82.5, sy: 1.2447, oy: -78.4 },
+  305: { atlasKey: "3-4", mapId: 30501, sx: 1.2528, ox: -82.1, sy: 1.2596, oy: -109.2 },
+  306: { atlasKey: "3-5", mapId: 30601, sx: 1.2497, ox: -79, sy: 1.2435, oy: -85.7 },
+  307: { atlasKey: "4-0", mapId: 30702, sx: 1.2512, ox: -81.1, sy: 1.2564, oy: -87 },
+  308: { atlasKey: "3-6", mapId: 30801, sx: 1.2505, ox: -80.8, sy: 1.2532, oy: -86.5 },
+  310: { atlasKey: "4-1", mapId: 31001, sx: 1.2523, ox: -81.6, sy: 1.2556, oy: -90.9 },
+  402: { atlasKey: "5-1", mapId: 402, sx: 1.2482, ox: -77.3, sy: 1.2622, oy: -148 }
+};
+var ATLAS_KEY_TO_WAR_ID = {
+  ...Object.fromEntries(Object.entries(ATLAS_MAP_BINDINGS).map(([wid, b]) => [b.atlasKey, Number(wid)])),
+  "3-7": 311,
+  "5": 401
+};
+var CHAPTER_ENTRANCE_KEYS = {
+  311: "3-7",
+  401: "5"
+};
+var DEFAULT_ATLAS_TO_SCREEN_SCALE = 1.25;
+var MICTLAN_ELEVATOR = {
+  rightBarMinX: 1088,
+  tapX: 1215,
+  tapY(layer) {
+    return 560 - 54 * (layer - 1);
+  }
+};
+var MICTLAN_SPOT_LAYERS = {
+  31102: { layer: 1 },
+  31104: { layer: 1 },
+  31105: { layer: 1 },
+  31106: { layer: 2 },
+  31108: { layer: 3 },
+  31109: { layer: 3, x: 638, y: 360 },
+  31111: { layer: 3 },
+  31115: { layer: 3, x: 923, y: 376 },
+  31112: { layer: 4 },
+  31116: { layer: 5 },
+  31114: { layer: 5 },
+  31169: { layer: 5 },
+  31117: { layer: 6 },
+  31119: { layer: 7 },
+  31124: { layer: 8 },
+  31125: { layer: 9 }
+};
+var ORDEAL_SPOT_OVERRIDES = {};
+var SPECIAL_WAR_MODES = {
+  311: "mictlan",
+  401: "ordeal",
+  9088: "list_only",
+  9136: "list_only",
+  9145: "list_only",
+  8354: "list",
+  9999: "list",
+  8395: "list",
+  8396: "list",
+  8398: "list",
+  8399: "list",
+  8401: "list",
+  8402: "list",
+  8403: "list",
+  8404: "list",
+  8405: "list",
+  8406: "list",
+  8407: "list"
+};
+function resolveWarNavMode(warId, parentWarId, has2dMap) {
+  const override = SPECIAL_WAR_MODES[warId];
+  if (override)
+    return override;
+  if (warId >= 8395 && warId <= 8407)
+    return "list";
+  if (has2dMap === false && parentWarId === 0)
+    return "list";
+  return "map";
+}
+function atlasToPlaceCoord(binding, atlasX, atlasY) {
+  return {
+    x: binding.sx * atlasX + binding.ox,
+    y: binding.sy * atlasY + binding.oy
+  };
+}
+
 // games/fgo/flows/_shared/map_nav.ts
 var NAV_ROI = {
   chapterSearch: { x: 640, y: 90, w: 590, h: 510 },
@@ -338,8 +576,11 @@ var NAV_ROI = {
   questFreeCol: { x: 1075, y: 115, w: 36, h: 460 },
   supportHeader: { x: 900, y: 0, w: 380, h: 95 },
   questListAp: { x: 720, y: 100, w: 380, h: 540 },
+  mapBody: { x: 32, y: 82, w: 1216, h: 600 },
   listSwipeFrom: { x: 950, y: 520 },
-  listSwipeTo: { x: 950, y: 200 }
+  listSwipeTo: { x: 950, y: 200 },
+  mictlanBar: { x: 1088, y: 80, w: 192, h: 520 },
+  chapterHeader: { x: 640, y: 0, w: 640, h: 85 }
 };
 var NAV_TH = {
   chapterEntrance: 0.05,
@@ -570,33 +811,282 @@ function panAndTapPlace(ctx, atlasKey, targetX, targetY, placeKey) {
 function isQuestListVisible(ctx, part) {
   if (isMainInterface(ctx))
     return false;
-  const iconPart = part === "4" ? "3" : part;
+  const iconPart = part === "4" || !part ? "3" : part;
   if (ctx.match(`map/${iconPart}`, NAV_TH.freeIcon, NAV_ROI.questFreeCol) !== null)
     return true;
   return ctx.match("map/quest_enter", NAV_TH.questEnter, NAV_ROI.enterBtn) !== null;
 }
+function median(values) {
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+function findMatchingOcrLines(lines, targetNames, excludeRightBarX) {
+  const norms = targetNames.map(normalizeSpotLabel).filter(Boolean);
+  if (norms.length === 0)
+    return [];
+  const hits = [];
+  for (const ln of lines) {
+    if (excludeRightBarX !== undefined && ln.x >= excludeRightBarX)
+      continue;
+    const txt = normalizeSpotLabel(ln.text);
+    if (!txt)
+      continue;
+    if (norms.some((n) => txt === n))
+      hits.push(ln);
+  }
+  return hits;
+}
+function panWithLabelAnchors(ctx, warId, target, maxPans = 18) {
+  const bundle = getAllWarSpots(ctx, warId, target.mapId);
+  if (!bundle || bundle.spots.length === 0) {
+    ctx.log("warn", `map_nav: Atlas war=${warId} map=${target.mapId} 无地点几何数据`);
+    return "unavailable";
+  }
+  const nameToSpots = new Map;
+  for (const sp of bundle.spots) {
+    for (const nm of getSpotDisplayNames(sp)) {
+      const k = normalizeSpotLabel(nm);
+      if (!k)
+        continue;
+      let arr = nameToSpots.get(k);
+      if (!arr) {
+        arr = [];
+        nameToSpots.set(k, arr);
+      }
+      arr.push(sp);
+    }
+  }
+  const targetNames = getSpotDisplayNames(target);
+  const scale = DEFAULT_ATLAS_TO_SCREEN_SCALE;
+  let lastSig = "";
+  let stagnant = 0;
+  for (let pan = 0;pan <= maxPans; pan++) {
+    if (ctx.cancelled())
+      return "cancelled";
+    ctx.refresh();
+    if (handleNetworkError(ctx)) {
+      pan--;
+      continue;
+    }
+    const lines = ctx.ocrLines(NAV_ROI.mapBody);
+    const sig = lines.map((l) => `${normalizeSpotLabel(l.text)}@${Math.round(l.x / 20)}:${Math.round(l.y / 20)}`).join("|");
+    const offX = [];
+    const offY = [];
+    for (const ln of lines) {
+      const key = normalizeSpotLabel(ln.text);
+      const cands = nameToSpots.get(key);
+      if (!cands || cands.length !== 1)
+        continue;
+      const a = cands[0];
+      if (a.id === target.id && target.dupName)
+        continue;
+      offX.push(ln.x + ln.w / 2 - a.x * scale);
+      offY.push(ln.y + ln.h / 2 - a.y * scale);
+    }
+    const directHits = findMatchingOcrLines(lines, targetNames);
+    if (directHits.length > 0) {
+      let chosen = null;
+      if (!target.dupName && directHits.length === 1) {
+        chosen = directHits[0];
+      } else if (offX.length > 0) {
+        const predX = target.x * scale + median(offX);
+        const predY = target.y * scale + median(offY);
+        let bestDist = Infinity;
+        for (const h of directHits) {
+          const cx = h.x + h.w / 2;
+          const cy = h.y + h.h / 2;
+          const d = Math.hypot(cx - predX, cy - predY);
+          if (d < 140 && d < bestDist) {
+            bestDist = d;
+            chosen = h;
+          }
+        }
+      }
+      if (chosen) {
+        const cx = chosen.x + chosen.w / 2;
+        const cy = chosen.y + chosen.h / 2;
+        if (inMapPolygon(cx, cy)) {
+          ctx.log("info", `map_nav: 锚点导航命中「${chosen.text}」(spot=${target.id}, dup=${target.dupName}) (${Math.round(cx)},${Math.round(cy)})`);
+          ctx.tapRoi({ x: chosen.x, y: chosen.y, w: Math.max(20, chosen.w), h: Math.max(20, chosen.h) });
+          ctx.sleep(1300);
+          return "tapped";
+        }
+      } else if (target.dupName) {
+        ctx.log("warn", `map_nav: 重名地点「${target.name}」缺乏唯一邻近锚点，暂不盲点`);
+      }
+    }
+    if (pan >= maxPans)
+      break;
+    if (sig && sig === lastSig) {
+      stagnant++;
+      if (stagnant >= 2) {
+        ctx.log("error", `map_nav: 锚点拖图连续停滞，未能定位 spot=${target.id}（${target.name}）`);
+        return "failed";
+      }
+    } else {
+      stagnant = 0;
+      lastSig = sig;
+    }
+    if (offX.length === 0) {
+      ctx.log("warn", `map_nav: 当前屏未找到唯一锚点（war=${warId} map=${target.mapId}），暂不盲拖`);
+      return "unavailable";
+    }
+    const predX = target.x * scale + median(offX);
+    const predY = target.y * scale + median(offY);
+    const d = computePanDrag(640, 360, predX, predY);
+    ctx.swipe(d.fromX / 1280, d.fromY / 720, d.toX / 1280, d.toY / 720, 260, 140);
+    ctx.sleep(450);
+  }
+  ctx.log("error", `map_nav: 锚点拖图超上限 (${maxPans})，未能定位 spot=${target.id}`);
+  return "failed";
+}
+function navigateMictlanSpot(ctx, spot) {
+  const ov = MICTLAN_SPOT_LAYERS[spot.id];
+  if (!ov) {
+    ctx.log("warn", `map_nav: LB7 spot=${spot.id}（${spot.name}）未登记所在层，标记 unavailable`);
+    return "unavailable";
+  }
+  if (ctx.cancelled())
+    return "cancelled";
+  let barReady = false;
+  for (let w = 0;w < 12 && !ctx.cancelled(); w++) {
+    ctx.refresh();
+    const barTxt = ctx.ocrLines(NAV_ROI.mictlanBar).map((l) => l.text).join(" ");
+    if (/第九层|第八层|第一层/.test(barTxt)) {
+      barReady = true;
+      break;
+    }
+    ctx.sleep(500);
+  }
+  if (!barReady) {
+    ctx.log("warn", "map_nav: LB7 右侧电梯栏未在超时内出现，fail-closed");
+    return "unavailable";
+  }
+  const ty = MICTLAN_ELEVATOR.tapY(ov.layer);
+  ctx.log("info", `map_nav: LB7 切换至第 ${ov.layer} 层（spot=${spot.id} ${spot.name}）`);
+  ctx.tapRoi({ x: MICTLAN_ELEVATOR.tapX - 18, y: ty - 16, w: 36, h: 32 });
+  ctx.sleep(2600);
+  if (ctx.cancelled())
+    return "cancelled";
+  ctx.refresh();
+  const names = getSpotDisplayNames(spot);
+  const lines = ctx.ocrLines({ x: 32, y: 82, w: MICTLAN_ELEVATOR.rightBarMinX - 32, h: 600 });
+  const hits = findMatchingOcrLines(lines, names, MICTLAN_ELEVATOR.rightBarMinX);
+  if (hits.length === 1) {
+    const h = hits[0];
+    ctx.tapRoi({ x: h.x, y: h.y, w: Math.max(20, h.w), h: Math.max(20, h.h) });
+    ctx.sleep(1300);
+    return "tapped";
+  }
+  if (ov.x !== undefined && ov.y !== undefined) {
+    ctx.tapRoi({ x: ov.x - 20, y: ov.y - 20, w: 40, h: 40 });
+    ctx.sleep(1300);
+    return "tapped";
+  }
+  if (hits.length === 0) {
+    const dump = lines.map((l) => `${l.text}@(${l.x},${l.y},${l.w}x${l.h})`).join(" | ");
+    ctx.log("warn", `map_nav: LB7 第 ${ov.layer} 层未唯一识别到「${spot.name}」（hits=0）lines=[${dump}]`);
+  } else {
+    ctx.log("warn", `map_nav: LB7 第 ${ov.layer} 层「${spot.name}」命中歧义（hits=${hits.length}），fail-closed`);
+  }
+  return "unavailable";
+}
 function navigateToQuest(ctx, opts) {
-  const ch = opts.chapter.trim();
-  if (!ch) {
-    ctx.log("error", "map_nav: chapter 为空");
+  let warId = opts.warId;
+  let questName = opts.questName?.trim() || "";
+  let expectedMaxAp = opts.expectedMaxAp;
+  let atlasSpot = null;
+  if (opts.questId !== undefined) {
+    const ql = getNavQuest(ctx, opts.questId);
+    if (!ql || !ql.found || !ql.quest || !ql.spot || ql.warId === undefined) {
+      ctx.log("warn", `map_nav: world_nav 未找到 questId=${opts.questId}，标记 unavailable`);
+      return "unavailable";
+    }
+    warId = warId ?? ql.warId;
+    atlasSpot = ql.spot;
+    if (!questName)
+      questName = ql.quest.name;
+    if (expectedMaxAp === undefined && ql.quest.consume >= 0) {
+      expectedMaxAp = ql.quest.consume;
+    }
+  }
+  let ch = opts.chapter?.trim() || "";
+  if (warId === undefined && ch) {
+    warId = ATLAS_KEY_TO_WAR_ID[ch];
+  }
+  const binding = warId !== undefined ? ATLAS_MAP_BINDINGS[warId] : undefined;
+  if (!ch && binding)
+    ch = binding.atlasKey;
+  if (!ch && warId !== undefined && CHAPTER_ENTRANCE_KEYS[warId]) {
+    ch = CHAPTER_ENTRANCE_KEYS[warId];
+  }
+  if (!ch && warId === undefined) {
+    ctx.log("error", "map_nav: chapter 与 warId/questId 不能同时为空");
     return "failed";
   }
-  const part = ch.split("-")[0];
+  const warRes = warId !== undefined ? getNavWar(ctx, warId, { includeQuests: false, limit: 1 }) : null;
+  const warMeta = warRes?.found ? warRes.war : undefined;
+  if (warMeta?.unreleasedCn) {
+    ctx.log("warn", `map_nav: war=${warId}（${warMeta.name}）在国服数据中尚未开放，跳过`);
+    return "unavailable";
+  }
+  const navMode = warId !== undefined ? resolveWarNavMode(warId, warMeta?.parentWarId, warMeta?.has2dMap) : "map";
+  if (navMode === "list") {
+    ctx.log("warn", `map_nav: war=${warId} 属于列表型 UI（如冠位/圣诞/迦勒底之门），不走章节地图`);
+    return "unavailable";
+  }
+  if (!atlasSpot && warId !== undefined) {
+    if (opts.spotId !== undefined) {
+      const all = getAllWarSpots(ctx, warId);
+      atlasSpot = all?.spots.find((s) => s.id === opts.spotId) ?? null;
+    } else if (opts.spotName) {
+      const matches = findNavSpotsByName(ctx, warId, opts.spotName, undefined, false);
+      if (matches.length === 1) {
+        atlasSpot = matches[0];
+      } else if (matches.length > 1) {
+        ctx.log("warn", `map_nav: war=${warId} 地点名「${opts.spotName}」重名（${matches.length} 处），请传 spotId/questId 消歧`);
+        return "unavailable";
+      }
+    }
+  }
+  const part = ch ? ch.split("-")[0] : "";
   const placeKey = opts.place?.trim() || "";
   const placeEntry = placeKey ? findPlace("map", placeKey) || findPlace("mictlan", placeKey) || findPlace("ordael", placeKey) : null;
-  ctx.log("info", `map_nav: 导航目标 chapter=${ch} place=${placeKey || "(auto)"} quest=${opts.questName || ""}`);
+  ctx.log("info", `map_nav: 导航目标 war=${warId ?? "-"} mode=${navMode} ch=${ch || "-"} place=${placeKey || "-"} spot=${atlasSpot?.id ?? "-"} quest=${questName || ""}`);
   ctx.refresh();
   if (isAtSupport(ctx))
     return "arrived";
+  if (navMode === "list_only" && !isQuestListVisible(ctx, part)) {
+    ctx.log("warn", `map_nav: war=${warId} 为迷宫/机关常驻物语（list_only），请先手动停在目标房间/列表`);
+    return "unavailable";
+  }
   const alreadyOnQuestList = isQuestListVisible(ctx, part);
   const onMapHeader = !alreadyOnQuestList && ctx.match("popup/manage_room_text", NAV_TH.manageRoom, NAV_ROI.manageRoom) !== null;
   let alreadyOnTargetMap = false;
-  if (onMapHeader) {
+  if (onMapHeader && navMode === "mictlan") {
+    const barText = ctx.ocrLines(NAV_ROI.mictlanBar).map((l) => l.text).join(" ");
+    alreadyOnTargetMap = /第九层|第八层|第一层/.test(barText);
+    if (alreadyOnTargetMap) {
+      ctx.log("info", "map_nav: 已确认当前位于 LB7（纳维·米克特兰）地图");
+    }
+  } else if (onMapHeader && ch && binding) {
     const loc = locateAtlas(ctx, ch);
     ctx.log("info", `map_nav: 检测到地图「管理室」，atlas(${ch}) found=${loc?.found ?? false} score=${loc?.score.toFixed(3) ?? "null"} pos=(${loc?.x ?? "?"},${loc?.y ?? "?"}) err=${loc?.error ?? ""}`);
     alreadyOnTargetMap = loc?.found === true;
+  } else if (!alreadyOnQuestList && !isMainInterface(ctx) && navMode === "map" && !ch && warMeta) {
+    const headerTxt = normalizeSpotLabel(ctx.ocrLines(NAV_ROI.chapterHeader).map((l) => l.text).join(""));
+    const titleKey = normalizeSpotLabel(warMeta.name);
+    if (titleKey && headerTxt.indexOf(titleKey) >= 0) {
+      alreadyOnTargetMap = true;
+      ctx.log("info", `map_nav: 标题核验已位于 ${warMeta.name}（war=${warId}）地图，直接走锚点平移`);
+    }
   }
   if (!alreadyOnQuestList && !alreadyOnTargetMap) {
+    if (!ch) {
+      ctx.log("warn", `map_nav: war=${warId} 无章节入口模板（chapter），请先手动进入该章节地图`);
+      return "unavailable";
+    }
     const directCh = findEntranceOnScreen(ctx, `map/entrance/${ch}`);
     if (directCh) {
       ctx.tapHit(directCh);
@@ -633,14 +1123,47 @@ function navigateToQuest(ctx, opts) {
     ctx.refresh();
     if (isAtSupport(ctx))
       return "arrived";
-    if (placeEntry && placeEntry.k === "map" && placeEntry.x !== undefined && placeEntry.y !== undefined) {
+    if (navMode === "ordeal") {
+      if (!atlasSpot || !ORDEAL_SPOT_OVERRIDES[atlasSpot.id]) {
+        ctx.log("warn", `map_nav: 白纸化地球 spot=${atlasSpot?.id ?? placeKey} 尚未登记实机地标覆写，标记 unavailable`);
+        return "unavailable";
+      }
+      const ov = ORDEAL_SPOT_OVERRIDES[atlasSpot.id];
+      const lx = 1142;
+      const ly = [230, 175, 120][ov.landmark];
+      ctx.tapRoi({ x: lx - 20, y: ly - 18, w: 40, h: 36 });
+      ctx.sleep(1600);
+      if (ov.x === undefined || ov.y === undefined) {
+        ctx.log("warn", `map_nav: 白纸化地球 spot=${atlasSpot.id} 缺少落点坐标`);
+        return "unavailable";
+      }
+      ctx.tapRoi({ x: ov.x - 20, y: ov.y - 20, w: 40, h: 40 });
+      ctx.sleep(1300);
+    } else if (navMode === "mictlan") {
+      if (!atlasSpot) {
+        ctx.log("warn", `map_nav: LB7 未提供 Atlas spot（请传 questId/spotId/spotName），标记 unavailable`);
+        return "unavailable";
+      }
+      const micRes = navigateMictlanSpot(ctx, atlasSpot);
+      if (micRes !== "tapped")
+        return micRes;
+    } else if (binding && ch && atlasSpot && atlasSpot.mapId === binding.mapId) {
+      const pt = atlasToPlaceCoord(binding, atlasSpot.x, atlasSpot.y);
+      const panRes = panAndTapPlace(ctx, ch, pt.x, pt.y, `${atlasSpot.id}:${atlasSpot.name}`);
+      if (panRes !== "tapped")
+        return panRes;
+    } else if (placeEntry && placeEntry.k === "map" && placeEntry.x !== undefined && placeEntry.y !== undefined && ch) {
       const panRes = panAndTapPlace(ctx, ch, placeEntry.x, placeEntry.y, placeKey);
+      if (panRes !== "tapped")
+        return panRes;
+    } else if (warId !== undefined && atlasSpot) {
+      const panRes = panWithLabelAnchors(ctx, warId, atlasSpot);
       if (panRes !== "tapped")
         return panRes;
     } else {
       const nodeHit = ctx.match("map/quest_node_mark", NAV_TH.nodeMark, NAV_ROI.nodeSearch) || ctx.match("map/quest_node", NAV_TH.nodeMark, NAV_ROI.nodeSearch);
       if (!nodeHit) {
-        ctx.log("warn", `map_nav: 未在地图识别到可点击地点/atlas（${placeKey || ch}），标记 unavailable`);
+        ctx.log("warn", `map_nav: 未在地图识别到可点击地点/atlas（${placeKey || ch || warId}），标记 unavailable`);
         return "unavailable";
       }
       ctx.tapHit(nodeHit);
@@ -659,26 +1182,26 @@ function navigateToQuest(ctx, opts) {
     ctx.sleep(400);
   }
   if (!sawList) {
-    ctx.log("warn", `map_nav: 点击地点 ${placeKey || ch} 后未识别到自由关卡列表，标记 unavailable`);
+    ctx.log("warn", `map_nav: 点击地点 ${placeKey || atlasSpot?.name || ch} 后未识别到自由关卡列表，标记 unavailable`);
     return "unavailable";
   }
   const enterHit = ctx.match("map/quest_enter", NAV_TH.questEnter, NAV_ROI.enterBtn);
-  if (opts.questName) {
+  if (questName) {
     const lines = ctx.ocrLines(NAV_ROI.questListAp);
-    const targetNorm = opts.questName.replace(/\s+/g, "");
+    const targetNorm = questName.replace(/\s+/g, "");
     const matchLine = lines.find((ln) => ln.text.replace(/\s+/g, "").indexOf(targetNorm) >= 0);
     if (!matchLine) {
-      ctx.log("warn", `map_nav: 关卡列表未识别到「${opts.questName}」（可能未开放），标记 unavailable`);
+      ctx.log("warn", `map_nav: 关卡列表未识别到「${questName}」（可能未开放），标记 unavailable`);
       return "unavailable";
     }
-    if (opts.expectedMaxAp !== undefined) {
+    if (expectedMaxAp !== undefined) {
       const ap = parseDisplayedAp(lines, matchLine.y);
-      if (ap === null || ap > opts.expectedMaxAp) {
+      if (ap === null || ap > expectedMaxAp) {
         const dump = lines.map((l) => `${l.text}@y${l.y}`).join(" | ");
-        ctx.log("error", `map_nav: 「${opts.questName}」(@y${matchLine.y}) AP=${ap ?? "未知"} 不满足 <= ${opts.expectedMaxAp}，fail-closed [${dump}]`);
+        ctx.log("error", `map_nav: 「${questName}」(@y${matchLine.y}) AP=${ap ?? "未知"} 不满足 <= ${expectedMaxAp}，fail-closed [${dump}]`);
         return "failed";
       }
-      ctx.log("info", `map_nav: 核验「${opts.questName}」AP=${ap} <= ${opts.expectedMaxAp}，点击进入`);
+      ctx.log("info", `map_nav: 核验「${questName}」AP=${ap} <= ${expectedMaxAp}，点击进入`);
     }
     ctx.tapRoi({
       x: matchLine.x,
@@ -688,15 +1211,15 @@ function navigateToQuest(ctx, opts) {
     });
     ctx.sleep(1500);
   } else if (enterHit) {
-    if (opts.expectedMaxAp !== undefined) {
+    if (expectedMaxAp !== undefined) {
       const lines = ctx.ocrLines(NAV_ROI.questListAp);
       const ap = parseDisplayedAp(lines);
       if (ap === null) {
         ctx.log("error", "map_nav: 启用了 expectedMaxAp 但未能可靠读取画面 AP，fail-closed");
         return "failed";
       }
-      if (ap > opts.expectedMaxAp) {
-        ctx.log("error", `map_nav: 画面显示 AP=${ap} 超过上限 ${opts.expectedMaxAp}，拒绝进本`);
+      if (ap > expectedMaxAp) {
+        ctx.log("error", `map_nav: 画面显示 AP=${ap} 超过上限 ${expectedMaxAp}，拒绝进本`);
         return "failed";
       }
     }
@@ -716,7 +1239,7 @@ function navigateToQuest(ctx, opts) {
       continue;
     if (!retried && Date.now() > deadline - 5500 && isQuestListVisible(ctx, part)) {
       const again = ctx.match("map/quest_enter", NAV_TH.questEnter, NAV_ROI.enterBtn);
-      if (again && !opts.questName) {
+      if (again && !questName) {
         ctx.tapHit(again);
         retried = true;
       }
@@ -1572,6 +2095,7 @@ function runWeeklyMissions(ctx, opts) {
       break;
     }
     const navRes = navigateToQuest(ctx, {
+      questId: next.quest.id,
       chapter: next.quest.ch,
       place: next.quest.pl,
       questName: next.quest.n.split("·").pop()

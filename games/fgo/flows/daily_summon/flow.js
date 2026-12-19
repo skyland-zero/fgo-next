@@ -59,6 +59,7 @@ var SCREEN_TH = {
   backExclude: 0.03,
   back: 0.04,
   backMenu: 0.03,
+  manageRoom: 0.1,
   networkError: 0.05
 };
 function isMainInterface(ctx) {

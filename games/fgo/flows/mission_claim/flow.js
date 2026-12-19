@@ -266,6 +266,7 @@ var SCREEN_TH = {
   backExclude: 0.03,
   back: 0.04,
   backMenu: 0.03,
+  manageRoom: 0.1,
   networkError: 0.05
 };
 function isMainInterface(ctx) {
@@ -278,9 +279,33 @@ function isMainInterface(ctx) {
     return false;
   return true;
 }
+function findBack(ctx, opts) {
+  const roi = opts?.roi ?? SCREEN_ROI.backBtn;
+  const backTh = opts?.backThreshold ?? SCREEN_TH.back;
+  const h = ctx.match("后退按钮", backTh, roi);
+  if (h)
+    return h;
+  if (opts?.includeSupportBack) {
+    const s = ctx.match("support/back_text", 0.1, roi);
+    if (s)
+      return s;
+  }
+  if (opts?.includeManageRoom) {
+    const m = ctx.match("popup/manage_room_text", SCREEN_TH.manageRoom, roi);
+    if (m)
+      return m;
+  }
+  if (opts?.includeDetailClose) {
+    const d = ctx.match("enhance/detail_close", 0.08, roi);
+    if (d)
+      return d;
+  }
+  return ctx.match("enhance/back_menu_btn", SCREEN_TH.backMenu, SCREEN_ROI.backMenu);
+}
 function returnToMain(ctx, opts) {
   const maxSteps = opts?.maxSteps ?? 4;
   const stepSleepMs = opts?.stepSleepMs ?? 1200;
+  const checkManageRoom = opts?.includeManageRoom === true;
   const doRefresh = opts?.refresh ?? (() => {
     try {
       ctx.refresh();
@@ -289,6 +314,14 @@ function returnToMain(ctx, opts) {
       return false;
     }
   });
+  const isAtMain = () => {
+    if (!isMainInterface(ctx))
+      return false;
+    if (checkManageRoom && ctx.match("popup/manage_room_text", SCREEN_TH.manageRoom, SCREEN_ROI.backBtn) !== null) {
+      return false;
+    }
+    return true;
+  };
   const waitMain = (ms) => {
     const end = Date.now() + ms;
     for (;; ) {
@@ -296,7 +329,7 @@ function returnToMain(ctx, opts) {
         return false;
       if (!doRefresh())
         return false;
-      if (isMainInterface(ctx))
+      if (isAtMain())
         return true;
       if (Date.now() >= end)
         return false;
@@ -305,12 +338,17 @@ function returnToMain(ctx, opts) {
   };
   if (!doRefresh())
     return false;
-  if (isMainInterface(ctx))
+  if (isAtMain())
     return true;
   for (let i = 0;i < maxSteps; i++) {
     if (ctx.cancelled())
       return false;
-    const back = ctx.match("后退按钮", SCREEN_TH.backExclude, SCREEN_ROI.backBtn) || ctx.match("enhance/back_menu_btn", SCREEN_TH.backMenu, SCREEN_ROI.backMenu);
+    const back = findBack(ctx, {
+      includeSupportBack: opts?.includeSupportBack,
+      includeManageRoom: checkManageRoom,
+      includeDetailClose: opts?.includeDetailClose,
+      backThreshold: SCREEN_TH.backExclude
+    });
     if (!back) {
       if (waitMain(3000))
         return true;
@@ -323,7 +361,7 @@ function returnToMain(ctx, opts) {
     if (waitMain(6000))
       return true;
   }
-  return isMainInterface(ctx);
+  return isAtMain();
 }
 function isNetworkError(ctx, opts) {
   const name = opts?.template ?? "networkerror";

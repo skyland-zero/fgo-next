@@ -51,9 +51,11 @@ const ROI = {
   // 素材选择页右侧强化结果预测：等级数字（动态 OCR）
   predictedLevel: { x: 1150, y: 538, w: 120, h: 40 },
   qpCost: { x: 1130, y: 325, w: 140, h: 45 },
-  // 强化页 HP/ATK 芙芙强化进度（动态 OCR）
-  fouHp: { x: 430, y: 550, w: 140, h: 45 },
-  fouAtk: { x: 620, y: 550, w: 140, h: 45 },
+  // 强化页 HP/ATK 芙芙强化进度（动态 OCR，留足宽度避免 1,000/2,000 末尾裁字）
+  fouHp: { x: 425, y: 550, w: 170, h: 45 },
+  fouAtk: { x: 615, y: 550, w: 170, h: 45 },
+  // 素材选择页左上角首格卡片区（用于检测「已达上限/不可选对象」或「非选择对象」）
+  firstCard: { x: 70, y: 185, w: 130, h: 140 },
   // 素材选择页「强化结果预测」右列：生命值/攻击力强化增量（动态 OCR，数字供 parseDeltaInt 解析）
   previewHp: { x: 1165, y: 574, w: 115, h: 22 },
   previewAtk: { x: 1165, y: 590, w: 115, h: 24 },
@@ -89,6 +91,7 @@ const TH = {
   recommendClose: 0.04,
   networkError: 0.03,
   confirmWide: 0.08,
+  cardUnselectable: 0.03,
 } as const;
 
 // 密排素材网格（7 列 × 4 行可见）：与 Zig task_enhance.zig 同常量。
@@ -283,6 +286,12 @@ function navigateToSynth(ctx: FlowContext): NavResult {
       ctx.sleep(1200);
       continue;
     }
+    // 礼物盒页底层透明文字会误命中 tap_hint：须在 onTapHint 前优先识别并点左上「关闭」。
+    if (hit(ctx, "giftbox/礼物盒界面标志", 0.12, { x: 189, y: 5, w: 328, h: 145 }) !== null) {
+      tap(ctx, "后退按钮", 0.03, ROI.backBtn);
+      ctx.sleep(1200);
+      continue;
+    }
     if (onTapHint(ctx)) {
       if (!tap(ctx, "enhance/tap_hint", TH.tapHint, ROI.tapHint)) ctx.tapRoi(ROI.resultTouch);
       ctx.sleep(800);
@@ -347,6 +356,12 @@ function navigateToEnhancePage(ctx: FlowContext): boolean {
     }
     if (isSkillPage(ctx)) {
       tap(ctx, "enhance/close_btn", TH.closeBtn, ROI.closeBtn);
+      ctx.sleep(1200);
+      continue;
+    }
+    // 礼物盒页底层透明文字会误命中 tap_hint：须在 onTapHint 前优先识别并点左上「关闭」。
+    if (hit(ctx, "giftbox/礼物盒界面标志", 0.12, { x: 189, y: 5, w: 328, h: 145 }) !== null) {
+      tap(ctx, "后退按钮", 0.03, ROI.backBtn);
       ctx.sleep(1200);
       continue;
     }
@@ -492,22 +507,6 @@ function openSelectList(ctx: FlowContext): boolean {
   return isListOpen(ctx);
 }
 
-/// 打开筛选面板：蓝底未激活态用 enhance/filter_btn（thr 0.14）；
-/// 筛选生效时按钮变橙底，用自采字芯模板 enhance/filter_btn_active（thr 0.006）。
-function openFilterPanel(ctx: FlowContext): boolean {
-  const normal = hit(ctx, "enhance/filter_btn", TH.default, SEL.filterBtn);
-  if (normal) {
-    ctx.tapHit(normal);
-    return true;
-  }
-  const active = hit(ctx, "enhance/filter_btn_active", 0.006, SEL.filterBtn);
-  if (active) {
-    ctx.tapHit(active);
-    return true;
-  }
-  return false;
-}
-
 /// 按目标从者的星级 + 职阶应用选人筛选：先回到初始设定，再只选目标星级/职阶，最后决定。
 /// 任何一步识别/状态校验失败都 fail-closed，不在未筛选列表上盲找。
 function applyServantSelectFilter(ctx: FlowContext, info: ServantInfo): void {
@@ -523,9 +522,21 @@ function applyServantSelectFilter(ctx: FlowContext, info: ServantInfo): void {
   if (!resetFilterPanelFast(ctx)) ctx.fail("选人筛选面板未找到「回到初始设定」按钮，拒绝在旧筛选上选人");
   if (!scrollFilterPanelTop(ctx)) ctx.fail("选人筛选面板滚动条回顶失败，停机保留现场");
 
-  // 选目标星级（未选中蓝底紧裁模板 → 点击 → 蓝底模板消失且按钮变亮）
-  const starHit = hit(ctx, starTpl, 0.02, ROI.full);
-  if (!starHit) ctx.fail("选人筛选面板未找到星级按钮 " + starTpl + "，停机保留现场");
+  // 选目标星级（未选中蓝底紧裁模板 → 点击 → 蓝底模板消失且按钮变亮）；
+  // 弹窗刚入场时重置点击偶发被动画吞掉，未命中蓝底模板时重试一次重置。
+  let starHit: Hit | null = null;
+  for (let pass = 0; pass < 2; pass++) {
+    starHit = hit(ctx, starTpl, 0.02, ROI.full);
+    if (starHit && !hitIsLight(ctx, starHit)) break;
+    if (pass === 0) {
+      ctx.log("warn", "选人筛选重置后 " + starTpl + " 仍为选中/不可见态，重试一次重置");
+      if (!resetFilterPanelFast(ctx)) ctx.fail("选人筛选面板重试重置失败，停机保留现场");
+      if (!scrollFilterPanelTop(ctx)) ctx.fail("选人筛选面板滚动条回顶失败，停机保留现场");
+    } else {
+      starHit = null;
+    }
+  }
+  if (!starHit) ctx.fail("选人筛选面板未找到星级按钮 " + starTpl + "（重试重置后仍未复位），停机保留现场");
   if (hitIsLight(ctx, starHit)) ctx.fail("选人筛选重置后星级按钮仍为选中态 " + starTpl + "，停机保留现场");
   ctx.tapHit(starHit);
   if (!waitUntil(ctx, () => hit(ctx, starTpl, 0.02, ROI.full) === null, 900, 70)) {
@@ -554,6 +565,14 @@ function applyServantSelectFilter(ctx: FlowContext, info: ServantInfo): void {
 /// 使用右侧滚动条将选人列表拖回顶部；失败则回退短距离内容下滑并复核。
 function scrollSelectListTop(ctx: FlowContext): boolean {
   if (!refreshOk(ctx)) return false;
+  // 筛选后条目极少（如仅 1 名从者）时无滚动条，天然在顶部，直接返回。
+  if (
+    !isScrollbarAtTop(ctx, SELECT_SCROLL_OPTS) &&
+    hit(ctx, "scrollbar/thumb_top", 0.02, SELECT_SCROLL_OPTS.trackRoi) === null &&
+    hit(ctx, "scrollbar/thumb_bottom", 0.02, SELECT_SCROLL_OPTS.trackRoi) === null
+  ) {
+    return true;
+  }
   // 列表刷新/缩放动画期间滚动条可能短暂未渲染：稍等再识别，最多重试 3 次。
   for (let t = 0; t < 3; t++) {
     if (isScrollbarAtTop(ctx, SELECT_SCROLL_OPTS)) return true;
@@ -669,8 +688,8 @@ function verifySelectedTarget(ctx: FlowContext, servantId: string): boolean {
   const got = enhanceServantName(ctx);
   if (!got) return false;
   if (got === want) return true;
-  // OCR 可能漏字/错一字：目标名包含识别文本且长度足够时接受（仅作数值核验失败时的身份兜底）。
-  if (got.length >= Math.max(3, want.length - 1) && (want.indexOf(got) >= 0 || got.indexOf(want) >= 0)) return true;
+  // OCR 可能漏字/错一字：仅在长度接近（差值 ≤1）时允许包含匹配，避免把「原版〔Alter〕」误当「原版」。
+  if (Math.abs(got.length - want.length) <= 1 && got.length >= Math.max(3, want.length - 1) && (want.indexOf(got) >= 0 || got.indexOf(want) >= 0)) return true;
   return false;
 }
 
@@ -679,21 +698,22 @@ function selectServant(ctx: FlowContext, servantId: string): void {
   ctx.refresh();
   const onEnhance = isEnhancePage(ctx) && !isListOpen(ctx) && !isMaterialScreen(ctx);
   if (onEnhance) {
-    // 已在强化页且已选从者：先复用当前选择，不轻易点「重新选择从者」清空已选目标。
-    let ok = false;
-    for (let tryN = 0; tryN < 3 && !ok; tryN++) {
-      if (tryN > 0) {
-        ctx.sleep(450);
-        if (!refreshOk(ctx)) break;
-      }
-      ok = verifySelectedTarget(ctx, servantId);
-    }
-    if (ok) {
-      ctx.log("info", "当前已选中目标从者，跳过选人");
-      return;
-    }
+    // 空槽（有「+」）说明尚未选人，直接打开列表，避免白跑 3 次核验。
     const noServant = hit(ctx, "enhance/servant_select_plus", TH.default, SEL.panel) !== null;
     if (!noServant) {
+      // 已在强化页且已选从者：先复用当前选择，不轻易点「重新选择从者」清空已选目标。
+      let ok = false;
+      for (let tryN = 0; tryN < 3 && !ok; tryN++) {
+        if (tryN > 0) {
+          ctx.sleep(450);
+          if (!refreshOk(ctx)) break;
+        }
+        ok = verifySelectedTarget(ctx, servantId);
+      }
+      if (ok) {
+        ctx.log("info", "当前已选中目标从者，跳过选人");
+        return;
+      }
       ctx.fail("强化页已选从者但身份/数值核验重试 3 次仍失败，为避免误清空已选从者停机保留现场");
     }
   }
@@ -754,7 +774,6 @@ function selectServant(ctx: FlowContext, servantId: string): void {
     swipeList(ctx, 0.75, 0.07, 800);
     ctx.sleep(500);
     if (!refreshOk(ctx)) ctx.fail("选人列表翻页刷新失败，停机保留现场");
-    const after = ctx.snapshot(SEL.list);
     if (ctx.diffRatio(before, SEL.list) < 0.01) {
       ctx.fail("选人列表翻页后画面无变化（已到底），仍未定位到目标从者，停机保留现场");
     }
@@ -843,16 +862,17 @@ function ascendCaps(rarity: number): number[] {
     case 3: return [30, 40, 50, 60, 70];
     case 2: return [25, 35, 45, 55, 65];
     case 1: return [20, 30, 40, 50, 60];
+    case 0: return [25, 35, 45, 55, 65];
     default: return [60, 60, 60, 60, 60];
   }
 }
 
 function rarityCap(rarity: number): number {
   switch (rarity) {
-    case 0: return 60;
-    case 1: return 65;
-    case 2: return 70;
-    case 3:
+    case 0: return 65;
+    case 1: return 60;
+    case 2: return 65;
+    case 3: return 70;
     case 4: return 80;
     case 5: return 90;
     default: return 90;
@@ -868,8 +888,9 @@ function resolveTargetLevel(opts: Opts, rarity: number | null): number {
 /// 打开素材选择页并确认已进入（已选计数可读或清除按钮可见）。
 function openMaterialScreen(ctx: FlowContext): boolean {
   if (!refreshOk(ctx)) return false;
-  if (hit(ctx, "enhance/slot_mark", TH.default, ROI.slot)) {
-    tap(ctx, "enhance/slot_mark", TH.default, ROI.slot);
+  const slotHit = hit(ctx, "enhance/slot_mark", TH.default, ROI.slot);
+  if (slotHit) {
+    ctx.tapHit(slotHit);
   } else {
     ctx.tapRoi(ROI.slot);
   }
@@ -891,14 +912,16 @@ function clearPreselected(ctx: FlowContext): boolean {
     return false;
   }
   ensureDenseList(ctx);
-  if (tap(ctx, "enhance/clear_all", TH.default, ROI.clearAll)) {
-    ctx.sleep(700);
-    refreshOk(ctx);
-    const n = selectedCount(ctx);
-    if (n !== null && n !== 0) {
-      ctx.log("error", "清除预选素材后仍有已选素材，停机；请在游戏中手动清除后重试");
-      return false;
-    }
+  if (!tap(ctx, "enhance/clear_all", TH.default, ROI.clearAll)) {
+    ctx.log("error", "素材选择页未命中「清除全部选择」按钮，无法确认已清空预选素材，停机");
+    return false;
+  }
+  ctx.sleep(700);
+  if (!refreshOk(ctx)) return false;
+  const n = selectedCount(ctx);
+  if (n !== 0) {
+    ctx.log("error", "清除预选素材后未能确认计数为 0（OCR=" + n + "），停机；请在游戏中手动清除后重试");
+    return false;
   }
   if (!tap(ctx, "enhance/confirm_btn", TH.default, ROI.full)) {
     // 无预选时「决定」置灰不命中模板：点左上「关闭」退出素材页。
@@ -916,43 +939,55 @@ function clearPreselected(ctx: FlowContext): boolean {
 
 // (selectMaterialsManual uses FeedOutcome; plan/budget helpers appended below)
 
-/// 手动筛选选材：密排网格逐格 OCR 名字，只点允许星级种火（芙芙需显式开启），点「决定」返回。
+function isFirstCardUnselectable(ctx: FlowContext): string | null {
+  if (hit(ctx, "enhance/card_cap_unselectable", TH.cardUnselectable, ROI.firstCard) !== null) return "已达上限/不可选对象";
+  if (hit(ctx, "enhance/card_unselectable", TH.cardUnselectable, ROI.firstCard) !== null) return "非选择对象";
+  return null;
+}
+
+/// 手动筛选选材：最密 4×4（7 列）网格逐格 OCR 名字，只点允许星级种火，点「决定」返回。
 function selectMaterialsManual(ctx: FlowContext, opts: Opts): FeedOutcome {
   if (!openMaterialScreen(ctx)) {
     ctx.log("error", "手动选材未能进入素材选择页，停机");
     return "failed";
   }
-  if (!ensureDenseList(ctx)) {
-    ctx.log("error", "手动选材未能切到密排列表，停机");
+  if (!ensureFinestList(ctx)) {
+    ctx.log("error", "手动选材未能切到最密档（4x4 / 7 列），停机");
     return "failed";
+  }
+  if (!scrollMaterialListTop(ctx)) {
+    ctx.log("warn", "手动选材：素材列表回顶未确认，继续按当前显示扫描");
+  }
+  const unsel = isFirstCardUnselectable(ctx);
+  if (unsel) {
+    ctx.log("info", "手动选材：左上角首格显示「" + unsel + "」，已无合适素材，返回补给");
+    if (!closeMaterialScreen(ctx)) return "failed";
+    return "empty";
   }
   if (tap(ctx, "enhance/clear_all", TH.default, ROI.clearAll)) {
     ctx.sleep(700);
-    refreshOk(ctx);
+    if (!refreshOk(ctx)) return "failed";
   }
-  let selected = selectedCount(ctx) ?? 0;
   const initial = selectedCount(ctx);
-  if (initial !== null) {
-    if (initial !== 0) {
-      ctx.log("error", "手动选材前未能清空预选素材，停机");
-      return "failed";
-    }
-    selected = initial;
+  if (initial !== 0) {
+    ctx.log("error", "手动选材前未能确认预选素材已清空（OCR=" + initial + "），停机");
+    return "failed";
   }
+  let selected = 0;
   let swipes = 0;
   let emptyRounds = 0;
+  const listRoi: Rect = { x: 80, y: 170, w: 920, h: 520 };
   while (selected < 20 && swipes <= 30 && !ctx.cancelled()) {
     let progressed = false;
     for (let row = 0; row < GRID_ROWS; row++) {
-      if (selected >= 20) break;
+      if (selected >= 20 || ctx.cancelled()) break;
       for (let col = 0; col < GRID_COLS; col++) {
-        if (selected >= 20) break;
+        if (selected >= 20 || ctx.cancelled()) break;
         const cx = GRID_COL0_X + col * GRID_COL_PITCH;
         const cy = GRID_ROW0_Y + row * GRID_ROW_PITCH;
         const nameRoi: Rect = { x: cx - 52, y: cy + 32, w: 104, h: 28 };
         const text = ocrSafe(ctx, nameRoi);
         const star = emberStarFromName(text);
-        const fou = isFouName(text);
         // 手动/自动种火选材均禁止选芙芙（4/5★芙芙绝不可自动化；3★芙芙走 use_fou3 独立阶段）
         const allowed = star !== null && starEnabled(opts, star);
         if (!allowed) continue;
@@ -961,16 +996,15 @@ function selectMaterialsManual(ctx: FlowContext, opts: Opts): FeedOutcome {
         if (!refreshOk(ctx)) return "failed";
         const nc = selectedCount(ctx);
         if (nc !== null) {
-          if (nc > selected) {
-            selected = nc;
-            progressed = true;
-          }
+          if (nc > selected) progressed = true;
+          selected = nc;
         } else {
           selected += 1;
           progressed = true;
         }
       }
     }
+    if (ctx.cancelled()) return "failed";
     if (selected >= 20) break;
     if (!progressed) {
       emptyRounds++;
@@ -978,12 +1012,15 @@ function selectMaterialsManual(ctx: FlowContext, opts: Opts): FeedOutcome {
     } else {
       emptyRounds = 0;
     }
+    const before = ctx.snapshot(listRoi);
     const x = 600 / 1280;
     ctx.swipe(x, 560 / 720, x, 200 / 720, 800);
     ctx.sleep(500);
     if (!refreshOk(ctx)) return "failed";
+    if (ctx.diffRatio(before, listRoi) < 0.01) break;
     swipes++;
   }
+  if (ctx.cancelled()) return "failed";
   if (selected === 0) return "empty";
   ctx.log("info", "手动选材完成：已选 " + selected + " 张，点决定");
   if (!tap(ctx, "enhance/confirm_btn", TH.default, ROI.full)) {
@@ -995,7 +1032,7 @@ function selectMaterialsManual(ctx: FlowContext, opts: Opts): FeedOutcome {
   return "ok";
 }
 
-type FeedOutcome = "ok" | "empty" | "failed" | "budget";
+type FeedOutcome = "ok" | "empty" | "reached" | "failed" | "budget";
 
 function predictedLevel(ctx: FlowContext): number | null {
   const texts = [
@@ -1029,24 +1066,34 @@ function selectMaterialsPlan(
     ctx.log("error", "plan 选材未能进入素材选择页，停机");
     return { outcome: "failed", cards: 0, qp: 0 };
   }
-  if (!ensureDenseList(ctx)) {
-    ctx.log("error", "plan 选材未能切到密排列表，停机");
+  if (!ensureFinestList(ctx)) {
+    ctx.log("error", "plan 选材未能切到最密档（4x4 / 7 列），停机");
     return { outcome: "failed", cards: 0, qp: 0 };
+  }
+  if (!scrollMaterialListTop(ctx)) {
+    ctx.log("warn", "plan 选材：素材列表回顶未确认，继续按当前显示扫描");
+  }
+  const unsel = isFirstCardUnselectable(ctx);
+  if (unsel) {
+    ctx.log("info", "plan 选材：左上角首格显示「" + unsel + "」，已无合适素材，返回补给");
+    if (!closeMaterialScreen(ctx)) return { outcome: "failed", cards: 0, qp: 0 };
+    return { outcome: "empty", cards: 0, qp: 0 };
   }
   if (tap(ctx, "enhance/clear_all", TH.default, ROI.clearAll)) {
     ctx.sleep(700);
-    refreshOk(ctx);
+    if (!refreshOk(ctx)) return { outcome: "failed", cards: 0, qp: 0 };
   }
   const initial = selectedCount(ctx);
-  if (initial !== null && initial !== 0) {
-    ctx.log("error", "plan 选材前未能清空预选素材，停机");
+  if (initial !== 0) {
+    ctx.log("error", "plan 选材前未能确认预选素材已清空（OCR=" + initial + "），停机");
     return { outcome: "failed", cards: 0, qp: 0 };
   }
   const cap = Math.max(1, Math.min(20, maxCardsAllowed));
-  let selected = initial ?? 0;
+  let selected = 0;
   let swipes = 0;
   let emptyRounds = 0;
   let targetReached = false;
+  const listRoi: Rect = { x: 80, y: 170, w: 920, h: 520 };
   const beforePred = predictedLevel(ctx);
   ctx.log("info", "plan 选材：目标 Lv." + target + "，预测等级=" + (beforePred === null ? "未知" : "Lv." + beforePred) + "，本批上限=" + cap + " 张");
   while (selected < cap && swipes <= 30 && !ctx.cancelled()) {
@@ -1064,14 +1111,13 @@ function selectMaterialsPlan(
         const nameRoi: Rect = { x: cx - 52, y: cy + 32, w: 104, h: 28 };
         const text = ocrSafe(ctx, nameRoi);
         const star = emberStarFromName(text);
-        const fou = isFouName(text);
         if (star !== null && starEnabled(opts, star)) cands.push({ cx, cy, star });
       }
     }
     cands.sort((a, b) => b.star - a.star);
     let progressed = false;
     for (const c of cands) {
-      if (selected >= cap) break;
+      if (selected >= cap || ctx.cancelled()) break;
       const p = predictedLevel(ctx);
       if (p !== null && p >= target) {
         targetReached = true;
@@ -1081,10 +1127,10 @@ function selectMaterialsPlan(
       ctx.sleep(350);
       if (!refreshOk(ctx)) return { outcome: "failed", cards: 0, qp: 0 };
       const nc = selectedCount(ctx);
-      if (nc !== null && nc > selected) {
+      if (nc !== null) {
+        if (nc > selected) progressed = true;
         selected = nc;
-        progressed = true;
-      } else if (nc === null) {
+      } else {
         // OCR 失败时仍以画面刷新确认点击已生效，避免重复点；
         selected += 1;
         progressed = true;
@@ -1095,6 +1141,7 @@ function selectMaterialsPlan(
         break;
       }
     }
+    if (ctx.cancelled()) return { outcome: "failed", cards: 0, qp: 0 };
     if (targetReached || selected >= cap) break;
     if (!progressed) {
       emptyRounds++;
@@ -1102,23 +1149,32 @@ function selectMaterialsPlan(
     } else {
       emptyRounds = 0;
     }
+    const before = ctx.snapshot(listRoi);
     const x = 600 / 1280;
     ctx.swipe(x, 560 / 720, x, 200 / 720, 800);
     ctx.sleep(500);
     if (!refreshOk(ctx)) return { outcome: "failed", cards: 0, qp: 0 };
+    if (ctx.diffRatio(before, listRoi) < 0.01) break;
     swipes++;
   }
-  if (selected === 0) return { outcome: "empty", cards: 0, qp: 0 };
-  const qp = qpCostPreview(ctx) ?? 0;
+  if (ctx.cancelled()) return { outcome: "failed", cards: 0, qp: 0 };
+  if (selected === 0) {
+    if (targetReached) {
+      if (!closeMaterialScreen(ctx)) return { outcome: "failed", cards: 0, qp: 0 };
+      return { outcome: "reached", cards: 0, qp: 0 };
+    }
+    return { outcome: "empty", cards: 0, qp: 0 };
+  }
+  const qpOpt = qpCostPreview(ctx);
+  if (opts.budgetMaxQp > 0 && qpOpt === null) {
+    ctx.log("error", "plan 选材：已配置 QP 预算上限但未能读取预计消耗 QP（fail-closed），取消本批");
+    if (!closeMaterialScreen(ctx)) ctx.fail("plan 选材取消后未能回到强化页，停机保留现场");
+    return { outcome: "failed", cards: 0, qp: 0 };
+  }
+  const qp = qpOpt ?? 0;
   if (opts.budgetMaxQp > 0 && qp > 0 && qpSpent + qp > opts.budgetMaxQp) {
     ctx.log("warn", "plan 选材：QP 预算不足（已花 " + qpSpent + " + 本批 " + qp + " > 上限 " + opts.budgetMaxQp + "），取消本批");
-    if (tap(ctx, "enhance/clear_all", TH.default, ROI.clearAll)) {
-      ctx.sleep(500);
-      refreshOk(ctx);
-    }
-    tap(ctx, "enhance/close_btn", TH.closeBtn, ROI.closeBtn);
-    ctx.sleep(800);
-    refreshOk(ctx);
+    if (!closeMaterialScreen(ctx)) ctx.fail("plan 选材超预算取消后未能回到强化页，停机保留现场");
     return { outcome: "budget", cards: 0, qp: 0 };
   }
   ctx.log("info", "plan 选材完成：已选 " + selected + " 张，预测等级=" + (targetReached ? "达标" : "未达标") + "，预计消耗 QP=" + qp + "，点决定");
@@ -1139,14 +1195,15 @@ function selectMaterialsPlan(
 // ---------------------------------------------------------------------------
 
 function parseFouValue(text: string): number | null {
-  const t = text.replace(/[Oo]/g, "0").replace(/\s/g, "");
-  const m = t.match(/(\d+)\/1,?000/);
+  // 去掉千分位逗号与空白（如「1,000/2,000」或末尾少读一位的「1,000/2,00」），避免把 1,000 误读成 0。
+  const t = text.replace(/[Oo]/g, "0").replace(/[,\s]/g, "");
+  const m = t.match(/(\d+)\/(\d+)/);
   if (m) return parseInt(m[1], 10);
   const runs = t.match(/[0-9]+/g);
   if (!runs) return null;
   for (const r of runs) {
     const v = parseInt(r, 10);
-    if (v <= 1000) return v;
+    if (v <= 2000) return v;
   }
   return null;
 }
@@ -1348,20 +1405,24 @@ function openFilterPanelFast(ctx: FlowContext, filterBtnRoi: Rect): boolean {
   const fb = hit(ctx, "enhance/filter_btn_active", 0.01, filterBtnRoi) || hit(ctx, "enhance/filter_btn", TH.default, filterBtnRoi);
   if (!fb) return false;
   ctx.tapHit(fb);
-  return waitUntil(ctx, () => panelOpen(ctx), 1400, 70);
+  if (!waitUntil(ctx, () => panelOpen(ctx), 1400, 70)) return false;
+  // 等弹窗入场动画完全稳定，避免紧随其后的「回到初始设定」点击被动画吞掉。
+  waitStable(ctx, { x: 180, y: 130, w: 920, h: 470 }, 600, 60);
+  ctx.sleep(150);
+  return refreshOk(ctx);
 }
 
 function resetFilterPanelFast(ctx: FlowContext): boolean {
-  const rh = hit(ctx, "giftbox/初始设定按钮", 0.25, { x: 100, y: 590, w: 320, h: 90 }) ||
-    hit(ctx, "enhance/filter_reset", TH.default, SEL.filterReset);
+  const rh = hit(ctx, "enhance/filter_reset", TH.default, SEL.filterReset) ||
+    hit(ctx, "giftbox/初始设定按钮", 0.25, { x: 100, y: 590, w: 320, h: 90 });
   if (!rh) return false;
   const roi: Rect = { x: 180, y: 130, w: 920, h: 470 };
   const before = ctx.snapshot(roi);
   ctx.tapHit(rh);
-  // 等重置动画真正改变面板像素后再继续（本来就全默认时最多等 350ms）。
-  waitUntil(ctx, () => ctx.diffRatio(before, roi) > 0.008, 350, 45);
-  waitStable(ctx, roi, 350, 45);
-  return true;
+  // 等重置动画真正改变面板像素后再继续（本来就全默认时最多等 450ms）。
+  waitUntil(ctx, () => ctx.diffRatio(before, roi) > 0.008, 450, 50);
+  waitStable(ctx, roi, 450, 50);
+  return refreshOk(ctx);
 }
 
 function decideFilterPanelFast(ctx: FlowContext): boolean {
@@ -1372,35 +1433,32 @@ function decideFilterPanelFast(ctx: FlowContext): boolean {
   return waitUntil(ctx, () => !panelOpen(ctx), 1300, 70);
 }
 
-/// 在素材选择页筛选面板内只选「★3 + 芙芙」，多重校验状态，任一异常 fail-closed。
+/// 在素材选择页筛选面板内只选「★1 + ★2 + ★3 + 芙芙」，多重校验排除 4★/5★ 与其他种类，任一异常 fail-closed。
 function applyFou3Filter(ctx: FlowContext): boolean {
   if (!openFilterPanelFast(ctx, { x: 800, y: 80, w: 300, h: 110 })) {
-    ctx.log("error", "3★芙芙：素材筛选面板未能打开");
+    ctx.log("error", "1~3★芙芙：素材筛选面板未能打开");
     return false;
   }
   // 1) 先「回到初始设定」重置旧筛选
   if (!resetFilterPanelFast(ctx)) {
-    ctx.log("error", "3★芙芙：筛选面板未找到「回到初始设定」按钮");
+    ctx.log("error", "1~3★芙芙：筛选面板未找到「回到初始设定」按钮");
     return false;
   }
   // 2) 滚动条回到顶部，再从最上方选稀有度
   if (!scrollFilterPanelTop(ctx)) {
-    ctx.log("error", "3★芙芙：筛选面板滚动条回顶失败");
+    ctx.log("error", "1~3★芙芙：筛选面板滚动条回顶失败");
     return false;
   }
   const starTpls = ["archive/star5", "archive/star4", "archive/star3", "archive/star2", "archive/star1"];
-  let starHits: Hit[] = [];
   for (let pass = 0; pass < 2; pass++) {
-    starHits = [];
     let ok = true;
     for (const tpl of starTpls) {
       const h = hit(ctx, tpl, STAR_BLUE_TH, ROI.starRow);
       if (!h || hitIsLight(ctx, h)) {
-        ctx.log("warn", "3★芙芙：重置后星级按钮状态异常（" + tpl + "）" + (pass === 0 ? "，重试一次重置" : "，拒绝继续"));
+        ctx.log("warn", "1~3★芙芙：重置后星级按钮状态异常（" + tpl + "）" + (pass === 0 ? "，重试一次重置" : "，拒绝继续"));
         ok = false;
         break;
       }
-      starHits.push(h);
     }
     if (ok) break;
     if (pass === 0) {
@@ -1410,30 +1468,33 @@ function applyFou3Filter(ctx: FlowContext): boolean {
       return false;
     }
   }
-  const star3Now = hit(ctx, "archive/star3", STAR_BLUE_TH, ROI.starRow);
-  if (!star3Now) {
-    ctx.log("error", "3★芙芙：点击前未能重新定位 ★3 按钮，拒绝继续");
-    return false;
+  for (const tpl of ["archive/star3", "archive/star2", "archive/star1"]) {
+    const hNow = hit(ctx, tpl, STAR_BLUE_TH, ROI.starRow);
+    if (!hNow) {
+      ctx.log("error", "1~3★芙芙：点击前未能重新定位 " + tpl + " 按钮，拒绝继续");
+      return false;
+    }
+    ctx.tapHit(hNow);
+    if (!waitUntil(ctx, () => hit(ctx, tpl, STAR_BLUE_TH, ROI.starRow) === null, 900, 70)) {
+      ctx.log("error", "1~3★芙芙：" + tpl + " 稀有度未确认切换为选中态，拒绝继续");
+      return false;
+    }
+    if (!waitUntil(ctx, () => hitIsLight(ctx, hNow), 600, 70)) {
+      const c = ctx.avgColor(hitRect(hNow));
+      ctx.log("error", "1~3★芙芙：" + tpl + " 按钮颜色未变亮，拒绝继续（rgb=" + Math.round(c.r) + "," + Math.round(c.g) + "," + Math.round(c.b) + "）");
+      return false;
+    }
   }
-  ctx.tapHit(star3Now);
-  if (!waitUntil(ctx, () => hit(ctx, "archive/star3", STAR_BLUE_TH, ROI.starRow) === null, 900, 70)) {
-    ctx.log("error", "3★芙芙：★3 稀有度未确认切换为选中态，拒绝继续");
-    return false;
-  }
-  if (!waitUntil(ctx, () => hitIsLight(ctx, star3Now), 600, 70)) {
-    const c = ctx.avgColor(hitRect(star3Now));
-    ctx.log("error", "3★芙芙：★3 按钮颜色未变亮，拒绝继续（hit=" + star3Now.x + "," + star3Now.y + " rgb=" + Math.round(c.r) + "," + Math.round(c.g) + "," + Math.round(c.b) + "）");
-    return false;
-  }
-  for (const tpl of ["archive/star5", "archive/star4", "archive/star2", "archive/star1"]) {
+  // 严禁 4★/5★ 被选中
+  for (const tpl of ["archive/star5", "archive/star4"]) {
     if (hit(ctx, tpl, STAR_BLUE_TH, ROI.starRow) === null) {
-      ctx.log("error", "3★芙芙：检测到其他星级按钮状态异常（" + tpl + "），立即中止");
+      ctx.log("error", "1~3★芙芙：安全拦截，检测到高星按钮状态异常（" + tpl + "），立即中止");
       return false;
     }
   }
   // 3) 用滚动条拖到「种类」区（thumb 约 y=212），只选芙芙
   if (!scrollFilterPanelToKinds(ctx)) {
-    ctx.log("error", "3★芙芙：筛选面板未能滚动到「种类」区");
+    ctx.log("error", "1~3★芙芙：筛选面板未能滚动到「种类」区");
     return false;
   }
   if (!refreshOk(ctx)) return false;
@@ -1441,31 +1502,31 @@ function applyFou3Filter(ctx: FlowContext): boolean {
   const svtHit = hit(ctx, "archive/servant_btn", KIND_BLUE_TH, ROI.full);
   const fouHit = hit(ctx, "archive/fou_btn", KIND_BLUE_TH, ROI.full);
   if (!expHit || !svtHit || !fouHit) {
-    ctx.log("error", "3★芙芙：未定位到未选中态从者/经验值/芙芙种类按钮，拒绝继续");
+    ctx.log("error", "1~3★芙芙：未定位到未选中态从者/经验值/芙芙种类按钮，拒绝继续");
     return false;
   }
   if (hitIsLight(ctx, expHit) || hitIsLight(ctx, svtHit) || hitIsLight(ctx, fouHit)) {
-    ctx.log("error", "3★芙芙：重置后从者/经验值/芙芙仍为选中态，拒绝继续");
+    ctx.log("error", "1~3★芙芙：重置后从者/经验值/芙芙仍为选中态，拒绝继续");
     return false;
   }
   ctx.tapHit(fouHit);
   if (!waitUntil(ctx, () => hit(ctx, "archive/fou_btn", KIND_BLUE_TH, ROI.full) === null, 900, 70)) {
-    ctx.log("error", "3★芙芙：芙芙种类未确认切换为选中态，拒绝继续");
+    ctx.log("error", "1~3★芙芙：芙芙种类未确认切换为选中态，拒绝继续");
     return false;
   }
   if (!waitUntil(ctx, () => hitIsLight(ctx, fouHit), 600, 70)) {
-    ctx.log("error", "3★芙芙：芙芙种类按钮颜色未变亮，拒绝继续");
+    ctx.log("error", "1~3★芙芙：芙芙种类按钮颜色未变亮，拒绝继续");
     return false;
   }
   if (hit(ctx, "archive/exp_btn", KIND_BLUE_TH, ROI.full) === null || hit(ctx, "archive/servant_btn", KIND_BLUE_TH, ROI.full) === null) {
-    ctx.log("error", "3★芙芙：从者/经验值状态发生异常，立即中止");
+    ctx.log("error", "1~3★芙芙：从者/经验值状态发生异常，立即中止");
     return false;
   }
   if (!decideFilterPanelFast(ctx)) {
-    ctx.log("error", "3★芙芙：筛选面板决定失败/未关闭");
+    ctx.log("error", "1~3★芙芙：筛选面板决定失败/未关闭");
     return false;
   }
-  ctx.log("info", "3★芙芙：筛选已重置并仅应用 稀有度★3 + 种类芙芙");
+  ctx.log("info", "1~3★芙芙：筛选已重置并仅应用 稀有度★1+★2+★3 + 种类芙芙（已排除 4★/5★）");
   return true;
 }
 
@@ -1483,7 +1544,7 @@ function closeMaterialScreen(ctx: FlowContext): boolean {
       ctx.log("error", "关闭筛选面板失败：未识别到「取消」按钮");
       return false;
     }
-    if (!isMaterialScreen(ctx) && !isListOpen(ctx)) return isEnhancePage(ctx);
+    if (!isMaterialScreen(ctx) && !isListOpen(ctx)) return waitUntil(ctx, () => isEnhancePage(ctx), 1500, 70);
     if (isMaterialScreen(ctx)) {
       const n = selectedCountRobust(ctx);
       if (n !== null && n > 0) {
@@ -1514,7 +1575,7 @@ function closeMaterialScreen(ctx: FlowContext): boolean {
 
 /// 3★芙芙强化：筛选并回顶后，长按第一张约 3 秒待红框出现、下拉三行多选一批，
 /// 直接决定让游戏按当前强化结果预览结算；不放宽筛选、绝不触碰 4/5★ 芙芙。
-function runFou3Phase(ctx: FlowContext, opts: Opts, actionsLeft: number): { ok: boolean; actionsUsed: number } {
+function runFou3Phase(ctx: FlowContext, opts: Opts, actionsLeft: number): { ok: boolean; noMaterial?: boolean; actionsUsed: number } {
   let actionsUsed = 0;
   let prevHp = -1;
   let prevAtk = -1;
@@ -1545,7 +1606,11 @@ function runFou3Phase(ctx: FlowContext, opts: Opts, actionsLeft: number): { ok: 
       ctx.log("error", "3★芙芙：未能进入素材选择页");
       return { ok: false, actionsUsed };
     }
-    ensureDenseList(ctx);
+    if (!ensureFinestList(ctx)) {
+      ctx.log("error", "3★芙芙：未能切到最密档（4x4 / 7 列），退出芙芙阶段");
+      if (!closeMaterialScreen(ctx)) ctx.fail("芙芙阶段退出素材页失败，停机保留现场");
+      return { ok: false, actionsUsed };
+    }
     if (!refreshOk(ctx)) return { ok: false, actionsUsed };
     if ((selectedCountRobust(ctx) ?? 0) !== 0) {
       if (tap(ctx, "enhance/clear_all", TH.default, ROI.clearAll)) {
@@ -1568,61 +1633,63 @@ function runFou3Phase(ctx: FlowContext, opts: Opts, actionsLeft: number): { ok: 
       ctx.log("warn", "3★芙芙：素材列表回顶未确认，继续按当前显示选卡");
     }
     if (!refreshOk(ctx)) return { ok: false, actionsUsed };
+    const firstUnsel = isFirstCardUnselectable(ctx);
+    if (firstUnsel) {
+      ctx.log("warn", "3★芙芙：左上角首格显示「" + firstUnsel + "」，已无可用 3★ 芙芙素材，关闭素材页");
+      if (!closeMaterialScreen(ctx)) ctx.fail("芙芙阶段退出素材页失败，停机保留现场");
+      return { ok: false, noMaterial: true, actionsUsed };
+    }
     // 左侧当前强化值基线仅作日志/诊断，不因 OCR 抖动否决拖选。
     const initPv = readPreviewDelta(ctx, "left");
     if (!initPv || initPv.hp !== cur.hp || initPv.atk !== cur.atk) {
       ctx.log("warn", "3★芙芙：清空状态预览基线 OCR 不一致（预览=" + (initPv ? initPv.hp + "/" + initPv.atk : "null") + "，实际=" + cur.hp + "/" + cur.atk + "），继续按已识别进度执行");
     }
-    // 长按第一张，轮询识别红框出现后沿 3 行拖动（扫过 3 行卡片），松开直接决定。
+    // 长按第一张，轮询识别红框出现后直接竖直往下拖动覆盖三行卡片，松开决定。
     const sx0 = GRID_COL0_X;
     const sy0 = GRID_ROW0_Y;
-    const rowY = [GRID_ROW0_Y, GRID_ROW0_Y + GRID_ROW_PITCH, GRID_ROW0_Y + 2 * GRID_ROW_PITCH];
-    const xLeft = GRID_COL0_X;
-    const xRight = GRID_COL0_X + (GRID_COLS - 1) * GRID_COL_PITCH;
+    const yEnd = GRID_ROW0_Y + 2 * GRID_ROW_PITCH;
     ctx.log("info", "3★芙芙：长按首张并等待红框（" + sx0 + "," + sy0 + "）");
-    ctx.touchDown(sx0 / 1280, sy0 / 720);
     let redSeen = false;
-    const redDeadline = Date.now() + 3400;
-    while (Date.now() < redDeadline && !ctx.cancelled()) {
-      ctx.sleep(70);
-      if (!refreshOk(ctx)) break;
-      if (fouFirstCardRedBorder(ctx)) {
-        redSeen = true;
-        break;
-      }
-    }
-    if (!redSeen) {
-      ctx.touchUp();
-      ctx.log("warn", "3★芙芙：长按约 3 秒未识别到卡片红框，放弃拖选并退出芙芙阶段");
-      const closed = closeMaterialScreen(ctx);
-      if (!closed) ctx.fail("芙芙阶段清理素材页失败，停机保留现场");
-      return { ok: false, actionsUsed };
-    }
-    ctx.log("info", "3★芙芙：已识别红框，开始拖动覆盖三行卡片");
-    // 依次扫过 3 行（蛇形）：row0 左→右，下移，row1 右→左，下移，row2 左→右。
-    const sweepRow = (y: number, toRight: boolean, steps: number): void => {
-      const from = toRight ? xLeft : xRight;
-      const to = toRight ? xRight : xLeft;
-      for (let st = 1; st <= steps; st++) {
-        const xx = from + ((to - from) * st) / steps;
-        ctx.touchMove(xx / 1280, y / 720);
-        ctx.sleep(12);
+    let released = false;
+    const releaseTouch = (): void => {
+      if (released) return;
+      released = true;
+      try {
+        ctx.touchUp();
+      } catch (_e) {
+        // 避免掩盖原始异常
       }
     };
-    const moveVert = (x: number, y1: number, y2: number, steps: number): void => {
-      for (let st = 1; st <= steps; st++) {
-        const yy = y1 + ((y2 - y1) * st) / steps;
-        ctx.touchMove(x / 1280, yy / 720);
-        ctx.sleep(12);
+    ctx.touchDown(sx0 / 1280, sy0 / 720);
+    try {
+      const redDeadline = Date.now() + 3400;
+      while (Date.now() < redDeadline && !ctx.cancelled()) {
+        ctx.sleep(70);
+        if (!refreshOk(ctx)) break;
+        if (fouFirstCardRedBorder(ctx)) {
+          redSeen = true;
+          break;
+        }
       }
-    };
-    sweepRow(rowY[0], true, 42);
-    moveVert(xRight, rowY[0], rowY[1], 14);
-    sweepRow(rowY[1], false, 42);
-    moveVert(xLeft, rowY[1], rowY[2], 14);
-    sweepRow(rowY[2], true, 42);
-    ctx.sleep(120);
-    ctx.touchUp();
+      if (!redSeen) {
+        releaseTouch();
+        ctx.log("warn", "3★芙芙：长按约 3 秒未识别到卡片红框，放弃拖选并退出芙芙阶段");
+        const closed = closeMaterialScreen(ctx);
+        if (!closed) ctx.fail("芙芙阶段清理素材页失败，停机保留现场");
+        return { ok: false, actionsUsed };
+      }
+      ctx.log("info", "3★芙芙：已识别红框，直接往下拖动覆盖三行卡片");
+      const steps = 32;
+      for (let st = 1; st <= steps; st++) {
+        check(ctx);
+        const yy = sy0 + ((yEnd - sy0) * st) / steps;
+        ctx.touchMove(sx0 / 1280, yy / 720);
+        ctx.sleep(15);
+      }
+      ctx.sleep(120);
+    } finally {
+      releaseTouch();
+    }
     waitUntil(
       ctx,
       () => {
@@ -1640,10 +1707,10 @@ function runFou3Phase(ctx: FlowContext, opts: Opts, actionsLeft: number): { ok: 
       "3★芙芙：拖选完成，已选中=" + (selectedNow === null ? "OCR失败" : selectedNow + " 张") +
         (pv ? "，预览 HP=" + pv.hp + " ATK=" + pv.atk : "，预览 OCR 不可用"),
     );
-    // 是否存在可点的「决定」是比预览 OCR 更直接的勾选证据；有勾选就直接决定。
+    // 是否存在可点的「决定」是比预览 OCR 更直接的勾选证据；但 OCR 明确读到 0 时拒绝继续。
     const mdNow = hit(ctx, "archive/main_decide_active", 0.02, ROI.mainDecide);
-    if (!mdNow && (selectedNow === null || selectedNow <= 0)) {
-      ctx.log("warn", "3★芙芙：拖选后既无可点的决定按钮也未确认已选中，清理并退出芙芙阶段");
+    if (selectedNow === 0 || (!mdNow && selectedNow === null)) {
+      ctx.log("warn", "3★芙芙：拖选后未确认已选中（OCR=" + selectedNow + "），清理并退出芙芙阶段");
       const closed = closeMaterialScreen(ctx);
       if (!closed) ctx.fail("芙芙阶段清理素材页失败，停机保留现场");
       return { ok: false, actionsUsed };
@@ -1670,13 +1737,13 @@ function runFou3Phase(ctx: FlowContext, opts: Opts, actionsLeft: number): { ok: 
       if (!closed) ctx.fail("芙芙阶段决定失败且无法回到强化页，停机保留现场");
       return { ok: false, actionsUsed };
     }
-    actionsUsed++;
-    ctx.log("info", "3★芙芙：第 " + actionsUsed + " 次强化（已回到强化页）");
+    ctx.log("info", "3★芙芙：第 " + (actionsUsed + 1) + " 次强化（已回到强化页）");
     const outcome = upgradeOnce(ctx);
     if (outcome === "failed") {
       ctx.log("error", "3★芙芙：强化步骤未得到预期证据，停机保留现场");
       return { ok: false, actionsUsed };
     }
+    actionsUsed++;
     if (outcome === "material_short" || outcome === "all_done") {
       ctx.log("warn", "3★芙芙：强化步骤返回 " + outcome);
       return { ok: false, actionsUsed };
@@ -1723,9 +1790,10 @@ function skipResult(ctx: FlowContext): void {
 
 type StopReason = "none" | "reached" | "material_short" | "level_full" | "all_done" | "no_dogfood" | "stopped" | "failed";
 
-function materialStop(ctx: FlowContext): StopReason | null {
+function materialStop(ctx: FlowContext, includeNoMaterial = true): StopReason | null {
   // no_material = 置灰态「强化」按钮本身：限按钮区（2026-12-17 实测灰态 0.001、可用态 0.45）。
-  if (hit(ctx, "enhance/no_material", TH.default, ROI.upgradeBtn)) return "material_short";
+  // 仅在提交前/点不到强化按钮时检测；skipResult 回到空槽强化页后按钮必然置灰，不可误判。
+  if (includeNoMaterial && hit(ctx, "enhance/no_material", TH.default, ROI.upgradeBtn)) return "material_short";
   if (hit(ctx, "enhance/item_short", TH.default, ROI.itemShort)) return "material_short";
   if (hit(ctx, "enhance/level_full", TH.default, ROI.full)) return "level_full";
   return null;
@@ -1761,7 +1829,7 @@ function upgradeOnce(ctx: FlowContext): StopReason {
   if (!refreshOk(ctx)) return "failed";
   if (hit(ctx, "enhance/all_done", TH.allDone, ROI.full)) return "all_done";
   if (hit(ctx, "enhance/complete_mark", TH.default, ROI.full) || hit(ctx, "enhance/breakthrough_done", TH.default, ROI.full)) return "reached";
-  const why = materialStop(ctx);
+  const why = materialStop(ctx, false);
   if (why) return why;
   if (isNetworkError(ctx, { template: "summon/network_error", threshold: TH.networkError, roi: FULL_SCREEN })) {
     ctx.log("warn", "疑似断网弹窗（严格阈值命中），停机保留现场");
@@ -1808,11 +1876,91 @@ export default {
     let qpSpent = 0;
 
     if (!clearPreselected(ctx)) ctx.fail("未能清理预选素材，停机保留现场");
-    // ---- 3★芙芙强化阶段（可选）：只允许 ★3 芙芙，HP/ATK 均满 1000 后再用种火升级 ----
+    // ---- 1~3★芙芙强化阶段（可选）：只允许 ★1/★2/★3 芙芙，HP/ATK 均满 1000 后再用种火升级；缺素材自动按补给顺序补领 ----
     if (opts.useFou3) {
-      ctx.log("info", "启用 3★芙芙强化阶段（只用 3★芙芙，4/5★绝不选用；满 1000 后转种火升级）");
-      const fr = runFou3Phase(ctx, opts, Math.max(1, opts.maxRounds));
-      actions += fr.actionsUsed;
+      ctx.log("info", "启用 1~3★芙芙强化阶段（只用 1~3★芙芙，4/5★绝不选用；满 1000 后转种火升级）");
+      let fouDone = false;
+      for (;;) {
+        check(ctx);
+        const left = Math.max(0, cap - actions);
+        const fr = runFou3Phase(ctx, opts, left);
+        actions += fr.actionsUsed;
+        if (fr.ok) {
+          fouDone = true;
+          break;
+        }
+        if (!fr.noMaterial) {
+          ctx.fail("1~3★芙芙强化阶段未完成（为避免先升级提高 QP 消耗，停机保留现场）");
+        }
+        if (refillCycles >= opts.refillMaxRounds) {
+          ctx.log("warn", "1~3★芙芙补给轮数已达上限 " + opts.refillMaxRounds + "，安全停在强化页");
+          return;
+        }
+        refillCycles++;
+        ctx.log("info", "1~3★芙芙无可用素材，开始第 " + refillCycles + " 轮芙芙补给（顺序=" + opts.refillOrder.join(">") + "）");
+        let supplied = false;
+        for (const src of opts.refillOrder) {
+          check(ctx);
+          if (supplied) break;
+          if (src === "giftbox") {
+            if (!opts.refillGiftbox) continue;
+            ctx.log("info", "芙芙补给源[礼物盒]：筛选 1~3★芙芙（排除 4★/5★）并领取");
+            const gr = runGiftbox(ctx, {
+              kind: "fou",
+              mode: "all",
+              star1: true,
+              star2: true,
+              star3: true,
+              star4: false,
+              star5: false,
+              label: "芙芙补领",
+            });
+            if (gr.ok && (gr.claimedStacks > 0 || gr.claimedRounds > 0)) {
+              ctx.log("info", "芙芙补给源[礼物盒]：领取成功（" + gr.claimedStacks + " 次/" + gr.claimedRounds + " 轮）");
+              supplied = true;
+            } else {
+              ctx.log("warn", "芙芙补给源[礼物盒]：未领取到可用 1~3★芙芙" + (gr.stoppedFull ? "（持有上限）" : ""));
+            }
+          } else if (src === "archive") {
+            if (!opts.refillArchive) continue;
+            ctx.log("info", "芙芙补给源[保管室]：尝试取出 1~3★芙芙");
+            const ar = runArchiveEmbers(ctx, {
+              kind: "fou",
+              star1: true,
+              star2: true,
+              star3: true,
+              star4: false,
+              star5: false,
+              maxSelect: opts.archiveMaxSelect,
+              label: "芙芙补领",
+            });
+            if (ar.ok && ar.moved > 0) {
+              ctx.log("info", "芙芙补给源[保管室]：取出成功（" + ar.moved + " 张）");
+              supplied = true;
+            } else {
+              ctx.log("warn", "芙芙补给源[保管室]：" + (ar.reason || "未取到可用 1~3★芙芙"));
+            }
+          } else if (src === "fp") {
+            if (!opts.refillFpSummon) continue;
+            ctx.log("warn", "芙芙补给源[友情召唤]：当前版本尚未接入，跳过");
+          } else if (src === "farm") {
+            if (!opts.refillFarm) continue;
+            ctx.log("info", "芙芙补给源[种火本]不产出芙芙，跳过");
+          }
+        }
+        if (!supplied) {
+          ctx.log("warn", "1~3★芙芙耗尽：已启用补给源均未补到可用芙芙，返回强化页结束（避免先升级提高 QP 消耗）");
+          if (refreshOk(ctx) && !isEnhancePage(ctx)) navigateToEnhancePage(ctx);
+          return;
+        }
+        if (!refreshOk(ctx)) ctx.fail("芙芙补给后刷新失败，停机保留现场");
+        if (!isEnhancePage(ctx) && !navigateToEnhancePage(ctx)) {
+          ctx.fail("芙芙补给后未能返回从者强化页，停机保留现场");
+        }
+        if (opts.servantId !== "") selectServant(ctx, opts.servantId);
+        if (!clearPreselected(ctx)) ctx.fail("芙芙补给后未能清理预选素材，停机保留现场");
+      }
+      if (!fouDone) return;
       if (!refreshOk(ctx)) ctx.fail("芙芙阶段后刷新失败，停机保留现场");
       // 只允许在确认的强化页继续；素材页/选人列表一律先回到强化页，绝不误触发选人。
       if (!isEnhancePage(ctx) || isMaterialScreen(ctx) || isListOpen(ctx)) {
@@ -1873,8 +2021,9 @@ export default {
           break;
         }
         if (!tap(ctx, "enhance/ascend_btn", TH.default, ROI.full)) break;
-        ctx.sleep(1500);
-        if (!refreshOk(ctx)) ctx.fail("再临页刷新失败，停机保留现场");
+        if (!waitUntil(ctx, () => onAscendPage(ctx), 3000, 100)) {
+          ctx.fail("点击灵基再临按钮后未确认进入再临页，停机保留现场");
+        }
         if (hit(ctx, "enhance/item_short", TH.itemShort, ROI.itemShort) || hit(ctx, "enhance/no_material", TH.default, ROI.upgradeBtn)) {
           ctx.log("warn", "再临所需素材不足，强化停止（保留再临页面，请补足素材后重试）");
           break;
@@ -1903,7 +2052,7 @@ export default {
         if (onAscendPage(ctx)) {
           if (tapAscendDirect(ctx)) {
             directReturn = true;
-            if (opts.servantId !== "" && !callVerify(ctx, opts.servantId).ok) {
+            if (opts.servantId !== "" && !verifySelectedTarget(ctx, opts.servantId)) {
               ctx.log("warn", "前往强化从者返回后未能核验已选目标，回退重新选人");
               directReturn = false;
             }
@@ -1938,6 +2087,10 @@ export default {
         }
         const allow = opts.budgetMaxCards > 0 ? opts.budgetMaxCards - cardsUsed : 20;
         const pr = selectMaterialsPlan(ctx, opts, target, allow, qpSpent);
+        if (pr.outcome === "reached") {
+          ctx.log("info", "plan 选材：当前预测等级已达目标 Lv." + target + "，停止强化");
+          break;
+        }
         if (pr.outcome === "empty") dogfoodEmpty = true;
         else if (pr.outcome === "failed") ctx.fail("plan 选材失败，停机保留现场");
         else if (pr.outcome === "budget") {
@@ -1950,22 +2103,26 @@ export default {
       } else {
         if (hit(ctx, "enhance/slot_mark", TH.default, ROI.slot)) {
           const rec = hit(ctx, "enhance/recommend_btn_on", 0.08, ROI.recommend) || hit(ctx, "enhance/recommend_btn", TH.default, ROI.recommend);
-          if (rec) {
-            ctx.tapHit(rec);
+          if (!rec) ctx.fail("auto 模式未识别到「推荐选择」按钮，停机保留现场");
+          ctx.tapHit(rec);
+          ctx.sleep(1200);
+          if (!refreshOk(ctx)) ctx.fail("推荐选择刷新失败，停机保留现场");
+          const toggle = hit(ctx, "enhance/auto_toggle_off", TH.default, ROI.toggle);
+          if (toggle) {
+            ctx.tapHit(toggle);
+            ctx.sleep(700);
+            if (!refreshOk(ctx)) ctx.fail("自动配置刷新失败，停机保留现场");
+          }
+          const exec = hit(ctx, "enhance/recommend_execute", TH.default, ROI.full);
+          if (exec) {
+            ctx.tapHit(exec);
             ctx.sleep(1200);
-            if (!refreshOk(ctx)) ctx.fail("推荐选择刷新失败，停机保留现场");
-            const toggle = hit(ctx, "enhance/auto_toggle_off", TH.default, ROI.toggle);
-            if (toggle) {
-              ctx.tapHit(toggle);
-              ctx.sleep(700);
-              if (!refreshOk(ctx)) ctx.fail("自动配置刷新失败，停机保留现场");
-            }
-            const exec = hit(ctx, "enhance/recommend_execute", TH.default, ROI.full);
-            if (exec) {
-              ctx.tapHit(exec);
-              ctx.sleep(1200);
-              if (!refreshOk(ctx)) ctx.fail("推荐填充刷新失败，停机保留现场");
-            }
+            if (!refreshOk(ctx)) ctx.fail("推荐填充刷新失败，停机保留现场");
+          } else if (
+            hit(ctx, "enhance/overflow_close", TH.overflow, ROI.overflow) === null &&
+            hit(ctx, "enhance/recommend_close", TH.recommendClose, ROI.recommendClose) === null
+          ) {
+            ctx.fail("auto 模式未识别到推荐填充确认按钮（也无狗粮不足/关闭弹窗），停机保留现场");
           }
         }
         if (!refreshOk(ctx)) ctx.fail("素材刷新失败，停机保留现场");
@@ -1991,6 +2148,7 @@ export default {
         ctx.log("info", "狗粮已用完，开始第 " + refillCycles + " 轮补给（顺序=" + opts.refillOrder.join(">") + "）");
         let supplied = false;
         for (const src of opts.refillOrder) {
+          check(ctx);
           if (supplied) break;
           if (src === "giftbox") {
             if (!opts.refillGiftbox) continue;

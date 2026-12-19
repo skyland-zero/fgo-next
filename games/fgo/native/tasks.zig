@@ -46,7 +46,6 @@ fn runnerFor(id: []const u8) ?TaskRunFn {
     if (std.mem.eql(u8, id, "infinity-pool")) return runInfinityPool;
     if (std.mem.eql(u8, id, "inventory-scan")) return runInventoryScan;
     if (std.mem.eql(u8, id, "roster-scan")) return runRosterScan;
-    if (std.mem.eql(u8, id, "enhance")) return runEnhance;
     if (std.mem.eql(u8, id, "skill-up")) return runSkillUp;
     if (std.mem.eql(u8, id, "append-skill")) return runAppendSkill;
     if (std.mem.eql(u8, id, "bond-fill")) return runBondFill;
@@ -196,15 +195,6 @@ pub fn parseFarmOptions(arena: std.mem.Allocator, opts_json: []const u8) !core.t
         .enhance_unlock_skills = oBool(o, "unlock_skills", false),
         .enhance_servant_mode = enhance_servant_mode,
         .enhance_exp_bonus = oBool(o, "exp_bonus", false),
-        .enhance_tidy_giftbox = oBool(o, "tidy_giftbox", false),
-        .enhance_stop_at_cap = oBool(o, "stop_at_cap", false),
-        .enhance_material_mode = if (std.mem.eql(u8, oStr(o, "material_mode", ""), "manual")) .manual else .auto,
-        .enhance_use_star1 = oBool(o, "use_star1", false),
-        .enhance_use_star2 = oBool(o, "use_star2", false),
-        .enhance_use_star3 = oBool(o, "use_star3", true),
-        .enhance_use_star4 = oBool(o, "use_star4", true),
-        .enhance_use_star5 = oBool(o, "use_star5", true),
-        .enhance_include_fou = oBool(o, "include_fou", false),
         .skill_mode = slot_mode,
         .append_mode = slot_mode,
         .skill_targets = .{
@@ -361,10 +351,6 @@ fn runEnhanceMode(engine: *anyopaque, ctx: *fgo.context.Context, task_id: []cons
     if (!core.task_enhance.run(ctx, opts, progressFor(eng), mode)) {
         eng.publishLog("error", "强化任务未完成（见上条日志，现场已保留）");
     }
-}
-
-fn runEnhance(engine: *anyopaque, ctx: *fgo.context.Context, task_id: []const u8, opts_json: []const u8) void {
-    runEnhanceMode(engine, ctx, task_id, opts_json, .enhance);
 }
 
 fn runSkillUp(engine: *anyopaque, ctx: *fgo.context.Context, task_id: []const u8, opts_json: []const u8) void {

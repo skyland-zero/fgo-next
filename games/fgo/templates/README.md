@@ -128,6 +128,10 @@ AGPL-3.0）`assets/resource/cn/image/`，已登记：
 
 `enhance/recommend_close.png`（88×52，灰字字芯 `gray` mask）为本项目 MuMu 国服实机截图 `debug/mcp/observations/mcp-1797673055073-2.jpg` 归一化裁剪 `(392,606,88,52)`（推荐素材选择对话框左下「关闭」按钮）；自采，不来自参考项目。正：对话框 0.0000；负：同对话框其它按钮 0.147~0.252、合成页 0.0667、已选强化页 0.0909、活动提示弹窗同位置「关闭」0.0257（同为关闭按钮可用）；`auto` 推荐无狗粮提示关闭后清掉底层对话框用，ROI `(300,590,320,90)`，thr 0.04。
 
+`enhance/card_cap_unselectable.png`（92×38，`125,125,255,0` 白灰字芯 mask，opaque 275/3496）为本项目 MuMu 国服实机截图 `debug/mcp/observations/mcp-1797694753260-2.jpg` 裁剪 `(86,235,92,38)`（素材选择页首格「已达上限 / 不可选对象」遮罩文案）；自采。正：原帧 0.0000、滚动帧 col1 0.0085、col2 0.0100；负：强化页 0.0783、主界面 0.1608、非选择对象 0.2198、筛选面板 0.2675；ROI `(70,185,130,140)`，thr 0.03。
+
+`enhance/card_unselectable.png`（88×19，`125,125,255,0` 白灰字芯 mask，opaque 279/1672）为本项目 MuMu 国服实机截图 `debug/mcp/observations/mcp-1797694773303-2.jpg` 裁剪 `(88,321,88,19)`（素材选择页「非选择对象」遮罩文案）；自采。正：原帧 0.0000；负：强化页 0.0637、主界面 0.1517、已达上限不可选 0.1753~0.2161、筛选面板 0.2691；ROI `(70,185,130,140)`，thr 0.03。
+
 从者头像模板 `servant_face/f_*.png`（2572 张，158×158）与图鉴 `servant_list.json`
 同样源自 **MaaFgo**（AGPL-3.0）：本仓库内嵌格式转换后的
 `games/fgo/tables/servantlist.tsv`（见 `games/fgo/tools/gen_servantlist.ps1`）；头像模板已逐字节复制进主目录（与 MaaFgo 一致），

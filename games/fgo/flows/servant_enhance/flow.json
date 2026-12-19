@@ -212,8 +212,8 @@
     },
     {
       "key": "use_fou3",
-      "label": "使用3星芙芙强化(仅3★,满1000后升级)",
-      "type": "boolean",
+      "label": "使用1~3星芙芙强化(满1000后升级,不足自动补领)",
+      "type": "bool",
       "default": "false"
     }
   ],
