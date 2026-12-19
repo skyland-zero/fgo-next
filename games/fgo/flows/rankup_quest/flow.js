@@ -77,7 +77,8 @@ var ROI = {
   nextStep: { x: 950, y: 580, w: 300, h: 120 },
   resultTitle: { x: 500, y: 20, w: 300, h: 100 },
   rewardTitleLeft: { x: 150, y: 40, w: 450, h: 150 },
-  rewardTitleRight: { x: 680, y: 40, w: 470, h: 150 }
+  rewardTitleRight: { x: 680, y: 40, w: 470, h: 150 },
+  skillPowerTitle: { x: 540, y: 120, w: 540, h: 120 }
 };
 var TH = {
   pageTitle: 0.08,
@@ -105,7 +106,8 @@ var TH = {
   nextStep: 0.18,
   dialogClose: 0.15,
   resultTitle: 0.08,
-  rewardTitle: 0.06
+  rewardTitle: 0.06,
+  skillPowerTitle: 0.02
 };
 var ROW_FROM_ANCHOR = { dx: -192, dy: -25, w: 610, h: 144 };
 var ROW_CARD_BODY = { dx: 164, dy: 9, w: 290, h: 115 };
@@ -255,6 +257,8 @@ function hasSettleTitle(ctx) {
   if (hit(ctx, "settle/quest_done_title", 0.02, ROI.rewardTitleLeft))
     return true;
   if (hit(ctx, "settle/reward_got_title", 0.02, ROI.rewardTitleRight))
+    return true;
+  if (hit(ctx, "settle/skill_power_up_title", TH.skillPowerTitle, ROI.skillPowerTitle))
     return true;
   if (hit(ctx, "settle/bond_level_up_title", 0.02, ROI.upTitle))
     return true;
@@ -523,6 +527,20 @@ async function settleUntilList(ctx, timeoutMs) {
     if (s === "support" || s === "formation" || s === "battle" || s === "gate" || s === "main") {
       throw new Error("战后结算过程中出现非结算界面: " + s + "（fail-closed 保留现场）");
     }
+    const rewardBanner = hit(ctx, "settle/skill_power_up_title", TH.skillPowerTitle, ROI.skillPowerTitle);
+    if (rewardBanner) {
+      const hint = hit(ctx, "settle/tap_hint_core", TH.settleHint, ROI.tapHint);
+      if (hint) {
+        ctx.tapHit(hint);
+        ctx.sleep(220);
+        idle = 0;
+        continue;
+      }
+      ctx.tapHit(rewardBanner);
+      ctx.sleep(260);
+      idle = 0;
+      continue;
+    }
     if (hit(ctx, "settle/continue_title", TH.settleTitle, ROI.continueTitle)) {
       if (tapHit(ctx, "settle/continue_close", TH.settleTitle, ROI.continueClose)) {
         ctx.sleep(180);
@@ -583,7 +601,21 @@ async function settleUntilList(ctx, timeoutMs) {
       ctx.sleep(350);
       continue;
     }
-    idle += 1;
+    const frameStats = ctx.imageStats({ x: 80, y: 80, w: 1120, h: 560 });
+    if (!hasSettleTitle(ctx) && !hasSettleTapHint(ctx) && (frameStats.meanLuma < 60 || frameStats.meanLuma > 246)) {
+      ctx.sleep(250);
+      continue;
+    }
+    if (s !== "settle") {
+      idle += 1;
+      if (idle % 32 === 0) {
+        ctx.log("warn", "结算等待 " + idle + " 轮无可推进证据，当前画面=" + s);
+      }
+      if (idle >= 160) {
+        ctx.log("warn", "结算连续 160 轮无可推进证据，当前画面=" + s + "（fail-closed 保留现场）");
+        throw new Error("战后结算停滞：连续 160 轮未找到可推进的结算证据");
+      }
+    }
     ctx.sleep(280);
   }
   throw new Error("战后结算超时，未确认返回强化任务列表");

@@ -38,6 +38,9 @@ const ROI = {
   resultTitle: { x: 500, y: 20, w: 300, h: 100 },
   rewardTitleLeft: { x: 150, y: 40, w: 450, h: 150 },
   rewardTitleRight: { x: 680, y: 40, w: 470, h: 150 },
+  // 强化任务奖励插页「技能 获得强化 / SKILL POWER UP」标题（自采字芯 mask，
+  // 正样本 0.0004、列表/战斗/公告负样本 >=0.087，thr 0.02）。
+  skillPowerTitle: { x: 540, y: 120, w: 540, h: 120 },
 } as const;
 
 const TH = {
@@ -67,6 +70,7 @@ const TH = {
   dialogClose: 0.15,
   resultTitle: 0.08,
   rewardTitle: 0.06,
+  skillPowerTitle: 0.02,
 } as const;
 
 // row_anchor 模板中心相对卡片矩形的位置（自采实机校准：模板 76x21，卡片 610x144）
@@ -268,6 +272,7 @@ function hasSettleTitle(ctx: FlowContext): boolean {
   // 标题模板实拍正样本 <=0.004、非结算负样本最低 0.023（旧 0.06/0.10 会在战斗帧误判结算），收紧到 0.02。
   if (hit(ctx, "settle/quest_done_title", 0.02, ROI.rewardTitleLeft)) return true;
   if (hit(ctx, "settle/reward_got_title", 0.02, ROI.rewardTitleRight)) return true;
+  if (hit(ctx, "settle/skill_power_up_title", TH.skillPowerTitle, ROI.skillPowerTitle)) return true;
   if (hit(ctx, "settle/bond_level_up_title", 0.02, ROI.upTitle)) return true;
   if (hit(ctx, "settle/level_up_title", 0.02, ROI.upTitle)) return true;
   return false;
@@ -556,6 +561,26 @@ async function settleUntilList(ctx: FlowContext, timeoutMs: number): Promise<voi
       throw new Error("战后结算过程中出现非结算界面: " + s + "（fail-closed 保留现场）");
     }
 
+    // 0) 强化任务奖励插页（技能获得强化等）优先推进：
+    //    settle/dialog_close 在该插页 ROI 内实测 0.1546，紧贴 0.15 阈值，
+    //    动画帧抖动会误命中并点在技能面板上吞掉推进（90s 超时卡死的根因之一）。
+    //    先用专用标题模板确认插页，再走底部提示推进，绕开通用关闭分支。
+    const rewardBanner = hit(ctx, "settle/skill_power_up_title", TH.skillPowerTitle, ROI.skillPowerTitle);
+    if (rewardBanner) {
+      const hint = hit(ctx, "settle/tap_hint_core", TH.settleHint, ROI.tapHint);
+      if (hint) {
+        ctx.tapHit(hint);
+        ctx.sleep(220);
+        idle = 0;
+        continue;
+      }
+      // 提示暂未出现时，用已识别标题推进（仍有模板识别证据，不写死坐标）。
+      ctx.tapHit(rewardBanner);
+      ctx.sleep(260);
+      idle = 0;
+      continue;
+    }
+
     // 1) 连续出击对话框 -> 关闭（不连续）
     if (hit(ctx, "settle/continue_title", TH.settleTitle, ROI.continueTitle)) {
       if (tapHit(ctx, "settle/continue_close", TH.settleTitle, ROI.continueClose)) {
@@ -640,7 +665,26 @@ async function settleUntilList(ctx: FlowContext, timeoutMs: number): Promise<voi
       ctx.sleep(350);
       continue;
     }
-    idle += 1;
+    // 暗/白过场帧不累计空转，但必须在所有识别分支之后判断：
+    // 战利品页的半透明黑色遮罩整体偏暗（实测 meanLuma<60），若先跳过就永远点不到「下一步」。
+    // 只有既无结算标题也无底部提示时才当作过场；深蓝转场帧 meanLuma~34 也在此跳过。
+    const frameStats = ctx.imageStats({ x: 80, y: 80, w: 1120, h: 560 });
+    if (!hasSettleTitle(ctx) && !hasSettleTapHint(ctx) && (frameStats.meanLuma < 60 || frameStats.meanLuma > 246)) {
+      ctx.sleep(250);
+      continue;
+    }
+    // 已识别为结算页（如「任务完成/获得报酬」圣晶石动画）时只等可点提示出现，
+    // 不累计空转；该动画实测 >14s，外层 90s 截止时间负责兜底。
+    if (s !== "settle") {
+      idle += 1;
+      if (idle % 32 === 0) {
+        ctx.log("warn", "结算等待 " + idle + " 轮无可推进证据，当前画面=" + s);
+      }
+      if (idle >= 160) {
+        ctx.log("warn", "结算连续 160 轮无可推进证据，当前画面=" + s + "（fail-closed 保留现场）");
+        throw new Error("战后结算停滞：连续 160 轮未找到可推进的结算证据");
+      }
+    }
     ctx.sleep(280);
   }
   throw new Error("战后结算超时，未确认返回强化任务列表");

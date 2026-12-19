@@ -42,6 +42,7 @@ pub const flow_runner = @import("flow/runner.zig");
 pub const flow_native_registry = @import("flow/native_registry.zig");
 pub const flow_types_gen = @import("flow/types_gen.zig");
 pub const context = @import("engine/context.zig");
+pub const perf_monitor = @import("engine/perf_monitor.zig");
 
 test {
     _ = api;

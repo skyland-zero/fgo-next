@@ -17,6 +17,8 @@ const ort_mod = @import("../vision/ort.zig");
 const vision_mod = @import("../vision/vision.zig");
 const opencv_shim = @import("../vision/opencv_shim.zig");
 const context_mod = @import("context.zig");
+const perf_monitor_mod = @import("perf_monitor.zig");
+const perf_store_mod = @import("perf_store.zig");
 const task_registry = @import("task_registry.zig");
 const notify_mod = @import("../notify/notify.zig");
 const flow_runner = @import("../flow/runner.zig");
@@ -195,6 +197,10 @@ pub const Engine = struct {
     ocr_disabled: bool = false,
     ocr_mutex: std.Io.Mutex = .init,
     perf_counters: context_mod.PerfCounters = .{},
+    /// 性能监控（任务执行期间 1 秒采样；finishTask 停止并保留最后结果）。
+    perf_monitor: perf_monitor_mod.Monitor,
+    /// 监控历史落盘（采样线程独占 I/O；任务线程不碰磁盘）。
+    perf_store: perf_store_mod.Store,
 
     /// 通知中枢（由 host 注入；通知与命令层共享 Engine，但通知线程不跑任务）。
     notify_hub: ?*notify_mod.Hub = null,
@@ -218,6 +224,8 @@ pub const Engine = struct {
             .io = io,
             .adb_path = adb_path,
             .templates = templates,
+            .perf_monitor = perf_monitor_mod.Monitor.init(allocator, io),
+            .perf_store = perf_store_mod.Store.init(allocator, io, perf_store_mod.default_dir),
             .native_tasks = native_registry_mod.NativeRegistry.init(allocator),
             .capabilities = ext_registry.CapabilityRegistry.init(allocator),
             .event_kinds = ext_registry.EventRegistry.init(allocator),
@@ -378,6 +386,8 @@ pub const Engine = struct {
     pub fn deinit(self: *Engine) void {
         _ = self.shutting_down.store(true, .release);
         self.stopTask();
+        self.perf_monitor.deinit();
+        self.perf_store.deinit();
         self.shutdownPreview();
         // 先通知游戏扩展停止/回收后台 worker（如 HUD 探测线程），再等待通用门控空闲。
         if (self.lifecycle) |lc| {
@@ -790,6 +800,37 @@ pub const Engine = struct {
     /// 读取并清零自上次调用以来的识别/截图性能计数（MCP perf 工具用）。
     pub fn takePerf(self: *Engine) context_mod.PerfSnapshot {
         return self.perf_counters.take();
+    }
+
+    /// 性能监控快照 JSON（`api.PerfSnapshot`，调用方 free）。非破坏性读取，不影响 takePerf。
+    pub fn perfSnapshotJson(self: *Engine, alloc: std.mem.Allocator, since: u64, run_id: u64, limit: usize) ![]u8 {
+        self.mutex.lockUncancelable(self.io);
+        const running = self.running;
+        self.mutex.unlock(self.io);
+        return self.perf_monitor.snapshotJson(alloc, running, since, run_id, limit);
+    }
+
+    /// 设置监控历史落盘目录（host 用 -perf-dir 注入）。任务运行中调用不生效。
+    pub fn setPerfDir(self: *Engine, dir: []const u8) void {
+        self.perf_store.deinit();
+        self.perf_store = perf_store_mod.Store.init(self.allocator, self.io, dir);
+    }
+
+    /// 性能监控关停开关（-no-perf-monitor / AUTOMATION_PERF_MONITOR=0）。
+    /// 关闭后不建采样线程、不落盘；任务行为与未加监控时一致。
+    pub fn setPerfMonitorEnabled(self: *Engine, enabled: bool) void {
+        self.perf_monitor.setEnabled(enabled);
+        self.perf_store.setEnabled(enabled);
+    }
+
+    /// 列出已落盘的历史任务运行（JSON，调用方 free）。
+    pub fn perfRunsJson(self: *Engine, alloc: std.mem.Allocator) ![]u8 {
+        return self.perf_store.listRunsJson(alloc);
+    }
+
+    /// 读取某次历史运行的样本（JSON，调用方 free）。
+    pub fn perfHistoryJson(self: *Engine, alloc: std.mem.Allocator, run_id: u64, since: u64, limit: usize) ![]u8 {
+        return self.perf_store.historyJson(alloc, run_id, since, limit);
     }
 
     /// 当前/最近任务执行批次 id（供 MCP run_id 与飞书日志卡片复用）。
@@ -1670,6 +1711,8 @@ pub const Engine = struct {
         errdefer _ = self.bg_blocked.store(false, .release);
         self.waitBackgroundIdle();
 
+        // 上一轮采样线程必须先退出，再清零计数（避免采样读到被重置的原子计数）。
+        self.perf_monitor.end();
         self.perf_counters = .{};
         var owned_flow_id: []u8 = &.{};
         if (is_flow) {
@@ -1700,7 +1743,9 @@ pub const Engine = struct {
         self.stage = "启动中";
         self.stop_requested.store(false, .release);
         self.task_token.reset(self.io);
+        const monitor_run_id = self.task_run_id;
         self.mutex.unlock(self.io);
+        self.perf_monitor.begin(&self.perf_counters, monitor_run_id, &self.perf_store, def.name);
 
         self.publishStatus();
         if (std.fmt.allocPrint(self.allocator, "开始任务 {s}", .{def.name})) |m| {
@@ -1723,6 +1768,7 @@ pub const Engine = struct {
             self.task_name = "";
             self.stage = "已停止";
             self.mutex.unlock(self.io);
+            self.perf_monitor.end();
             self.setLastErrorCopy("启动任务线程失败");
             self.publishStatus();
             return error.DeviceUnavailable;
@@ -1861,6 +1907,8 @@ pub const Engine = struct {
     /// 行为：interval 默认 300ms、截图失败告警继续。
     /// 任务线程收尾（preview 与桩共用）：复位状态并发结束日志与状态事件。
     fn finishTask(self: *Engine, name: []const u8) void {
+        // 先停采样并保留结果；采样线程不持 engine.mutex，join 不会死锁。
+        self.perf_monitor.end();
         self.mutex.lockUncancelable(self.io);
         self.running = false;
         self.task_id = "";

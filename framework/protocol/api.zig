@@ -25,6 +25,11 @@ pub const task_stop_route = "/api/tasks/stop";
 pub const screenshot_route = "/api/screenshot";
 pub const events_route = "/api/events";
 pub const reload_route = "/api/admin/reload";
+/// 性能监控快照（GET ?since=N&run_id=R&limit=L，与 WS `perf` 命令响应一致）。
+pub const perf_route = "/api/perf";
+/// 性能监控历史：列出已落盘的任务运行 / 读取某次运行的样本（REST fallback + MCP）。
+pub const perf_runs_route = "/api/perf/runs";
+pub const perf_history_route = "/api/perf/history";
 /// UI WebSocket 主通道（复用 60715 HTTP Upgrade）。
 pub const ui_ws_route = "/ws/ui";
 
@@ -167,6 +172,136 @@ pub fn writeJsonStringContent(writer: *std.Io.Writer, s: []const u8) !void {
         }
     }
 }
+
+// ---------------------------------------------------------------- 性能监控
+
+/// 单秒采样。`null` = 本秒无对应调用（折线断开）。耗时单位 ms，CPU 为全核心百分比。
+pub const DecisionSample = struct {
+    total_avg: f64 = 0,
+    settle_avg: f64 = 0,
+    perceive_avg: f64 = 0,
+    skill_avg: f64 = 0,
+    card_wait_avg: f64 = 0,
+    card_select_avg: f64 = 0,
+};
+
+pub const DecisionPerf = struct {
+    total_avg: f64 = 0,
+    total_peak: f64 = 0,
+    settle_avg: f64 = 0,
+    perceive_avg: f64 = 0,
+    skill_avg: f64 = 0,
+    card_wait_avg: f64 = 0,
+    card_select_avg: f64 = 0,
+    turns: u64 = 0,
+    card_tries: u64 = 0,
+    skill_casts: u64 = 0,
+};
+
+pub const PerfSample = struct {
+    t_ms: i64 = 0,
+    elapsed_ms: u64 = 0,
+    cpu_pct: f64 = 0,
+    /// 等效核数 = cpu_pct * cores / 100。
+    cpu_cores: f64 = 0,
+    mem_mb: f64 = 0,
+    /// 进程级峰值工作集 / 提交大小（MB，单调，非任务窗口值；API 缺失时为 0）。
+    proc_peak_ws_mb: f64 = 0,
+    commit_mb: f64 = 0,
+    capture_ms: ?f64 = null,
+    post_ms: ?f64 = null,
+    match_ms: ?f64 = null,
+    ocr_ms: ?f64 = null,
+    fps: f64 = 0,
+    skip_rate: f64 = 0,
+    /// 批量匹配中真正并发派发的比例（0..1，无批量调用时为 0）。
+    batch_parallel_rate: f64 = 0,
+    /// 本秒 OCR 批 ROI 总数 / 批调用数（无 OCR 时为 null）。
+    ocr_batch_rois: ?u64 = null,
+    ocr_batch_calls: ?u64 = null,
+    /// 本秒战斗决策各分段平均耗时（无决策回合时为 null）。
+    decide: ?DecisionSample = null,
+};
+
+/// 全程统计；avg/peak 覆盖整次任务运行，不受环形缓冲长度影响。
+pub const PerfStats = struct {
+    cores: u32 = 1,
+    cpu_avg: f64 = 0,
+    cpu_peak: f64 = 0,
+    mem_avg: f64 = 0,
+    mem_peak: f64 = 0,
+    capture_avg: f64 = 0,
+    capture_peak: f64 = 0,
+    post_avg: f64 = 0,
+    post_peak: f64 = 0,
+    frame_avg: f64 = 0,
+    frame_peak: f64 = 0,
+    match_avg: f64 = 0,
+    match_peak: f64 = 0,
+    ocr_avg: f64 = 0,
+    ocr_peak: f64 = 0,
+    fps_avg: f64 = 0,
+    fps_peak: f64 = 0,
+    skip_rate: f64 = 0,
+    match_hit_rate: f64 = 0,
+    ocr_hit_rate: f64 = 0,
+    ocr_batch_ratio: f64 = 0,
+    prefilter_skip: u64 = 0,
+    taps: u64 = 0,
+    /// 批量匹配中真正并发派发的比例（0..1）。
+    batch_parallel_rate: f64 = 0,
+    ocr_batch_calls: u64 = 0,
+    ocr_batch_rois: u64 = 0,
+    /// 进程级峰值工作集 / 提交大小（字节换算 MB，单调，非任务窗口值）。
+    proc_peak_ws_mb: f64 = 0,
+    commit_mb: f64 = 0,
+    /// 战斗决策各分段统计（仅战斗任务有值）。
+    decision: DecisionPerf = .{},
+};
+
+pub const PerfSnapshot = struct {
+    running: bool = false,
+    sampling: bool = false,
+    interval_ms: u32 = 1000,
+    run_id: u64 = 0,
+    /// 本次运行已产生的样本总数（增量游标）。
+    sample_count: u64 = 0,
+    /// true = samples 为当前缓冲内容（客户端应整体替换）；false = 仅 since 之后的增量。
+    resync: bool = true,
+    samples: []const PerfSample = &.{},
+    stats: PerfStats = .{},
+};
+
+/// 历史列表中的一次任务运行摘要（来自落盘的 meta.json）。
+pub const PerfRunSummary = struct {
+    run_id: u64 = 0,
+    task_name: []const u8 = "",
+    started_ms: i64 = 0,
+    ended_ms: i64 = 0,
+    sample_count: u64 = 0,
+    cpu_avg: f64 = 0,
+    cpu_peak: f64 = 0,
+    mem_peak: f64 = 0,
+    frame_avg: f64 = 0,
+    match_avg: f64 = 0,
+    ocr_avg: f64 = 0,
+};
+
+pub const PerfRunList = struct {
+    runs: []const PerfRunSummary = &.{},
+    /// 历史目录路径（调试展示用）。
+    dir: []const u8 = "",
+};
+
+/// 单次历史运行的样本（与实时 PerfSnapshot 同语义，增量游标）。
+pub const PerfHistory = struct {
+    run_id: u64 = 0,
+    task_name: []const u8 = "",
+    sample_count: u64 = 0,
+    resync: bool = true,
+    samples: []const PerfSample = &.{},
+    stats: PerfStats = .{},
+};
 
 test "JSON 字符串转义" {
     const testing = std.testing;

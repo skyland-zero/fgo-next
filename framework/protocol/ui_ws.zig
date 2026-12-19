@@ -2,7 +2,7 @@
 //!
 //! 设计见 docs/ui-websocket-plan.md：
 //!   - 文本消息：hello / snapshot / event / result / ping；
-//!   - 命令：status / devices / tasks / connect / start / stop / reload / capture / set_preview / set_log；
+//!   - 命令：status / devices / tasks / connect / start / stop / reload / capture / set_preview / set_log / perf；
 //!   - 二进制消息：[1][大端 u64 frame_seq][JPEG]。
 //!
 //! 会话读写分离：当前线程读命令，eventLoop 线程推送事件/帧；所有 WebSocket
@@ -356,6 +356,17 @@ fn handleText(session: *Session, text: []const u8) void {
         };
         defer alloc.free(raw);
         sendResultRaw(session, id, raw);
+    } else if (std.mem.eql(u8, cmd, "perf")) {
+        // 性能监控快照：由 UI 在「性能」页可见时 1 秒轮询，不走事件环（避免挤掉日志/状态事件）。
+        const since: u64 = @intCast(@max(@as(i64, 0), optInt(args, "since", 0)));
+        const run_id: u64 = @intCast(@max(@as(i64, 0), optInt(args, "run_id", 0)));
+        const limit: usize = @intCast(@max(@as(i64, 0), @min(optInt(args, "limit", 0), 1800)));
+        const raw = session.engine.perfSnapshotJson(alloc, since, run_id, limit) catch {
+            sendResultError(session, id, "perf unavailable");
+            return;
+        };
+        defer alloc.free(raw);
+        sendResultRaw(session, id, std.mem.trim(u8, raw, "\n"));
     } else if (std.mem.eql(u8, cmd, "capture")) {
         var seq: u64 = 0;
         const jpg = session.engine.captureFresh(&seq) catch {

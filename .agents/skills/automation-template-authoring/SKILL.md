@@ -7,6 +7,27 @@ description: Author or recalibrate automation image templates safely - choose so
 
 在新增/重裁模板、修复误匹配/漏匹配、调整阈值或迁移参考项目模板时使用。开始前读取 `get_skill("mcp-debug")` 与 `get_skill("best-practices")`。
 
+## 快速制模板（Zig 一条命令）
+
+详细参数、预设与完整流程见独立 skill：`get_skill("template-tool")`（`.agents/skills/template-tool/SKILL.md`）。
+
+不用再手工 ffmpeg + PowerShell 逐像素。工具 `dev/template_tool.zig`（用项目自带的
+automation_stb.dll / automation_opencv_shim.dll 解码、写 PNG、量分）：
+
+```powershell
+# 裁剪 + 字芯 mask + 立即在源帧上量正样本分数
+pwsh -File dev/template_tool.ps1 make <截图> <输出.png> <x> <y> <w> <h> yellow --score
+# 在任意帧上量负样本分数（可给 ROI）
+pwsh -File dev/template_tool.ps1 score <帧图> <模板.png> [rx ry rw rh]
+```
+
+- 截图任意尺寸，工具自动缩放到 1280×720 再裁剪（与 MaaFgo/MaaFramework 坐标系一致）。
+- mask 规则 preset：`yellow`（R≥215/G≥165/B≤150/R−B≥70）、`yellow-soft`、`white`、
+  `cyan`（青描边白字提示）、`gray`、`none`；也可直接给 `rmin,gmin,bmax,rbmin`。
+- 首次运行自动编译 ReleaseFast exe 到 `zig-out/bin/template_tool.exe`（约 1s）；
+  DLL 必须在 `zig-out/bin`（常规 `zig build` 已安装）。
+- 正样本分数要稳定低于阈值、负样本远离阈值再启用；来源与分数登记到 `templates/README.md`。
+
 ## 来源与许可
 
 - 实拍来源优先从 MuMu 用 `screenshot` 抓取 1280×720 归一化帧；临时裁剪图只作检查，不作为运行时资源。

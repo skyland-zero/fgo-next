@@ -1713,6 +1713,16 @@ pub const Turn = struct {
         self.prev_enemy_hp = self.enemy_hp;
         self.last_target_damage_check = self.target;
         const t_end = ctx.monoMs();
+        ctx.recordDecision(
+            t_end - t_turn0,
+            t_settle1 - t_turn0,
+            t_perceive1 - t_settle1,
+            t_skill1 - t_skill0,
+            t_cards1 - t_skill1,
+            t_end - t_cards1,
+            @intCast(@min(card_tries, std.math.maxInt(u32))),
+            @intCast(@min(skills_cast, std.math.maxInt(u32))),
+        );
         ctx.logf(
             "debug",
             "[perf] T{d} 决策={d}ms (落定={d} 感知={d} 技能={d}[{d}] 等卡={d}[{d}轮] 选卡={d})",

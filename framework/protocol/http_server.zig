@@ -74,6 +74,18 @@ fn binaryJpegResponse(req: *std.http.Server.Request, body: []const u8, seq_str: 
     }) catch {};
 }
 
+/// 从 target 的查询串取无符号整数参数（缺失/非法回 0）。
+fn queryU64(target: []const u8, name: []const u8) u64 {
+    const qpos = std.mem.indexOfScalar(u8, target, '?') orelse return 0;
+    var it = std.mem.splitScalar(u8, target[qpos + 1 ..], '&');
+    while (it.next()) |pair| {
+        const eq = std.mem.indexOfScalar(u8, pair, '=') orelse continue;
+        if (!std.mem.eql(u8, pair[0..eq], name)) continue;
+        return std.fmt.parseInt(u64, pair[eq + 1 ..], 10) catch 0;
+    }
+    return 0;
+}
+
 /// 读请求体（readerExpectContinue 会作废 head 字符串，调用方须已用完 path）。
 fn readRequestBody(req: *std.http.Server.Request, alloc: std.mem.Allocator) ![]u8 {
     var buf: [4096]u8 = undefined;
@@ -417,6 +429,37 @@ fn handleRequest(
         var seq_buf: [24]u8 = undefined;
         const seq_str = std.fmt.bufPrint(&seq_buf, "{d}", .{seq}) catch "0";
         binaryJpegResponse(req, jpg, seq_str, keep_alive);
+    } else if (method == .GET and std.mem.eql(u8, path, api.perf_route)) {
+        const body = ctx.cfg.engine.perfSnapshotJson(
+            alloc,
+            queryU64(target, "since"),
+            queryU64(target, "run_id"),
+            @intCast(@min(queryU64(target, "limit"), 1800)),
+        ) catch {
+            respondError(req, alloc, .internal_server_error, "perf unavailable", keep_alive);
+            return keep_alive;
+        };
+        defer alloc.free(body);
+        jsonResponse(req, .ok, body, keep_alive);
+    } else if (method == .GET and std.mem.eql(u8, path, api.perf_runs_route)) {
+        const body = ctx.cfg.engine.perfRunsJson(alloc) catch {
+            respondError(req, alloc, .internal_server_error, "perf runs unavailable", keep_alive);
+            return keep_alive;
+        };
+        defer alloc.free(body);
+        jsonResponse(req, .ok, body, keep_alive);
+    } else if (method == .GET and std.mem.eql(u8, path, api.perf_history_route)) {
+        const body = ctx.cfg.engine.perfHistoryJson(
+            alloc,
+            queryU64(target, "run_id"),
+            queryU64(target, "since"),
+            @intCast(@min(queryU64(target, "limit"), 1800)),
+        ) catch {
+            respondError(req, alloc, .internal_server_error, "perf history unavailable", keep_alive);
+            return keep_alive;
+        };
+        defer alloc.free(body);
+        jsonResponse(req, .ok, body, keep_alive);
     } else if (method == .GET and std.mem.eql(u8, path, api.events_route)) {
         var last_event_id: ?u64 = null;
         var hit = req.iterateHeaders();
@@ -632,6 +675,9 @@ fn handleRequest(
         std.mem.eql(u8, path, api.devices_route) or
         std.mem.eql(u8, path, api.tasks_route) or
         std.mem.eql(u8, path, api.screenshot_route) or
+        std.mem.eql(u8, path, api.perf_route) or
+        std.mem.eql(u8, path, api.perf_runs_route) or
+        std.mem.eql(u8, path, api.perf_history_route) or
         std.mem.eql(u8, path, api.events_route) or
         std.mem.eql(u8, path, api.connect_route) or
         std.mem.eql(u8, path, api.task_start_route) or

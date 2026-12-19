@@ -1,6 +1,6 @@
 # 性能监控面板实施方案
 
-> 状态：待实施（2026-12-18 定版设计）
+> 状态：后端已实施（2026-12-19）；前端「性能」页待做。指标与接口实现见下方「11. 实施现状」。
 > 关联文档：`docs/performance-optimization.md`（CPU/内存基线）、`docs/ui-design.md`（UI 规范）、`docs/ui-websocket-plan.md`（WS 协议）
 
 ## 1. 目标
@@ -255,3 +255,32 @@ Zig 侧在 `framework/protocol/api.zig` 定义镜像 DTO（或在 Engine 中直�
 - 卡片扩展到模板匹配耗时、点击次数、OCR 缓存命中率、帧跳过率（`PerfCounters` 已有对应计数，只需累计化并加入 DTO/UI）。
 - 任务结束后曲线导出/飞书推送摘要。
 - 多进程树内存/CPU 统计（若后续拆分出子进程）。
+
+
+## 11. 实施现状（2026-12-19）
+
+> 本节记录代码实际落地情况。设计与前 10 节一致的部分不重复；差异与新增以本节为准。
+
+### 11.1 已完成（后端）
+- **非破坏性双轨计数**：`context.PerfCounters` 用 `PerfCounter`（`live` 供 `take()` 清零 / `total` 只增供监控差分），战斗 `[perf]` 日志与 MCP `perf` 工具行为不变。
+- **采样线程**：`framework/engine/perf_monitor.zig`，任务 `begin()` 起 1 Hz 线程（栈 1 MB，条件变量唤醒），`finishTask()` 的 `end()` 停线程并 join；样本与统计保留到下次任务。
+- **系统 API**：CPU 用 `GetProcessTimes`（user+kernel），内存用一次 `K32GetProcessMemoryInfo` 取工作集/峰值工作集/提交大小；非 Windows 或失败降级为 0，不影响任务。
+- **快照与接口**：`api.PerfSnapshot`（samples + stats + resync/run_id/since 增量），REST `GET /api/perf`、WS `perf` 命令、MCP `perf_monitor` 三通道。
+- **指标口径差异**：CPU 为**全核心百分比**（100 = 占满所有核心）并附 `cpu_cores` 等效核数；非本文早期的「单核 100%」。取帧拆为 `capture_ms`（设备抓帧）+`post_ms`（缩放/哈希/后处理），`frame_avg=两者之和`。
+
+### 11.2 本轮新增指标（只附加字段，DTO 不改名）
+- **战斗决策分段**：`turn.zig` 每回合经 `Context.recordDecision()` 累加（仅原子加，无分配/I/O）；`PerfStats.decision` 给出 `total/settle/perceive/skill/card_wait/card_select` 的 avg/peak 及 `turns/card_tries/skill_casts`，`PerfSample.decide` 给出本秒各段平均。
+- **批量并行率**：`batch_parallel_rate`（真正并发派发的批量占比）、`ocr_batch_calls`/`ocr_batch_rois` 绝对值。
+- **内存峰值/提交**：`proc_peak_ws_mb`、`commit_mb`（进程级、单调，非任务窗口值）；任务窗口内工作集峰值仍为 `stats.mem_peak`。
+
+### 11.3 历史落盘（本轮新增）
+- 新文件 `framework/engine/perf_store.zig`：**每次任务一个** `logs/perf/perf-<run_id>-<时间戳>.jsonl`（每秒一行样本）+ `.meta.json`（任务名、起止、sample_count、全程 stats）。
+- **监控不影响任务**：所有文件 I/O 只在采样线程执行（`beginRun`/`appendSample`/`finishRun`）；任务线程只做原子累加，不碰磁盘。全部写失败静默降级。
+- **崩溃安全**：按行追加，强杀最多丢最后一行；meta 在采样线程退出前写，出现即代表样本完整。
+- **保留**：每次收尾清理超过 `keep_runs=30` 个的最旧 run（按 meta 修改时间）。
+- **历史读取**：REST `GET /api/perf/runs`（列表）、`GET /api/perf/history?run_id=&since=&limit=`，MCP `perf_runs`/`perf_history`；只读已完成的 run，不接触当前正在写的文件。
+- **关停开关**：`-no-perf-monitor` 或环境变量 `AUTOMATION_PERF_MONITOR=0` → 不建采样线程、不落盘，任务行为与无监控一致。目录可用 `-perf-dir` 覆盖（默认 `logs/perf`）。
+
+### 11.4 未做 / 后续
+- **前端「性能」页**：`ui/src/components/PerfPage.tsx`、`types.ts` 镜像 `PerfSample/PerfStats/PerfSnapshot/PerfRunList/PerfHistory`、`store.ts` 轮询、`TaskSidebar` 入口均未做；前端历史页可消费 `perf_runs`/`perf_history`（本次按决策未做 WS 历史命令）。
+- 单测按项目纪律未主动运行；验证以 ReleaseFast 编译 + 真机 MCP 对拍为准。

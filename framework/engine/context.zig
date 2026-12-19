@@ -145,24 +145,127 @@ pub const PerfSnapshot = struct {
     ocr_batch_rois: u32 = 0,
 };
 
+/// 双轨计数器：`live` 供 `take()` 清零读取（战斗 `[perf]` 日志 / MCP perf 工具），
+/// `total` 只增不减供性能监控非破坏性差分；`fetchAdd` 同时累加两轨，调用点无需改动。
+pub fn PerfCounter(comptime T: type) type {
+    return struct {
+        live: std.atomic.Value(T) = .init(0),
+        total: std.atomic.Value(u64) = .init(0),
+
+        const Self = @This();
+
+        pub fn fetchAdd(self: *Self, n: T, comptime order: std.builtin.AtomicOrder) T {
+            _ = self.total.fetchAdd(@intCast(n), order);
+            return self.live.fetchAdd(n, order);
+        }
+
+        /// 只清 live（take 语义）；total 保持累计。
+        pub fn swap(self: *Self, v: T, comptime order: std.builtin.AtomicOrder) T {
+            return self.live.swap(v, order);
+        }
+
+        pub fn totalLoad(self: *const Self) u64 {
+            return self.total.load(.monotonic);
+        }
+    };
+}
+
+/// 性能监控读取的全程累计值（自任务启动重置计数起，只增不减）。
+pub const PerfTotals = struct {
+    /// 换帧次数（refresh_count 语义）与画面未变的跳过次数；二者之和 = refresh 调用总数。
+    new_frame_count: u64 = 0,
+    skip_count: u64 = 0,
+    /// 全部 refresh 调用（含跳过路径）总耗时 / 其中设备抓帧耗时。
+    refresh_all_ns: u64 = 0,
+    capture_ns: u64 = 0,
+    match_count: u64 = 0,
+    match_ns: u64 = 0,
+    ocr_count: u64 = 0,
+    ocr_ns: u64 = 0,
+    ocr_batch_rois: u64 = 0,
+    match_cache_hit: u64 = 0,
+    ocr_cache_hit: u64 = 0,
+    prefilter_skip_count: u64 = 0,
+    tap_count: u64 = 0,
+    batch_count: u64 = 0,
+    batch_parallel_count: u64 = 0,
+    ocr_batch_count: u64 = 0,
+    /// 战斗决策分段（每个回合累加一次；单位 ns）。
+    decide_ns: u64 = 0,
+    decide_settle_ns: u64 = 0,
+    decide_perceive_ns: u64 = 0,
+    decide_skill_ns: u64 = 0,
+    decide_card_wait_ns: u64 = 0,
+    decide_card_select_ns: u64 = 0,
+    decide_count: u64 = 0,
+    decide_card_tries: u64 = 0,
+    decide_skill_casts: u64 = 0,
+};
+
 pub const PerfCounters = struct {
-    refresh_count: std.atomic.Value(u32) = .init(0),
-    refresh_ns: std.atomic.Value(u64) = .init(0),
-    ocr_count: std.atomic.Value(u32) = .init(0),
-    ocr_ns: std.atomic.Value(u64) = .init(0),
-    tap_count: std.atomic.Value(u32) = .init(0),
-    match_count: std.atomic.Value(u32) = .init(0),
-    match_ns: std.atomic.Value(u64) = .init(0),
-    batch_count: std.atomic.Value(u32) = .init(0),
-    batch_parallel_count: std.atomic.Value(u32) = .init(0),
-    ocr_cache_hit: std.atomic.Value(u32) = .init(0),
-    frame_skip_count: std.atomic.Value(u32) = .init(0),
-    match_cache_hit: std.atomic.Value(u32) = .init(0),
-    prefilter_skip_count: std.atomic.Value(u32) = .init(0),
-    ocr_batch_count: std.atomic.Value(u32) = .init(0),
-    ocr_batch_rois: std.atomic.Value(u32) = .init(0),
+    refresh_count: PerfCounter(u32) = .{},
+    refresh_ns: PerfCounter(u64) = .{},
+    ocr_count: PerfCounter(u32) = .{},
+    ocr_ns: PerfCounter(u64) = .{},
+    tap_count: PerfCounter(u32) = .{},
+    match_count: PerfCounter(u32) = .{},
+    match_ns: PerfCounter(u64) = .{},
+    batch_count: PerfCounter(u32) = .{},
+    batch_parallel_count: PerfCounter(u32) = .{},
+    ocr_cache_hit: PerfCounter(u32) = .{},
+    frame_skip_count: PerfCounter(u32) = .{},
+    match_cache_hit: PerfCounter(u32) = .{},
+    prefilter_skip_count: PerfCounter(u32) = .{},
+    ocr_batch_count: PerfCounter(u32) = .{},
+    ocr_batch_rois: PerfCounter(u32) = .{},
+    /// 仅监控使用：refresh 全部调用（含跳过路径）总耗时、其中设备抓帧耗时。
+    refresh_all_ns: PerfCounter(u64) = .{},
+    capture_ns: PerfCounter(u64) = .{},
+    /// 战斗决策分段（每回合由 turn.zig 累加一次；单位 ns）。
+    decide_ns: PerfCounter(u64) = .{},
+    decide_settle_ns: PerfCounter(u64) = .{},
+    decide_perceive_ns: PerfCounter(u64) = .{},
+    decide_skill_ns: PerfCounter(u64) = .{},
+    decide_card_wait_ns: PerfCounter(u64) = .{},
+    decide_card_select_ns: PerfCounter(u64) = .{},
+    decide_count: PerfCounter(u32) = .{},
+    decide_card_tries: PerfCounter(u32) = .{},
+    decide_skill_casts: PerfCounter(u32) = .{},
+
+    /// 非破坏性读取全程累计（不影响 take 的 live 清零语义）。
+    pub fn totals(self: *const PerfCounters) PerfTotals {
+        return .{
+            .new_frame_count = self.refresh_count.totalLoad(),
+            .skip_count = self.frame_skip_count.totalLoad(),
+            .refresh_all_ns = self.refresh_all_ns.totalLoad(),
+            .capture_ns = self.capture_ns.totalLoad(),
+            .match_count = self.match_count.totalLoad(),
+            .match_ns = self.match_ns.totalLoad(),
+            .ocr_count = self.ocr_count.totalLoad(),
+            .ocr_ns = self.ocr_ns.totalLoad(),
+            .ocr_batch_rois = self.ocr_batch_rois.totalLoad(),
+            .match_cache_hit = self.match_cache_hit.totalLoad(),
+            .ocr_cache_hit = self.ocr_cache_hit.totalLoad(),
+            .prefilter_skip_count = self.prefilter_skip_count.totalLoad(),
+            .tap_count = self.tap_count.totalLoad(),
+            .batch_count = self.batch_count.totalLoad(),
+            .batch_parallel_count = self.batch_parallel_count.totalLoad(),
+            .ocr_batch_count = self.ocr_batch_count.totalLoad(),
+            .decide_ns = self.decide_ns.totalLoad(),
+            .decide_settle_ns = self.decide_settle_ns.totalLoad(),
+            .decide_perceive_ns = self.decide_perceive_ns.totalLoad(),
+            .decide_skill_ns = self.decide_skill_ns.totalLoad(),
+            .decide_card_wait_ns = self.decide_card_wait_ns.totalLoad(),
+            .decide_card_select_ns = self.decide_card_select_ns.totalLoad(),
+            .decide_count = self.decide_count.totalLoad(),
+            .decide_card_tries = self.decide_card_tries.totalLoad(),
+            .decide_skill_casts = self.decide_skill_casts.totalLoad(),
+        };
+    }
 
     pub fn take(self: *PerfCounters) PerfSnapshot {
+        _ = self.refresh_all_ns.swap(0, .monotonic);
+        _ = self.capture_ns.swap(0, .monotonic);
         return .{
             .refresh_count = self.refresh_count.swap(0, .monotonic),
             .refresh_ns = self.refresh_ns.swap(0, .monotonic),
@@ -662,6 +765,36 @@ pub const Context = struct {
         return .{};
     }
 
+    /// 记录一个战斗回合的决策分段耗时（单位 ms）。仅做原子累加，无分配/无 I/O，
+    /// 任务线程可安全调用；监控采样线程随后非破坏性读取 total 轨。
+    pub fn recordDecision(
+        self: *const Context,
+        total_ms: i64,
+        settle_ms: i64,
+        perceive_ms: i64,
+        skill_ms: i64,
+        card_wait_ms: i64,
+        card_select_ms: i64,
+        card_tries: u32,
+        skill_casts: u32,
+    ) void {
+        const p = self.deps.perf orelse return;
+        const ns = struct {
+            fn conv(ms: i64) u64 {
+                return @intCast(@as(u128, @intCast(@max(0, ms))) * std.time.ns_per_ms);
+            }
+        }.conv;
+        _ = p.decide_ns.fetchAdd(ns(total_ms), .monotonic);
+        _ = p.decide_settle_ns.fetchAdd(ns(settle_ms), .monotonic);
+        _ = p.decide_perceive_ns.fetchAdd(ns(perceive_ms), .monotonic);
+        _ = p.decide_skill_ns.fetchAdd(ns(skill_ms), .monotonic);
+        _ = p.decide_card_wait_ns.fetchAdd(ns(card_wait_ms), .monotonic);
+        _ = p.decide_card_select_ns.fetchAdd(ns(card_select_ms), .monotonic);
+        _ = p.decide_count.fetchAdd(1, .monotonic);
+        _ = p.decide_card_tries.fetchAdd(card_tries, .monotonic);
+        _ = p.decide_skill_casts.fetchAdd(skill_casts, .monotonic);
+    }
+
     pub fn init(deps: Deps) Context {
         var d = deps;
         if (d.interval_ms == 0) d.interval_ms = 300;
@@ -791,6 +924,7 @@ pub const Context = struct {
             null;
         const use_raw_flip = raw_api != null and raw_api.?.resize_flipped != null;
         var captured_raw = false;
+        const tc0 = nowNs(self.deps.io);
         if (use_raw_flip) {
             captured_raw = try dev.screenshotRawInto(alloc, cap);
         }
@@ -799,6 +933,8 @@ pub const Context = struct {
             if (cap.pix.len > 0) alloc.free(cap.pix);
             cap.* = raw;
         }
+        // 设备抓帧耗时（监控拆分口径）：其余（缩放/哈希/换帧）归入后处理。
+        const capture_dt: u64 = @intCast(@max(0, nowNs(self.deps.io) - tc0));
         var candidate: *vision.RgbaImage = undefined;
         if (captured_raw) {
             if (self.fit_buf == null) self.fit_buf = .{ .width = 0, .height = 0, .pix = &.{} };
@@ -824,9 +960,13 @@ pub const Context = struct {
             // 采样哈希先筛，整帧 memcmp 确认（避免小改动落在采样间隔外误跳过）。
             // 像素未变：保留旧帧、matcher 与帧内缓存；候选缓冲留作下次复写。
             self.frame_motion = 0;
-            if (self.deps.perf) |p| _ = p.frame_skip_count.fetchAdd(1, .monotonic);
             // 预览调度需要按时间节拍取当前帧（即使画面静止），回调内部先做零成本门控。
             self.deps.on_frame_fn(self.deps.on_frame_ptr, &self.frame_img.?);
+            if (self.deps.perf) |p| {
+                _ = p.frame_skip_count.fetchAdd(1, .monotonic);
+                _ = p.refresh_all_ns.fetchAdd(@intCast(@max(0, nowNs(self.deps.io) - t0)), .monotonic);
+                _ = p.capture_ns.fetchAdd(capture_dt, .monotonic);
+            }
             return &self.frame_img.?;
         }
         const next_motion: u16 = if (self.frame_img) |*old| motionCellsBetween(old, cand) else 0;
@@ -853,6 +993,8 @@ pub const Context = struct {
         if (self.deps.perf) |p| {
             _ = p.refresh_count.fetchAdd(1, .monotonic);
             _ = p.refresh_ns.fetchAdd(dt, .monotonic);
+            _ = p.refresh_all_ns.fetchAdd(dt, .monotonic);
+            _ = p.capture_ns.fetchAdd(capture_dt, .monotonic);
         }
         return &self.frame_img.?;
     }

@@ -19,6 +19,8 @@ const usage =
     "  -screenshot-dir <dir>       screenshot output dir (default debug/mcp)\n" ++
     "  -device <serial>            auto-connect on startup (optional)\n" ++
     "  -log-file <file>            log file path (default logs/automation-mcp.log)\n" ++
+    "  -perf-dir <dir>             perf history dir (default logs/perf)\n" ++
+    "  -no-perf-monitor           disable perf sampling and history\n" ++
     "  -h, --help                  show this help\n";
 
 pub fn main(init: std.process.Init) !void {
@@ -36,6 +38,8 @@ pub fn main(init: std.process.Init) !void {
     var screenshot_dir: []const u8 = "debug/mcp";
     var auto_connect: []const u8 = "";
     var log_file: []const u8 = "logs/automation-mcp.log";
+    var perf_dir: []const u8 = "logs/perf";
+    var no_perf_monitor = false;
 
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
@@ -70,6 +74,11 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, arg, "-log-file") and i + 1 < args.len) {
             i += 1;
             log_file = args[i];
+        } else if (std.mem.eql(u8, arg, "-perf-dir") and i + 1 < args.len) {
+            i += 1;
+            perf_dir = args[i];
+        } else if (std.mem.eql(u8, arg, "-no-perf-monitor")) {
+            no_perf_monitor = true;
         } else {
             std.debug.print("unknown or incomplete argument: {s}\n{s}", .{ arg, usage });
             return error.InvalidArgument;
@@ -101,6 +110,11 @@ pub fn main(init: std.process.Init) !void {
     var eng = fgo.engine.Engine.init(alloc, io, adb_path, templates_dir);
     defer eng.deinit();
     eng.setLogFile(log_file);
+    eng.setPerfDir(perf_dir);
+    const perf_env = fgo.env.getAlloc(arena, "AUTOMATION_PERF_MONITOR");
+    if (no_perf_monitor or (perf_env != null and std.mem.eql(u8, perf_env.?, "0"))) {
+        eng.setPerfMonitorEnabled(false);
+    }
     fgo.host.applyGamePack(arena, io, &eng, &resolved);
     eng.setTemplatesFallback(templates_fallback);
     var game_host = fgo.GameHost.init(&eng);

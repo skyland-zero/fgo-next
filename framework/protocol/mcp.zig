@@ -108,7 +108,10 @@ const tool_defs = [_]ToolDef{
     .{ .name = "list_skills", .description = "列出可用的项目调试/规范技能（docs 与 .agents/skills）", .schema = "{\"type\":\"object\",\"properties\":{}}" },
     .{ .name = "get_skill", .description = "读取一个技能/规范的完整内容（skill_id 来自 list_skills）", .schema = "{\"type\":\"object\",\"properties\":{\"skill_id\":{\"type\":\"string\"}},\"required\":[\"skill_id\"]}" },
     .{ .name = "perf", .description = "读取并清零自上次调用以来的识别性能计数：截图/匹配/并发批次/缓存命中/OCR/帧跳过", .schema = "{\"type\":\"object\",\"properties\":{}}" },
+    .{ .name = "perf_monitor", .description = "非破坏性读取性能监控快照（任务执行期间 1 秒采样：CPU 全核心%、物理内存 MB、取帧拆分(设备抓帧/后处理)、匹配、OCR、帧率），不影响 perf 工具计数；since/run_id 用于增量", .schema = "{\"type\":\"object\",\"properties\":{\"since\":{\"type\":\"integer\",\"description\":\"上次返回的 sample_count；0 或省略返回最近 limit 个样本\"},\"run_id\":{\"type\":\"integer\",\"description\":\"上次返回的 run_id，不一致时重新同步\"},\"limit\":{\"type\":\"integer\",\"description\":\"最多返回样本数，默认 300，上限 1800\"}}}" },
     .{ .name = "list_tasks", .description = "列出全部已注册任务 id 与选项说明", .schema = "{\"type\":\"object\",\"properties\":{}}" },
+    .{ .name = "perf_runs", .description = "列出已落盘的性能监控历史任务运行（logs/perf 下的 summary，含 CPU/内存/耗时摘要）", .schema = "{\"type\":\"object\",\"properties\":{}}" },
+    .{ .name = "perf_history", .description = "读取某次历史运行的监控样本与统计；run_id 来自 perf_runs；since 增量拉取", .schema = "{\"type\":\"object\",\"properties\":{\"run_id\":{\"type\":\"integer\",\"description\":\"历史运行 id，来自 perf_runs\"},\"since\":{\"type\":\"integer\",\"description\":\"上次返回的 sample_count；0 表示从头返回\"},\"limit\":{\"type\":\"integer\",\"description\":\"最多返回样本数，默认 300，上限 1800\"}},\"required\":[\"run_id\"]}" },
     .{ .name = "list_flows", .description = "列出已注册的 TS/JS 流程（游戏流程目录或 -flows 指定目录，校验通过的版本）及其资源限制", .schema = "{\"type\":\"object\",\"properties\":{}}" },
     .{ .name = "reload_flows", .description = "重新扫描/校验流程目录并原子替换注册表（失败保留旧版本）；新任务使用新脚本，运行中任务不受影响", .schema = "{\"type\":\"object\",\"properties\":{}}" },
     .{
@@ -655,6 +658,27 @@ const Server = struct {
         }
         if (std.mem.eql(u8, name, "status")) {
             const data = try self.eng.statusJson(self.alloc);
+            defer self.alloc.free(data);
+            return self.ok(a, data);
+        }
+        if (std.mem.eql(u8, name, "perf_monitor")) {
+            const since: u64 = @intCast(@max(@as(i64, 0), getInt(args, "since", 0)));
+            const run_id: u64 = @intCast(@max(@as(i64, 0), getInt(args, "run_id", 0)));
+            const limit: usize = @intCast(@max(@as(i64, 0), @min(getInt(args, "limit", 0), 1800)));
+            const data = self.eng.perfSnapshotJson(self.alloc, since, run_id, limit) catch return self.failEngine(a, "性能监控快照读取失败");
+            defer self.alloc.free(data);
+            return self.ok(a, data);
+        }
+        if (std.mem.eql(u8, name, "perf_runs")) {
+            const data = self.eng.perfRunsJson(self.alloc) catch return self.failEngine(a, "性能监控历史列表读取失败");
+            defer self.alloc.free(data);
+            return self.ok(a, data);
+        }
+        if (std.mem.eql(u8, name, "perf_history")) {
+            const run_id: u64 = @intCast(@max(@as(i64, 0), getInt(args, "run_id", 0)));
+            const since: u64 = @intCast(@max(@as(i64, 0), getInt(args, "since", 0)));
+            const limit: usize = @intCast(@max(@as(i64, 0), @min(getInt(args, "limit", 0), 1800)));
+            const data = self.eng.perfHistoryJson(self.alloc, run_id, since, limit) catch return self.failEngine(a, "性能监控历史读取失败");
             defer self.alloc.free(data);
             return self.ok(a, data);
         }
