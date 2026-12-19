@@ -99,3 +99,10 @@ BBChannel 仅参考公开说明；达芬奇工房为 MIT，拷贝代码保留版
 
 FGO 模板图在 `games\fgo\templates\`，立绘卡图在 `games\fgo\cards\`，资源抓取产物在 `games\fgo\assets\`；
 顶层 `assets\` 仅保留共享 OCR 模型与运行时（`assets\ocr\`）。打包时再拷贝进 `dist/`。
+
+## 许可证
+
+本项目按 **AGPL-3.0** 开源（根目录 `LICENSE`）：仓库内嵌了从 MaaFgo / FGO-py（AGPL-3.0）
+取得或派生的识别模板与数据表，公开分发需满足其 copyleft 要求，完整源码即本仓库。
+第三方组件与 FGO 游戏素材的版权/许可说明见 `THIRD_PARTY_NOTICES.md`；
+模板逐文件来源登记见 `games/fgo/templates/README.md`。

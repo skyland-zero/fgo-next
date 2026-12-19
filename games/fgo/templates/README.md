@@ -6,6 +6,8 @@
 
 ## 来源登记（许可证红线，见 AGENTS.md）
 
+公开分发时以根目录 `LICENSE`（AGPL-3.0）与 `THIRD_PARTY_NOTICES.md` 为准；下表逐条登记第三方素材来源。
+
 `summon/` 下的国服召唤/登录流程模板取自 **MaaFgo**（github.com/xlxyvergil/MaaFgo，
 AGPL-3.0）`assets/resource/cn/image/`，已登记：
 
