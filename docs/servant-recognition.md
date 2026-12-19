@@ -1,54 +1,87 @@
-# 从者头像识别现状（2026-12-17）
+# 从者头像识别现状（2026-12-19 更新：统一引擎）
 
-> 结论（用户定版 2026-12-17）：**不强行统一**。适用眼部特征的位置就用 `games/fgo/core/servant_face.zig`，
-> 构图/尺度不同的识别点保留各自已校准实现；新接入前先确认格子几何并单独校准。
+> 2026-12-19 起，从者选择列表的头像匹配统一走 `games/fgo/core/servant_engine.zig`
+> （复用 `servant_face.zig` 的特征原语）。所有选人路径统一要求**最密 4x4 档**（左下角
+> `inventory/icon_scale_small` 精确命中），不再混用 3x3 档的 6 列/128px 旧几何。
 
-## 1. `servant_face.zig` 眼部特征（当前实现）
+## 1. `servant_engine.zig` 统一引擎（当前实现）
 
-- **特征区**：相对单个头像格（归一化比例）`x0=38/128, y0=24/128, x1=104/128, y1=48/128`，
-  即 128px 密集格上的 `(38,24)-(104,48)` 眼部横带；避开顶部等级/锁、底部星级、
-  技能强化选人列表中央的「可以强化 / 1/1/1」叠字。原 MaaFgo 较宽区域
-  `(44,44,158,101)/158` 在技能强化选人列表被叠字污染（实测真身仅 0.537）。
-- **特征向量**：裁剪后双线性缩到 `48×38` 彩色（RGB 三通道拼平，`len=5472`），
-  减全局均值 + L2 归一化，余弦相似度（越接近 1 越像）。
-- **判定参数**：阈值 `0.88`、与次优格 margin `0.12`（对齐 MaaFgo formation/bond）。
-- **真机校准**（MuMu 16384，1280×720）：
-  - 密集 128px 格（6 列，格原点 `x=80+156*col`，行 y 滑扫）：摩根
-    `servant_face_cn/f_7040003` 余弦 **0.9679** @ cell `(236,197)`；其余灵基/其他从者 ≤ 0.49；
-  - 大图 158px 格（5 列）：同模板 **0.9864** @ cell `(266,200)`；
-  - 技能强化选人列表（带叠字）：眼部横带 **0.9676**；`skill-up` 实跑选人命中 **0.980**，
-    同屏其他从者卡 ~0.18；
-  - 整格 SQDIFF 不可靠：被等级/星级/锁/背景污染，真身分数 ~0.1~0.3 且背景有 0.10~0.17 假候选。
-- **换区域/换尺寸须知**：`servant_face.zig` 的常量被 `task_enhance.selectServant` 的密集格滑扫与
-  `automation-mcp identify_servant` 共用；改动前须用真机帧重新校准两者。
+- **三档密度实测几何**（1280x720，MuMu，2026-12-19）：
+  - 大图 2x2 档（`bond_fill/icon_scale_large`）：格约 `158x158`（图2 实测拟合 159x157）；
+  - 密排 3x3 档（`bond_fill/icon_scale_dense`）：格约 `128x128`（图3 实测拟合 131x129）；
+  - 最密 4x4 档（`inventory/icon_scale_small`）：头像格约 `113x116`。技能强化/从者强化
+    选择列表为 **7 列**：`x0≈75, pitch_x≈133.4, pitch_y≈142.5`（列起点 x=75+133.4*col）；
+    编队/羁绊从者选择列表为 **8 列**：`x0≈100, pitch_x≈140, pitch_y≈149`。
+- **主特征**：仍取头像格内眼部横带 `(38,24)-(104,48)/128`（相对比例），双线性缩到
+  `48x38` 彩色 RGB（5472 维），减全局均值 + L2 归一化后算余弦。该横带避开中央
+  「可以强化 / 4/4/4」、右下「10/10/10」与底部星级；实测对几像素偏移极敏感
+  （Morgan 正确格 0.91~0.98，偏 4px 掉到 0.58~0.71）。
+- **主排名 + 子区域救助**：主排名按眼带余弦取全格子最优；仅当主排名第一的模板分数落在
+  `[0.80, 阈值)` 边界区（顶部等级/新！/锁标擦边）时，用窄带 `(44,26)-(98,46)` 与
+  上眼带 `(38,22)-(104,42)` 对该模板复核，子区域 `>=0.90` 才抬分（不改变其它模板排名）。
+- **行相位/列位置自动拟合**：
+  - 行：列表宽度方向水平梯度低能量带 = 行间空白/下边框，带末尾即下一行格原点附近
+    （实测误差 -1~+3px）；再用 `16x12` 粗特征在 ±4px 内挑每行与目标最匹配的 y 偏移；
+    至少测到一行后按行距中位数向上下外推，覆盖被标题/底部裁切的半行；
+  - 列：列间空白处竖向边缘能量应低于两侧卡片中心，在名义 `x0/pitch_x` 邻域自动微调；
+  - 无行间空白可检测时退回 4px 步进扫描（正确性优先）。
+- **局部对齐精化**：对粗候选（按主眼带分数保留 top5）先做 dx/dy 4→2→1px 坐标搜索；
+  分数仍 `<0.93` 时再试缩放（0.88~1.16 覆盖旧 128 格/分辨率差异）并重新平移。
+- **空槽门控**：眼带平均亮度梯度 `min_eye_gradient=3.0`（实测真实卡片 >=4.7、
+  空背景 <=2.5），空背景/半透明空列在特征计算前直接跳过；实测空背景对兰斯洛特模板
+  可产生 0.70~0.86 偶发余弦，必须靠门控拒绝。
+- **判定参数**：
+  - `task_enhance`（技能/追加/强化选人）：阈值 `0.88` + 与次优不同格 margin `0.12`；
+  - `formation_ui` / `task_bond_fill` 选人：阈值 `0.86`、不要求 margin（目标可能有同名
+    副本），点选后仍由编辑页槽位复核 / 编队提交前复核把关；
+  - `rescue_min_score=0.80`、`rescue_alt_threshold=0.90`。
+- **模板数量上限**：单从者最多 24 个 icon stem（玛修 800100 有 24 个），选人加载上限统一
+  提升到 32（旧 8 个会漏掉正确灵基/服装模板，如玛修实测只有第 20 个 stem 命中 0.96+）。
+- **全图鉴 identify（`identifyByFeature`）**：全局低特征库（`16x12` 眼带 RGB f16，约
+  2.2MB，首次调用时从 `servant_face_cn/` 惰性构建并驻留进程）粗筛 top40，仅对 top40 解码
+  模板精算主眼带，再对第一名做子区域救助；避免每次调用解码近 2000 张 PNG。
+- **真机验证（2026-12-19，MuMu `mumu:0`，1280x720）**：
+  - 技能强化选择列表最密档 25/25 命中，分数 **0.919~0.991**、与次优差 **0.182~0.556**，
+    含「可以强化 / 10/10/10 / 新！」叠字、底部半行、滚动后偏移；不在屏目标 0.487 正确拒绝；
+  - 编队从者选择列表最密档（8 列，含底部半行）全部命中，分数 0.936~0.980；
+  - 旧 `servant_face` 6 列/156 列距/128 格常量只对应 3x3 档：在最密 4x4 档上模拟旧常量
+    最好余弦仅 0.49~0.58（远低于 0.88），且 `ensureDenseList` 会在 3x3/4x4 间不确定停档。
 
-## 2. 已接入 `servant_face.zig` 的位置
+## 2. 已接入统一引擎的位置
 
 | 位置 | 用途 | 说明 |
 |---|---|---|
-| `games/fgo/core/task_enhance.zig` → `selectServant` | `enhance` / `skill-up` / `append-skill` 三任务选人 | 密集列表 6 列眼部特征滑扫（y 步进 2 后逐像素精化）+ 黑名单；选中后用选中页 HP/ATK 数值指纹（或强化页等级+数值）复核；技能页用 12193+12440 等配对通过 |
-| `framework/protocol/mcp.zig` → `identify_servant`（`method=feature` 默认） | 只读调试/校准 | 默认 prefix `servant_face_cn/`；`x/y/w/h` 须传**单个完整头像格** ROI；返回 best/second 余弦、margin、accepted |
+| `games/fgo/core/task_enhance.zig` → `selectServant` / `servantPick`（`scanPage`） | `enhance` / `skill-up` / `append-skill` 选人 | `list_scale.ensureFinestList` 强制最密档；`servant_engine.locateOnGrid(enhance_finest)`；保留黑名单、EXP 多帧采样、选中后 OCR/HP/ATK 核验 |
+| `games/fgo/flows/servant_enhance/flow.ts` | `flow:servant_enhance` 选人编排 | `fgo.list-dense` 改为 `ensureFinestList` 语义（确保 4x4 最密档） |
+| `games/fgo/core/formation_ui.zig` → `chooseServantFromList` | 编队写入选人 | `formation_finest`（8 列，阈值 0.86、不要求 margin），点后在编辑页复核槽位 |
+| `games/fgo/core/task_bond_fill.zig` → `chooseCandidate`（从者） | 羁绊补全选人 | 由旧 96/158 SQDIFF 改接 `formation_finest`（阈值 0.86）；礼装仍走 `EquipFaces/list` 110x42 模板 |
+| `games/fgo/core/list_scale.zig` | 列表缩放档位 | 新增 `detectScale/detectScaleHit`；选人统一 `ensureFinestList`（只认 4x4）；`ensureDenseList` 仅保留给礼物盒/素材页等只需密排的场景 |
+| `games/fgo/native/mcp_tools.zig` → `identify_servant`（method=feature 默认） | 只读单格识别/校准 | 走 `servant_engine.identifyByFeature`（粗特征库+精匹配+子区域救助），返回 `best.region`；默认 `servant_face_cn/`，传单个完整头像格 ROI |
+| `games/fgo/native/mcp_tools.zig` → `locate_servant`（新增调试工具） | 整页定位/校准 | 只读：在整帧从者选择列表按 `enhance`/`formation` 布局找目标，返回 found/score/base/second/region/rect/center/rows_detected/candidates；不点击不消耗材料 |
 | `games/fgo/core/servant_face.zig` → `matchTemplates` | 旧 SQDIFF 模板路线 | 仅 `identify_servant method=sqdiff` 调试用，任务路径不再使用 |
 
 ## 3. 未接入（各自实现）的位置
 
 | 位置 | 当前做法 | 不套用的原因 / 备注 |
 |---|---|---|
-| `games/fgo/core/formation_ui.zig` 编队卡读取/校验（`buildServantFeatures` / `bestFeatureMatch` / `importFromGame` / `applyLineup`） | 自有 `regionFeature`：整卡 48×48 **灰度**缩略减均值+L2，模板 `servant_card_cn/`，阈值 0.78、margin 0.10 | 输入是 185×184 编队卡面的完整立绘/礼装卡，不是 128/158 列表头像格 |
-| `games/fgo/core/formation_ui.zig` 写入编队选人（`chooseServantFromList` / `selectServantForSlot`） | `matchResizedInfo` 96×96 / 158×158 SQDIFF，模板 `servant_face_cn/` | 同样走列表头像格，后续若需可改接眼部特征（当前未改） |
-| `games/fgo/core/task_bond_fill.zig` → `chooseCandidate` | `matchResized` 96×96 / 158×158 SQDIFF（`face_th=0.20`），模板 `servant_face_cn/` | 同上；另有库存白名单前置约束 |
-| `games/fgo/core/support.zig` → `chooseManualServant` | `detect.findFriend` 全屏 SQDIFF（阈值 0.04）匹配 `servant_face_cn/f_<id>` 或 stem | 助战列表条目构图/尺寸与从者选择列表不同 |
-| `games/fgo/core/task_scan.zig` 构建从者库（`inventory-scan`） | 自有特征库：多区域 48×38 彩色 + 12×12 粗筛，模板统一 118×118，区域 `(33,33)-(118,76)` / `(33,33)-(118,64)`，阈值 0.50、margin 0.06 | 6 列 123px 卡片 + 小图标网格，与强化选人 128px 格及眼部带不同；且需覆盖全部 476 骑图鉴 |
-| `games/fgo/core/detect.zig` 战斗内场上从者识别（`servantChunks` 等） | `servant/<id>/portrait.png` 按 63px 行切、`card.png` 按 47px 行切做 SQDIFF（FGO-py `readSplit` 路线） | 战斗卡牌/头像分块构图，尺度完全不同 |
+| `games/fgo/core/formation_ui.zig` 编队卡读取/校验（`buildServantFeatures` / `bestFeatureMatch` / `importFromGame` / `applyLineup`） | 自有 `regionFeature`：整卡 48x48 灰度缩略减均值+L2，模板 `servant_card_cn/`，阈值 0.78、margin 0.10 | 输入是 185x184 编队卡面的完整立绘/礼装卡，不是列表头像格 |
+| `games/fgo/core/task_scan.zig` 构建从者库（`inventory-scan`） | 自有特征库：多区域 48x38 彩色 + 12x12 灰粗筛，模板统一 118x118，区域 `(33,33)-(118,76)` / `(33,33)-(118,64)`，阈值 0.50、margin 0.06，空槽亮度 sd<30 拒绝 | 灵基一览 8 列 123px 卡片 + 星级锚行相位，与选择列表 113x116 最密格不同；保持既有校准避免回归 |
+| `games/fgo/core/support.zig` → `chooseManualServant` | `detect.findFriend` 全屏 SQDIFF（阈值 0.04）匹 `servant_face_cn/f_<id>` 或 stem | 助战列表条目构图/尺寸与从者选择列表不同 |
+| `games/fgo/core/detect.zig` 战斗内场上从者识别 | `servant/<id>/portrait.png` 63px 行切、`card.png` 47px 行切 SQDIFF | 战斗卡牌/头像分块构图，尺度完全不同 |
 
 ## 4. 调试/新增接入流程
 
-1. 先 `automation-mcp` `connect_device` → `screenshot` 看现场，用 `match` 量模板分数、`identify_servant`（传单个完整头像格 ROI）
-   确认眼部特征分数与次优 margin；不要用整格 SQDIFF 做选人判定。
-2. 选人点击点取识别到的格中心（`(origin_x+64, origin_y+64)` 密集格），点击后必须用独立证据复核身份
-   （强化页等级 + HP/ATK，技能页左下 HP/ATK 数值配对），核验失败记黑名单换格/翻页。
-3. 新场景若也是 128/158 列表头像格，可复用 `task_enhance.selectServant` 的眼部特征滑扫思路；
-   若是其他几何，先记录 ROI 比例并单独校准阈值/margin，再写入本文件第 2/3 节。
+1. `automation-mcp` `connect_device`（MuMu 用 `mumu:0`；ADB 端口在部分环境会报截图解码失败）
+   → `screenshot` 看现场；`match`/`identify_servant(传单个头像格 ROI)` 量单格分数，
+   `locate_servant(servant_id, layout="enhance"|"formation")` 量整页定位（只读，返回候选与 rect/center）；
+   不要用整格 SQDIFF 做选人判定。
+2. 换区域/换尺寸/改阈值必须用真机正负样本重新校准；空背景门控阈值/行检测参数改动也要回归
+   底部半行与滚动偏移场景。
+3. 点击落点取识别到的格中心（`locateOnGrid` 返回的 `center_x/center_y`）；
+   点击后必须用独立证据复核身份（强化页等级+HP/ATK，技能页 HP/ATK 配对，编队编辑页槽位/提交前复核），
+   核验失败记黑名单换格/翻页。
+4. 新列表页面若也是最密 4x4 头像格：先量列数/x0/列距/格尺寸，必要时只新增一个
+   `GridLayout` 常量并让 `locate_servant` 实测 20+ 个目标，通过后再接入任务。
 
 ## 5. roster-scan（整理从者详情）识别要点
 

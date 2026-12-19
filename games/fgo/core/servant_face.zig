@@ -37,6 +37,8 @@ pub const Candidate = struct {
     sqdiff: f64 = 2.0,
     /// 归一化余弦相似度（越接近 1 越像），仅 feature 模式时有意义。
     cosine: f32 = -1.0,
+    /// 命中特征区域：0=主眼带，1=窄带/2=上带救助（servant_engine）。
+    region: u8 = 0,
     x: i32 = 0,
     y: i32 = 0,
 };

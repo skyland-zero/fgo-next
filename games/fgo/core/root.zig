@@ -26,6 +26,7 @@ pub const plan = @import("plan.zig");
 pub const presets = @import("presets.zig");
 pub const scrollbar = @import("scrollbar.zig");
 pub const servant_detail = @import("servant_detail.zig");
+pub const servant_engine = @import("servant_engine.zig");
 pub const servant_face = @import("servant_face.zig");
 pub const story_observe = @import("story_observe.zig");
 pub const story_phase = @import("story_phase.zig");

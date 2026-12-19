@@ -14,6 +14,7 @@ const formations = @import("formations.zig");
 const tables = @import("tables.zig");
 const equip_face = @import("equip_face.zig");
 const servant_face = @import("servant_face.zig");
+const servant_engine = @import("servant_engine.zig");
 
 const Rect = vision.Rect;
 const full = Rect{ .x = 0, .y = 0, .w = 1280, .h = 720 };
@@ -1002,40 +1003,40 @@ fn clearExistingEquipSlot(ctx: *context.Context, slot: Rect) bool {
     return false;
 }
 
-// 从者选择列表（最密排 8 列）眼部特征扫描：实机校准格原点 x=90+140*col、格尺寸 128，
-// 行高约 149；扫描时 y 以 2px 步进覆盖视口并逐像素精化（不依赖列表停靠位置）。
-// 模板 servant_face_cn/f_*.png 取 (38,24,66,24) 眼部区，48x38 RGB 余弦。
-// 真机实测 U-Olga 0.872、Archetype Earth 0.903、雨之魔女梣 0.823、光之高扬斯卡娅 0.816。
-const servant_scan_cols: usize = 8;
-const servant_scan_x0: f64 = 90.0;
-const servant_scan_pitch_x: f64 = 140.0;
-const servant_scan_cell: f64 = 128.0;
-const servant_scan_y_min: i32 = 185;
-const servant_scan_y_max: i32 = 672;
-const servant_scan_y_step: i32 = 2;
-const servant_scan_threshold: f32 = 0.72;
+// 从者选择列表（全宽最密 4x4 档）：统一走 servant_engine（行相位/列位置自动拟合 +
+// 眼带 48x38 彩色余弦 + 局部对齐 + 子区域救助 + 空背景梯度门控）。
+// 目标从者可能持有多个同名副本，不要求与次优格的 margin；阈值 0.86 且点选后
+// 仍有编辑页槽位复核把关。
+const servant_scan_threshold: f32 = 0.86;
 
-/// 从者选择列表：加载目标全部灵基头像的眼部特征，扫描当前视口找全局最优格并点选。
+/// 从者选择列表：加载目标全部灵基头像的多区域特征，扫描当前视口找最优格并点选。
 fn chooseServantFromList(ctx: *context.Context, images_raw: []const u8, max_swipes: usize) bool {
     if (!ensureListReady(ctx, false)) return false;
     if (!scrollListToTop(ctx)) return false;
     const alloc = ctx.deps.allocator;
     const max_variants = 32;
-    var feats: [max_variants][]f32 = undefined;
-    var nfeat: usize = 0;
-    defer for (feats[0..nfeat]) |f| alloc.free(f);
+    var name_bufs: [max_variants][]u8 = undefined;
+    var name_slices: [max_variants][]const u8 = undefined;
+    var name_n: usize = 0;
+    defer for (name_bufs[0..name_n]) |nb| alloc.free(nb);
     var it = std.mem.splitScalar(u8, images_raw, ',');
     while (it.next()) |stem| {
-        if (stem.len == 0 or nfeat >= max_variants) continue;
-        const name = std.fmt.allocPrint(alloc, "servant_face_cn/{s}", .{stem}) catch continue;
-        defer alloc.free(name);
-        const feat = alloc.alloc(f32, servant_face.color_feature_len) catch continue;
-        if (servant_face.fillTemplateEyeFeature(ctx, alloc, name, feat)) {
-            feats[nfeat] = feat;
-            nfeat += 1;
-        } else alloc.free(feat);
+        if (stem.len == 0 or name_n >= max_variants) continue;
+        const nm = std.fmt.allocPrint(alloc, "servant_face_cn/{s}", .{stem}) catch continue;
+        name_bufs[name_n] = nm;
+        name_slices[name_n] = nm;
+        name_n += 1;
     }
-    if (nfeat == 0) {
+    const stems = servant_engine.loadTemplateStems(ctx, alloc, name_slices[0..name_n]);
+    defer servant_engine.deinitTemplateStems(alloc, stems);
+    var any_feat = false;
+    for (stems) |s| {
+        if (s.valid) {
+            any_feat = true;
+            break;
+        }
+    }
+    if (!any_feat) {
         ctx.logf("warn", "从者 {s} 无可用的眼部特征模板", .{images_raw});
         return false;
     }
@@ -1047,53 +1048,18 @@ fn chooseServantFromList(ctx: *context.Context, images_raw: []const u8, max_swip
     while (swipes <= max_swipes and !ctx.isCancelled()) : (swipes += 1) {
         if (!refreshOk(ctx)) return false;
         const fimg = ctx.frame() orelse return false;
-        var best_score: f64 = -2.0;
-        var second_score: f32 = -2.0;
-        var best_col: usize = 0;
-        var best_origin_y: i32 = 0;
-        var best_origin_x: f64 = 0;
-        var y: i32 = servant_scan_y_min;
-        while (y <= servant_scan_y_max) : (y += servant_scan_y_step) {
-            for (0..servant_scan_cols) |col| {
-                const cx = servant_scan_x0 + servant_scan_pitch_x * @as(f64, @floatFromInt(col));
-                if (!servant_face.fillCellEyeFeature(fimg, cx, @floatFromInt(y), servant_scan_cell, servant_scan_cell, scratch)) continue;
-                var cell_best: f32 = -2.0;
-                for (feats[0..nfeat]) |feat| {
-                    const d = equip_face.cosine(scratch, feat);
-                    if (d > cell_best) cell_best = d;
-                }
-                const same_cluster = (col == best_col and @abs(y - best_origin_y) <= 64);
-                if (cell_best > best_score) {
-                    if (!same_cluster and best_score > -1.5) second_score = @floatCast(best_score);
-                    best_score = cell_best;
-                    best_col = col;
-                    best_origin_y = y;
-                    best_origin_x = cx;
-                } else if (cell_best > second_score and !same_cluster) {
-                    second_score = cell_best;
-                }
-            }
-        }
-        if (best_score >= 0.60) {
-            var ry: i32 = @max(servant_scan_y_min, best_origin_y - 2);
-            const ry_end: i32 = @min(servant_scan_y_max, best_origin_y + 2);
-            while (ry <= ry_end) : (ry += 1) {
-                if (!servant_face.fillCellEyeFeature(fimg, best_origin_x, @floatFromInt(ry), servant_scan_cell, servant_scan_cell, scratch)) continue;
-                for (feats[0..nfeat]) |feat| {
-                    const d = equip_face.cosine(scratch, feat);
-                    if (@as(f64, d) > best_score) {
-                        best_score = d;
-                        best_origin_y = ry;
-                    }
-                }
-            }
-        }
-        // 目标从者可能持有多个同名副本（列表中相邻多格同卡），不能用与次优格的
-        // margin 拒绝；阈值已能与其它从者（≤0.65）区分，点选后另有编辑页复核。
-        if (best_score >= servant_scan_threshold) {
-            const tx = @as(i32, @intFromFloat(best_origin_x)) + 71;
-            const ty = best_origin_y + 36;
-            ctx.logf("info", "从者列表眼部特征命中 score={d:.3} second={d:.3} cell=({d},{d}) center=({d},{d})", .{ best_score, second_score, @as(i32, @intFromFloat(best_origin_x)), best_origin_y, tx, ty });
+        const r = servant_engine.locateOnGrid(fimg, stems, .{
+            .layout = servant_engine.formation_finest,
+            .threshold = servant_scan_threshold,
+            .margin = servant_engine.default_margin,
+            .require_margin = false,
+        }, scratch);
+        if (r.found) {
+            const tx = r.center_x;
+            const ty = r.center_y;
+            ctx.logf("info", "从者列表眼部特征命中 score={d:.3} base={d:.3} second={d:.3} region={d} center=({d},{d}) rows={d}", .{
+                r.score, r.base_score, r.second, r.region, tx, ty, r.rows_detected,
+            });
             const n = vision.toNormalized(tx, ty);
             ctx.tap(n.x, n.y) catch return false;
             for (0..12) |_| {
@@ -1105,13 +1071,17 @@ fn chooseServantFromList(ctx: *context.Context, images_raw: []const u8, max_swip
             return false;
         }
         const thumb: i32 = listThumbCenter(ctx) orelse -1;
-        ctx.logf("debug", "从者列表眼部特征未命中 第 {d} 步 best={d:.3} second={d:.3} col={d} cellY={d} thumb_y={d}", .{ swipes, best_score, second_score, best_col, best_origin_y, thumb });
+        ctx.logf("debug", "从者列表眼部特征未命中 第 {d} 步 best={d:.3} base={d:.3} second={d:.3} center=({d},{d}) rows={d} thumb_y={d}", .{
+            swipes, r.score, r.base_score, r.second, r.center_x, r.center_y, r.rows_detected, thumb,
+        });
         if (listSig(ctx)) |sig| {
             if (prev_sig) |ps| {
                 if (sigSame(ps, sig)) {
                     same_streak += 1;
                     if (same_streak >= 2) {
-                        ctx.logf("info", "从者列表扫描到底（第 {d} 步）未命中目标，最后 best={d:.3} second={d:.3} cell=({d},{d})", .{ swipes, best_score, second_score, best_col, best_origin_y });
+                        ctx.logf("info", "从者列表扫描到底（第 {d} 步）未命中目标，最后 best={d:.3} second={d:.3} center=({d},{d})", .{
+                            swipes, r.score, r.second, r.center_x, r.center_y,
+                        });
                         return false;
                     }
                 } else same_streak = 0;

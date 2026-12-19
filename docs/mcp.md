@@ -91,7 +91,8 @@ OpenCode（`opencode.json`）：
 | `events` | 可选 `after_id`/`limit` | 读事件环（log/status/frame），看任务日志 |
 | `reload_templates` | — | 热重载模板，返回数量 |
 | `enemy_target_probe` | 可选 `grid`（0=单排3敌，2=双排6敌） | 探测当前帧敌方蓝框选中态：各敌位上尖/左尖命中像素数与 `targeted`（只读，校准用） |
-| `identify_servant` | `x/y/w/h` ROI（传**单个完整头像格**：密集 128×128 或大图 158×158），可选 `method`(feature/sqdiff)、`prefix`(默认 `servant_face_cn/`)、`class`/`rarity`/`id` 过滤、`threshold`、`margin` | 只读识别 ROI 内的从者：feature 走眼部/面部彩色归一化特征余弦 + 次名 margin（阈值 0.88 / margin 0.12，真机校准 128px 密集格 0.9679、158px 大图 0.9864、技能强化选人 0.980），或缩放模板 SQDIFF。返回 id/名称/分数/次名/中心。**调试观察/校准用，非自动判定**：选人仍以 `task_enhance.selectServant` 的眼部滑扫 + HP/ATK 数值配对核验为准；各识别点现状见 `docs/servant-recognition.md` |
+| `identify_servant` | `x/y/w/h` ROI（传**单个完整头像格**：最密 4x4 档约 113×116、密集 3x3 档 128×128 或大图 158×158），可选 `method`(feature/sqdiff)、`prefix`(默认 `servant_face_cn/`)、`class`/`rarity`/`id` 过滤、`threshold`、`margin` | 只读识别 ROI 内的从者：feature 走 `servant_engine.identifyByFeature`（全局 16x12 粗特征库粗筛 top40 + 48x38 彩色眼带余弦 + 窄带/上带子区域救助；阈值 0.88 / margin 0.12），返回 id/名称/分数/区域/次名/中心；或缩放模板 SQDIFF。**调试观察/校准用** |
+| `locate_servant` | `servant_id`（图鉴 ID），可选 `layout`(`enhance` 7 列 / `formation` 8 列)、`threshold`、`margin`、`require_margin`、`x0`/`pitch_x`/`cell_w`/`cell_h` 覆盖 | 只读整页定位：最密 4x4 从者选择列表自动检测行相位/列位置 + 多区域特征 + 局部对齐 + 空背景梯度门控；返回 `found/score/base_score/second/region/rect/center_x/center_y/rows_detected/candidates`。不点击、不消耗材料，用于校准与回归 |
 | `publish_log` | `message`，可选 `level` | 向事件环打一条标记日志 |
 
 ### 任务运行记录与产物

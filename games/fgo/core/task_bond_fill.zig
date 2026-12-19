@@ -20,6 +20,8 @@ const vision = @import("fgo_next").vision;
 const tables = @import("tables.zig");
 const task_farm = @import("task_farm.zig");
 const formation_ui = @import("formation_ui.zig");
+const servant_face = @import("servant_face.zig");
+const servant_engine = @import("servant_engine.zig");
 
 pub const task_id = "bond-fill";
 
@@ -236,7 +238,9 @@ fn ensureListReady(ctx: *context.Context, category_needed: bool) bool {
 }
 
 fn chooseCandidate(ctx: *context.Context, candidates: []const Candidate, equip: bool, max_swipes: usize) ?Candidate {
-    if (equip and !list_scale.ensureFinestList(ctx)) return null;
+    // 从者（最密 4x4 眼部特征引擎）与礼装（EquipFaces/list 横带模板）都要求最大密度列表。
+    if (!list_scale.ensureFinestList(ctx)) return null;
+    const alloc = ctx.deps.allocator;
     const roi = if (equip) equip_list_roi else list_roi;
     var last_rarity: i32 = -1;
     var last_tag: []const u8 = "";
@@ -255,31 +259,86 @@ fn chooseCandidate(ctx: *context.Context, candidates: []const Candidate, equip: 
             ctx.log("warn", "选择列表未能拖回顶部，放弃候选查找");
             return null;
         }
-        const name = if (equip)
-            std.fmt.allocPrint(ctx.deps.allocator, "EquipFaces/list/{s}", .{c.template}) catch continue
-        else
-            std.fmt.allocPrint(ctx.deps.allocator, "servant_face_cn/{s}", .{c.template}) catch continue;
-        defer ctx.deps.allocator.free(name);
+        if (equip) {
+            const name = std.fmt.allocPrint(alloc, "EquipFaces/list/{s}", .{c.template}) catch continue;
+            defer alloc.free(name);
+            var swipes: usize = 0;
+            while (swipes <= max_swipes and !ctx.isCancelled()) : (swipes += 1) {
+                if (!refreshOk(ctx)) return null;
+                // 最大密度礼装列表（每行 8 张）卡片缩略图约 110x42，用 EquipFaces/list 模板。
+                if (matchResized(ctx, name, 110, 42, roi, equip_th)) |p| {
+                    const n = vision.toNormalized(p.x, p.y);
+                    ctx.tap(n.x, n.y) catch return null;
+                    _ = ctx.sleepMs(1000);
+                    ctx.techLogf("info", "选中候选 {s}（模板 {s}）", .{ c.id, c.template });
+                    return c;
+                }
+                const s = vision.toNormalized(600, 560);
+                const e = vision.toNormalized(600, 560 - 156);
+                ctx.swipeHold(s.x, s.y, e.x, e.y, 400, 120) catch {};
+                _ = ctx.sleepMs(500);
+            }
+            continue;
+        }
+        // 从者：用该从者全部灵基头像的多区域特征（回退到候选单模板）。
+        var name_bufs: [32][]u8 = undefined;
+        var name_slices: [32][]const u8 = undefined;
+        var name_n: usize = 0;
+        defer for (name_bufs[0..name_n]) |nb| alloc.free(nb);
+        _ = tables.getServantList();
+        if (tables.lookupServantListById(c.id)) |row| {
+            var img_it = std.mem.splitScalar(u8, row.images_raw, ',');
+            while (img_it.next()) |stem| {
+                if (stem.len == 0 or name_n >= name_bufs.len) continue;
+                const nm = std.fmt.allocPrint(alloc, "servant_face_cn/{s}", .{stem}) catch continue;
+                name_bufs[name_n] = nm;
+                name_slices[name_n] = nm;
+                name_n += 1;
+            }
+        }
+        if (name_n == 0) {
+            const nm = std.fmt.allocPrint(alloc, "servant_face_cn/{s}", .{c.template}) catch continue;
+            name_bufs[name_n] = nm;
+            name_slices[name_n] = nm;
+            name_n += 1;
+        }
+        const stems = servant_engine.loadTemplateStems(ctx, alloc, name_slices[0..name_n]);
+        defer servant_engine.deinitTemplateStems(alloc, stems);
+        var any_feat = false;
+        for (stems) |st| {
+            if (st.valid) {
+                any_feat = true;
+                break;
+            }
+        }
+        if (!any_feat) {
+            ctx.logf("warn", "候选从者 {s} 无可用的眼部特征模板（{s}），跳过", .{ c.id, c.template });
+            continue;
+        }
+        const scratch = alloc.alloc(f32, servant_face.color_feature_len) catch continue;
+        defer alloc.free(scratch);
         var swipes: usize = 0;
         while (swipes <= max_swipes and !ctx.isCancelled()) : (swipes += 1) {
             if (!refreshOk(ctx)) return null;
-            const hit = blk: {
-                if (equip) {
-                    // 最大密度礼装列表（每行 8 张）卡片缩略图约 110x42，用 EquipFaces/list 模板。
-                    break :blk matchResized(ctx, name, 110, 42, roi, equip_th);
-                }
-                if (matchResized(ctx, name, 96, 96, roi, face_th)) |p| break :blk p;
-                break :blk matchResized(ctx, name, 158, 158, roi, face_th);
-            };
-            if (hit) |p| {
-                const n = vision.toNormalized(p.x, p.y);
+            const fimg = ctx.frame() orelse return null;
+            const r = servant_engine.locateOnGrid(fimg, stems, .{
+                .layout = servant_engine.formation_finest,
+                .threshold = 0.86,
+                .margin = servant_engine.default_margin,
+                .require_margin = false,
+            }, scratch);
+            if (r.found) {
+                const n = vision.toNormalized(r.center_x, r.center_y);
                 ctx.tap(n.x, n.y) catch return null;
                 _ = ctx.sleepMs(1000);
-                ctx.techLogf("info", "选中候选 {s}（模板 {s}）", .{ c.id, c.template });
+                ctx.techLogf("info", "选中候选 {s}（模板 {s}，score {d:.3}）", .{ c.id, c.template, r.score });
                 return c;
             }
+            ctx.logf("debug", "补位候选 {s} 未命中 第 {d} 步 best={d:.3} base={d:.3} second={d:.3} rows={d}", .{
+                c.id, swipes, r.score, r.base_score, r.second, r.rows_detected,
+            });
             const s = vision.toNormalized(600, 560);
-            const e = vision.toNormalized(600, 560 - (if (equip) @as(i32, 156) else @as(i32, 324)));
+            const e = vision.toNormalized(600, 560 - 324);
             ctx.swipeHold(s.x, s.y, e.x, e.y, 400, 120) catch {};
             _ = ctx.sleepMs(500);
         }

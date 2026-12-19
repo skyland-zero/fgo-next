@@ -42,6 +42,14 @@ pub const tools = [_]mcp_ext.Tool{
     },
     .{
         .def = .{
+            .name = "locate_servant",
+            .description = "只读调试/校准：在当前帧的从者选择列表（最密 4x4 档）整页定位目标从者（行相位/列位置自动拟合 + 多区域特征 + 局部对齐 + 空背景梯度门控），返回 found/score/base/second/region/rect/center/rows_detected；不点击、不消耗材料",
+            .schema = "{\"type\":\"object\",\"properties\":{\"servant_id\":{\"type\":\"string\",\"description\":\"从者图鉴 ID（如 704000 摩根）\"},\"layout\":{\"type\":\"string\",\"enum\":[\"enhance\",\"formation\"],\"default\":\"enhance\"},\"threshold\":{\"type\":\"number\",\"default\":0.88},\"margin\":{\"type\":\"number\",\"default\":0.12},\"require_margin\":{\"type\":\"boolean\",\"default\":true},\"x0\":{\"type\":\"number\"},\"pitch_x\":{\"type\":\"number\"},\"cell_w\":{\"type\":\"number\"},\"cell_h\":{\"type\":\"number\"}},\"required\":[\"servant_id\"]}",
+        },
+        .handler = locateServantTool,
+    },
+    .{
+        .def = .{
             .name = "probe_feature",
             .description = "只读调试：把当前帧 ROI 与任意模板文件（如 NarrowFigures/f_40001003）各自缩到 48x20 彩色归一化特征后返回余弦相似度；用于校准裁剪区域",
             .schema = "{\"type\":\"object\",\"properties\":{\"template\":{\"type\":\"string\"},\"x\":{\"type\":\"integer\",\"default\":0},\"y\":{\"type\":\"integer\",\"default\":0},\"w\":{\"type\":\"integer\",\"default\":1280},\"h\":{\"type\":\"integer\",\"default\":720}},\"required\":[\"template\"]}",
@@ -352,7 +360,7 @@ fn identifyServantTool(tctx: *mcp_ext.ToolContext, args: mcp_ext.Value) !mcp_ext
     if (use_feature) {
         const threshold: f32 = @floatCast(getFloat(args, "threshold", 0.88));
         const margin: f32 = @floatCast(getFloat(args, "margin", 0.12));
-        const res = try sf.identifyByFeature(&ctx, a, region, .{
+        const res = try core.servant_engine.identifyByFeature(&ctx, a, region, .{
             .rows = rows.items,
             .prefix = prefix,
             .threshold = threshold,
@@ -368,6 +376,7 @@ fn identifyServantTool(tctx: *mcp_ext.ToolContext, args: mcp_ext.Value) !mcp_ext
             try bo.put(a, "name", .{ .string = b.name });
             try bo.put(a, "class", .{ .string = b.class });
             try bo.put(a, "cosine", numberValue(f64, b.cosine));
+            try putInt(&bo, a, "region", @intCast(b.region));
             try putInt(&bo, a, "x", b.x);
             try putInt(&bo, a, "y", b.y);
             try r.put(a, "best", .{ .object = bo });
@@ -431,6 +440,77 @@ fn identifyServantTool(tctx: *mcp_ext.ToolContext, args: mcp_ext.Value) !mcp_ext
         }
     }
     return okValue(a, .{ .object = r });
+}
+
+fn locateServantTool(tctx: *mcp_ext.ToolContext, args: mcp_ext.Value) !mcp_ext.Value {
+    const a = tctx.alloc;
+    const id = getStr(args, "servant_id") orelse return missing(a, "servant_id");
+    _ = core.tables.getServantList();
+    const row = core.tables.lookupServantListById(id) orelse return failText(a, "图鉴表中没有该从者");
+    var ctx = tctx.engine.createContext();
+    defer ctx.deinit();
+    _ = ctx.refresh() catch return failEngine(tctx, a, "取帧失败");
+    const img = ctx.frame() orelse return failEngine(tctx, a, "取帧失败");
+    const layout_s = getStr(args, "layout") orelse "enhance";
+    var layout = core.servant_engine.enhance_finest;
+    if (std.mem.eql(u8, layout_s, "formation")) layout = core.servant_engine.formation_finest;
+    layout.x0 = getFloat(args, "x0", layout.x0);
+    layout.pitch_x = getFloat(args, "pitch_x", layout.pitch_x);
+    layout.cell_w = getFloat(args, "cell_w", layout.cell_w);
+    layout.cell_h = getFloat(args, "cell_h", layout.cell_h);
+    var names: [32][]u8 = undefined;
+    var n: usize = 0;
+    defer for (names[0..n]) |nm| a.free(nm);
+    var it = std.mem.splitScalar(u8, row.images_raw, ',');
+    while (it.next()) |stem| {
+        if (stem.len == 0 or n >= names.len) continue;
+        names[n] = std.fmt.allocPrint(a, "servant_face_cn/{s}", .{stem}) catch continue;
+        n += 1;
+    }
+    var slices: [32][]const u8 = undefined;
+    for (names[0..n], 0..) |nm, i| slices[i] = nm;
+    const stems = core.servant_engine.loadTemplateStems(&ctx, a, slices[0..n]);
+    defer core.servant_engine.deinitTemplateStems(a, stems);
+    const scratch = a.alloc(f32, core.servant_face.color_feature_len) catch return failText(a, "内存不足");
+    defer a.free(scratch);
+    const threshold: f32 = @floatCast(getFloat(args, "threshold", 0.88));
+    const margin: f32 = @floatCast(getFloat(args, "margin", 0.12));
+    const require_margin = mcp_ext.getBool(args, "require_margin", true);
+    const r = core.servant_engine.locateOnGrid(img, stems, .{
+        .layout = layout,
+        .threshold = threshold,
+        .margin = margin,
+        .require_margin = require_margin,
+    }, scratch);
+    var out: Obj = .empty;
+    try out.put(a, "servant_id", .{ .string = row.id });
+    try out.put(a, "name", .{ .string = row.name });
+    try out.put(a, "found", .{ .bool = r.found });
+    try out.put(a, "score", numberValue(f64, r.score));
+    try out.put(a, "base_score", numberValue(f64, r.base_score));
+    try out.put(a, "second", numberValue(f64, r.second));
+    try putInt(&out, a, "region", @intCast(r.region));
+    try putInt(&out, a, "stem_idx", @intCast(r.stem_idx));
+    try putInt(&out, a, "center_x", r.center_x);
+    try putInt(&out, a, "center_y", r.center_y);
+    try putInt(&out, a, "rows_detected", @intCast(r.rows_detected));
+    var rect: Obj = .empty;
+    try rect.put(a, "x", numberValue(f64, r.rect.x));
+    try rect.put(a, "y", numberValue(f64, r.rect.y));
+    try rect.put(a, "w", numberValue(f64, r.rect.w));
+    try rect.put(a, "h", numberValue(f64, r.rect.h));
+    try out.put(a, "rect", .{ .object = rect });
+    var cand_arr: Arr = .init(a);
+    for (0..@as(usize, r.cand_count)) |ci| {
+        var co: Obj = .empty;
+        try putInt(&co, a, "x", r.cand_center_x[ci]);
+        try putInt(&co, a, "y", r.cand_center_y[ci]);
+        try co.put(a, "base", numberValue(f64, r.cand_base[ci]));
+        try co.put(a, "final", numberValue(f64, r.cand_final[ci]));
+        try cand_arr.append(.{ .object = co });
+    }
+    try out.put(a, "candidates", .{ .array = cand_arr });
+    return okValue(a, .{ .object = out });
 }
 
 fn probeFeatureTool(tctx: *mcp_ext.ToolContext, args: mcp_ext.Value) !mcp_ext.Value {

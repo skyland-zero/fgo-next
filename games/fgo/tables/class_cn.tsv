@@ -1,0 +1,23 @@
+# 职阶中英文对应（class -> 国服 UI 中文名）
+# className 来源：Atlas Academy CN `nice_servant.json` / `/nice/CN/servant/{id}` 的 className 字段
+#   （2026-12-19 验证 阿瓦隆女士 2800300 -> pretender，collectionNo 353，rarity 5）
+# 中文名来源：国服游戏「从者强化 -> 筛选 -> 职阶」面板实拍（不是 MaaFgo servant_list.json 的简写「伪/降」）
+# 注意：pretender=身披角色者，foreigner=降临者；两者勿混淆。
+# 以后更新：className 从 Atlas 同步；中文名按国服 UI 核对。
+class	class_cn
+saber	剑士
+archer	弓兵
+lancer	枪兵
+rider	骑兵
+caster	魔术师
+assassin	暗匿者
+berserker	狂战士
+ruler	裁定者
+avenger	复仇者
+moonCancer	月之癌
+alterEgo	他人格
+foreigner	降临者
+pretender	身披角色者
+shielder	盾兵
+beast	兽
+unBeast	兽

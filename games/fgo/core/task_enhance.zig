@@ -15,6 +15,7 @@ const list_scale = @import("list_scale.zig");
 const vision = @import("fgo_next").vision;
 const tables = @import("tables.zig");
 const servant_face = @import("servant_face.zig");
+const servant_engine = @import("servant_engine.zig");
 const task_farm = @import("task_farm.zig");
 const task_mail = @import("task_mail.zig");
 
@@ -25,19 +26,16 @@ const Rect = vision.Rect;
 const th: f64 = 0.14;
 const face_th: f64 = 0.22; // 旧整格 SQDIFF 阈值（仅 fallback/调试）
 
-// MaaFgo 眼部/面部特征区选人（密集列表 128px 格，6 列；实测 2026-12-17 MuMu 1280x720）：
-// 格原点 x=80+156*col、格尺寸 128；特征区相对格 (44,44,158,101)/158，48x38 彩色余弦，
-// 阈值 0.88 + 与次优格 margin 0.12（MaaFgo formation/bond 同参数）。
-const eye_feat_th: f32 = 0.88;
-const eye_feat_margin: f32 = 0.12;
-const dense_x0: f64 = 79.0;
-const dense_pitch_x: f64 = 156.0;
-const dense_cols: usize = 6;
-const dense_cell: f64 = 128.0;
-const dense_cell_half: i32 = 64;
-const dense_y_min: i32 = 125; // 眼睛区仍在标题栏下方可见的最小格原点 y
-const dense_y_max: i32 = 638; // 128*101/158≈81.8，保证眼睛区下沿不超出 720
-const dense_y_step: i32 = 2;
+// 从者选择列表最密 4x4 档统一匹配（2026-12-19）：7 列、格约 113x116、列距 133.4、
+// 行距 142.5；行相位/列位置自动拟合 + 眼带 48x38 彩色余弦（阈值 0.88 + margin 0.12），
+// 边界样本用窄带/上带子区域救助，空背景用亮度梯度门控拒绝。布局常量见 servant_engine。
+const eye_feat_th: f32 = servant_engine.default_threshold;
+const eye_feat_margin: f32 = servant_engine.default_margin;
+
+// 经验加成（获得EXP 2倍等）头像会闪烁叠字，字样覆盖眼部特征区时单帧会漏识别。
+// 参考 MaaFgo `EXP_BONUS_SAMPLE_DELAYS`：每页在不同闪烁相位多取几帧（累计约 2s），
+// 任一帧命中目标即选中（字样亮/灭两种相位都视为同一从者，不按字样过滤），5 帧都没中才翻页。
+const exp_sample_delays_ms = [_]u64{ 0, 420, 570, 430, 580 };
 
 const menu_roi = Rect{ .x = 1089, .y = 599, .w = 191, .h = 86 };
 const list_roi = Rect{ .x = 70, .y = 165, .w = 1160, .h = 530 };
@@ -512,12 +510,12 @@ fn selectServant(ctx: *context.Context, catalog: []const tables.ServantListRow, 
             }
         }
     }
-    if (!list_scale.ensureDenseList(ctx)) {
-        ctx.log("error", "从者选择列表未能切到密排，停机保留现场（请确认停留在从者选择列表后重试）");
+    if (!list_scale.ensureFinestList(ctx)) {
+        ctx.log("error", "从者选择列表未能切到最密档（4x4），停机保留现场（请确认停留在从者选择列表后重试）");
         return false;
     }
     // 全 stem 每轮同扫取全局最优（只按 stem 顺序耗尽轮次会让错误灵基图标先空转数分钟）。
-    var stem_names: [8][]u8 = .{ "", "", "", "", "", "", "", "" };
+    var stem_names: [32][]u8 = undefined;
     var stem_count: usize = 0;
     {
         var images = std.mem.splitScalar(u8, row.images_raw, ',');
@@ -530,19 +528,19 @@ fn selectServant(ctx: *context.Context, catalog: []const tables.ServantListRow, 
     defer {
         for (stem_names[0..stem_count]) |nm| ctx.deps.allocator.free(nm);
     }
-    var stem_feats: [8][]f32 = .{ &.{}, &.{}, &.{}, &.{}, &.{}, &.{}, &.{}, &.{} };
-    var any_feat = false;
-    defer {
-        for (stem_feats) |f| if (f.len > 0) ctx.deps.allocator.free(f);
+    var name_slices: [32][]const u8 = undefined;
+    var name_count: usize = 0;
+    for (stem_names[0..stem_count]) |nm| {
+        name_slices[name_count] = nm;
+        name_count += 1;
     }
-    for (stem_names[0..stem_count], 0..) |nm, si| {
-        const feat = ctx.deps.allocator.alloc(f32, servant_face.color_feature_len) catch continue;
-        if (servant_face.fillTemplateEyeFeature(ctx, ctx.deps.allocator, nm, feat)) {
-            stem_feats[si] = feat;
+    const stems = servant_engine.loadTemplateStems(ctx, ctx.deps.allocator, name_slices[0..name_count]);
+    defer servant_engine.deinitTemplateStems(ctx.deps.allocator, stems);
+    var any_feat = false;
+    for (stems) |s| {
+        if (s.valid) {
             any_feat = true;
-        } else {
-            ctx.deps.allocator.free(feat);
-            ctx.logf("warn", "头像模板 {s} 眼部特征加载失败，跳过", .{nm});
+            break;
         }
     }
     if (!any_feat) {
@@ -551,9 +549,8 @@ fn selectServant(ctx: *context.Context, catalog: []const tables.ServantListRow, 
     }
     const feat_scratch = ctx.deps.allocator.alloc(f32, servant_face.color_feature_len) catch return false;
     defer ctx.deps.allocator.free(feat_scratch);
-    const Banned = struct { stem_idx: usize, x: i32, y: i32 };
-    var banned: [32]Banned = undefined;
-    for (&banned) |*b| b.* = .{ .stem_idx = 9999, .x = -9999, .y = -9999 };
+    var banned: [32]servant_engine.BanPoint = undefined;
+    for (&banned) |*b| b.* = .{ .x = -9999, .y = -9999 };
     var banned_count: usize = 0;
     // 列表滚动位置会被游戏记住（可能停在底部）：先滚回顶部再从头搜索（2026-12-17 实测：
     // 停在底部时向上翻页零移动，80 轮也找不到排在顶部的目标从者）。
@@ -568,7 +565,9 @@ fn selectServant(ctx: *context.Context, catalog: []const tables.ServantListRow, 
         if (!refreshOk(ctx)) return false;
     }
     var round: usize = 0;
-    while (round < 80 and !ctx.isCancelled()) : (round += 1) {
+    var exp_phase: usize = 0;
+    const max_rounds: usize = if (exp_bonus) 80 * exp_sample_delays_ms.len else 80;
+    while (round < max_rounds and !ctx.isCancelled()) : (round += 1) {
         if (!refreshOk(ctx)) return false;
         const fimg = ctx.frame() orelse {
             ctx.log("error", "取帧失败，停机保留现场");
@@ -578,99 +577,32 @@ fn selectServant(ctx: *context.Context, catalog: []const tables.ServantListRow, 
         var hit_stem: usize = 0;
         var best_score: f64 = -2.0;
         var second_score: f32 = -2.0;
-        var best_col: usize = 0;
-        var best_origin_y: i32 = 0;
-        var best_origin_x: i32 = 0;
-        // 眼部/面部特征区滑动扫描：x 固定 6 列（密集 128px 格），y 以 2px 步进覆盖视口，
-        // 不依赖列表滚动停靠位置；只用目标从者的全部灵基头像模板比对，取全局最优格。
         {
-            var y: i32 = dense_y_min;
-            while (y <= dense_y_max) : (y += dense_y_step) {
-                for (0..dense_cols) |col| {
-                    const cx: f64 = dense_x0 + dense_pitch_x * @as(f64, @floatFromInt(col));
-                    if (!servant_face.fillCellEyeFeature(fimg, cx, @floatFromInt(y), dense_cell, dense_cell, feat_scratch)) continue;
-                    const center_x: i32 = @as(i32, @intFromFloat(cx)) + dense_cell_half;
-                    const center_y: i32 = y + dense_cell_half;
-                    var is_banned = false;
-                    for (banned[0..banned_count]) |b| {
-                        if (@abs(b.x - center_x) <= 24 and @abs(b.y - center_y) <= 24) {
-                            is_banned = true;
-                            break;
-                        }
-                    }
-                    if (is_banned) continue;
-                    var cell_best: f32 = -2.0;
-                    var cell_best_i: usize = 0;
-                    for (stem_feats[0..stem_count], 0..) |feat, si| {
-                        if (feat.len == 0) continue;
-                        const dot = servant_face.cosine(feat_scratch, feat);
-                        if (dot > cell_best) {
-                            cell_best = dot;
-                            cell_best_i = si;
-                        }
-                    }
-                    const same_cluster = (col == best_col and @abs(y - best_origin_y) <= 64);
-                    if (cell_best > best_score) {
-                        if (!same_cluster and best_score > -1.5) second_score = @floatCast(best_score);
-                        best_score = cell_best;
-                        hit_stem = cell_best_i;
-                        best_col = col;
-                        best_origin_y = y;
-                        best_origin_x = @intFromFloat(cx);
-                    } else if (cell_best > second_score and !same_cluster) {
-                        second_score = cell_best;
-                    }
-                }
+            const r = servant_engine.locateOnGrid(fimg, stems, .{
+                .layout = servant_engine.enhance_finest,
+                .threshold = eye_feat_th,
+                .margin = eye_feat_margin,
+                .require_margin = true,
+                .banned = banned[0..banned_count],
+            }, feat_scratch);
+            best_score = r.score;
+            second_score = r.second;
+            hit_stem = r.stem_idx;
+            if (r.found) {
+                hit_point = .{ .x = r.center_x, .y = r.center_y };
+                ctx.logf("debug", "eye-feature candidate stem={s} score={d:.3} base={d:.3} second={d:.3} region={d} rect=({d:.0},{d:.0},{d:.0},{d:.0}) center=({d},{d}) rows={d}", .{
+                    stem_names[hit_stem], r.score, r.base_score, r.second, r.region, r.rect.x, r.rect.y, r.rect.w, r.rect.h, r.center_x, r.center_y, r.rows_detected,
+                });
+            } else if (r.score > -1.5) {
+                ctx.logf("debug", "eye-feature miss best={d:.3} base={d:.3} second={d:.3} region={d} center=({d},{d}) rows={d}", .{
+                    r.score, r.base_score, r.second, r.region, r.center_x, r.center_y, r.rows_detected,
+                });
             }
-        }
-        // 粗扫(2px)后在最优格附近逐像素精化，拿到真实峰值分数与格原点。
-        if (best_score >= 0.70) {
-            var ry: i32 = @max(dense_y_min, best_origin_y - 2);
-            const ry_end: i32 = @min(dense_y_max, best_origin_y + 2);
-            while (ry <= ry_end) : (ry += 1) {
-                const cx: f64 = dense_x0 + dense_pitch_x * @as(f64, @floatFromInt(best_col));
-                if (!servant_face.fillCellEyeFeature(fimg, cx, @floatFromInt(ry), dense_cell, dense_cell, feat_scratch)) continue;
-                for (stem_feats[0..stem_count], 0..) |feat, si| {
-                    if (feat.len == 0) continue;
-                    const dot = servant_face.cosine(feat_scratch, feat);
-                    if (@as(f64, dot) > best_score) {
-                        best_score = dot;
-                        hit_stem = si;
-                        best_origin_y = ry;
-                    }
-                }
-            }
-        }
-        const margin_ok = second_score <= -1.5 or (best_score - @as(f64, second_score) >= eye_feat_margin);
-        if (best_score >= eye_feat_th and margin_ok) {
-            hit_point = .{
-                .x = best_origin_x + dense_cell_half,
-                .y = best_origin_y + dense_cell_half,
-            };
-            ctx.logf("debug", "eye-feature candidate stem={s} score={d:.3} second={d:.3} cell=({d},{d}) center=({d},{d})", .{
-                stem_names[hit_stem], best_score, second_score, best_origin_x, best_origin_y, hit_point.?.x, hit_point.?.y,
-            });
-        } else if (best_score > -1.5) {
-            ctx.logf("debug", "eye-feature miss best={d:.3} second={d:.3} col={d} cellY={d}", .{
-                best_score, second_score, best_col, best_origin_y,
-            });
         }
         if (hit_point) |c| {
             const stem = stem_names[hit_stem];
-            var allowed = true;
-            if (exp_bonus) {
-                const cell_roi = Rect{ .x = @max(0, c.x - 70), .y = @max(0, c.y + 30), .w = 140, .h = 44 };
-                if (ctx.ocrText(cell_roi)) |text| {
-                    defer ctx.deps.allocator.free(text);
-                    allowed = std.mem.indexOf(u8, text, "EXP") != null or
-                        std.mem.indexOf(u8, text, "Exp") != null or
-                        std.mem.indexOf(u8, text, "获得") != null;
-                } else |_| {
-                    allowed = false;
-                }
-            }
             ctx.logf("debug", "face candidate stem={s} score={d:.3} at ({d},{d})", .{ stem, best_score, c.x, c.y });
-            if (allowed) {
+            {
                 tapDerived(ctx, .{ .x = c.x, .y = c.y, .w = 1, .h = 1 }, 0, 0, "选中目标从者");
                 _ = ctx.sleepMs(1200);
                 if (!refreshOk(ctx)) return false;
@@ -723,7 +655,7 @@ fn selectServant(ctx: *context.Context, catalog: []const tables.ServantListRow, 
                 }
                 // 核验失败：记下该候选坐标避免重复误点，回列表继续下一轮。
                 if (banned_count < banned.len) {
-                    banned[banned_count] = .{ .stem_idx = hit_stem, .x = c.x, .y = c.y };
+                    banned[banned_count] = .{ .x = c.x, .y = c.y };
                     banned_count += 1;
                 }
                 const on_select_page = blk: {
@@ -756,7 +688,15 @@ fn selectServant(ctx: *context.Context, catalog: []const tables.ServantListRow, 
                 }
             }
         }
-        if (exp_bonus) _ = ctx.sleepMs(300);
+        if (exp_bonus) {
+            exp_phase += 1;
+            if (exp_phase < exp_sample_delays_ms.len) {
+                // 同一页换闪烁相位再取一帧，不翻页。
+                _ = ctx.sleepMs(exp_sample_delays_ms[exp_phase]);
+                continue;
+            }
+            exp_phase = 0;
+        }
         const s = vision.toNormalized(600, 560);
         const e = vision.toNormalized(600, 200);
         ctx.swipe(s.x, s.y, e.x, e.y, 800) catch {};
@@ -1426,6 +1366,187 @@ pub fn run(ctx: *context.Context, opts: task_farm.FarmOptions, progress: task_fa
         .enhance => runEnhance(ctx, opts, progress),
         .skill_up, .append_skill => runSkillLike(ctx, opts, progress, mode),
     };
+}
+
+// ---------------------------------------------------------------------------
+// TS 流程（flow:servant_enhance）调用的原子操作：只做识别/单步动作，不含流程判断。
+// 选人状态（黑名单、上一次点击位置）为进程内单任务静态状态，由 reset 清零。
+// ---------------------------------------------------------------------------
+
+const max_pick_bans = 32;
+var pick_bans: [max_pick_bans]Point = undefined;
+var pick_ban_count: usize = 0;
+var pick_last: ?Point = null;
+
+fn banPoint(p: Point) void {
+    if (pick_ban_count < max_pick_bans) {
+        pick_bans[pick_ban_count] = p;
+        pick_ban_count += 1;
+    }
+}
+
+/// 确保当前选择列表为最密档（4x4；头像识别统一定标在最密档）。
+pub fn listDense(ctx: *context.Context) bool {
+    return list_scale.ensureFinestList(ctx);
+}
+
+const PageScan = struct {
+    found: bool = false,
+    stem: usize = 0,
+    score: f64 = -2.0,
+    second: f32 = -2.0,
+    center: Point = .{ .x = 0, .y = 0 },
+};
+
+fn scanPage(
+    fimg: *const vision.RgbaImage,
+    stems: []const servant_engine.TemplateStem,
+    scratch: []f32,
+    banned: []const Point,
+) PageScan {
+    var ban_pts: [max_pick_bans]servant_engine.BanPoint = undefined;
+    const n = @min(banned.len, ban_pts.len);
+    for (banned[0..n], 0..) |b, i| ban_pts[i] = .{ .x = b.x, .y = b.y };
+    const r = servant_engine.locateOnGrid(fimg, stems, .{
+        .layout = servant_engine.enhance_finest,
+        .threshold = eye_feat_th,
+        .margin = eye_feat_margin,
+        .require_margin = true,
+        .banned = ban_pts[0..n],
+    }, scratch);
+    var out = PageScan{ .stem = r.stem_idx, .score = r.score, .second = r.second, .found = r.found };
+    if (r.found) out.center = .{ .x = r.center_x, .y = r.center_y };
+    return out;
+}
+
+/// 在当前从者选择列表（须已是密排）这一页找目标从者并点击中心；找不到返回 false（调用方翻页）。
+/// exp_bonus=true 时按 MaaFgo 的闪烁相位间隔多帧采样（头像「获得EXP」字样会遮挡眼部特征）。
+pub fn servantPick(ctx: *context.Context, servant_id: []const u8, exp_bonus: bool, reset: bool) bool {
+    if (reset) {
+        pick_ban_count = 0;
+        pick_last = null;
+    }
+    _ = tables.getServantList();
+    const row = tables.lookupServantListById(servant_id) orelse {
+        ctx.logf("error", "图鉴表中没有从者 id {s}", .{servant_id});
+        return false;
+    };
+    const alloc = ctx.deps.allocator;
+    var stem_names: [32][]u8 = undefined;
+    var stem_count: usize = 0;
+    {
+        var images = std.mem.splitScalar(u8, row.images_raw, ',');
+        while (images.next()) |stem| {
+            if (stem.len == 0 or stem_count >= stem_names.len) continue;
+            stem_names[stem_count] = std.fmt.allocPrint(alloc, "servant_face_cn/{s}", .{stem}) catch continue;
+            stem_count += 1;
+        }
+    }
+    defer {
+        for (stem_names[0..stem_count]) |nm| alloc.free(nm);
+    }
+    var name_slices: [32][]const u8 = undefined;
+    var name_count: usize = 0;
+    for (stem_names[0..stem_count]) |nm| {
+        name_slices[name_count] = nm;
+        name_count += 1;
+    }
+    const stems = servant_engine.loadTemplateStems(ctx, alloc, name_slices[0..name_count]);
+    defer servant_engine.deinitTemplateStems(alloc, stems);
+    var any_feat = false;
+    for (stems) |s| {
+        if (s.valid) {
+            any_feat = true;
+            break;
+        }
+    }
+    if (!any_feat) {
+        ctx.logf("error", "目标从者 {s} 无可用的眼部特征模板（servant_face_cn/{s}）", .{ row.name, row.images_raw });
+        return false;
+    }
+    const scratch = alloc.alloc(f32, servant_face.color_feature_len) catch return false;
+    defer alloc.free(scratch);
+
+    const single = [_]u64{0};
+    const phases: []const u64 = if (exp_bonus) &exp_sample_delays_ms else &single;
+    for (phases) |delay| {
+        if (delay > 0) _ = ctx.sleepMs(delay);
+        if (ctx.isCancelled()) return false;
+        if (!refreshOk(ctx)) return false;
+        const fimg = ctx.frame() orelse return false;
+        const r = scanPage(fimg, stems, scratch, pick_bans[0..pick_ban_count]);
+        if (!r.found) continue;
+        ctx.logf("info", "选人候选 {s} stem={s} score={d:.3} second={d:.3} at ({d},{d})", .{
+            row.name, stem_names[r.stem], r.score, r.second, r.center.x, r.center.y,
+        });
+        tapDerived(ctx, .{ .x = r.center.x, .y = r.center.y, .w = 1, .h = 1 }, 0, 0, "选中目标从者");
+        pick_last = r.center;
+        _ = ctx.sleepMs(1200);
+        return true;
+    }
+    return false;
+}
+
+/// 核验当前已选中的是目标从者：强化页已选（无「+」）、等级可读、HP/ATK 与数值表某级一致。
+/// 失败时把最近一次点击位置加入黑名单。
+pub fn servantVerify(ctx: *context.Context, servant_id: []const u8) bool {
+    _ = tables.getServantList();
+    const row = tables.lookupServantListById(servant_id) orelse {
+        ctx.logf("error", "图鉴表中没有从者 id {s}", .{servant_id});
+        return false;
+    };
+    const alloc = ctx.deps.allocator;
+    const stats_rows = tables.loadServantStats(alloc) catch {
+        ctx.log("error", "从者数值表加载失败，身份核验 fail-closed");
+        return false;
+    };
+    defer alloc.free(stats_rows);
+    if (!refreshOk(ctx)) return false;
+    const lvl_now = ocrLevel(ctx, level_number_roi) orelse 0;
+    const level_ok = lvl_now >= 1 or hit(ctx, "enhance/complete_mark", full);
+    const plus_present = hit(ctx, "enhance/servant_select_plus", Rect{ .x = 0, .y = 80, .w = 430, .h = 630 });
+    var stats_ok = false;
+    if (lvl_now >= 1) {
+        if (tables.findServantStats(stats_rows, row.id)) |srow| {
+            const hp_exp = tables.statAtLevel(srow.hp_raw, lvl_now);
+            const atk_exp = tables.statAtLevel(srow.atk_raw, lvl_now);
+            if (hp_exp != null and atk_exp != null) {
+                var hp_buf: [32]u8 = undefined;
+                var atk_buf: [32]u8 = undefined;
+                const hp_need = std.fmt.bufPrint(&hp_buf, "{d}", .{hp_exp.?}) catch "";
+                const atk_need = std.fmt.bufPrint(&atk_buf, "{d}", .{atk_exp.?}) catch "";
+                var attempt: usize = 0;
+                while (attempt < 3 and !stats_ok and hp_need.len > 0 and atk_need.len > 0) : (attempt += 1) {
+                    if (attempt > 0) {
+                        _ = ctx.sleepMs(500);
+                        if (!refreshOk(ctx)) break;
+                    }
+                    const t = ctx.ocrTextUpscaled(Rect{ .x = 400, .y = 530, .w = 400, .h = 50 }, 3) catch break;
+                    defer alloc.free(t);
+                    const digits = alloc.alloc(u8, t.len) catch break;
+                    defer alloc.free(digits);
+                    var dn: usize = 0;
+                    for (t) |ch| {
+                        if (ch >= '0' and ch <= '9') {
+                            digits[dn] = ch;
+                            dn += 1;
+                        }
+                    }
+                    const dview = digits[0..dn];
+                    ctx.logf("debug", "verify stats lv={d} hp_exp={d} atk_exp={d} digits=[{s}]", .{ lvl_now, hp_exp.?, atk_exp.?, dview });
+                    stats_ok = digitsContainFuzzy(dview, hp_need) and digitsContainFuzzy(dview, atk_need);
+                }
+            }
+        }
+    }
+    const ok = level_ok and !plus_present and stats_ok;
+    if (ok) {
+        ctx.logf("info", "已选中目标从者 {s}（Lv.{d}，数值核验通过）", .{ row.name, lvl_now });
+    } else {
+        ctx.logf("warn", "从者核验未通过 {s}: level_ok={} plus_present={} stats_ok={}（Lv.{d}）", .{ row.name, level_ok, plus_present, stats_ok, lvl_now });
+        if (pick_last) |p| banPoint(p);
+    }
+    return ok;
 }
 
 test "task_enhance 任务 id" {

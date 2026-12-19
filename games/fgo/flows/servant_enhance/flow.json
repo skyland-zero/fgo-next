@@ -1,0 +1,64 @@
+{
+  "title": "强化从者（TS）",
+  "description": "TS 驱动的从者强化：导航到强化菜单、滚动条回顶、观察从者强化入口横幅（经验加成/量子减免/大成功概率与剩余时间）并缓存、进入从者强化页。选人与强化循环按阶段迁移，当前阶段见 docs/flows.md。",
+  "group": "日常行为",
+  "options": [
+    {
+      "key": "stop_after",
+      "label": "执行到哪一步停止",
+      "type": "select",
+      "default": "all",
+      "choices": [
+        "campaign",
+        "enter",
+        "select",
+        "all"
+      ]
+    },
+    {
+      "key": "servant_id",
+      "label": "目标从者ID（留空=沿用当前已选）",
+      "type": "text",
+      "default": ""
+    },
+    {
+      "key": "campaign_watch_ms",
+      "label": "入口横幅观察时长(ms)",
+      "type": "number",
+      "default": "12000"
+    },
+    {
+      "key": "exp_bonus",
+      "label": "经验加成头像采样",
+      "type": "select",
+      "default": "auto",
+      "choices": [
+        "auto",
+        "on",
+        "off"
+      ]
+    }
+  ],
+  "capabilities": {
+    "templates": [
+      "enhance/",
+      "scrollbar/",
+      "inventory/",
+      "bond_fill/",
+      "menu"
+    ],
+    "native_tasks": [
+      "fgo.enhance-campaign-save",
+      "fgo.list-dense",
+      "fgo.servant-pick",
+      "fgo.servant-verify"
+    ],
+    "ocr": true,
+    "limits": {
+      "memory_mb": 32,
+      "stack_kb": 256,
+      "max_run_ms": 3600000,
+      "checkpoint_bytes": 16384
+    }
+  }
+}
