@@ -1369,90 +1369,72 @@ pub fn run(ctx: *context.Context, opts: task_farm.FarmOptions, progress: task_fa
 }
 
 // ---------------------------------------------------------------------------
-// TS 流程（flow:servant_enhance）调用的原子操作：只做识别/单步动作，不含流程判断。
-// 选人状态（黑名单、上一次点击位置）为进程内单任务静态状态，由 reset 清零。
+// TS 流程（flow:servant_enhance）调用的只读查询：只做识别/数据查询，不点击、不改状态。
+// 头像特征模板按 servant_id 缓存（进程内，切换目标时释放旧缓存），避免翻页时反复解码 PNG。
 // ---------------------------------------------------------------------------
 
-const max_pick_bans = 32;
-var pick_bans: [max_pick_bans]Point = undefined;
-var pick_ban_count: usize = 0;
-var pick_last: ?Point = null;
-
-fn banPoint(p: Point) void {
-    if (pick_ban_count < max_pick_bans) {
-        pick_bans[pick_ban_count] = p;
-        pick_ban_count += 1;
-    }
-}
-
-/// 确保当前选择列表为最密档（4x4；头像识别统一定标在最密档）。
-pub fn listDense(ctx: *context.Context) bool {
-    return list_scale.ensureFinestList(ctx);
-}
-
-const PageScan = struct {
-    found: bool = false,
-    stem: usize = 0,
-    score: f64 = -2.0,
-    second: f32 = -2.0,
-    center: Point = .{ .x = 0, .y = 0 },
+const LocateStemCache = struct {
+    id_buf: [32]u8 = undefined,
+    id_len: usize = 0,
+    stem_names: [32][]u8 = undefined,
+    stem_count: usize = 0,
+    stems: []servant_engine.TemplateStem = &.{},
+    loaded: bool = false,
 };
 
-fn scanPage(
-    fimg: *const vision.RgbaImage,
-    stems: []const servant_engine.TemplateStem,
-    scratch: []f32,
-    banned: []const Point,
-) PageScan {
-    var ban_pts: [max_pick_bans]servant_engine.BanPoint = undefined;
-    const n = @min(banned.len, ban_pts.len);
-    for (banned[0..n], 0..) |b, i| ban_pts[i] = .{ .x = b.x, .y = b.y };
-    const r = servant_engine.locateOnGrid(fimg, stems, .{
-        .layout = servant_engine.enhance_finest,
-        .threshold = eye_feat_th,
-        .margin = eye_feat_margin,
-        .require_margin = true,
-        .banned = ban_pts[0..n],
-    }, scratch);
-    var out = PageScan{ .stem = r.stem_idx, .score = r.score, .second = r.second, .found = r.found };
-    if (r.found) out.center = .{ .x = r.center_x, .y = r.center_y };
-    return out;
+var locate_cache: LocateStemCache = .{};
+
+fn ensureLocateCache(ctx: *context.Context, row: *const tables.ServantListRow) ?*LocateStemCache {
+    if (locate_cache.loaded and std.mem.eql(u8, locate_cache.id_buf[0..locate_cache.id_len], row.id)) {
+        return &locate_cache;
+    }
+    const alloc = ctx.deps.allocator;
+    for (locate_cache.stem_names[0..locate_cache.stem_count]) |nm| alloc.free(nm);
+    locate_cache.stem_count = 0;
+    if (locate_cache.loaded) {
+        servant_engine.deinitTemplateStems(alloc, locate_cache.stems);
+        locate_cache.stems = &.{};
+    }
+    locate_cache.loaded = false;
+    if (row.id.len == 0 or row.id.len > locate_cache.id_buf.len) return null;
+    @memcpy(locate_cache.id_buf[0..row.id.len], row.id);
+    locate_cache.id_len = row.id.len;
+    var images = std.mem.splitScalar(u8, row.images_raw, ',');
+    while (images.next()) |stem| {
+        if (stem.len == 0 or locate_cache.stem_count >= locate_cache.stem_names.len) continue;
+        locate_cache.stem_names[locate_cache.stem_count] = std.fmt.allocPrint(alloc, "servant_face_cn/{s}", .{stem}) catch continue;
+        locate_cache.stem_count += 1;
+    }
+    var name_slices: [32][]const u8 = undefined;
+    for (locate_cache.stem_names[0..locate_cache.stem_count], 0..) |nm, i| name_slices[i] = nm;
+    locate_cache.stems = servant_engine.loadTemplateStems(ctx, alloc, name_slices[0..locate_cache.stem_count]);
+    locate_cache.loaded = true;
+    return &locate_cache;
 }
 
-/// 在当前从者选择列表（须已是密排）这一页找目标从者并点击中心；找不到返回 false（调用方翻页）。
-/// exp_bonus=true 时按 MaaFgo 的闪烁相位间隔多帧采样（头像「获得EXP」字样会遮挡眼部特征）。
-pub fn servantPick(ctx: *context.Context, servant_id: []const u8, exp_bonus: bool, reset: bool) bool {
-    if (reset) {
-        pick_ban_count = 0;
-        pick_last = null;
-    }
+fn appendQuery(ctx: *context.Context, out: *std.ArrayList(u8), text: []const u8) bool {
+    out.appendSlice(ctx.deps.allocator, text) catch return false;
+    return true;
+}
+
+fn appendQueryFmt(ctx: *context.Context, out: *std.ArrayList(u8), comptime fmt: []const u8, args: anytype) bool {
+    const s = std.fmt.allocPrint(ctx.deps.allocator, fmt, args) catch return false;
+    defer ctx.deps.allocator.free(s);
+    return appendQuery(ctx, out, s);
+}
+
+/// 头像定位（单帧、只读）：args {servant_id, banned?:[{x,y}], layout?: "enhance"|"formation"}
+/// 输出 JSON {found, score, second, margin, stem, region, center:{x,y}, rect:{x,y,w,h}, rows_detected, hitId?}
+pub fn servantLocateQuery(ctx: *context.Context, servant_id: []const u8, banned: []const servant_engine.BanPoint, layout_name: []const u8, out: *std.ArrayList(u8)) bool {
     _ = tables.getServantList();
     const row = tables.lookupServantListById(servant_id) orelse {
         ctx.logf("error", "图鉴表中没有从者 id {s}", .{servant_id});
         return false;
     };
     const alloc = ctx.deps.allocator;
-    var stem_names: [32][]u8 = undefined;
-    var stem_count: usize = 0;
-    {
-        var images = std.mem.splitScalar(u8, row.images_raw, ',');
-        while (images.next()) |stem| {
-            if (stem.len == 0 or stem_count >= stem_names.len) continue;
-            stem_names[stem_count] = std.fmt.allocPrint(alloc, "servant_face_cn/{s}", .{stem}) catch continue;
-            stem_count += 1;
-        }
-    }
-    defer {
-        for (stem_names[0..stem_count]) |nm| alloc.free(nm);
-    }
-    var name_slices: [32][]const u8 = undefined;
-    var name_count: usize = 0;
-    for (stem_names[0..stem_count]) |nm| {
-        name_slices[name_count] = nm;
-        name_count += 1;
-    }
-    const stems = servant_engine.loadTemplateStems(ctx, alloc, name_slices[0..name_count]);
-    defer servant_engine.deinitTemplateStems(alloc, stems);
+    const cache = ensureLocateCache(ctx, row) orelse return false;
+    const stems = cache.stems;
+    const stem_names = cache.stem_names;
     var any_feat = false;
     for (stems) |s| {
         if (s.valid) {
@@ -1466,30 +1448,39 @@ pub fn servantPick(ctx: *context.Context, servant_id: []const u8, exp_bonus: boo
     }
     const scratch = alloc.alloc(f32, servant_face.color_feature_len) catch return false;
     defer alloc.free(scratch);
-
-    const single = [_]u64{0};
-    const phases: []const u64 = if (exp_bonus) &exp_sample_delays_ms else &single;
-    for (phases) |delay| {
-        if (delay > 0) _ = ctx.sleepMs(delay);
-        if (ctx.isCancelled()) return false;
-        if (!refreshOk(ctx)) return false;
-        const fimg = ctx.frame() orelse return false;
-        const r = scanPage(fimg, stems, scratch, pick_bans[0..pick_ban_count]);
-        if (!r.found) continue;
-        ctx.logf("info", "选人候选 {s} stem={s} score={d:.3} second={d:.3} at ({d},{d})", .{
-            row.name, stem_names[r.stem], r.score, r.second, r.center.x, r.center.y,
+    if (!refreshOk(ctx)) return false;
+    const fimg = ctx.frame() orelse return false;
+    const layout = if (std.mem.eql(u8, layout_name, "formation")) servant_engine.formation_finest else servant_engine.enhance_finest;
+    const r = servant_engine.locateOnGrid(fimg, stems, .{
+        .layout = layout,
+        .threshold = eye_feat_th,
+        .margin = eye_feat_margin,
+        .require_margin = true,
+        .banned = banned,
+    }, scratch);
+    const margin = r.score - r.second;
+    if (r.found) {
+        ctx.logf("info", "从者定位命中 {s} stem={s} score={d:.3} second={d:.3} at ({d},{d})", .{
+            row.name, stem_names[r.stem_idx], r.score, r.second, r.center_x, r.center_y,
         });
-        tapDerived(ctx, .{ .x = r.center.x, .y = r.center.y, .w = 1, .h = 1 }, 0, 0, "选中目标从者");
-        pick_last = r.center;
-        _ = ctx.sleepMs(1200);
-        return true;
     }
-    return false;
+    if (!appendQueryFmt(ctx, out, "{{\"found\":{},\"score\":{d:.6},\"second\":{d:.6},\"margin\":{d:.6},\"stem\":{d},\"region\":{d},\"center\":{{\"x\":{d},\"y\":{d}}},\"rect\":{{\"x\":{d:.2},\"y\":{d:.2},\"w\":{d:.2},\"h\":{d:.2}}},\"rows_detected\":{d}", .{
+        r.found, r.score, r.second, margin, r.stem_idx, r.region, r.center_x, r.center_y, r.rect.x, r.rect.y, r.rect.w, r.rect.h, r.rows_detected,
+    })) return false;
+    if (r.found) {
+        const cw: i32 = @intFromFloat(@round(r.rect.w));
+        const ch: i32 = @intFromFloat(@round(r.rect.h));
+        const hit_id = ctx.registerFlowHit(stem_names[r.stem_idx], @floatCast(r.score), r.center_x, r.center_y, cw, ch);
+        if (hit_id) |id| {
+            if (!appendQueryFmt(ctx, out, ",\"hitId\":{d}", .{id})) return false;
+        }
+    }
+    return appendQuery(ctx, out, "}");
 }
 
-/// 核验当前已选中的是目标从者：强化页已选（无「+」）、等级可读、HP/ATK 与数值表某级一致。
-/// 失败时把最近一次点击位置加入黑名单。
-pub fn servantVerify(ctx: *context.Context, servant_id: []const u8) bool {
+/// 身份核验（只读）：args {servant_id}
+/// 输出 JSON {ok, level, level_ok, plus_present, stats_ok, expected_hp?, expected_atk?}
+pub fn servantVerifyQuery(ctx: *context.Context, servant_id: []const u8, out: *std.ArrayList(u8)) bool {
     _ = tables.getServantList();
     const row = tables.lookupServantListById(servant_id) orelse {
         ctx.logf("error", "图鉴表中没有从者 id {s}", .{servant_id});
@@ -1506,11 +1497,15 @@ pub fn servantVerify(ctx: *context.Context, servant_id: []const u8) bool {
     const level_ok = lvl_now >= 1 or hit(ctx, "enhance/complete_mark", full);
     const plus_present = hit(ctx, "enhance/servant_select_plus", Rect{ .x = 0, .y = 80, .w = 430, .h = 630 });
     var stats_ok = false;
+    var expected_hp: ?i64 = null;
+    var expected_atk: ?i64 = null;
     if (lvl_now >= 1) {
         if (tables.findServantStats(stats_rows, row.id)) |srow| {
             const hp_exp = tables.statAtLevel(srow.hp_raw, lvl_now);
             const atk_exp = tables.statAtLevel(srow.atk_raw, lvl_now);
             if (hp_exp != null and atk_exp != null) {
+                expected_hp = hp_exp;
+                expected_atk = atk_exp;
                 var hp_buf: [32]u8 = undefined;
                 var atk_buf: [32]u8 = undefined;
                 const hp_need = std.fmt.bufPrint(&hp_buf, "{d}", .{hp_exp.?}) catch "";
@@ -1544,9 +1539,25 @@ pub fn servantVerify(ctx: *context.Context, servant_id: []const u8) bool {
         ctx.logf("info", "已选中目标从者 {s}（Lv.{d}，数值核验通过）", .{ row.name, lvl_now });
     } else {
         ctx.logf("warn", "从者核验未通过 {s}: level_ok={} plus_present={} stats_ok={}（Lv.{d}）", .{ row.name, level_ok, plus_present, stats_ok, lvl_now });
-        if (pick_last) |p| banPoint(p);
     }
-    return ok;
+    if (!appendQueryFmt(ctx, out, "{{\"ok\":{},\"level\":{d},\"level_ok\":{},\"plus_present\":{},\"stats_ok\":{}", .{ ok, lvl_now, level_ok, plus_present, stats_ok })) return false;
+    if (expected_hp) |v| {
+        if (!appendQueryFmt(ctx, out, ",\"expected_hp\":{d}", .{v})) return false;
+    }
+    if (expected_atk) |v| {
+        if (!appendQueryFmt(ctx, out, ",\"expected_atk\":{d}", .{v})) return false;
+    }
+    return appendQuery(ctx, out, "}");
+}
+
+/// 只读数据查询：args {servant_id} -> {id, name, class, rarity}
+pub fn servantInfoQuery(ctx: *context.Context, servant_id: []const u8, out: *std.ArrayList(u8)) bool {
+    _ = tables.getServantList();
+    const row = tables.lookupServantListById(servant_id) orelse {
+        ctx.logf("error", "图鉴表中没有从者 id {s}", .{servant_id});
+        return false;
+    };
+    return appendQueryFmt(ctx, out, "{{\"id\":\"{s}\",\"name\":\"{s}\",\"class\":\"{s}\",\"rarity\":{d}}}", .{ row.id, row.name, row.class, row.rarity });
 }
 
 test "task_enhance 任务 id" {

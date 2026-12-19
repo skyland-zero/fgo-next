@@ -13,11 +13,10 @@ pub const task_meta = [_]fgo.flow_native_registry.TaskMeta{
     .{ .id = "fgo.login", .title = "登录", .description = "启动游戏并推进公告/更新到主界面；argsJson 可选 {pkg,timeout_ms}" },
     .{ .id = "fgo.daily-fp", .title = "每日免费友情池", .description = "执行每日免费友情池抽卡（复用 task_daily.runFp）" },
     .{ .id = "fgo.battle-once", .title = "单场战斗", .description = "从当前战斗界面打完一场（复用 task_farm.fightOnceFull）；每回合开始前调用流程 hooks.onTurn，argsJson 可选 {strategy,max_turns,profile}" },
-    .{ .id = "fgo.rankup-battle", .title = "强化任务编队战斗", .description = "从当前画面完成 AP/苹果、助战、编队、开战并执行 Zig 自动战斗，战斗结束到达结算画面立即返回（不结算）；argsJson 兼容 farm/interlude 选项，可带 quest_title 用于 TS 策略匹配" },
-    .{ .id = "fgo.enhance-campaign-save", .title = "保存强化活动缓存", .description = "把 argsJson（JSON 对象，如从者强化入口横幅的活动类型/剩余时间/过期时间）原子写入 %LOCALAPPDATA%\\automation\\enhance_campaigns.json；覆盖写，不读取" },
-    .{ .id = "fgo.list-dense", .title = "选择列表切密排", .description = "确保当前从者/礼装选择列表为最密档 4x4（点击左下角缩放按钮直到 inventory/icon_scale_small 精确命中）；确认不了返回失败" },
-    .{ .id = "fgo.servant-pick", .title = "列表选从者（单页）", .description = "在密排从者选择列表当前页按头像眼部特征找目标从者并点击；argsJson {servant_id, exp_bonus?, reset?}；本页没有返回失败（由流程翻页）；exp_bonus 按闪烁相位多帧采样；reset 清空黑名单" },
-    .{ .id = "fgo.servant-verify", .title = "核验已选从者", .description = "核验强化页当前已选从者就是目标：已选（无+框）、等级可读、HP/ATK 与数值表某级一致；argsJson {servant_id}；失败会把最近一次点击位置加入选人黑名单" },
+    .{ .id = "fgo.quest-battle", .title = "关卡编队战斗", .description = "从当前画面完成 AP/苹果、助战、编队、开战并执行 Zig 自动战斗，战斗结束到达结算画面立即返回（不结算）；argsJson 兼容 farm/interlude 选项，可带 quest_title 用于 TS 策略匹配" },
+    .{ .id = "fgo.servant-locate", .title = "头像定位（只读查询）", .description = "在从者选择列表当前帧按头像眼部特征定位目标从者；argsJson {servant_id, banned?:[{x,y}], layout?:\"enhance\"|\"formation\"}；返回 JSON {found,score,second,margin,stem,region,center,rect,rows_detected,hitId?}；不点击不改状态" },
+    .{ .id = "fgo.servant-verify", .title = "核验已选从者（只读查询）", .description = "核验强化页当前已选从者就是目标：已选（无+框）、等级可读、HP/ATK 与数值表某级一致；argsJson {servant_id}；返回 JSON {ok,level,level_ok,plus_present,stats_ok,expected_hp?,expected_atk?}；不点击不改状态" },
+    .{ .id = "fgo.servant-info", .title = "从者图鉴数据（只读查询）", .description = "按图鉴 id 返回从者静态数据；argsJson {servant_id}；返回 JSON {id,name,class,rarity}" },
 };
 
 pub fn getTaskMeta() []const fgo.flow_native_registry.TaskMeta {
@@ -31,8 +30,8 @@ pub fn install(host: *fgo.GameHost) void {
 }
 
 pub fn register(host: *fgo.GameHost) void {
-    const handlers = [_]fgo.flow_native_registry.Handler{ runLogin, runDailyFp, runBattleOnce, runRankupBattle, runEnhanceCampaignSave, runListDense, runServantPick, runServantVerify };
-    inline for (task_meta, handlers) |m, h| {
+    const handlers = [_]fgo.flow_native_registry.Handler{ runLogin, runDailyFp, runBattleOnce, runQuestBattle };
+    inline for (task_meta[0..4], handlers) |m, h| {
         host.registerNativeTask(.{
             .id = m.id,
             .title = m.title,
@@ -40,6 +39,24 @@ pub fn register(host: *fgo.GameHost) void {
             .run = h,
         });
     }
+    host.registerNativeTask(.{
+        .id = task_meta[4].id,
+        .title = task_meta[4].title,
+        .description = task_meta[4].description,
+        .query = runServantLocateQuery,
+    });
+    host.registerNativeTask(.{
+        .id = task_meta[5].id,
+        .title = task_meta[5].title,
+        .description = task_meta[5].description,
+        .query = runServantVerifyQuery,
+    });
+    host.registerNativeTask(.{
+        .id = task_meta[6].id,
+        .title = task_meta[6].title,
+        .description = task_meta[6].description,
+        .query = runServantInfoQuery,
+    });
     tasks.register(host);
 }
 
@@ -76,80 +93,78 @@ fn runLogin(ctx: *fgo.context.Context, args_json: []const u8) bool {
     return core.task_login.run(ctx, .{ .pkg = pkg, .timeout_ms = timeout_ms });
 }
 
-fn runEnhanceCampaignSave(ctx: *fgo.context.Context, args_json: []const u8) bool {
-    const alloc = ctx.deps.allocator;
-    const io = ctx.deps.io;
-    var arena = std.heap.ArenaAllocator.init(alloc);
+fn runServantLocateQuery(ctx: *fgo.context.Context, args_json: []const u8, out: *std.ArrayList(u8)) bool {
+    var arena = std.heap.ArenaAllocator.init(ctx.deps.allocator);
     defer arena.deinit();
     const parsed = std.json.parseFromSlice(std.json.Value, arena.allocator(), args_json, .{}) catch {
-        ctx.log("error", "fgo.enhance-campaign-save: argsJson 不是合法 JSON");
+        ctx.log("error", "fgo.servant-locate: argsJson 不是合法 JSON");
         return false;
     };
     if (parsed.value != .object) {
-        ctx.log("error", "fgo.enhance-campaign-save: argsJson 必须是 JSON 对象");
+        ctx.log("error", "fgo.servant-locate: argsJson 必须是 JSON 对象");
         return false;
     }
-    const path = fgo.app_paths.localDataPath(alloc, "enhance_campaigns.json") catch {
-        ctx.log("error", "fgo.enhance-campaign-save: 数据目录不可用");
-        return false;
-    };
-    defer alloc.free(path);
-    if (std.fs.path.dirname(path)) |dir_path| {
-        std.Io.Dir.cwd().createDirPath(io, dir_path) catch {};
-    }
-    const tmp = std.fmt.allocPrint(alloc, "{s}.tmp", .{path}) catch return false;
-    defer alloc.free(tmp);
-    var file = std.Io.Dir.cwd().createFile(io, tmp, .{}) catch |err| {
-        ctx.logf("error", "fgo.enhance-campaign-save: 创建临时文件失败 {s}", .{@errorName(err)});
-        return false;
-    };
-    file.writeStreamingAll(io, args_json) catch |err| {
-        file.close(io);
-        ctx.logf("error", "fgo.enhance-campaign-save: 写入失败 {s}", .{@errorName(err)});
-        return false;
-    };
-    file.close(io);
-    const cwd = std.Io.Dir.cwd();
-    cwd.rename(tmp, cwd, path, io) catch |err| {
-        ctx.logf("error", "fgo.enhance-campaign-save: 重命名失败 {s}", .{@errorName(err)});
-        return false;
-    };
-    ctx.logf("info", "强化活动缓存已写入 {s}", .{path});
-    return true;
-}
-
-fn runListDense(ctx: *fgo.context.Context, args_json: []const u8) bool {
-    _ = args_json;
-    return core.task_enhance.listDense(ctx);
-}
-
-fn runServantPick(ctx: *fgo.context.Context, args_json: []const u8) bool {
-    var arena = std.heap.ArenaAllocator.init(ctx.deps.allocator);
-    defer arena.deinit();
-    const parsed = std.json.parseFromSlice(std.json.Value, arena.allocator(), args_json, .{}) catch return false;
-    if (parsed.value != .object) return false;
     const o = parsed.value.object;
-    const id = if (o.get("servant_id")) |v| (if (v == .string) v.string else "") else "";
-    if (id.len == 0) {
-        ctx.log("error", "fgo.servant-pick: 缺少 servant_id");
+    const id_v = o.get("servant_id") orelse {
+        ctx.log("error", "fgo.servant-locate: 缺少 servant_id");
+        return false;
+    };
+    if (id_v != .string or id_v.string.len == 0) {
+        ctx.log("error", "fgo.servant-locate: servant_id 必须是非空字符串");
         return false;
     }
-    const exp_bonus = if (o.get("exp_bonus")) |v| (v == .bool and v.bool) else false;
-    const reset = if (o.get("reset")) |v| (v == .bool and v.bool) else false;
-    return core.task_enhance.servantPick(ctx, id, exp_bonus, reset);
+    var banned: [32]core.servant_engine.BanPoint = undefined;
+    var ban_n: usize = 0;
+    if (o.get("banned")) |bv| {
+        if (bv == .array) {
+            for (bv.array.items) |item| {
+                if (ban_n >= banned.len) break;
+                if (item != .object) continue;
+                const xv = item.object.get("x") orelse continue;
+                const yv = item.object.get("y") orelse continue;
+                if (xv != .integer or yv != .integer) continue;
+                banned[ban_n] = .{ .x = @intCast(xv.integer), .y = @intCast(yv.integer) };
+                ban_n += 1;
+            }
+        }
+    }
+    var layout_name: []const u8 = "enhance";
+    if (o.get("layout")) |lv| {
+        if (lv == .string) layout_name = lv.string;
+    }
+    return core.task_enhance.servantLocateQuery(ctx, id_v.string, banned[0..ban_n], layout_name, out);
 }
 
-fn runServantVerify(ctx: *fgo.context.Context, args_json: []const u8) bool {
+fn runServantVerifyQuery(ctx: *fgo.context.Context, args_json: []const u8, out: *std.ArrayList(u8)) bool {
     var arena = std.heap.ArenaAllocator.init(ctx.deps.allocator);
     defer arena.deinit();
-    const parsed = std.json.parseFromSlice(std.json.Value, arena.allocator(), args_json, .{}) catch return false;
+    const parsed = std.json.parseFromSlice(std.json.Value, arena.allocator(), args_json, .{}) catch {
+        ctx.log("error", "fgo.servant-verify: argsJson 不是合法 JSON");
+        return false;
+    };
     if (parsed.value != .object) return false;
-    const id = if (parsed.value.object.get("servant_id")) |v| (if (v == .string) v.string else "") else "";
-    if (id.len == 0) {
+    const id_v = parsed.value.object.get("servant_id") orelse {
         ctx.log("error", "fgo.servant-verify: 缺少 servant_id");
         return false;
-    }
-    return core.task_enhance.servantVerify(ctx, id);
+    };
+    if (id_v != .string or id_v.string.len == 0) return false;
+    return core.task_enhance.servantVerifyQuery(ctx, id_v.string, out);
+}
+
+fn runServantInfoQuery(ctx: *fgo.context.Context, args_json: []const u8, out: *std.ArrayList(u8)) bool {
+    var arena = std.heap.ArenaAllocator.init(ctx.deps.allocator);
+    defer arena.deinit();
+    const parsed = std.json.parseFromSlice(std.json.Value, arena.allocator(), args_json, .{}) catch {
+        ctx.log("error", "fgo.servant-info: argsJson 不是合法 JSON");
+        return false;
+    };
+    if (parsed.value != .object) return false;
+    const id_v = parsed.value.object.get("servant_id") orelse {
+        ctx.log("error", "fgo.servant-info: 缺少 servant_id");
+        return false;
+    };
+    if (id_v != .string or id_v.string.len == 0) return false;
+    return core.task_enhance.servantInfoQuery(ctx, id_v.string, out);
 }
 
 fn runDailyFp(ctx: *fgo.context.Context, args_json: []const u8) bool {
@@ -159,17 +174,17 @@ fn runDailyFp(ctx: *fgo.context.Context, args_json: []const u8) bool {
 
 fn ignoreProgress(_: *anyopaque, _: []const u8, _: i64) void {}
 
-fn runRankupBattle(ctx: *fgo.context.Context, args_json: []const u8) bool {
+fn runQuestBattle(ctx: *fgo.context.Context, args_json: []const u8) bool {
     var arena = std.heap.ArenaAllocator.init(ctx.deps.allocator);
     defer arena.deinit();
     const opts = tasks.parseFarmOptions(arena.allocator(), args_json) catch {
-        ctx.log("error", "fgo.rankup-battle: argsJson 不是合法 JSON 对象");
+        ctx.log("error", "fgo.quest-battle: argsJson 不是合法 JSON 对象");
         return false;
     };
     var dummy: u8 = 0;
     const progress = core.task_farm.Progress{ .ptr = &dummy, .set = ignoreProgress };
     const res = core.task_interlude.runBattleOnly(ctx, opts, opts.quest_title, progress);
-    ctx.logf("info", "fgo.rankup-battle 结束: {s}", .{@tagName(res)});
+    ctx.logf("info", "fgo.quest-battle 结束: {s}", .{@tagName(res)});
     return res == .won;
 }
 

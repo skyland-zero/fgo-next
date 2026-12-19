@@ -117,6 +117,7 @@ OpenCode（`opencode.json`）：
 - 状态：`running` / `stopping` / `succeeded` / `failed` / `cancelled`（后三者终态）
 - 字段：`phase`、`progress`、`error`、`started_at`、`finished_at`、`updated_at` 及 `*_epoch`、`artifact_directory`、`run_log_path`、`status_path`、可选 `screenshot_path`
 - 任务运行期间调用的 `screenshot` 写入该 run 的 `screenshots/`；`failed`/`cancelled` 终态时 watcher 尝试再抓一张现场图保存为 `last.jpg` 并记入 `screenshot_path`
+- TS 流程任务（`flow:servant_enhance` / `flow:mail`）的选项直接作为 `start_task` 参数传入（如 `stop_after` / `servant_id` / `material_mode` / `target_level` / `max_rounds` / `stop_at_cap` / `tidy_giftbox`；`flow:mail` 的 `mode` / `max_stack` / `dry_run` 等，完整列表见 `list_flows` 的 `options`）。`dry_run=true` 只导航/筛选/扫描不领取，可用于安全验证。
 - 空闲时调用的 `screenshot` 写入 `observations/`
 
 产物默认保留 **7 天**，MCP 调用时最多每小时清理一次过期的已完成 run 目录（只处理 `runs/` 下纯数字目录且 `status.json` 状态为终态、`finished_at_epoch` 过期的记录，不删除未知文件）。

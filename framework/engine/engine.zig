@@ -311,7 +311,24 @@ pub const Engine = struct {
             ctx.logf("warn", "native 任务不可用: {s}", .{task_id});
             return false;
         };
-        return def.run(ctx, args_json);
+        const run = def.run orelse {
+            ctx.logf("warn", "native 任务没有执行体: {s}", .{task_id});
+            return false;
+        };
+        return run(ctx, args_json);
+    }
+
+    fn nativeQueryAdapter(ptr: *anyopaque, ctx: *context_mod.Context, task_id: []const u8, args_json: []const u8, out: *std.ArrayList(u8)) bool {
+        const eng: *Engine = @ptrCast(@alignCast(ptr));
+        const def = eng.native_tasks.find(task_id) orelse {
+            ctx.logf("warn", "native 查询不可用: {s}", .{task_id});
+            return false;
+        };
+        const query = def.query orelse {
+            ctx.logf("warn", "native 任务不支持查询: {s}", .{task_id});
+            return false;
+        };
+        return query(ctx, args_json, out);
     }
 
     /// 设置 TS 流程源码/产物目录。仅应在启动任务前调用。
@@ -613,6 +630,8 @@ pub const Engine = struct {
             .perf = &self.perf_counters,
             .native_run_fn = nativeRunAdapter,
             .native_run_ptr = self,
+            .native_query_fn = nativeQueryAdapter,
+            .native_query_ptr = self,
         });
         if (self.context_init) |ci| ci.init_fn(ci.ptr, &ctx);
         return ctx;
@@ -1998,6 +2017,7 @@ pub const Engine = struct {
                 limits,
                 snap.manifest.templates,
                 snap.manifest.native_tasks,
+                snap.manifest.data,
                 snap.manifest.ocr,
                 flow_opts,
                 resume_state,

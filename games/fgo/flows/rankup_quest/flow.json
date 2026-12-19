@@ -154,6 +154,7 @@
       "attack",
       "apempty",
       "menu",
+      "networkerror",
       "后退按钮",
       "arts",
       "quick",
@@ -163,7 +164,7 @@
       "lottery/draw100_help_close_cn"
     ],
     "native_tasks": [
-      "fgo.rankup-battle"
+      "fgo.quest-battle"
     ],
     "ocr": true,
     "limits": {

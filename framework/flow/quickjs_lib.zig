@@ -16,7 +16,7 @@ extern "kernel32" fn GetProcAddress(hModule: HANDLE, lpProcName: [*:0]const u8) 
 extern "kernel32" fn GetModuleFileNameW(hModule: ?HANDLE, lpFilename: [*]u16, nSize: u32) u32;
 
 const LOAD_WITH_ALTERED_SEARCH_PATH: u32 = 0x0000_0008;
-pub const expected_abi_version: u32 = 6;
+pub const expected_abi_version: u32 = 7;
 
 pub const FlowVm = opaque {};
 pub const FlowValidator = opaque {};
@@ -38,6 +38,13 @@ pub const Host = extern struct {
     image_stats_fn: ?*const fn (?*anyopaque, i32, i32, i32, i32, *f64, *f64, *f64, *f64, *f64, *f64) callconv(.c) c_int,
     image_fingerprint_fn: ?*const fn (?*anyopaque, i32, i32, i32, i32, *u64) callconv(.c) c_int,
     swipe_fn: ?*const fn (?*anyopaque, f64, f64, f64, f64, i32, i32) callconv(.c) c_int,
+    call_native_fn: ?*const fn (?*anyopaque, [*c]const u8, usize, [*c]const u8, usize, [*]u8, usize, *usize) callconv(.c) c_int,
+    tap_roi_fn: ?*const fn (?*anyopaque, i32, i32, i32, i32) callconv(.c) c_int,
+    avg_color_fn: ?*const fn (?*anyopaque, i32, i32, i32, i32, *f64, *f64, *f64) callconv(.c) c_int,
+    snapshot_fn: ?*const fn (?*anyopaque, i32, i32, i32, i32, *u64) callconv(.c) c_int,
+    diff_ratio_fn: ?*const fn (?*anyopaque, u64, i32, i32, i32, i32, *f64) callconv(.c) c_int,
+    read_data_fn: ?*const fn (?*anyopaque, [*c]const u8, usize, [*]u8, usize, *usize) callconv(.c) c_int,
+    write_data_fn: ?*const fn (?*anyopaque, [*c]const u8, usize, [*c]const u8, usize) callconv(.c) c_int,
 };
 
 pub const FnAbiVersion = *const fn () callconv(.c) u32;

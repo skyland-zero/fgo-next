@@ -1,0 +1,85 @@
+{
+  "title": "整理礼物盒（TS）",
+  "description": "TS 驱动的礼物盒整理：进入礼物盒、密排切换、筛选（从者经验值 + 3/4/5 星种火）、逐行扫描堆叠数、勾选领取（stack/all），持有上限/断网弹窗 fail-closed。",
+  "group": "日常行为",
+  "options": [
+    {
+      "key": "mode",
+      "label": "整理模式",
+      "type": "select",
+      "default": "stack",
+      "choices": [
+        "stack",
+        "all"
+      ]
+    },
+    {
+      "key": "max_stack",
+      "label": "堆叠上限(<= 才领取)",
+      "type": "number",
+      "default": "10"
+    },
+    {
+      "key": "max_select",
+      "label": "每轮最多勾选",
+      "type": "number",
+      "default": "99"
+    },
+    {
+      "key": "star3",
+      "label": "3星种火",
+      "type": "bool",
+      "default": "true"
+    },
+    {
+      "key": "star4",
+      "label": "4星种火",
+      "type": "bool",
+      "default": "true"
+    },
+    {
+      "key": "star5",
+      "label": "5星种火",
+      "type": "bool",
+      "default": "true"
+    },
+    {
+      "key": "scrolls_per_batch",
+      "label": "每批翻页数",
+      "type": "number",
+      "default": "10"
+    },
+    {
+      "key": "max_batches",
+      "label": "最大批次数",
+      "type": "number",
+      "default": "20"
+    },
+    {
+      "key": "dry_run",
+      "label": "仅扫描不领取(安全验证)",
+      "type": "bool",
+      "default": "false"
+    }
+  ],
+  "capabilities": {
+    "templates": [
+      "giftbox/",
+      "mail/",
+      "menu",
+      "networkerror",
+      "后退按钮",
+      "enhance/",
+      "inventory/",
+      "bond_fill/"
+    ],
+    "native_tasks": [],
+    "ocr": true,
+    "limits": {
+      "memory_mb": 32,
+      "stack_kb": 256,
+      "max_run_ms": 3600000,
+      "checkpoint_bytes": 16384
+    }
+  }
+}

@@ -122,6 +122,12 @@ AGPL-3.0）`assets/resource/cn/image/`，已登记：
 用于「强化从者 / 技能升级 / 被动升级」三任务：导航标志、自动填充、强化/确认/
 完成/素材不足按钮、技能与追加技能界面识别。阈值 CCOEFF 0.8→SQDIFF 约 0.14。
 
+`enhance/recommend_btn_on.png`（82×19，青白字字芯 `cyan` mask）为本项目 MuMu 国服实机截图 `debug/mcp/observations/mcp-1797663512908-2.jpg` 归一化裁剪 `(1048,159,82,19)`（「推荐选择」按钮启用态 + 自动配置ON；原 MaaFgo `recommend_btn.png` 为自动配置OFF 状态，启用态实测分数 0.098 接近阈值）；自采，不来自参考项目。正：启用态 0.0000；负：满级置灰态 0.2298；`auto` 推荐选择填充用，thr 0.08。
+
+`enhance/filter_btn_active.png`（80×34，白字字芯 mask）为本项目 MuMu 国服实机截图 `debug/mcp/observations/mcp-1797662191483-2.jpg` 归一化裁剪 `(938,112,80,34)`（从者选择列表「筛选」按钮激活态橙底白字；原 MaaFgo `filter_btn.png` 为蓝底未激活态，筛选生效时橙底不再命中）；自采，不来自参考项目。正：从者选择列表激活态 0.0000、灵基一览激活态 0.0024；负：编制菜单全屏 0.0083、筛选面板打开全屏 0.0154；`resetFilter` 打开筛选面板用，thr 0.006。
+
+`enhance/recommend_close.png`（88×52，灰字字芯 `gray` mask）为本项目 MuMu 国服实机截图 `debug/mcp/observations/mcp-1797673055073-2.jpg` 归一化裁剪 `(392,606,88,52)`（推荐素材选择对话框左下「关闭」按钮）；自采，不来自参考项目。正：对话框 0.0000；负：同对话框其它按钮 0.147~0.252、合成页 0.0667、已选强化页 0.0909、活动提示弹窗同位置「关闭」0.0257（同为关闭按钮可用）；`auto` 推荐无狗粮提示关闭后清掉底层对话框用，ROI `(300,590,320,90)`，thr 0.04。
+
 从者头像模板 `servant_face/f_*.png`（2572 张，158×158）与图鉴 `servant_list.json`
 同样源自 **MaaFgo**（AGPL-3.0）：本仓库内嵌格式转换后的
 `games/fgo/tables/servantlist.tsv`（见 `games/fgo/tools/gen_servantlist.ps1`）；头像模板已逐字节复制进主目录（与 MaaFgo 一致），

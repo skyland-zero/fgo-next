@@ -3,17 +3,121 @@
 // 默认处理 games/fgo/flows/<id>/flow.ts，输出同目录 flow.js（单文件、无外部依赖）。
 // 流程约定：export default { run(ctx) { ... } }。
 
-import { readdirSync, statSync, existsSync, writeFileSync } from "node:fs";
-import { join, resolve, dirname } from "node:path";
+import { readdirSync, statSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join, resolve, dirname, basename, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "..");
-const flowsRoot = resolve(repoRoot, process.argv[2] ?? "games/fgo/flows");
+const rawArgs = process.argv.slice(2);
+const skipSet = new Set<string>();
+const positional: string[] = [];
+for (let i = 0; i < rawArgs.length; i++) {
+  if (rawArgs[i] === "--skip" && i + 1 < rawArgs.length) {
+    for (const s of rawArgs[++i].split(",")) {
+      if (s.trim()) skipSet.add(s.trim());
+    }
+  } else {
+    positional.push(rawArgs[i]);
+  }
+}
+const flowsRoot = resolve(repoRoot, positional[0] ?? "games/fgo/flows");
 
 if (!existsSync(flowsRoot)) {
   console.error("flows root not found:", flowsRoot);
   process.exit(1);
+}
+
+interface SharedCap {
+  templates?: string[];
+  native_tasks?: string[];
+  ocr?: boolean;
+}
+
+const sharedDir = join(flowsRoot, "_shared");
+const sharedCapPath = join(sharedDir, "capabilities.json");
+const sharedCaps: Record<string, SharedCap> | null = existsSync(sharedCapPath)
+  ? JSON.parse(readFileSync(sharedCapPath, "utf8"))
+  : null;
+
+function resolveImportTs(fromFile: string, spec: string): string | null {
+  if (!spec.startsWith(".")) return null;
+  const base = resolve(dirname(fromFile), spec);
+  const candidates = [base, `${base}.ts`, join(base, "index.ts")];
+  for (const c of candidates) {
+    if (existsSync(c) && statSync(c).isFile()) return c;
+  }
+  return null;
+}
+
+function collectSharedModules(entryFile: string): string[] {
+  const visited = new Set<string>();
+  const used = new Set<string>();
+  const queue = [resolve(entryFile)];
+  const importRe =
+    /(?:^|\n)[ \t]*(?:import|export)[ \t]+(?:type[ \t]+)?(?:\*(?:[ \t]+as[ \t]+[\w$]+)?|\{[^}]*\}|[\w$]+(?:[ \t]*,[ \t]*\{[^}]*\})?)[ \t]+from[ \t]+["']([^"']+)["']|(?:^|\n)[ \t]*import[ \t]+["']([^"']+)["']/g;
+  while (queue.length > 0) {
+    const file = queue.pop()!;
+    if (visited.has(file)) continue;
+    visited.add(file);
+    let src = "";
+    try { src = readFileSync(file, "utf8"); } catch { continue; }
+    // 去掉注释避免把文档示例里的 import 误判为依赖
+    const stripped = src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+    importRe.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = importRe.exec(stripped)) !== null) {
+      const spec = m[1] || m[2];
+      if (!spec) continue;
+      // 跳过 import type（运行时无依赖）
+      if (/^(?:import|export)[ \t]+type\b/.test(m[0].trimStart())) continue;
+      const target = resolveImportTs(file, spec);
+      if (!target) continue;
+      const relToShared = relative(sharedDir, target);
+      if (!relToShared.startsWith("..") && relToShared.endsWith(".ts")) {
+        used.add(basename(relToShared, ".ts"));
+      }
+      if (!visited.has(target)) queue.push(target);
+    }
+  }
+  return [...used].sort();
+}
+
+function validateSharedCapabilities(flowName: string, entryFile: string, manifestPath: string): string[] {
+  if (!sharedCaps) return [];
+  const used = collectSharedModules(entryFile);
+  if (used.length === 0) return [];
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as {
+    capabilities?: { templates?: string[]; native_tasks?: string[]; ocr?: boolean };
+  };
+  const caps = manifest.capabilities ?? {};
+  const allowedTemplates = caps.templates ?? [];
+  const allowedNative = caps.native_tasks ?? [];
+  const allowedOcr = caps.ocr === true;
+  const errors: string[] = [];
+
+  for (const mod of used) {
+    const req = sharedCaps[mod];
+    if (!req) {
+      console.warn(`[warn] ${flowName}: _shared/${mod}.ts 未在 _shared/capabilities.json 登记`);
+      continue;
+    }
+    for (const tmpl of req.templates ?? []) {
+      const ok = allowedTemplates.some((p) => p === "" || tmpl.startsWith(p));
+      if (!ok) {
+        errors.push(`_shared/${mod}.ts 需要模板白名单 "${tmpl}"`);
+      }
+    }
+    for (const task of req.native_tasks ?? []) {
+      if (!allowedNative.includes(task)) {
+        errors.push(`_shared/${mod}.ts 需要 native_tasks 白名单 "${task}"`);
+      }
+    }
+    if (req.ocr && !allowedOcr) {
+      errors.push(`_shared/${mod}.ts 需要 ocr: true`);
+    }
+  }
+  return errors;
 }
 
 const wrappers: string[] = [];
@@ -21,14 +125,25 @@ let built = 0;
 let failed = 0;
 
 for (const name of readdirSync(flowsRoot)) {
+  if (skipSet.has(name)) {
+    console.log(`[skip] ${name} (--skip)`);
+    continue;
+  }
   const dir = join(flowsRoot, name);
   let isDir = false;
   try { isDir = statSync(dir).isDirectory(); } catch { continue; }
   if (!isDir) continue;
   const entry = join(dir, "flow.ts");
   if (!existsSync(entry)) continue;
-  if (!existsSync(join(dir, "flow.json"))) {
+  const manifestPath = join(dir, "flow.json");
+  if (!existsSync(manifestPath)) {
     console.error(`[skip] ${name}: missing flow.json`);
+    failed++;
+    continue;
+  }
+  const capErrors = validateSharedCapabilities(name, entry, manifestPath);
+  if (capErrors.length > 0) {
+    for (const e of capErrors) console.error(`[error] ${name}: ${e}`);
     failed++;
     continue;
   }

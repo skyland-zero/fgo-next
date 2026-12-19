@@ -76,6 +76,10 @@ pub const CancelToken = struct {
 pub const LogFn = *const fn (*anyopaque, []const u8, []const u8) void;
 /// native 任务/操作回调（Engine 注入）：ptr, ctx, task_id, args_json -> 成功与否。
 pub const NativeRunFn = *const fn (*anyopaque, *Context, []const u8, []const u8) bool;
+/// 带 JSON 返回值的只读 native 查询（流程 ctx.callNative）：ptr, ctx, task_id, args_json, out -> 成功否。
+pub const NativeQueryFn = *const fn (*anyopaque, *Context, []const u8, []const u8, *std.ArrayList(u8)) bool;
+/// 流程识别命中注册回调（native 查询把识别中心注册为帧绑定 Hit token）：ptr, name, score, cx, cy, w, h -> hit_id（失败 null）。
+pub const FlowHitFn = *const fn (*anyopaque, []const u8, f64, i32, i32, i32, i32) ?u64;
 /// 流程 hook 调用结果：原生循环据此区分“流程未定义 hook”和“hook 执行失败”。
 pub const FlowHookResult = enum(u8) { ok = 0, not_present = 1, failed = 2 };
 /// 流程 hook 回调（FlowRunner 注入）：ptr, hook_name, args_json, out_buf -> 调用结果。
@@ -109,6 +113,12 @@ pub const Deps = struct {
     /// flow runNative 桥接（Engine.createContext 注入）。
     native_run_fn: ?NativeRunFn = null,
     native_run_ptr: ?*anyopaque = null,
+    /// flow callNative 查询桥接（Engine.createContext 注入）。
+    native_query_fn: ?NativeQueryFn = null,
+    native_query_ptr: ?*anyopaque = null,
+    /// flow callNative 期间由 FlowVm 注入：把 native 识别结果注册为可 tapHit 的帧绑定 token。
+    native_hit_fn: ?FlowHitFn = null,
+    native_hit_ptr: ?*anyopaque = null,
     /// 原生循环反向调用 TSX hook（仅 flow 任务设置；原生任务为 null）。
     flow_hook_fn: ?FlowHookFn = null,
     flow_hook_ptr: ?*anyopaque = null,
@@ -2054,6 +2064,13 @@ pub const Context = struct {
     pub fn templateImage(self: *const Context, name: []const u8) !vision.RgbaImage {
         const store = self.deps.templates orelse return error.FileNotFound;
         return store.loadImage(name);
+    }
+
+    /// 把 native 识别结果注册为当前流程帧绑定 Hit token（仅 flow callNative 期间可用）。
+    pub fn registerFlowHit(self: *const Context, name: []const u8, score: f64, x: i32, y: i32, w: i32, h: i32) ?u64 {
+        const f = self.deps.native_hit_fn orelse return null;
+        const p = self.deps.native_hit_ptr orelse return null;
+        return f(p, name, score, x, y, w, h);
     }
 
     // ---- 日志与等待 ----

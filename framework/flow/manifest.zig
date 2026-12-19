@@ -35,6 +35,8 @@ pub const Manifest = struct {
     group: []u8,
     templates: [][]u8,
     native_tasks: [][]u8,
+    /// 允许 ctx.readData/writeData 访问的数据文件名（顶层文件名，精确匹配）。
+    data: [][]u8,
     limits: Limits = .{},
     /// 是否允许流程调用 ctx.ocr（动态文本才允许；默认 false）。
     ocr: bool = false,
@@ -50,6 +52,8 @@ pub const Manifest = struct {
         if (self.templates.len > 0) allocator.free(self.templates);
         for (self.native_tasks) |s| allocator.free(s);
         if (self.native_tasks.len > 0) allocator.free(self.native_tasks);
+        for (self.data) |s| allocator.free(s);
+        if (self.data.len > 0) allocator.free(self.data);
         allocator.free(self.options_json);
         self.* = undefined;
     }
@@ -70,6 +74,13 @@ pub const Manifest = struct {
         return false;
     }
 
+    pub fn allowsData(self: *const Manifest, name: []const u8) bool {
+        for (self.data) |d| {
+            if (std.mem.eql(u8, d, name)) return true;
+        }
+        return false;
+    }
+
     pub fn clone(self: *const Manifest, allocator: std.mem.Allocator) ManifestError!Manifest {
         const id = try dupStr(allocator, self.id);
         errdefer allocator.free(id);
@@ -83,6 +94,8 @@ pub const Manifest = struct {
         errdefer freeList(allocator, templates);
         const native_tasks = try cloneList(allocator, self.native_tasks);
         errdefer freeList(allocator, native_tasks);
+        const data = try cloneList(allocator, self.data);
+        errdefer freeList(allocator, data);
         const options_json = allocator.dupe(u8, self.options_json) catch return error.OutOfMemory;
         errdefer allocator.free(options_json);
         return .{
@@ -92,6 +105,7 @@ pub const Manifest = struct {
             .group = group,
             .templates = templates,
             .native_tasks = native_tasks,
+            .data = data,
             .limits = self.limits,
             .ocr = self.ocr,
             .options_json = options_json,
@@ -176,6 +190,15 @@ fn intOpt(obj: std.json.ObjectMap, key: []const u8, default: i64) ManifestError!
     };
 }
 
+fn isSafeDataName(name: []const u8) bool {
+    if (name.len == 0 or name.len > 128) return false;
+    if (std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) return false;
+    for (name) |ch| {
+        if (ch == '/' or ch == '\\' or ch == ':' or ch < 0x20 or ch == 0x7f) return false;
+    }
+    return true;
+}
+
 fn isSafeTemplatePrefix(prefix: []const u8) bool {
     if (prefix.len == 0) return true;
     if (prefix[0] == '/') return false;
@@ -220,6 +243,11 @@ pub fn parse(allocator: std.mem.Allocator, folder_id: []const u8, bytes: []const
         for (native_tasks) |s| allocator.free(s);
         if (native_tasks.len > 0) allocator.free(native_tasks);
     }
+    var data: [][]u8 = &.{};
+    errdefer {
+        for (data) |s| allocator.free(s);
+        if (data.len > 0) allocator.free(data);
+    }
     var limits = Limits{};
     var ocr = false;
     var options_json: []u8 = &.{};
@@ -245,6 +273,10 @@ pub fn parse(allocator: std.mem.Allocator, folder_id: []const u8, bytes: []const
             if (!isSafeTemplatePrefix(prefix)) return fail();
         }
         native_tasks = try stringArray(caps, "native_tasks", allocator);
+        data = try stringArray(caps, "data", allocator);
+        for (data) |name| {
+            if (!isSafeDataName(name)) return fail();
+        }
         if (caps.get("ocr")) |ocr_v| {
             if (ocr_v != .bool) return fail();
             ocr = ocr_v.bool;
@@ -272,6 +304,7 @@ pub fn parse(allocator: std.mem.Allocator, folder_id: []const u8, bytes: []const
         while (it.next()) |e| {
             if (std.mem.eql(u8, e.key_ptr.*, "templates") or
                 std.mem.eql(u8, e.key_ptr.*, "native_tasks") or
+                std.mem.eql(u8, e.key_ptr.*, "data") or
                 std.mem.eql(u8, e.key_ptr.*, "ocr") or
                 std.mem.eql(u8, e.key_ptr.*, "limits")) continue;
             return fail();
@@ -285,6 +318,7 @@ pub fn parse(allocator: std.mem.Allocator, folder_id: []const u8, bytes: []const
         .group = group,
         .templates = templates,
         .native_tasks = native_tasks,
+        .data = data,
         .limits = limits,
         .ocr = ocr,
         .options_json = options_json,

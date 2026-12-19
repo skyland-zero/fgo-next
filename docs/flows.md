@@ -12,19 +12,23 @@
 ```text
 games/fgo/
   flows/
+    _shared/            # FGO 通用 TS 编排积木（打包器自动跳过，按需内联进各 flow.js）
+      README.md         # 共享模块总表 + Zig Native 热点清单（新建 flow 前先查）
+      capabilities.json # 各共享模块依赖的 templates/native_tasks/ocr 声明
     spike_demo/
-      flow.json       # manifest + capabilities
-      flow.ts         # 源码
-      flow.js         # dev/build_flows.ts 生成，勿手改
-  types/fgo.d.ts      # FlowContext 类型契约
+      flow.json         # manifest + capabilities
+      flow.ts           # 源码
+      flow.js           # dev/build_flows.ts 生成，勿手改
+  types/fgo.d.ts        # FlowContext 类型契约
 ```
 
 ```powershell
-bun dev/build_flows.ts              # 打包 games/fgo/flows 下所有含 flow.ts 的流程
-bun dev/build_flows.ts <flowsDir>   # 可选：指定其他流程目录
+bun dev/build_flows.ts                       # 打包 games/fgo/flows 下所有含 flow.ts 的流程
+bun dev/build_flows.ts <flowsDir>            # 可选：指定其他流程目录
+bun dev/build_flows.ts --skip id1,id2        # 可选：跳过指定流程（如存在并发编辑时）
 ```
 
-流程源码约定：`export default { run(ctx) { ... } }`。打包器生成单文件 CJS 并包一层，导出全局 `run(ctx)`；禁止外部 `require`。运行时不依赖 Bun/Node。
+若 `<flowsDir>/_shared/capabilities.json` 存在，打包器会递归追踪相对 `import`（忽略注释与 `import type`）的传递依赖，并在目标 `flow.json` 漏声明对应 `templates` / `native_tasks` / `ocr` 时直接报错失败。流程源码约定：`export default { run(ctx) { ... } }`。打包器生成单文件 CJS 并包一层，导出全局 `run(ctx)`；禁止外部 `require`。运行时不依赖 Bun/Node。
 
 可选 hooks：在默认导出的 `hooks` 对象中定义，或作为命名导出函数（如 `export function onTurn`）：
 
@@ -67,7 +71,8 @@ export default {
 ```
 
 - `capabilities.templates`：模板名前缀白名单；包含 `""` 表示允许全部；空数组表示不允许任何模板（fail-closed）。
-- `capabilities.native_tasks`：允许 `ctx.runNative` 调用的 native 任务/操作 id 列表（精确匹配）。
+- `capabilities.native_tasks`：允许 `ctx.runNative` / `ctx.callNative` 调用的 native 任务/操作 id 列表（精确匹配）。
+- `capabilities.data`（可选）：允许 `ctx.readData` / `ctx.writeData` 访问的顶层数据文件名白名单（精确匹配，禁止路径分隔符；落盘到 `%LOCALAPPDATA%\automation\<name>`，原子写）。
 - `capabilities.ocr`（可选，默认 `false`）：是否允许 `ctx.ocr`；未显式开启时调用会报 `ocr not allowed by flow capabilities`。静态 UI 禁止用 OCR，仅动态内容（关卡/从者名、数值等）在开启后才可读。
 - 顶层 `options`：给 UI/MCP 展示的选项元数据（`key/label/type/default/choices`）；实际值由 `start_task` 的 opts JSON 经 `ctx.options` 注入，默认值由流程自行合并。
 - 未知 capability 键/非法范围直接让整个 reload 失败。
@@ -85,15 +90,20 @@ export default {
 | `matchAny(names, threshold?, roi?)` | 按顺序返回首个命中 |
 | `matchAll(name, threshold?, roi?, limit?)` | 区域内多目标匹配（阈内 NMS），返回按 y/x 排序的命中数组；`limit` 默认/上限受 64 槽位约束；需要 opencv shim ABI v7 `ocv_match_all`，缺失 fail-closed |
 | `waitFor(names,{timeout,interval,threshold,roi}?)` | 每次 refresh 后 matchAny，超时返回 null，取消抛异常 |
-| `tapHit(hit)` | 只接受 match/matchAll 返回的命中对象；中心点来自识别结果，token 绑定帧序号，`refresh()` 换帧或使用后失效，JS 不能伪造坐标 |
+| `tapHit(hit)` | 只接受 match/matchAll 返回的命中对象，或 native 识别查询返回的 `hitId`（`tapHit({id: res.hitId})`）；中心点来自识别结果，token 绑定帧序号，`refresh()` 换帧或使用后失效，JS 不能伪造坐标 |
+| `tapRoi(roi)` | 点击已识别/已确认 ROI 的中心（OCR 格子、结果动画区、已确认按钮中心等；调用方须先有识别证据） |
 | `ocr(roi)` | 仅当 manifest `capabilities.ocr=true` 时可调用；返回 ROI 文本（动态内容专用，静态 UI 禁用） |
+| `avgColor(roi)` | 当前帧 ROI 平均 RGB（0..255 浮点），用于按钮/勾选框选中态颜色判定（低饱和灰白=选中、蓝=未选中） |
 | `imageStats(roi)` | 当前帧 ROI 的亮度/饱和度/明度均值与中位数（0..255），用于置灰/闭锁行亮度判定 |
 | `imageFingerprint(roi)` | 当前帧 ROI 的 64 位像素哈希（十六进制字符串，同帧缓存）；对动画/闪光/加载图标敏感（静止帧也可能变化），列表滚动稳定判定应改用模板锚点布局签名 |
+| `snapshot(roi)` / `diffRatio(snap, roi)` | 区域快照 token 与当前帧同尺寸 ROI 的像素差异率（0..1，任一通道差 >24 记为不同），用于滚动/面板是否发生位移 |
 | `swipe(x1,y1,x2,y2,ms,holdMs?)` | 归一化坐标滑动（0..1，端点由识别几何派生）；`holdMs` 为终点按住时长 |
 | `sleep(ms)` | 可取消等待；取消抛异常 |
 | `cancelled()` | 当前任务是否请求取消 |
 | `fail(message)` | 抛出错误终止流程 |
-| `runNative(taskId, argsJson?)` | 调用 native 任务/操作（需白名单）；当前已注册 `fgo.login`（可选 argsJson `{pkg,timeout_ms}`）、`fgo.daily-fp`、`fgo.battle-once`（从当前战斗界面打完一场；argsJson 可选 `{strategy,max_turns,profile,skip_story}`）、`fgo.rankup-battle`（从当前画面完成 AP/苹果、助战、编队、开战并自动战斗，到达结算画面立即返回；argsJson 兼容 farm/interlude 选项，可带 `quest_title`） |
+| `runNative(taskId, argsJson?)` | 调用 native 任务/操作（需白名单）；当前已注册 `fgo.login`（可选 argsJson `{pkg,timeout_ms}`）、`fgo.daily-fp`、`fgo.battle-once`（从当前战斗界面打完一场；argsJson 可选 `{strategy,max_turns,profile,skip_story}`）、`fgo.quest-battle`（从当前画面完成 AP/苹果、助战、编队、开战并自动战斗，到达结算画面立即返回；argsJson 兼容 farm/interlude 选项，可带 `quest_title`） |
+| `callNative(taskId, argsJson?)` | 只读 native 查询（需白名单），返回解析后的 JSON；当前已注册 `fgo.servant-locate`（`{servant_id,banned?,layout?}` → `{found,score,second,margin,stem,region,center,rect,rows_detected,hitId?}`）、`fgo.servant-verify`（`{servant_id}` → `{ok,level,level_ok,plus_present,stats_ok,expected_hp?,expected_atk?}`）、`fgo.servant-info`（`{servant_id}` → `{id,name,class,rarity}`）；查询期间 native 可把识别中心注册为帧绑定 Hit token（`hitId`） |
+| `readData(name)` / `writeData(name, content)` | 读写 `capabilities.data` 白名单内的流程数据文件（`%LOCALAPPDATA%\automation\<name>`，原子写）；`readData` 文件不存在返回 null |
 | `checkpoint(state)` | JSON 序列化保存状态（上限 `checkpoint_bytes`）；若无新版本继续，若已有新版本则中止旧脚本并迁移 |
 
 当前所有原生调用为同步绑定；TS 中 `await` 调用普通返回值合法。`sleep/waitFor` 内部阻塞当前任务线程但按取消令牌中断；`max_run_ms` 通过 QuickJS 中断回调强制终止死循环。点击约束由 API 强制：没有绝对坐标 `tap(x,y)`。
@@ -178,12 +188,25 @@ FGO 同样可用 `automation-mcp -game games/fgo ...`（`games/fgo/game.json` �
 
 `games/fgo/flows/rankup_quest/` 是首个在 TS 中完成「导航 → 列表扫描/选关 → 接管判断 → 战后结算 → 回列表 → 循环计次」全链路的流程，Zig 只负责进本准备（AP/苹果、助战、编队/受限编队、开战）与自动战斗。
 
-- **native op `fgo.rankup-battle`**：`games/fgo/core/task_interlude.zig` 的 `runBattleOnly` 复用幕间 Runner，到达胜利结算画面立即返回（`stop_before_settle`），败北/超时/超回合作 fail-closed 停机；不处理结算/回列表。
-- **启动接管**：启动帧若识别为已选关卡的助战/编队/战斗画面，直接调用 `fgo.rankup-battle` 接管本场；若在结算/奖励界面则直接进入 TS 结算；主界面/迦勒底之门会自动导航到强化任务列表（自采 `rankup/` 模板识别）。
+- **native op `fgo.quest-battle`**：`games/fgo/core/task_interlude.zig` 的 `runBattleOnly` 复用幕间 Runner，到达胜利结算画面立即返回（`stop_before_settle`），败北/超时/超回合作 fail-closed 停机；不处理结算/回列表。
+- **启动接管**：启动帧若识别为已选关卡的助战/编队/战斗画面，直接调用 `fgo.quest-battle` 接管本场；若在结算/奖励界面则直接进入 TS 结算；主界面/迦勒底之门会自动导航到强化任务列表（自采 `rankup/` 模板识别）。
 - **列表识别**：`matchAll("rankup/row_anchor")` 找所有可挑战卡片「强化关卡」标签，经行几何派生整卡信息区 ROI（排除立绘与奖励图标），`imageStats` 按整卡亮度直接拒绝整片发灰的不可进入卡片（不论标题文字）；再按行几何取「任务进行度」最右侧箭头 ROI，`imageStats.medianSat` 区分蓝色已打进度（~101）与灰色未打进度（~43），跳过最右箭头已变蓝（3 格进度打满）的行，只对仍有灰色进度的行选关；两帧稳定后才点击。关卡名称这类动态文本用 `ctx.ocr` 读取（非阻塞，仅日志/策略匹配），`flow.json` 显式开启 `capabilities.ocr`。
 - **滚动/回顶**：列表卡片存在闪光/图标加载动画，整帧像素哈希（`imageFingerprint`）在静止帧也会变化，故改用滚动签名：`matchAll("rankup/row_anchor")`（可挑战行）+ `matchAll("rankup/locked_anchor")`（整卡置灰的锁定行标题「达到灵基再临第4阶段 开放」，只用于定位滚动、绝不选入）的命中纵坐标集合；连续两次滑动后签名不变视为到顶/到底。翻页长短滑动端点均由列表区内接矩形派生。
 - **战后结算**：复用 `settle/`、`popup/` 等既有模板推进战斗结果/战利品/牵绊提升/连续出击/好友申请弹窗，识别回到强化任务列表后计次；未知界面或非结算页出现立即 fail-closed 保留现场。
 - **结算卡点修复（2026-12-19 实机复测）**：强化任务通关后可能出现「技能 获得强化 / SKILL POWER UP」全屏插页；`settle/skill_power_up_title` 字芯模板（thr 0.02，正样本 0.0004 / 负样本 ≥0.087）先确认插页再按底部提示推进，绕开 `settle/dialog_close` 在该插页 ROI 内实测 0.1546（紧贴 0.15 阈值）误命中点在技能面板吞掉推进的问题。另修两处实测卡点：①「任务完成/获得报酬」圣晶石动画实测 >14s，旧「连续 32 轮无证据」会在动画中误报停滞，现放宽到 160 轮，且已识别为结算页时只等可点提示、不累计空转，外层 90s 截止兜底；②暗/白过场帧跳过必须放在所有识别分支之后，且仅当既无结算标题也无底部提示时生效——战利品页半透明黑遮罩整体 meanLuma<60，若提前按亮度跳过就永远点不到「下一步」（深蓝转场帧 meanLuma~34 仍在此跳过）。过场不能用 `battle/loading_text` 判加载：实测它在「获得的战利品」页会把「下一步」按钮误判为加载页（0.019），导致无限跳过卡死。2026-12-19 用 `max_challenges=0` 从头刷完 12 个小关，`run_status=succeeded`，最终列表只剩锁定关卡，AP 123/140。
-- **参数**：`flow.json` 的 `options` 与 `farm/interlude` 对齐（`max_challenges`、`skip_story`、`auto_handle_restrictions`、`strategy`、`battle_profile`、`settle_ms`、`timeout_ms`、`apples`、`apple_kind`、`preset`、`config`、`plan`、`support`、`support_template`、`skills`、`formation_mode`、`formation_id`、`formation_fallback_auto`、`formation_fallback_builtin`），启动时由 `ctx.options` 合并默认值并原样传给 `fgo.rankup-battle`。
+- **参数**：`flow.json` 的 `options` 与 `farm/interlude` 对齐（`max_challenges`、`skip_story`、`auto_handle_restrictions`、`strategy`、`battle_profile`、`settle_ms`、`timeout_ms`、`apples`、`apple_kind`、`preset`、`config`、`plan`、`support`、`support_template`、`skills`、`formation_mode`、`formation_id`、`formation_fallback_auto`、`formation_fallback_builtin`），启动时由 `ctx.options` 合并默认值并原样传给 `fgo.quest-battle`。
 - **回顶优化（2026-12-19 已验证并抽为 FGO 共享模块）**：`ensureTop()` 统一复用 FGO 专属 [scrollbar.ts](../games/fgo/flows/_shared/scrollbar.ts)（对应 Zig 侧 [scrollbar.zig](../games/fgo/core/scrollbar.zig)，**禁止放进 `framework/`**）与公共上下尖端模板 `games/fgo/templates/scrollbar/thumb_{top,bottom}.png`（25×20 `bright-rim` mask，兼容不同长度滑块，thr 0.02）：顶部窄 ROI `{x:1235,y:84,w:44,h:34}` 命中即零滑动返回；未在顶部则拖动滑块至轨道顶沿 `y=84`（`ms=500, holdMs=120`）并复核（最多 4 次）；未识别或未到位再回退内容滑动 + `sameLayout`。后续所有 FGO 列表回顶/到底均复用此模块，使用方 `flow.json` 的 `capabilities.templates` 需包含 `"scrollbar/"`。MuMu 实测：顶部 **0 滑动**同秒进入扫描，`y=493` 底部回顶 **2 次拖动 / ~2s**（原 31 次 / 89s）。
 - **识别纪律**：静态 UI（页面标题、迦门入口、行锚点）全部为本项目 MuMu 国服实机截图自采 alpha mask 模板（`games/fgo/templates/rankup/`），不复制参考项目图片；动态关卡名称才允许 OCR。
+
+## 强化从者（TS）与整理礼物盒（TS）
+
+`games/fgo/flows/servant_enhance/` 与 `games/fgo/flows/mail/` + 共享模块 `flows/_shared/{list_scale,giftbox}.ts` 实现「除从者识别外全部 TS」：
+
+- **native 边界（只读识别/数据查询）**：`fgo.servant-locate`（单帧头像定位，模板按 servant_id 进程内缓存，支持 `banned` 黑名单）、`fgo.servant-verify`（等级 OCR + HP/ATK 数值核验）、`fgo.servant-info`（rarity 等静态数据）；均不点击、不持有状态、不写文件。原 `fgo.enhance-campaign-save` / `fgo.list-dense` / `fgo.servant-pick` 已删除。
+- **阶段 1**：纯导航（含残页/再临页/礼物盒关闭按钮 `后退按钮` 0.03）、合成页滚动条回顶、点击「从者强化」条进强化页；不再 OCR 入口活动横幅、不写活动缓存（原 `exp_bonus` / `campaign_watch_ms` 选项与 `enhance_campaigns.json` 已删除）。
+- **阶段 2 选人**：`_shared/list_scale.ts` 的 `ensureFinestList`（三档缩放模板 + tapHit，4x4 最密档）；`resetFilter` 打开筛选面板（蓝底 `enhance/filter_btn` 0.14 / 橙底激活态自采字芯 `enhance/filter_btn_active` 0.006）回到初始设定；TS 编排头像定位（首帧 `fgo.servant-locate` 命中即停，未命中按相位 `[0,420,570,430,580]` 多帧兜底；不识别活动倍率）、黑名单、翻页、`tapHit({id: hitId})` 点击与 `fgo.servant-verify` 失败拉黑重开列表。2 倍经验活动期间实机验证首帧即可命中（0.978~0.987），无需识别是否 2 倍。
+- **阶段 3 强化循环**：等级 OCR、再临上限/`stop_at_cap`、`ascend_btn` 再临分支、`clearPreselected`、素材 `auto`（`recommend_btn_on` 0.08 / `recommend_btn` 0.14；自动配置 OFF 对话框 关→开→执行）与 `manual`（4×7 网格逐格 OCR 种火星级/芙芙，最多 20 张，翻页）、`upgradeOnce`（强化→决定→限时从者实行→结果跳过→停点 all_done/reached/material_short/level_full/network_error）、`max_rounds`/`target_level`/`stop_at_cap`/`tidy_giftbox`；`stop_after` 支持 `enter`/`select`/`prep`/`all`（`prep` 在素材就绪、点强化前停）。狗粮张数完全交给游戏「推荐选择」自动填充（游戏按当前经验加成计算张数，与 MaaFgo 一致，不手动减卡）；`target_level` 只作循环停点，自动推荐会填到当前再临上限。
+- **礼物盒 TS（`_shared/giftbox.ts`）**：`navigateGiftbox`（主界面判定 = 右下菜单命中且左上无关闭/返回强化菜单；子页逐级后退 `后退按钮` / `enhance/back_menu_btn`；点礼物盒图标）、`applyFilter`（筛选面板回顶、回到初始设定 thr 0.25 限底部 ROI、从者经验值选中态颜色+OCR 双核、星级 3/4/5 颜色判定切换、决定）、`rowCandidates`（递归 findAll ±36px 去重）、`isChosen`/`rowCount`（OCR 堆叠数 / `parseStackCount` / `mail/1..6` 兜底）、`holdingFull`、`handleClaim`、`runStack`/`runAll`；`dry_run` 只扫描不领取。`flow:mail` 独立暴露；`servant_enhance` 的 `tidy_giftbox` 复用同一模块（最多 10 轮补领）。
+- **新模板（自采，见 templates/README.md）**：`enhance/filter_btn_active.png`（80×34，橙底激活态「筛选」字芯，thr 0.006）、`enhance/recommend_btn_on.png`（82×19，启用态「推荐选择」字芯，thr 0.08）。
+- **实机验证（2026-12-19，MuMu mumu:0）**：阶段 1 导航/回顶进入强化页；阶段 2 重置筛选后 2 倍经验活动期间首帧定位 摩根 0.987 / 阿瓦隆女士 0.978~0.980（列表底部页含新!叠字、黑剪影页），verify Lv.100 / Lv.50 / Lv.1 通过；`stop_after=prep` 自动推荐填充 11 张 5★ 狗粮后停在点强化前；1 轮真实强化 阿瓦隆女士 Lv.1→Lv.50/50（QP 1,227,864,461→1,227,861,161）；`stop_at_cap=true` 在 Lv.50 识别前往灵基再临并安全停机；`flow:mail dry_run` 进入礼物盒→筛选（从者经验值+3/4/5星）→扫描 3 行（×460/×320/×323）不领取。
+- **已知边界**：礼物盒列表无 4x4 缩放按钮（`ensureDenseList` 告警后按当前布局继续）；邮箱领取/全部领取、再临确认、手动选材、`tidy_giftbox` 补领回强化页尚未真机完整回归（实机仅 `dry_run` 与上述路径）。

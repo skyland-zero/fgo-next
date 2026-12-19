@@ -565,12 +565,12 @@ fn shiftSearch(img: *const vision.RgbaImage, stems: []const TemplateStem, start:
     const steps = [_]f64{ 4.0, 2.0, 1.0 };
     for (steps) |step| {
         var iter: usize = 0;
-        while (iter < 3) : (iter += 1) {
+        while (iter < 8) : (iter += 1) {
             var moved = false;
             const dirs = [_][2]f64{ .{ step, 0 }, .{ -step, 0 }, .{ 0, step }, .{ 0, -step } };
             for (dirs) |d| {
                 const rc = rectShift(best.cell, d[0], d[1]);
-                if (@abs(rc.x - anchor.x) > 14.0 or @abs(rc.y - anchor.y) > 14.0) continue;
+                if (@abs(rc.x - anchor.x) > 24.0 or @abs(rc.y - anchor.y) > 24.0) continue;
                 if (!rectSamplingOk(img_w, img_h, rc)) continue;
                 const ev = evalBaseRect(img, stems, rc, scratch);
                 if (ev.score > best.score + 1.0e-4) {
@@ -652,15 +652,16 @@ pub fn locateOnGrid(img: *const vision.RgbaImage, stems: []const TemplateStem, o
         }
     }
 
-    // 行相位精调：行间空白带末尾与真实格原点实测有 -1~+3px 偏差，先用 16x12 粗特征
-    // 在 ±4px 内为每行选与目标最匹配的 y 偏移（粗特征对 2~3px 偏移更宽容），再细算。
+    // 行相位精调：行间空白带末尾与真实格原点实测有 -1~+3px 偏差；页底/未解锁黑剪影卡片
+    // 会干扰行检测导致相位偏 20~30px，故用 16x12 粗特征在 ±40px 内为每行选与目标最匹配的
+    // y 偏移（粗特征对 2~3px 偏移更宽容、且对黑剪影低分不敏感），再细算。
     if (row_scan.count > 0) {
         for (0..rows_n) |ri| {
             const base_y = rows_buf[ri];
             var best_dy: f64 = 0;
             var best_s: f32 = -2.0;
-            var dy_i: i32 = -4;
-            while (dy_i <= 4) : (dy_i += 1) {
+            var dy_i: i32 = -40;
+            while (dy_i <= 40) : (dy_i += 1) {
                 const yy = base_y + @as(f64, @floatFromInt(dy_i));
                 if (yy < @as(f64, @floatCast(layout.y_min)) - 2.0 or yy > @as(f64, @floatCast(layout.y_max)) + 2.0) continue;
                 var row_best: f32 = -2.0;

@@ -10,7 +10,7 @@
 | 模块 / 任务 | 入口 | 验证摘要 | 遗留备注 |
 |---|---|---|---|
 | 自动幕间副本 | `interlude`（`games/fgo/core/task_interlude.zig` + `detect_interlude.zig`） | 多轮 0 AP 幕间连刷、智能/受限编队、战败自动撤退跳关、剧情跳过、结算推进均已实机跑通（用户 2026-12-19 确认已测试） | 少量机制关/崩溃观察/静态 OCR 替换见下方 P1/P2 与 [interlude-known-issues.md](interlude-known-issues.md) |
-| 强化任务关卡（TS 流程） | `flow:rankup_quest`（`games/fgo/flows/rankup_quest/` + native `fgo.rankup-battle`） | 2026-12-19 `max_challenges=0` 实机从头刷完 12 个小关（`run_id=2`，`succeeded`）；同日已完成回顶滚动条尖端模板优化并在 MuMu 实机验证 | — |
+| 强化任务关卡（TS 流程） | `flow:rankup_quest`（`games/fgo/flows/rankup_quest/` + native `fgo.quest-battle`） | 2026-12-19 `max_challenges=0` 实机从头刷完 12 个小关（`run_id=2`，`succeeded`）；同日已完成回顶滚动条尖端模板优化并在 MuMu 实机验证 | — |
 
 > 其余已有部分实机跑通证据但未做全量回归验收的能力：`login` / `daily-fp` / `daily-permanent`（一键日常 3/3 步）、`inventory-scan`（139 从者 + 166 礼装）、`roster-scan`（83 名 4/5★ 详情全量）、`skill-up`（摩根 704000 强化 16 次至素材不足停机）、`farm` 战斗核心（随幕间/强化任务大量验证）、`mumu:0` / ADB 基础通道、飞书扫码创建与 WS 连接。
 

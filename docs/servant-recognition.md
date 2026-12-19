@@ -37,6 +37,7 @@
   - `rescue_min_score=0.80`、`rescue_alt_threshold=0.90`。
 - **模板数量上限**：单从者最多 24 个 icon stem（玛修 800100 有 24 个），选人加载上限统一
   提升到 32（旧 8 个会漏掉正确灵基/服装模板，如玛修实测只有第 20 个 stem 命中 0.96+）。
+- **行相位鲁棒性（2026-12-19 实机补充）**：页底/未解锁黑剪影卡片会干扰 `detectRows`，行原点可偏 20~30px；行相位精调由 ±4px 放宽到 ±40px（16x12 粗特征逐行选最优 dy），`shiftSearch` 锚点限制 ±24px。实机列表底部页对阿瓦隆女士（2800300，新!叠字）由 0.41 未命中恢复为 **0.983** 命中；服务端黑剪影页也正常。
 - **全图鉴 identify（`identifyByFeature`）**：全局低特征库（`16x12` 眼带 RGB f16，约
   2.2MB，首次调用时从 `servant_face_cn/` 惰性构建并驻留进程）粗筛 top40，仅对 top40 解码
   模板精算主眼带，再对第一名做子区域救助；避免每次调用解码近 2000 张 PNG。
@@ -51,8 +52,8 @@
 
 | 位置 | 用途 | 说明 |
 |---|---|---|
-| `games/fgo/core/task_enhance.zig` → `selectServant` / `servantPick`（`scanPage`） | `enhance` / `skill-up` / `append-skill` 选人 | `list_scale.ensureFinestList` 强制最密档；`servant_engine.locateOnGrid(enhance_finest)`；保留黑名单、EXP 多帧采样、选中后 OCR/HP/ATK 核验 |
-| `games/fgo/flows/servant_enhance/flow.ts` | `flow:servant_enhance` 选人编排 | `fgo.list-dense` 改为 `ensureFinestList` 语义（确保 4x4 最密档） |
+| `games/fgo/core/task_enhance.zig` → `selectServant`（Zig 任务）与只读查询 `servantLocateQuery` / `servantVerifyQuery` / `servantInfoQuery` | `enhance` / `skill-up` / `append-skill` 选人；TS 流程识别查询 | Zig 任务内 `list_scale.ensureFinestList` 强制最密档 + `locateOnGrid(enhance_finest)`；TS 查询 `fgo.servant-locate`（单帧只读，返回 found/score/second/margin/stem/region/center/rect/rows_detected/hitId）、`fgo.servant-verify`（只读身份核验）、`fgo.servant-info`（rarity 等静态数据）；模板按 servant_id 进程内缓存；不再点击/不持有黑名单状态 |
+| `games/fgo/flows/servant_enhance/flow.ts` | `flow:servant_enhance` 全 TS 编排 | 选人编排（列表缩放 `_shared/list_scale.ts`、首帧命中即停 + 多帧兜底采样、黑名单、翻页、tapHit(hitId)）全在 TS；Zig 仅保留上述三个只读识别/数据查询；2 倍经验活动期间单帧定位已验证（0.978~0.987），不识别活动倍率 |
 | `games/fgo/core/formation_ui.zig` → `chooseServantFromList` | 编队写入选人 | `formation_finest`（8 列，阈值 0.86、不要求 margin），点后在编辑页复核槽位 |
 | `games/fgo/core/task_bond_fill.zig` → `chooseCandidate`（从者） | 羁绊补全选人 | 由旧 96/158 SQDIFF 改接 `formation_finest`（阈值 0.86）；礼装仍走 `EquipFaces/list` 110x42 模板 |
 | `games/fgo/core/list_scale.zig` | 列表缩放档位 | 新增 `detectScale/detectScaleHit`；选人统一 `ensureFinestList`（只认 4x4）；`ensureDenseList` 仅保留给礼物盒/素材页等只需密排的场景 |

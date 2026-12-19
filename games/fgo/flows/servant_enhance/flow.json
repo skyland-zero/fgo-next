@@ -1,6 +1,6 @@
 {
   "title": "强化从者（TS）",
-  "description": "TS 驱动的从者强化：导航到强化菜单、滚动条回顶、观察从者强化入口横幅（经验加成/量子减免/大成功概率与剩余时间）并缓存、进入从者强化页。选人与强化循环按阶段迁移，当前阶段见 docs/flows.md。",
+  "description": "TS 驱动的从者强化：导航、列表缩放、选人编排、素材选择（游戏推荐自动填充/手动种火）、再临、强化循环与礼物盒补领全部在 TS；Zig 仅提供只读识别查询 fgo.servant-locate / fgo.servant-verify / fgo.servant-info。选人不识别活动倍率，狗粮张数由游戏推荐选择按当前经验加成自动计算。",
   "group": "日常行为",
   "options": [
     {
@@ -9,9 +9,9 @@
       "type": "select",
       "default": "all",
       "choices": [
-        "campaign",
         "enter",
         "select",
+        "prep",
         "all"
       ]
     },
@@ -22,21 +22,126 @@
       "default": ""
     },
     {
-      "key": "campaign_watch_ms",
-      "label": "入口横幅观察时长(ms)",
-      "type": "number",
-      "default": "12000"
-    },
-    {
-      "key": "exp_bonus",
-      "label": "经验加成头像采样",
+      "key": "material_mode",
+      "label": "素材选择模式",
       "type": "select",
       "default": "auto",
       "choices": [
         "auto",
-        "on",
-        "off"
+        "manual"
       ]
+    },
+    {
+      "key": "target_level",
+      "label": "目标等级(0=按稀有度满级)",
+      "type": "number",
+      "default": "0"
+    },
+    {
+      "key": "max_rounds",
+      "label": "强化次数上限",
+      "type": "number",
+      "default": "120"
+    },
+    {
+      "key": "stop_at_cap",
+      "label": "达到再临上限即停",
+      "type": "bool",
+      "default": "false"
+    },
+    {
+      "key": "use_star1",
+      "label": "手动选材使用1星种火",
+      "type": "bool",
+      "default": "false"
+    },
+    {
+      "key": "use_star2",
+      "label": "手动选材使用2星种火",
+      "type": "bool",
+      "default": "false"
+    },
+    {
+      "key": "use_star3",
+      "label": "手动选材使用3星种火",
+      "type": "bool",
+      "default": "true"
+    },
+    {
+      "key": "use_star4",
+      "label": "手动选材使用4星种火",
+      "type": "bool",
+      "default": "true"
+    },
+    {
+      "key": "use_star5",
+      "label": "手动选材使用5星种火",
+      "type": "bool",
+      "default": "true"
+    },
+    {
+      "key": "include_fou",
+      "label": "手动选材包含芙芙",
+      "type": "bool",
+      "default": "false"
+    },
+    {
+      "key": "tidy_giftbox",
+      "label": "狗粮耗尽去礼物盒补领",
+      "type": "bool",
+      "default": "false"
+    },
+    {
+      "key": "mail_mode",
+      "label": "补领礼物盒模式",
+      "type": "select",
+      "default": "stack",
+      "choices": [
+        "stack",
+        "all"
+      ]
+    },
+    {
+      "key": "mail_max_stack",
+      "label": "补领堆叠上限",
+      "type": "number",
+      "default": "10"
+    },
+    {
+      "key": "mail_max_select",
+      "label": "补领每轮最多勾选",
+      "type": "number",
+      "default": "99"
+    },
+    {
+      "key": "mail_star3",
+      "label": "补领3星种火",
+      "type": "bool",
+      "default": "true"
+    },
+    {
+      "key": "mail_star4",
+      "label": "补领4星种火",
+      "type": "bool",
+      "default": "true"
+    },
+    {
+      "key": "mail_star5",
+      "label": "补领5星种火",
+      "type": "bool",
+      "default": "true"
+    },
+    {
+      "key": "mail_scrolls_per_batch",
+      "label": "补领每批翻页数",
+      "type": "number",
+      "default": "10"
+    },
+    {
+      "key": "mail_max_batches",
+      "label": "补领最大批次数",
+      "type": "number",
+      "default": "20"
     }
   ],
   "capabilities": {
@@ -45,13 +150,18 @@
       "scrollbar/",
       "inventory/",
       "bond_fill/",
-      "menu"
+      "giftbox/",
+      "mail/",
+      "menu",
+      "networkerror",
+      "后退按钮",
+      "settle/",
+      "summon/"
     ],
     "native_tasks": [
-      "fgo.enhance-campaign-save",
-      "fgo.list-dense",
-      "fgo.servant-pick",
-      "fgo.servant-verify"
+      "fgo.servant-locate",
+      "fgo.servant-verify",
+      "fgo.servant-info"
     ],
     "ocr": true,
     "limits": {

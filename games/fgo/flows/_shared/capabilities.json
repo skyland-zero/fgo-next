@@ -1,0 +1,42 @@
+{
+  "opts": {
+    "templates": [],
+    "native_tasks": [],
+    "ocr": false
+  },
+  "list_nav": {
+    "templates": [],
+    "native_tasks": [],
+    "ocr": false
+  },
+  "scrollbar": {
+    "templates": ["scrollbar/"],
+    "native_tasks": [],
+    "ocr": false
+  },
+  "list_scale": {
+    "templates": ["inventory/", "bond_fill/"],
+    "native_tasks": [],
+    "ocr": false
+  },
+  "screen": {
+    "templates": ["menu", "后退按钮", "enhance/", "networkerror"],
+    "native_tasks": [],
+    "ocr": false
+  },
+  "popup": {
+    "templates": ["enhance/", "settle/", "popup/", "battle/是", "cross", "lottery/draw100_help_close_cn"],
+    "native_tasks": [],
+    "ocr": false
+  },
+  "settle": {
+    "templates": ["settle/", "popup/", "enhance/", "battle/是"],
+    "native_tasks": [],
+    "ocr": false
+  },
+  "giftbox": {
+    "templates": ["giftbox/", "mail/", "menu", "networkerror", "后退按钮", "enhance/", "inventory/", "bond_fill/"],
+    "native_tasks": [],
+    "ocr": true
+  }
+}

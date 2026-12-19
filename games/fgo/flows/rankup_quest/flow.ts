@@ -1,8 +1,13 @@
 import type { FlowContext, Hit, Rect } from "../../types/fgo";
+import { asBool, asInt, asStr } from "../_shared/opts";
+import { intersectRect, sameLayout, swipeRect } from "../_shared/list_nav";
+import { findBack as findBackShared, isMainInterface } from "../_shared/screen";
+import { findCenterClose, findTopRightClose, tapConfirmYes } from "../_shared/popup";
+import { advanceSettlement, isSettleLike as isSettleLikeShared } from "../_shared/settle";
 import { isScrollbarAtTop, scrollToTop } from "../_shared/scrollbar";
 
 // 强化任务（Rank Up Quest）TS 自动化：TS 负责导航/列表扫描/选关/循环与战后结算，
-// 仅把「进本准备（AP/助战/编队）+ 战斗」交给 Zig fgo.rankup-battle。
+// 仅把「进本准备（AP/助战/编队）+ 战斗」交给 Zig fgo.quest-battle。
 // 识别原则：静态 UI 用自采 mask 模板；动态关卡名称才用 OCR；不写死点击坐标。
 
 const ROI = {
@@ -121,30 +126,6 @@ interface RowHit {
   progressSat: number;
 }
 
-function asInt(v: unknown, def: number): number {
-  if (typeof v === "number" && isFinite(v)) return Math.trunc(v);
-  if (typeof v === "string" && v.trim() !== "") {
-    const n = Number(v);
-    if (isFinite(n)) return Math.trunc(n);
-  }
-  return def;
-}
-
-function asBool(v: unknown, def: boolean): boolean {
-  if (typeof v === "boolean") return v;
-  if (typeof v === "number") return v !== 0;
-  if (typeof v === "string") {
-    const s = v.trim().toLowerCase();
-    if (s === "true" || s === "1" || s === "yes") return true;
-    if (s === "false" || s === "0" || s === "no") return false;
-  }
-  return def;
-}
-
-function asStr(v: unknown, def: string): string {
-  return typeof v === "string" ? v : def;
-}
-
 function readOpts(ctx: FlowContext): Opts {
   const o = ctx.options || {};
   return {
@@ -207,32 +188,12 @@ function tapHit(ctx: FlowContext, name: string, threshold: number, roi: Rect): b
   return true;
 }
 
-function intersectRect(a: Rect, b: Rect): Rect | null {
-  const x0 = Math.max(a.x, b.x);
-  const y0 = Math.max(a.y, b.y);
-  const x1 = Math.min(a.x + a.w, b.x + b.w);
-  const y1 = Math.min(a.y + a.h, b.y + b.h);
-  if (x1 <= x0 || y1 <= y0) return null;
-  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
-}
-
-function swipeRect(ctx: FlowContext, roi: Rect, fromRatio: number, toRatio: number, ms: number, holdMs: number): void {
-  const x = (roi.x + roi.w / 2) / 1280;
-  const y1 = (roi.y + roi.h * fromRatio) / 720;
-  const y2 = (roi.y + roi.h * toRatio) / 720;
-  ctx.swipe(x, y1, x, y2, ms, holdMs);
-}
-
 function isListPage(ctx: FlowContext): boolean {
   return hit(ctx, "rankup/page_title", TH.pageTitle, ROI.listTitle) !== null;
 }
 
 function isGatePage(ctx: FlowContext): boolean {
   return hit(ctx, "chaldea_gate/标题-迦勒底之门", TH.gateTitle, ROI.gateTitle) !== null;
-}
-
-function isMainInterface(ctx: FlowContext): boolean {
-  return hit(ctx, "menu", TH.menu, ROI.mainMenu) !== null || hit(ctx, "menu_cn", TH.menu, ROI.mainMenu) !== null;
 }
 
 function isSupportSelect(ctx: FlowContext): boolean {
@@ -265,32 +226,8 @@ function isNonSettlePage(ctx: FlowContext): boolean {
   );
 }
 
-/// 结算/奖励全屏横幅的强标题证据（阈值拒绝列表/助战页误命中）。
-function hasSettleTitle(ctx: FlowContext): boolean {
-  if (hit(ctx, "settle/result_title_text", TH.resultTitle, ROI.resultTitle)) return true;
-  if (hit(ctx, "settle/loot_title", TH.loot, ROI.lootTitle)) return true;
-  if (hit(ctx, "settle/continue_title", TH.settleTitle, ROI.continueTitle)) return true;
-  // 标题模板实拍正样本 <=0.004、非结算负样本最低 0.023（旧 0.06/0.10 会在战斗帧误判结算），收紧到 0.02。
-  if (hit(ctx, "settle/quest_done_title", 0.02, ROI.rewardTitleLeft)) return true;
-  if (hit(ctx, "settle/reward_got_title", 0.02, ROI.rewardTitleRight)) return true;
-  if (hit(ctx, "settle/skill_power_up_title", TH.skillPowerTitle, ROI.skillPowerTitle)) return true;
-  if (hit(ctx, "settle/bond_level_up_title", 0.02, ROI.upTitle)) return true;
-  if (hit(ctx, "settle/level_up_title", 0.02, ROI.upTitle)) return true;
-  return false;
-}
-
-/// 底部「请点击游戏界面」：列表/助战/编队等页面上的青色描边提示文案会误命中，
-/// 必须排除已识别页面（与 Zig hasTapHint 同口径）。
-function hasSettleTapHint(ctx: FlowContext): boolean {
-  if (isNonSettlePage(ctx)) return false;
-  // 「请点击游戏界面」固定出现在底部居中（x=642，y=649~674）；窄 ROI 排除白屏/公告/地图同色块误命中。
-  return hit(ctx, "settle/tap_hint_core", TH.settleHint, { x: 489, y: 600, w: 306, h: 110 }) !== null;
-}
-
 function isSettleLike(ctx: FlowContext): boolean {
-  if (hasSettleTapHint(ctx)) return true;
-  if (isNonSettlePage(ctx)) return false;
-  return hasSettleTitle(ctx);
+  return isSettleLikeShared(ctx, isNonSettlePage);
 }
 
 function detectScreen(ctx: FlowContext): string {
@@ -307,32 +244,7 @@ function detectScreen(ctx: FlowContext): string {
 }
 
 function findBack(ctx: FlowContext): Hit | null {
-  return (
-    hit(ctx, "后退按钮", TH.back, ROI.back) ||
-    hit(ctx, "support/back_text", TH.backText, ROI.back) ||
-    hit(ctx, "enhance/detail_close", TH.close, ROI.back)
-  );
-}
-
-function findTopRightClose(ctx: FlowContext): Hit | null {
-  return (
-    hit(ctx, "lottery/draw100_help_close_cn", TH.close, ROI.topClose) ||
-    hit(ctx, "cross", TH.closeText, ROI.topClose)
-  );
-}
-
-function findCenterClose(ctx: FlowContext): Hit | null {
-  return (
-    hit(ctx, "enhance/close_btn", TH.close, ROI.centerClose) ||
-    hit(ctx, "settle/continue_close", TH.close, ROI.centerClose) ||
-    hit(ctx, "popup/close_text", TH.closeText, ROI.popupWide) ||
-    hit(ctx, "popup/exit_text", TH.closeText, ROI.popupWide) ||
-    hit(ctx, "popup/cancel_text2", TH.closeText, ROI.popupWide)
-  );
-}
-
-function tapConfirmYes(ctx: FlowContext): boolean {
-  return tapHit(ctx, "battle/是", TH.confirmYes, ROI.confirmYes);
+  return findBackShared(ctx, { includeSupportBack: true, includeDetailClose: true, roi: ROI.back, backThreshold: TH.back });
 }
 
 function dismissNavDialogs(ctx: FlowContext): boolean {
@@ -362,9 +274,7 @@ function dismissNavDialogs(ctx: FlowContext): boolean {
         continue;
       }
     }
-    const yes = ctx.match("battle/是", TH.confirmYes, ROI.confirmYes);
-    if (yes) {
-      ctx.tapHit(yes);
+    if (tapConfirmYes(ctx)) {
       ctx.sleep(420);
       acted = true;
       continue;
@@ -394,14 +304,6 @@ function getLayout(ctx: FlowContext): number[] {
   for (const l of ctx.matchAll("rankup/locked_anchor", TH.lockedAnchor, ROI.listAnchors, 16)) ys.push(Math.round(l.y));
   ys.sort((a, b) => a - b);
   return ys;
-}
-
-function sameLayout(a: number[], b: number[]): boolean {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) {
-    if (Math.abs(a[i] - b[i]) > 2) return false;
-  }
-  return true;
 }
 
 function scanList(ctx: FlowContext): { rows: RowHit[]; layout: number[] } {
@@ -545,151 +447,17 @@ async function waitDeparture(ctx: FlowContext, timeoutMs: number): Promise<strin
 }
 
 async function settleUntilList(ctx: FlowContext, timeoutMs: number): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  let idle = 0;
-  let titleOnlyTicks = 0;
-  while (Date.now() < deadline) {
-    if (ctx.cancelled()) throw new Error("flow cancelled");
-    ctx.refresh();
-
-    // 已回到强化任务列表（非结算页）→ 结束结算接管。
-    if (isListPage(ctx)) {
-      ctx.log("info", "结算完成，已确认回到强化任务列表");
-      return;
-    }
-    // 结算过程中若识别到助战/编队/战斗/迦门/主界面，说明状态异常，fail-closed 保留现场。
-    const s = detectScreen(ctx);
-    if (s === "support" || s === "formation" || s === "battle" || s === "gate" || s === "main") {
-      throw new Error("战后结算过程中出现非结算界面: " + s + "（fail-closed 保留现场）");
-    }
-
-    // 0) 强化任务奖励插页（技能获得强化等）优先推进：
-    //    settle/dialog_close 在该插页 ROI 内实测 0.1546，紧贴 0.15 阈值，
-    //    动画帧抖动会误命中并点在技能面板上吞掉推进（90s 超时卡死的根因之一）。
-    //    先用专用标题模板确认插页，再走底部提示推进，绕开通用关闭分支。
-    const rewardBanner = hit(ctx, "settle/skill_power_up_title", TH.skillPowerTitle, ROI.skillPowerTitle);
-    if (rewardBanner) {
-      const hint = hit(ctx, "settle/tap_hint_core", TH.settleHint, ROI.tapHint);
-      if (hint) {
-        ctx.tapHit(hint);
-        ctx.sleep(220);
-        idle = 0;
-        continue;
-      }
-      // 提示暂未出现时，用已识别标题推进（仍有模板识别证据，不写死坐标）。
-      ctx.tapHit(rewardBanner);
-      ctx.sleep(260);
-      idle = 0;
-      continue;
-    }
-
-    // 1) 连续出击对话框 -> 关闭（不连续）
-    if (hit(ctx, "settle/continue_title", TH.settleTitle, ROI.continueTitle)) {
-      if (tapHit(ctx, "settle/continue_close", TH.settleTitle, ROI.continueClose)) {
-        ctx.sleep(180);
-        continue;
-      }
-    }
-    // 2) 好友申请弹窗 -> 结束
-    if (tapHit(ctx, "popup/friend_end_text", TH.settleHint, ROI.friendEnd)) {
-      ctx.sleep(180);
-      continue;
-    }
-    // 3) 战利品/奖励详情弹窗 -> 关闭
-    if (tapHit(ctx, "settle/dialog_close", TH.dialogClose, ROI.dialogClose)) {
-      ctx.sleep(150);
-      continue;
-    }
-    // 4) 底部「请点击游戏界面」提示（已排除列表/助战/编队等页面，避免误点）
-    if (hasSettleTapHint(ctx)) {
-      if (tapHit(ctx, "settle/tap_hint_core", TH.settleHint, ROI.tapHint)) {
-        ctx.sleep(160);
-        continue;
-      }
-    }
-    // 5) 战利品页 -> 下一步
-    if (hit(ctx, "settle/loot_title", TH.loot, ROI.lootTitle)) {
-      if (
-        tapHit(ctx, "settle/next_step_text", TH.settleHint, ROI.nextStep) ||
-        tapHit(ctx, "settle/next_step_text2", TH.settleHint, ROI.nextStep) ||
-        tapHit(ctx, "settle/next_step", TH.nextStep, ROI.nextStep)
-      ) {
-        ctx.sleep(180);
-        continue;
-      }
-    }
-    // 6) 牵绊/等级提升横幅（立绘可能遮挡底部提示时兜底）
-    const up =
-      hit(ctx, "settle/bond_level_up_title", TH.settleUp, ROI.upTitle) ||
-      hit(ctx, "settle/level_up_title", TH.settleUp, ROI.upTitle);
-    if (up) {
-      titleOnlyTicks += 1;
-      if (titleOnlyTicks >= 4) {
-        ctx.tapHit(up);
-        titleOnlyTicks = 0;
-        ctx.sleep(250);
-        continue;
-      }
-    }
-    // 7) 任务完成/获得报酬/战斗结果标题：先等 tap_hint；若长时间只有标题则点标题推进
-    const title =
-      hit(ctx, "settle/result_title_text", TH.resultTitle, ROI.resultTitle) ||
-      hit(ctx, "settle/quest_done_title", TH.rewardTitle, ROI.rewardTitleLeft) ||
-      hit(ctx, "settle/reward_got_title", TH.rewardTitle, ROI.rewardTitleRight);
-    if (title) {
-      titleOnlyTicks += 1;
-      if (titleOnlyTicks >= 8) {
-        ctx.tapHit(title);
-        titleOnlyTicks = 0;
-        ctx.sleep(350);
-        continue;
-      }
-    } else if (!up) {
-      titleOnlyTicks = 0;
-    }
-    // 8) 通用关闭/确认弹窗（含强化关卡开放/从者资料更新等提示）
-    const close =
-      hit(ctx, "enhance/close_btn", TH.close, ROI.centerClose) ||
-      hit(ctx, "popup/close_text", TH.closeText, ROI.popupWide) ||
-      hit(ctx, "popup/exit_text", TH.closeText, ROI.popupWide) ||
-      hit(ctx, "popup/cancel_text2", TH.closeText, ROI.popupWide) ||
-      hit(ctx, "enhance/close_btn", TH.close, ROI.leftClose) ||
-      hit(ctx, "popup/close_text", TH.closeText, ROI.leftClose) ||
-      hit(ctx, "popup/confirm_text2", TH.settleHint, ROI.popupBtnRow);
-    if (close) {
-      ctx.tapHit(close);
-      ctx.sleep(300);
-      continue;
-    }
-    const yes = hit(ctx, "battle/是", TH.confirmYes, ROI.confirmYes);
-    if (yes) {
-      ctx.tapHit(yes);
-      ctx.sleep(350);
-      continue;
-    }
-    // 暗/白过场帧不累计空转，但必须在所有识别分支之后判断：
-    // 战利品页的半透明黑色遮罩整体偏暗（实测 meanLuma<60），若先跳过就永远点不到「下一步」。
-    // 只有既无结算标题也无底部提示时才当作过场；深蓝转场帧 meanLuma~34 也在此跳过。
-    const frameStats = ctx.imageStats({ x: 80, y: 80, w: 1120, h: 560 });
-    if (!hasSettleTitle(ctx) && !hasSettleTapHint(ctx) && (frameStats.meanLuma < 60 || frameStats.meanLuma > 246)) {
-      ctx.sleep(250);
-      continue;
-    }
-    // 已识别为结算页（如「任务完成/获得报酬」圣晶石动画）时只等可点提示出现，
-    // 不累计空转；该动画实测 >14s，外层 90s 截止时间负责兜底。
-    if (s !== "settle") {
-      idle += 1;
-      if (idle % 32 === 0) {
-        ctx.log("warn", "结算等待 " + idle + " 轮无可推进证据，当前画面=" + s);
-      }
-      if (idle >= 160) {
-        ctx.log("warn", "结算连续 160 轮无可推进证据，当前画面=" + s + "（fail-closed 保留现场）");
-        throw new Error("战后结算停滞：连续 160 轮未找到可推进的结算证据");
-      }
-    }
-    ctx.sleep(280);
-  }
-  throw new Error("战后结算超时，未确认返回强化任务列表");
+  advanceSettlement(ctx, {
+    isDonePage: isListPage,
+    isNonSettlePage,
+    detectUnexpectedScreen: (c) => {
+      const s = detectScreen(c);
+      return s === "support" || s === "formation" || s === "battle" || s === "gate" || s === "main" ? s : null;
+    },
+    timeoutMs,
+    maxIdleTicks: 160,
+    doneLabel: "强化任务列表",
+  });
 }
 
 async function enterGateFromMain(ctx: FlowContext): Promise<string> {
@@ -787,7 +555,7 @@ async function ensureRankupList(ctx: FlowContext): Promise<string> {
 async function runBattleAndSettle(ctx: FlowContext, opts: Opts, questTitle: string): Promise<void> {
   const args = buildBattleArgs(opts, questTitle);
   ctx.log("info", "调用 Zig 编队战斗" + (questTitle ? "：" + questTitle : ""));
-  ctx.runNative("fgo.rankup-battle", JSON.stringify(args));
+  ctx.runNative("fgo.quest-battle", JSON.stringify(args));
   ctx.log("info", "Zig 战斗结束，TS 接管战后结算");
   await settleUntilList(ctx, Math.max(90000, opts.settleMs + 30000));
 }

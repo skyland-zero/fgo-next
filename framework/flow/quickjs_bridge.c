@@ -16,7 +16,7 @@
 #define FLOW_BRIDGE_EXPORT __attribute__((visibility("default")))
 #endif
 
-FLOW_BRIDGE_EXPORT uint32_t flow_bridge_abi_version(void) { return 6; }
+FLOW_BRIDGE_EXPORT uint32_t flow_bridge_abi_version(void) { return 7; }
 
 typedef struct FlowBridgeHost {
     void *opaque;
@@ -47,6 +47,20 @@ typedef struct FlowBridgeHost {
                                 uint64_t *out_hash);
     int (*swipe_fn)(void *opaque, double x1, double y1, double x2, double y2,
                     int32_t ms, int32_t hold_ms);
+    int (*call_native_fn)(void *opaque, const char *task_id, size_t task_id_len,
+                          const char *args, size_t args_len,
+                          char *out_buf, size_t out_cap, size_t *out_len);
+    int (*tap_roi_fn)(void *opaque, int32_t rx, int32_t ry, int32_t rw, int32_t rh);
+    int (*avg_color_fn)(void *opaque, int32_t rx, int32_t ry, int32_t rw, int32_t rh,
+                        double *r, double *g, double *b);
+    int (*snapshot_fn)(void *opaque, int32_t rx, int32_t ry, int32_t rw, int32_t rh,
+                       uint64_t *out_id);
+    int (*diff_ratio_fn)(void *opaque, uint64_t snap_id, int32_t rx, int32_t ry,
+                         int32_t rw, int32_t rh, double *out_ratio);
+    int (*read_data_fn)(void *opaque, const char *name, size_t name_len,
+                        char *out_buf, size_t out_cap, size_t *out_len);
+    int (*write_data_fn)(void *opaque, const char *name, size_t name_len,
+                         const char *content, size_t content_len);
 } FlowBridgeHost;
 
 typedef struct FlowBridgeVm {
@@ -598,6 +612,222 @@ static JSValue js_swipe(JSContext *ctx, JSValueConst this_val, int argc,
     return JS_UNDEFINED;
 }
 
+static JSValue js_call_native(JSContext *ctx, JSValueConst this_val, int argc,
+                               JSValueConst *argv, int magic) {
+    (void)this_val;
+    (void)magic;
+    FlowBridgeVm *vm = JS_GetContextOpaque(ctx);
+    if (!vm) return throw_text(ctx, "flow vm is not attached");
+    if (argc < 1 || !argv) return throw_text(ctx, "ctx.callNative(taskId, argsJson?) needs task id");
+    size_t id_len = 0;
+    const char *task_id = JS_ToCStringLen2(ctx, &id_len, argv[0], false);
+    if (!task_id) return JS_EXCEPTION;
+    const char *args = "{}";
+    size_t args_len = 2;
+    const char *allocated_args = NULL;
+    if (argc >= 2 && !JS_IsUndefined(argv[1]) && !JS_IsNull(argv[1])) {
+        allocated_args = JS_ToCStringLen2(ctx, &args_len, argv[1], false);
+        if (!allocated_args) {
+            JS_FreeCString(ctx, task_id);
+            return JS_EXCEPTION;
+        }
+        args = allocated_args;
+    }
+    const size_t cap = 65536;
+    char *buf = (char *)malloc(cap);
+    if (!buf) {
+        JS_FreeCString(ctx, task_id);
+        if (allocated_args) JS_FreeCString(ctx, allocated_args);
+        return throw_text(ctx, "out of memory");
+    }
+    size_t out_len = 0;
+    int rc = vm->host.call_native_fn
+                 ? vm->host.call_native_fn(vm->host.opaque, task_id, id_len, args, args_len,
+                                           buf, cap, &out_len)
+                 : -2;
+    JS_FreeCString(ctx, task_id);
+    if (allocated_args) JS_FreeCString(ctx, allocated_args);
+    if (rc != 0) {
+        free(buf);
+        switch (rc) {
+        case -1: return throw_text(ctx, "native task/op not allowed by flow capabilities");
+        case -2: return throw_text(ctx, "native query unavailable");
+        case -4: return throw_text(ctx, "native query result too large");
+        default: return throw_text(ctx, "native query failed");
+        }
+    }
+    if (out_len >= cap) out_len = cap - 1;
+    buf[out_len] = '\0';
+    JSValue parsed = JS_ParseJSON(ctx, buf, out_len, "<native-result>");
+    free(buf);
+    return parsed;
+}
+
+static JSValue js_tap_roi(JSContext *ctx, JSValueConst this_val, int argc,
+                          JSValueConst *argv, int magic) {
+    (void)this_val;
+    (void)magic;
+    FlowBridgeVm *vm = JS_GetContextOpaque(ctx);
+    if (!vm) return throw_text(ctx, "flow vm is not attached");
+    if (argc < 1 || !argv) return throw_text(ctx, "ctx.tapRoi(roi) needs roi {x,y,w,h}");
+    int32_t rx = 0, ry = 0, rw = 0, rh = 0;
+    int pr = parse_roi(ctx, argv[0], &rx, &ry, &rw, &rh);
+    if (pr == -2) return JS_EXCEPTION;
+    if (pr != 0 || rw <= 0 || rh <= 0) return throw_text(ctx, "ctx.tapRoi roi must be {x, y, w, h}");
+    int rc = vm->host.tap_roi_fn ? vm->host.tap_roi_fn(vm->host.opaque, rx, ry, rw, rh) : -2;
+    if (rc == -1) return throw_text(ctx, "invalid roi for current frame");
+    if (rc != 0) return throw_text(ctx, "tap failed (device unavailable)");
+    return JS_UNDEFINED;
+}
+
+static JSValue js_avg_color(JSContext *ctx, JSValueConst this_val, int argc,
+                            JSValueConst *argv, int magic) {
+    (void)this_val;
+    (void)magic;
+    FlowBridgeVm *vm = JS_GetContextOpaque(ctx);
+    if (!vm) return throw_text(ctx, "flow vm is not attached");
+    if (argc < 1 || !argv) return throw_text(ctx, "ctx.avgColor(roi) needs roi {x,y,w,h}");
+    int32_t rx = 0, ry = 0, rw = 0, rh = 0;
+    int pr = parse_roi(ctx, argv[0], &rx, &ry, &rw, &rh);
+    if (pr == -2) return JS_EXCEPTION;
+    if (pr != 0 || rw <= 0 || rh <= 0) return throw_text(ctx, "ctx.avgColor roi must be {x, y, w, h}");
+    double r = 0, g = 0, b = 0;
+    int rc = vm->host.avg_color_fn
+                 ? vm->host.avg_color_fn(vm->host.opaque, rx, ry, rw, rh, &r, &g, &b)
+                 : -2;
+    switch (rc) {
+    case 0: break;
+    case -1: return throw_text(ctx, "invalid roi for current frame");
+    case -2: return throw_text(ctx, "no frame available (refresh first)");
+    default: return throw_text(ctx, "avgColor failed");
+    }
+    JSValue obj = JS_NewObject(ctx);
+    if (JS_IsException(obj)) return JS_EXCEPTION;
+    if (!set_prop_number(ctx, obj, "r", r) ||
+        !set_prop_number(ctx, obj, "g", g) ||
+        !set_prop_number(ctx, obj, "b", b)) {
+        JS_FreeValue(ctx, obj);
+        return JS_EXCEPTION;
+    }
+    return obj;
+}
+
+static JSValue js_snapshot(JSContext *ctx, JSValueConst this_val, int argc,
+                           JSValueConst *argv, int magic) {
+    (void)this_val;
+    (void)magic;
+    FlowBridgeVm *vm = JS_GetContextOpaque(ctx);
+    if (!vm) return throw_text(ctx, "flow vm is not attached");
+    if (argc < 1 || !argv) return throw_text(ctx, "ctx.snapshot(roi) needs roi {x,y,w,h}");
+    int32_t rx = 0, ry = 0, rw = 0, rh = 0;
+    int pr = parse_roi(ctx, argv[0], &rx, &ry, &rw, &rh);
+    if (pr == -2) return JS_EXCEPTION;
+    if (pr != 0 || rw <= 0 || rh <= 0) return throw_text(ctx, "ctx.snapshot roi must be {x, y, w, h}");
+    uint64_t id = 0;
+    int rc = vm->host.snapshot_fn ? vm->host.snapshot_fn(vm->host.opaque, rx, ry, rw, rh, &id) : -2;
+    switch (rc) {
+    case 0: break;
+    case -1: return throw_text(ctx, "invalid roi for current frame");
+    case -2: return throw_text(ctx, "no frame available (refresh first)");
+    case -3: return throw_text(ctx, "out of memory");
+    default: return throw_text(ctx, "snapshot failed");
+    }
+    return JS_NewNumber(ctx, (double)id);
+}
+
+static JSValue js_diff_ratio(JSContext *ctx, JSValueConst this_val, int argc,
+                             JSValueConst *argv, int magic) {
+    (void)this_val;
+    (void)magic;
+    FlowBridgeVm *vm = JS_GetContextOpaque(ctx);
+    if (!vm) return throw_text(ctx, "flow vm is not attached");
+    if (argc < 2 || !argv) return throw_text(ctx, "ctx.diffRatio(snapshot, roi) needs snapshot token and roi");
+    double sid = 0;
+    if (JS_ToFloat64(ctx, &sid, argv[0]) != 0) return JS_EXCEPTION;
+    if (!isfinite(sid) || sid < 1.0 || sid > 9007199254740991.0) {
+        return throw_text(ctx, "invalid snapshot token");
+    }
+    int32_t rx = 0, ry = 0, rw = 0, rh = 0;
+    int pr = parse_roi(ctx, argv[1], &rx, &ry, &rw, &rh);
+    if (pr == -2) return JS_EXCEPTION;
+    if (pr != 0 || rw <= 0 || rh <= 0) return throw_text(ctx, "ctx.diffRatio roi must be {x, y, w, h}");
+    double ratio = 0;
+    int rc = vm->host.diff_ratio_fn
+                 ? vm->host.diff_ratio_fn(vm->host.opaque, (uint64_t)sid, rx, ry, rw, rh, &ratio)
+                 : -2;
+    switch (rc) {
+    case 0: break;
+    case -1: return throw_text(ctx, "invalid snapshot token or roi mismatch");
+    case -2: return throw_text(ctx, "no frame available (refresh first)");
+    default: return throw_text(ctx, "diffRatio failed");
+    }
+    return JS_NewNumber(ctx, ratio);
+}
+
+static JSValue js_read_data(JSContext *ctx, JSValueConst this_val, int argc,
+                            JSValueConst *argv, int magic) {
+    (void)this_val;
+    (void)magic;
+    FlowBridgeVm *vm = JS_GetContextOpaque(ctx);
+    if (!vm) return throw_text(ctx, "flow vm is not attached");
+    if (argc < 1 || !argv) return throw_text(ctx, "ctx.readData(name) needs a data file name");
+    size_t nlen = 0;
+    const char *name = JS_ToCStringLen2(ctx, &nlen, argv[0], false);
+    if (!name) return JS_EXCEPTION;
+    const size_t cap = 262144;
+    char *buf = (char *)malloc(cap);
+    if (!buf) {
+        JS_FreeCString(ctx, name);
+        return throw_text(ctx, "out of memory");
+    }
+    size_t out_len = 0;
+    int rc = vm->host.read_data_fn
+                 ? vm->host.read_data_fn(vm->host.opaque, name, nlen, buf, cap, &out_len)
+                 : -2;
+    JS_FreeCString(ctx, name);
+    if (rc == 1) {
+        free(buf);
+        return JS_NULL;
+    }
+    if (rc != 0) {
+        free(buf);
+        switch (rc) {
+        case -1: return throw_text(ctx, "data file not allowed by flow capabilities");
+        case -3: return throw_text(ctx, "data file too large");
+        default: return throw_text(ctx, "readData failed");
+        }
+    }
+    if (out_len > cap) out_len = cap;
+    JSValue s = JS_NewStringLen(ctx, buf, out_len);
+    free(buf);
+    return s;
+}
+
+static JSValue js_write_data(JSContext *ctx, JSValueConst this_val, int argc,
+                             JSValueConst *argv, int magic) {
+    (void)this_val;
+    (void)magic;
+    FlowBridgeVm *vm = JS_GetContextOpaque(ctx);
+    if (!vm) return throw_text(ctx, "flow vm is not attached");
+    if (argc < 2 || !argv) return throw_text(ctx, "ctx.writeData(name, content) needs name and content");
+    size_t nlen = 0, clen = 0;
+    const char *name = JS_ToCStringLen2(ctx, &nlen, argv[0], false);
+    if (!name) return JS_EXCEPTION;
+    const char *content = JS_ToCStringLen2(ctx, &clen, argv[1], false);
+    if (!content) {
+        JS_FreeCString(ctx, name);
+        return JS_EXCEPTION;
+    }
+    int rc = vm->host.write_data_fn
+                 ? vm->host.write_data_fn(vm->host.opaque, name, nlen, content, clen)
+                 : -2;
+    JS_FreeCString(ctx, name);
+    JS_FreeCString(ctx, content);
+    if (rc == -1) return throw_text(ctx, "data file not allowed by flow capabilities");
+    if (rc != 0) return throw_text(ctx, "writeData failed");
+    return JS_UNDEFINED;
+}
+
 static JSValue js_tap_hit(JSContext *ctx, JSValueConst this_val, int argc,
                           JSValueConst *argv, int magic) {
     (void)this_val;
@@ -799,6 +1029,13 @@ static JSValue create_ctx_object(FlowBridgeVm *vm) {
     ADD_METHOD("imageStats", js_image_stats, 1, 11);
     ADD_METHOD("imageFingerprint", js_image_fingerprint, 1, 12);
     ADD_METHOD("swipe", js_swipe, 6, 13);
+    ADD_METHOD("callNative", js_call_native, 2, 14);
+    ADD_METHOD("tapRoi", js_tap_roi, 1, 15);
+    ADD_METHOD("avgColor", js_avg_color, 1, 16);
+    ADD_METHOD("snapshot", js_snapshot, 1, 17);
+    ADD_METHOD("diffRatio", js_diff_ratio,2, 18);
+    ADD_METHOD("readData", js_read_data, 1, 19);
+    ADD_METHOD("writeData", js_write_data,2, 20);
 #undef ADD_METHOD
     if (!ok) {
         JS_FreeValue(ctx, obj);

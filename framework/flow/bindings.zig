@@ -28,6 +28,13 @@ pub fn hostVtable(vm: *Vm) vm_mod.Host {
         .image_stats_fn = cbImageStats,
         .image_fingerprint_fn = cbImageFingerprint,
         .swipe_fn = cbSwipe,
+        .call_native_fn = cbCallNative,
+        .tap_roi_fn = cbTapRoi,
+        .avg_color_fn = cbAvgColor,
+        .snapshot_fn = cbSnapshot,
+        .diff_ratio_fn = cbDiffRatio,
+        .read_data_fn = cbReadData,
+        .write_data_fn = cbWriteData,
     };
 }
 
@@ -225,6 +232,93 @@ fn cbSwipe(ptr: ?*anyopaque, x1: f64, y1: f64, x2: f64, y2: f64, ms: i32, hold_m
     const vm = asVm(ptr) orelse return -2;
     vm.hostSwipe(x1, y1, x2, y2, ms, hold_ms) catch |err| return switch (err) {
         error.InvalidSwipeArgs => -1,
+        else => -2,
+    };
+    return 0;
+}
+
+fn cbCallNative(ptr: ?*anyopaque, task_id: [*c]const u8, task_id_len: usize, args: [*c]const u8, args_len: usize, out_buf: [*]u8, out_cap: usize, out_len: *usize) callconv(.c) c_int {
+    const vm = asVm(ptr) orelse return -2;
+    if (task_id == null or out_cap == 0) return -2;
+    const args_slice: []const u8 = if (args != null) args[0..args_len] else "{}";
+    const result = vm.hostCallNative(task_id[0..task_id_len], args_slice) catch |err| return switch (err) {
+        error.NativeTaskNotAllowed => -1,
+        error.NativeRunnerUnavailable => -2,
+        else => -3,
+    };
+    defer vm.allocator.free(result);
+    if (result.len >= out_cap) return -4;
+    @memcpy(out_buf[0..result.len], result);
+    out_len.* = result.len;
+    return 0;
+}
+
+fn cbTapRoi(ptr: ?*anyopaque, rx: i32, ry: i32, rw: i32, rh: i32) callconv(.c) c_int {
+    const vm = asVm(ptr) orelse return -2;
+    vm.hostTapRoi(rx, ry, rw, rh) catch |err| return switch (err) {
+        error.InvalidRoi => -1,
+        else => -2,
+    };
+    return 0;
+}
+
+fn cbAvgColor(ptr: ?*anyopaque, rx: i32, ry: i32, rw: i32, rh: i32, r: *f64, g: *f64, b: *f64) callconv(.c) c_int {
+    const vm = asVm(ptr) orelse return -2;
+    const c = vm.hostAvgColor(rx, ry, rw, rh) catch |err| return switch (err) {
+        error.InvalidRoi => -1,
+        error.NoFrame => -2,
+    };
+    r.* = c.r;
+    g.* = c.g;
+    b.* = c.b;
+    return 0;
+}
+
+fn cbSnapshot(ptr: ?*anyopaque, rx: i32, ry: i32, rw: i32, rh: i32, out_id: *u64) callconv(.c) c_int {
+    const vm = asVm(ptr) orelse return -2;
+    const id = vm.hostSnapshot(rx, ry, rw, rh) catch |err| return switch (err) {
+        error.InvalidRoi => -1,
+        error.NoFrame => -2,
+        error.OutOfMemory => -3,
+    };
+    out_id.* = id;
+    return 0;
+}
+
+fn cbDiffRatio(ptr: ?*anyopaque, snap_id: u64, rx: i32, ry: i32, rw: i32, rh: i32, out_ratio: *f64) callconv(.c) c_int {
+    const vm = asVm(ptr) orelse return -2;
+    const ratio = vm.hostDiffRatio(snap_id, rx, ry, rw, rh) catch |err| return switch (err) {
+        error.InvalidSnapshot, error.InvalidRoi => -1,
+        error.NoFrame => -2,
+    };
+    out_ratio.* = ratio;
+    return 0;
+}
+
+fn cbReadData(ptr: ?*anyopaque, name: [*c]const u8, name_len: usize, out_buf: [*]u8, out_cap: usize, out_len: *usize) callconv(.c) c_int {
+    const vm = asVm(ptr) orelse return -2;
+    if (name == null or out_cap == 0) return -2;
+    const data = vm.hostReadData(name[0..name_len]) catch |err| return switch (err) {
+        error.DataNotAllowed => -1,
+        else => -2,
+    };
+    if (data) |bytes| {
+        defer vm.allocator.free(bytes);
+        if (bytes.len > out_cap) return -3;
+        @memcpy(out_buf[0..bytes.len], bytes);
+        out_len.* = bytes.len;
+        return 0;
+    }
+    out_len.* = 0;
+    return 1;
+}
+
+fn cbWriteData(ptr: ?*anyopaque, name: [*c]const u8, name_len: usize, content: [*c]const u8, content_len: usize) callconv(.c) c_int {
+    const vm = asVm(ptr) orelse return -2;
+    if (name == null) return -2;
+    const body: []const u8 = if (content != null) content[0..content_len] else "";
+    vm.hostWriteData(name[0..name_len], body) catch |err| return switch (err) {
+        error.DataNotAllowed => -1,
         else => -2,
     };
     return 0;

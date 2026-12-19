@@ -22,6 +22,17 @@ export interface Hit {
   readonly h: number;
 }
 
+export interface NativeHit {
+  /** Frame-bound hit token returned by a native recognition query (e.g. hitId). */
+  readonly id: number;
+}
+
+export interface AvgColor {
+  readonly r: number;
+  readonly g: number;
+  readonly b: number;
+}
+
 export interface ImageStats {
   readonly meanLuma: number;
   readonly medianLuma: number;
@@ -34,7 +45,7 @@ export interface ImageStats {
 export type LogLevel = "debug" | "info" | "warn" | "error";
 
 export type NativeTaskId =
-  | "fgo.login"  | "fgo.daily-fp"  | "fgo.battle-once"  | "fgo.rankup-battle";
+  | "fgo.login"  | "fgo.daily-fp"  | "fgo.battle-once"  | "fgo.quest-battle"  | "fgo.servant-locate"  | "fgo.servant-verify"  | "fgo.servant-info";
 
 export interface FlowContext {
   readonly runId: number;
@@ -48,14 +59,25 @@ export interface FlowContext {
   matchAny(names: string[], threshold?: number, roi?: Rect): Hit | null;
   matchAll(name: string, threshold?: number, roi?: Rect, limit?: number): Hit[];
   waitFor(names: string[], opts?: { timeout?: number; interval?: number; threshold?: number; roi?: Rect }): Hit | null;
-  tapHit(hit: Hit): void;
+  tapHit(hit: Hit | NativeHit): void;
+  /** Tap the center of an already-recognized ROI (caller must have OCR/template evidence). */
+  tapRoi(roi: Rect): void;
   ocr(roi: Rect): string;
+  avgColor(roi: Rect): AvgColor;
   imageStats(roi: Rect): ImageStats;
   imageFingerprint(roi: Rect): string;
+  /** Capture a region snapshot token for diffRatio. */
+  snapshot(roi: Rect): number;
+  /** Pixel diff ratio (0..1) between a snapshot and the current frame ROI (same size). */
+  diffRatio(snapshot: number, roi: Rect): number;
   swipe(x1: number, y1: number, x2: number, y2: number, ms: number, holdMs?: number): void;
   cancelled(): boolean;
   fail(message: string): never;
   runNative(taskId: NativeTaskId | string, argsJson?: string): void;
+  /** Read-only native query returning parsed JSON (whitelisted by capabilities.native_tasks). */
+  callNative(taskId: NativeTaskId | string, argsJson?: string): unknown;
+  readData(name: string): string | null;
+  writeData(name: string, content: string): void;
   checkpoint(state: unknown): void;
 }
 
@@ -100,5 +122,8 @@ export const nativeTasks: readonly { id: NativeTaskId; title: string; descriptio
   { id: "fgo.login", title: "登录", description: "启动游戏并推进公告/更新到主界面；argsJson 可选 {pkg,timeout_ms}" },
   { id: "fgo.daily-fp", title: "每日免费友情池", description: "执行每日免费友情池抽卡（复用 task_daily.runFp）" },
   { id: "fgo.battle-once", title: "单场战斗", description: "从当前战斗界面打完一场（复用 task_farm.fightOnceFull）；每回合开始前调用流程 hooks.onTurn，argsJson 可选 {strategy,max_turns,profile}" },
-  { id: "fgo.rankup-battle", title: "强化任务编队战斗", description: "从当前画面完成 AP/苹果、助战、编队、开战并执行 Zig 自动战斗，战斗结束到达结算画面立即返回（不结算）；argsJson 兼容 farm/interlude 选项，可带 quest_title 用于 TS 策略匹配" },
+  { id: "fgo.quest-battle", title: "关卡编队战斗", description: "从当前画面完成 AP/苹果、助战、编队、开战并执行 Zig 自动战斗，战斗结束到达结算画面立即返回（不结算）；argsJson 兼容 farm/interlude 选项，可带 quest_title 用于 TS 策略匹配" },
+  { id: "fgo.servant-locate", title: "头像定位（只读查询）", description: "在从者选择列表当前帧按头像眼部特征定位目标从者；argsJson {servant_id, banned?:[{x,y}], layout?:\"enhance\"|\"formation\"}；返回 JSON {found,score,second,margin,stem,region,center,rect,rows_detected,hitId?}；不点击不改状态" },
+  { id: "fgo.servant-verify", title: "核验已选从者（只读查询）", description: "核验强化页当前已选从者就是目标：已选（无+框）、等级可读、HP/ATK 与数值表某级一致；argsJson {servant_id}；返回 JSON {ok,level,level_ok,plus_present,stats_ok,expected_hp?,expected_atk?}；不点击不改状态" },
+  { id: "fgo.servant-info", title: "从者图鉴数据（只读查询）", description: "按图鉴 id 返回从者静态数据；argsJson {servant_id}；返回 JSON {id,name,class,rarity}" },
 ];

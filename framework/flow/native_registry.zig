@@ -7,6 +7,8 @@ const std = @import("std");
 const core = @import("../engine/context.zig");
 
 pub const Handler = *const fn (ctx: *core.Context, args_json: []const u8) bool;
+/// 只读查询：把 JSON 结果追加到 out（由调用方分配/释放）；返回 false 表示失败。
+pub const QueryHandler = *const fn (ctx: *core.Context, args_json: []const u8, out: *std.ArrayList(u8)) bool;
 
 pub const TaskMeta = struct {
     id: []const u8,
@@ -18,7 +20,9 @@ pub const TaskDef = struct {
     id: []const u8,
     title: []const u8 = "",
     description: []const u8 = "",
-    run: Handler,
+    run: ?Handler = null,
+    /// 只读查询（ctx.callNative）；与 run 二选一或并存。
+    query: ?QueryHandler = null,
 };
 
 pub const NativeRegistry = struct {

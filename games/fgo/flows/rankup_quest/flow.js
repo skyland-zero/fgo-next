@@ -46,6 +46,339 @@ __export(exports_flow, {
 });
 module.exports = __toCommonJS(exports_flow);
 
+// games/fgo/flows/_shared/opts.ts
+function asInt(v, def) {
+  if (typeof v === "number" && isFinite(v))
+    return Math.trunc(v);
+  if (typeof v === "string" && v.trim() !== "") {
+    const n = Number(v);
+    if (isFinite(n))
+      return Math.trunc(n);
+  }
+  return def;
+}
+function asBool(v, def) {
+  if (typeof v === "boolean")
+    return v;
+  if (typeof v === "number")
+    return v !== 0;
+  if (typeof v === "string") {
+    const s = v.trim().toLowerCase();
+    if (s === "true" || s === "1" || s === "yes" || s === "on")
+      return true;
+    if (s === "false" || s === "0" || s === "no" || s === "off")
+      return false;
+  }
+  return def;
+}
+function asStr(v, def) {
+  return typeof v === "string" ? v : def;
+}
+
+// games/fgo/flows/_shared/list_nav.ts
+function intersectRect(a, b) {
+  const x0 = Math.max(a.x, b.x);
+  const y0 = Math.max(a.y, b.y);
+  const x1 = Math.min(a.x + a.w, b.x + b.w);
+  const y1 = Math.min(a.y + a.h, b.y + b.h);
+  if (x1 <= x0 || y1 <= y0)
+    return null;
+  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+}
+function swipeRect(ctx, roi, fromRatio, toRatio, ms, holdMs = 0) {
+  const x = (roi.x + roi.w / 2) / 1280;
+  const y1 = (roi.y + roi.h * fromRatio) / 720;
+  const y2 = (roi.y + roi.h * toRatio) / 720;
+  if (holdMs > 0)
+    ctx.swipe(x, y1, x, y2, ms, holdMs);
+  else
+    ctx.swipe(x, y1, x, y2, ms);
+}
+function sameLayout(a, b, tolerancePx = 2) {
+  if (a.length !== b.length)
+    return false;
+  for (let i = 0;i < a.length; i++) {
+    if (Math.abs(a[i] - b[i]) > tolerancePx)
+      return false;
+  }
+  return true;
+}
+
+// games/fgo/flows/_shared/screen.ts
+var SCREEN_ROI = {
+  mainMenu: { x: 1104, y: 613, w: 163, h: 63 },
+  backBtn: { x: 0, y: 0, w: 230, h: 100 },
+  backMenu: { x: 0, y: 0, w: 260, h: 110 },
+  networkError: { x: 703, y: 529, w: 271, h: 68 },
+  networkOkCenter: { x: 835, y: 557, w: 1, h: 1 }
+};
+var SCREEN_TH = {
+  menu: 0.05,
+  backExclude: 0.03,
+  back: 0.04,
+  backMenu: 0.03,
+  networkError: 0.05
+};
+function isMainInterface(ctx) {
+  const menu = ctx.match("menu", SCREEN_TH.menu, SCREEN_ROI.mainMenu) !== null || ctx.match("menu_cn", SCREEN_TH.menu, SCREEN_ROI.mainMenu) !== null;
+  if (!menu)
+    return false;
+  if (ctx.match("后退按钮", SCREEN_TH.backExclude, SCREEN_ROI.backBtn) !== null)
+    return false;
+  if (ctx.match("enhance/back_menu_btn", SCREEN_TH.backExclude, SCREEN_ROI.backMenu) !== null)
+    return false;
+  return true;
+}
+function findBack(ctx, opts) {
+  const roi = opts?.roi ?? SCREEN_ROI.backBtn;
+  const backTh = opts?.backThreshold ?? SCREEN_TH.back;
+  const h = ctx.match("后退按钮", backTh, roi);
+  if (h)
+    return h;
+  if (opts?.includeSupportBack) {
+    const s = ctx.match("support/back_text", 0.1, roi);
+    if (s)
+      return s;
+  }
+  if (opts?.includeDetailClose) {
+    const d = ctx.match("enhance/detail_close", 0.08, roi);
+    if (d)
+      return d;
+  }
+  return ctx.match("enhance/back_menu_btn", SCREEN_TH.backMenu, SCREEN_ROI.backMenu);
+}
+
+// games/fgo/flows/_shared/popup.ts
+var POPUP_ROI = {
+  topClose: { x: 1130, y: 0, w: 150, h: 120 },
+  centerClose: { x: 450, y: 480, w: 380, h: 200 },
+  leftClose: { x: 290, y: 515, w: 290, h: 100 },
+  popupWide: { x: 290, y: 480, w: 700, h: 200 },
+  popupBtnRow: { x: 290, y: 540, w: 700, h: 110 },
+  confirmYes: { x: 756, y: 535, w: 144, h: 49 }
+};
+var POPUP_TH = {
+  close: 0.08,
+  closeText: 0.15,
+  confirmText: 0.1,
+  confirmYes: 0.08
+};
+function findTopRightClose(ctx) {
+  return ctx.match("lottery/draw100_help_close_cn", POPUP_TH.close, POPUP_ROI.topClose) || ctx.match("cross", POPUP_TH.closeText, POPUP_ROI.topClose);
+}
+function findCenterClose(ctx, opts) {
+  const h1 = ctx.match("enhance/close_btn", POPUP_TH.close, POPUP_ROI.centerClose);
+  if (h1)
+    return h1;
+  if (opts?.includeContinueClose !== false) {
+    const c = ctx.match("settle/continue_close", POPUP_TH.close, POPUP_ROI.centerClose);
+    if (c)
+      return c;
+  }
+  const h2 = ctx.match("popup/close_text", POPUP_TH.closeText, POPUP_ROI.popupWide) || ctx.match("popup/exit_text", POPUP_TH.closeText, POPUP_ROI.popupWide) || ctx.match("popup/cancel_text2", POPUP_TH.closeText, POPUP_ROI.popupWide);
+  if (h2)
+    return h2;
+  if (opts?.includeLeftClose) {
+    const l = ctx.match("enhance/close_btn", POPUP_TH.close, POPUP_ROI.leftClose) || ctx.match("popup/close_text", POPUP_TH.closeText, POPUP_ROI.leftClose);
+    if (l)
+      return l;
+  }
+  if (opts?.includeConfirmText) {
+    return ctx.match("popup/confirm_text2", POPUP_TH.confirmText, POPUP_ROI.popupBtnRow);
+  }
+  return null;
+}
+function tapConfirmYes(ctx) {
+  const h = ctx.match("battle/是", POPUP_TH.confirmYes, POPUP_ROI.confirmYes);
+  if (!h)
+    return false;
+  ctx.tapHit(h);
+  return true;
+}
+
+// games/fgo/flows/_shared/settle.ts
+var SETTLE_ROI = {
+  continueTitle: { x: 0, y: 0, w: 1280, h: 200 },
+  continueClose: { x: 250, y: 530, w: 350, h: 120 },
+  friendEnd: { x: 160, y: 570, w: 345, h: 95 },
+  dialogClose: { x: 450, y: 500, w: 400, h: 150 },
+  tapHint: { x: 350, y: 580, w: 580, h: 120 },
+  tapHintNarrow: { x: 489, y: 600, w: 306, h: 110 },
+  upTitle: { x: 470, y: 50, w: 570, h: 160 },
+  lootTitle: { x: 0, y: 20, w: 900, h: 100 },
+  nextStep: { x: 950, y: 580, w: 300, h: 120 },
+  resultTitle: { x: 500, y: 20, w: 300, h: 100 },
+  rewardTitleLeft: { x: 150, y: 40, w: 450, h: 150 },
+  rewardTitleRight: { x: 680, y: 40, w: 470, h: 150 },
+  skillPowerTitle: { x: 540, y: 120, w: 540, h: 120 },
+  darkCheck: { x: 80, y: 80, w: 1120, h: 560 }
+};
+var SETTLE_TH = {
+  settleTitle: 0.15,
+  settleHint: 0.1,
+  settleUp: 0.1,
+  strictTitle: 0.02,
+  loot: 0.15,
+  nextStep: 0.18,
+  dialogClose: 0.15,
+  resultTitle: 0.08,
+  rewardTitle: 0.06,
+  skillPowerTitle: 0.02
+};
+function tapMatch(ctx, name, th, roi) {
+  const h = ctx.match(name, th, roi);
+  if (!h)
+    return false;
+  ctx.tapHit(h);
+  return true;
+}
+function hasSettleTitle(ctx) {
+  if (ctx.match("settle/result_title_text", SETTLE_TH.resultTitle, SETTLE_ROI.resultTitle))
+    return true;
+  if (ctx.match("settle/loot_title", SETTLE_TH.loot, SETTLE_ROI.lootTitle))
+    return true;
+  if (ctx.match("settle/continue_title", SETTLE_TH.settleTitle, SETTLE_ROI.continueTitle))
+    return true;
+  if (ctx.match("settle/quest_done_title", SETTLE_TH.strictTitle, SETTLE_ROI.rewardTitleLeft))
+    return true;
+  if (ctx.match("settle/reward_got_title", SETTLE_TH.strictTitle, SETTLE_ROI.rewardTitleRight))
+    return true;
+  if (ctx.match("settle/skill_power_up_title", SETTLE_TH.skillPowerTitle, SETTLE_ROI.skillPowerTitle))
+    return true;
+  if (ctx.match("settle/bond_level_up_title", SETTLE_TH.strictTitle, SETTLE_ROI.upTitle))
+    return true;
+  if (ctx.match("settle/level_up_title", SETTLE_TH.strictTitle, SETTLE_ROI.upTitle))
+    return true;
+  return false;
+}
+function hasSettleTapHint(ctx, isNonSettlePage) {
+  if (isNonSettlePage(ctx))
+    return false;
+  return ctx.match("settle/tap_hint_core", SETTLE_TH.settleHint, SETTLE_ROI.tapHintNarrow) !== null;
+}
+function isSettleLike(ctx, isNonSettlePage) {
+  if (hasSettleTapHint(ctx, isNonSettlePage))
+    return true;
+  if (isNonSettlePage(ctx))
+    return false;
+  return hasSettleTitle(ctx);
+}
+function advanceSettlement(ctx, opts) {
+  const timeoutMs = opts.timeoutMs ?? 90000;
+  const maxIdleTicks = opts.maxIdleTicks ?? 160;
+  const doneLabel = opts.doneLabel ?? "目标列表";
+  const deadline = Date.now() + timeoutMs;
+  let idle = 0;
+  let titleOnlyTicks = 0;
+  while (Date.now() < deadline) {
+    if (ctx.cancelled())
+      throw new Error("flow cancelled");
+    ctx.refresh();
+    if (opts.isDonePage(ctx)) {
+      ctx.log("info", "结算完成，已确认回到" + doneLabel);
+      return;
+    }
+    if (opts.detectUnexpectedScreen) {
+      const unexpected = opts.detectUnexpectedScreen(ctx);
+      if (unexpected) {
+        throw new Error("战后结算过程中出现非结算界面: " + unexpected + "（fail-closed 保留现场）");
+      }
+    }
+    const rewardBanner = ctx.match("settle/skill_power_up_title", SETTLE_TH.skillPowerTitle, SETTLE_ROI.skillPowerTitle);
+    if (rewardBanner) {
+      const hint = ctx.match("settle/tap_hint_core", SETTLE_TH.settleHint, SETTLE_ROI.tapHint);
+      if (hint) {
+        ctx.tapHit(hint);
+        ctx.sleep(220);
+      } else {
+        ctx.tapHit(rewardBanner);
+        ctx.sleep(260);
+      }
+      idle = 0;
+      continue;
+    }
+    if (ctx.match("settle/continue_title", SETTLE_TH.settleTitle, SETTLE_ROI.continueTitle)) {
+      if (tapMatch(ctx, "settle/continue_close", SETTLE_TH.settleTitle, SETTLE_ROI.continueClose)) {
+        ctx.sleep(180);
+        continue;
+      }
+    }
+    if (tapMatch(ctx, "popup/friend_end_text", SETTLE_TH.settleHint, SETTLE_ROI.friendEnd)) {
+      ctx.sleep(180);
+      continue;
+    }
+    if (tapMatch(ctx, "settle/dialog_close", SETTLE_TH.dialogClose, SETTLE_ROI.dialogClose)) {
+      ctx.sleep(150);
+      continue;
+    }
+    if (hasSettleTapHint(ctx, opts.isNonSettlePage)) {
+      if (tapMatch(ctx, "settle/tap_hint_core", SETTLE_TH.settleHint, SETTLE_ROI.tapHint)) {
+        ctx.sleep(160);
+        continue;
+      }
+    }
+    if (ctx.match("settle/loot_title", SETTLE_TH.loot, SETTLE_ROI.lootTitle)) {
+      if (tapMatch(ctx, "settle/next_step_text", SETTLE_TH.settleHint, SETTLE_ROI.nextStep) || tapMatch(ctx, "settle/next_step_text2", SETTLE_TH.settleHint, SETTLE_ROI.nextStep) || tapMatch(ctx, "settle/next_step", SETTLE_TH.nextStep, SETTLE_ROI.nextStep)) {
+        ctx.sleep(180);
+        continue;
+      }
+    }
+    const up = ctx.match("settle/bond_level_up_title", SETTLE_TH.settleUp, SETTLE_ROI.upTitle) || ctx.match("settle/level_up_title", SETTLE_TH.settleUp, SETTLE_ROI.upTitle);
+    if (up) {
+      titleOnlyTicks += 1;
+      if (titleOnlyTicks >= 4) {
+        ctx.tapHit(up);
+        titleOnlyTicks = 0;
+        ctx.sleep(250);
+        continue;
+      }
+    }
+    const title = ctx.match("settle/result_title_text", SETTLE_TH.resultTitle, SETTLE_ROI.resultTitle) || ctx.match("settle/quest_done_title", SETTLE_TH.rewardTitle, SETTLE_ROI.rewardTitleLeft) || ctx.match("settle/reward_got_title", SETTLE_TH.rewardTitle, SETTLE_ROI.rewardTitleRight);
+    if (title) {
+      titleOnlyTicks += 1;
+      if (titleOnlyTicks >= 8) {
+        ctx.tapHit(title);
+        titleOnlyTicks = 0;
+        ctx.sleep(350);
+        continue;
+      }
+    } else if (!up) {
+      titleOnlyTicks = 0;
+    }
+    const close = findCenterClose(ctx, {
+      includeContinueClose: false,
+      includeLeftClose: true,
+      includeConfirmText: true
+    });
+    if (close) {
+      ctx.tapHit(close);
+      ctx.sleep(300);
+      continue;
+    }
+    if (tapConfirmYes(ctx)) {
+      ctx.sleep(350);
+      continue;
+    }
+    const frameStats = ctx.imageStats(SETTLE_ROI.darkCheck);
+    if (!hasSettleTitle(ctx) && !hasSettleTapHint(ctx, opts.isNonSettlePage) && (frameStats.meanLuma < 60 || frameStats.meanLuma > 246)) {
+      ctx.sleep(250);
+      continue;
+    }
+    if (!isSettleLike(ctx, opts.isNonSettlePage)) {
+      idle += 1;
+      if (idle % 32 === 0) {
+        ctx.log("warn", "结算等待 " + idle + " 轮无可推进证据");
+      }
+      if (idle >= maxIdleTicks) {
+        ctx.log("warn", "结算连续 " + maxIdleTicks + " 轮无可推进证据（fail-closed 保留现场）");
+        throw new Error("战后结算停滞：连续 " + maxIdleTicks + " 轮未找到可推进的结算证据");
+      }
+    }
+    ctx.sleep(280);
+  }
+  throw new Error("战后结算超时，未确认返回" + doneLabel);
+}
+
 // games/fgo/flows/_shared/scrollbar.ts
 var FGO_SCROLLBAR_TOP_TEMPLATE = "scrollbar/thumb_top";
 var FGO_SCROLLBAR_BOTTOM_TEMPLATE = "scrollbar/thumb_bottom";
@@ -178,33 +511,6 @@ var ACTIONABLE_MIN_MEDIAN_VAL = 150;
 var ROW_NAME_FROM_ROW = { dx: 152, dy: 12, w: 330, h: 28 };
 var ROW_PROGRESS_RIGHT = { dx: 330, dy: 72, w: 34, h: 38 };
 var PROGRESS_DONE_MIN_MEDIAN_SAT = 68;
-function asInt(v, def) {
-  if (typeof v === "number" && isFinite(v))
-    return Math.trunc(v);
-  if (typeof v === "string" && v.trim() !== "") {
-    const n = Number(v);
-    if (isFinite(n))
-      return Math.trunc(n);
-  }
-  return def;
-}
-function asBool(v, def) {
-  if (typeof v === "boolean")
-    return v;
-  if (typeof v === "number")
-    return v !== 0;
-  if (typeof v === "string") {
-    const s = v.trim().toLowerCase();
-    if (s === "true" || s === "1" || s === "yes")
-      return true;
-    if (s === "false" || s === "0" || s === "no")
-      return false;
-  }
-  return def;
-}
-function asStr(v, def) {
-  return typeof v === "string" ? v : def;
-}
 function readOpts(ctx) {
   const o = ctx.options || {};
   return {
@@ -264,29 +570,11 @@ function tapHit(ctx, name, threshold, roi) {
   ctx.tapHit(h);
   return true;
 }
-function intersectRect(a, b) {
-  const x0 = Math.max(a.x, b.x);
-  const y0 = Math.max(a.y, b.y);
-  const x1 = Math.min(a.x + a.w, b.x + b.w);
-  const y1 = Math.min(a.y + a.h, b.y + b.h);
-  if (x1 <= x0 || y1 <= y0)
-    return null;
-  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
-}
-function swipeRect(ctx, roi, fromRatio, toRatio, ms, holdMs) {
-  const x = (roi.x + roi.w / 2) / 1280;
-  const y1 = (roi.y + roi.h * fromRatio) / 720;
-  const y2 = (roi.y + roi.h * toRatio) / 720;
-  ctx.swipe(x, y1, x, y2, ms, holdMs);
-}
 function isListPage(ctx) {
   return hit(ctx, "rankup/page_title", TH.pageTitle, ROI.listTitle) !== null;
 }
 function isGatePage(ctx) {
   return hit(ctx, "chaldea_gate/标题-迦勒底之门", TH.gateTitle, ROI.gateTitle) !== null;
-}
-function isMainInterface(ctx) {
-  return hit(ctx, "menu", TH.menu, ROI.mainMenu) !== null || hit(ctx, "menu_cn", TH.menu, ROI.mainMenu) !== null;
 }
 function isSupportSelect(ctx) {
   return hit(ctx, "support/header_select", TH.support, ROI.supportHeader) !== null;
@@ -309,36 +597,8 @@ function isBattleScreen(ctx) {
 function isNonSettlePage(ctx) {
   return isListPage(ctx) || isGatePage(ctx) || isMainInterface(ctx) || isSupportSelect(ctx) || isFormationConfirm(ctx) || isBattleScreen(ctx);
 }
-function hasSettleTitle(ctx) {
-  if (hit(ctx, "settle/result_title_text", TH.resultTitle, ROI.resultTitle))
-    return true;
-  if (hit(ctx, "settle/loot_title", TH.loot, ROI.lootTitle))
-    return true;
-  if (hit(ctx, "settle/continue_title", TH.settleTitle, ROI.continueTitle))
-    return true;
-  if (hit(ctx, "settle/quest_done_title", 0.02, ROI.rewardTitleLeft))
-    return true;
-  if (hit(ctx, "settle/reward_got_title", 0.02, ROI.rewardTitleRight))
-    return true;
-  if (hit(ctx, "settle/skill_power_up_title", TH.skillPowerTitle, ROI.skillPowerTitle))
-    return true;
-  if (hit(ctx, "settle/bond_level_up_title", 0.02, ROI.upTitle))
-    return true;
-  if (hit(ctx, "settle/level_up_title", 0.02, ROI.upTitle))
-    return true;
-  return false;
-}
-function hasSettleTapHint(ctx) {
-  if (isNonSettlePage(ctx))
-    return false;
-  return hit(ctx, "settle/tap_hint_core", TH.settleHint, { x: 489, y: 600, w: 306, h: 110 }) !== null;
-}
-function isSettleLike(ctx) {
-  if (hasSettleTapHint(ctx))
-    return true;
-  if (isNonSettlePage(ctx))
-    return false;
-  return hasSettleTitle(ctx);
+function isSettleLike2(ctx) {
+  return isSettleLike(ctx, isNonSettlePage);
 }
 function detectScreen(ctx) {
   if (isListPage(ctx))
@@ -353,18 +613,12 @@ function detectScreen(ctx) {
     return "formation";
   if (isBattleScreen(ctx))
     return "battle";
-  if (isSettleLike(ctx))
+  if (isSettleLike2(ctx))
     return "settle";
   return "unknown";
 }
-function findBack(ctx) {
-  return hit(ctx, "后退按钮", TH.back, ROI.back) || hit(ctx, "support/back_text", TH.backText, ROI.back) || hit(ctx, "enhance/detail_close", TH.close, ROI.back);
-}
-function findTopRightClose(ctx) {
-  return hit(ctx, "lottery/draw100_help_close_cn", TH.close, ROI.topClose) || hit(ctx, "cross", TH.closeText, ROI.topClose);
-}
-function findCenterClose(ctx) {
-  return hit(ctx, "enhance/close_btn", TH.close, ROI.centerClose) || hit(ctx, "settle/continue_close", TH.close, ROI.centerClose) || hit(ctx, "popup/close_text", TH.closeText, ROI.popupWide) || hit(ctx, "popup/exit_text", TH.closeText, ROI.popupWide) || hit(ctx, "popup/cancel_text2", TH.closeText, ROI.popupWide);
+function findBack2(ctx) {
+  return findBack(ctx, { includeSupportBack: true, includeDetailClose: true, roi: ROI.back, backThreshold: TH.back });
 }
 function dismissNavDialogs(ctx) {
   let acted = false;
@@ -390,9 +644,7 @@ function dismissNavDialogs(ctx) {
         continue;
       }
     }
-    const yes = ctx.match("battle/是", TH.confirmYes, ROI.confirmYes);
-    if (yes) {
-      ctx.tapHit(yes);
+    if (tapConfirmYes(ctx)) {
       ctx.sleep(420);
       acted = true;
       continue;
@@ -423,15 +675,6 @@ function getLayout(ctx) {
     ys.push(Math.round(l.y));
   ys.sort((a, b) => a - b);
   return ys;
-}
-function sameLayout(a, b) {
-  if (a.length !== b.length)
-    return false;
-  for (let i = 0;i < a.length; i++) {
-    if (Math.abs(a[i] - b[i]) > 2)
-      return false;
-  }
-  return true;
 }
 function scanList(ctx) {
   const anchors = ctx.matchAll("rankup/row_anchor", TH.rowAnchor, ROI.listAnchors, 16);
@@ -561,7 +804,7 @@ async function waitDeparture(ctx, timeoutMs) {
       return "formation";
     if (isBattleScreen(ctx))
       return "battle";
-    if (isSettleLike(ctx))
+    if (isSettleLike2(ctx))
       return "settle";
     if (isListPage(ctx)) {
       stillList += 1;
@@ -575,113 +818,17 @@ async function waitDeparture(ctx, timeoutMs) {
   throw new Error("点击强化任务后等待进入战斗超时");
 }
 async function settleUntilList(ctx, timeoutMs) {
-  const deadline = Date.now() + timeoutMs;
-  let idle = 0;
-  let titleOnlyTicks = 0;
-  while (Date.now() < deadline) {
-    if (ctx.cancelled())
-      throw new Error("flow cancelled");
-    ctx.refresh();
-    if (isListPage(ctx)) {
-      ctx.log("info", "结算完成，已确认回到强化任务列表");
-      return;
-    }
-    const s = detectScreen(ctx);
-    if (s === "support" || s === "formation" || s === "battle" || s === "gate" || s === "main") {
-      throw new Error("战后结算过程中出现非结算界面: " + s + "（fail-closed 保留现场）");
-    }
-    const rewardBanner = hit(ctx, "settle/skill_power_up_title", TH.skillPowerTitle, ROI.skillPowerTitle);
-    if (rewardBanner) {
-      const hint = hit(ctx, "settle/tap_hint_core", TH.settleHint, ROI.tapHint);
-      if (hint) {
-        ctx.tapHit(hint);
-        ctx.sleep(220);
-        idle = 0;
-        continue;
-      }
-      ctx.tapHit(rewardBanner);
-      ctx.sleep(260);
-      idle = 0;
-      continue;
-    }
-    if (hit(ctx, "settle/continue_title", TH.settleTitle, ROI.continueTitle)) {
-      if (tapHit(ctx, "settle/continue_close", TH.settleTitle, ROI.continueClose)) {
-        ctx.sleep(180);
-        continue;
-      }
-    }
-    if (tapHit(ctx, "popup/friend_end_text", TH.settleHint, ROI.friendEnd)) {
-      ctx.sleep(180);
-      continue;
-    }
-    if (tapHit(ctx, "settle/dialog_close", TH.dialogClose, ROI.dialogClose)) {
-      ctx.sleep(150);
-      continue;
-    }
-    if (hasSettleTapHint(ctx)) {
-      if (tapHit(ctx, "settle/tap_hint_core", TH.settleHint, ROI.tapHint)) {
-        ctx.sleep(160);
-        continue;
-      }
-    }
-    if (hit(ctx, "settle/loot_title", TH.loot, ROI.lootTitle)) {
-      if (tapHit(ctx, "settle/next_step_text", TH.settleHint, ROI.nextStep) || tapHit(ctx, "settle/next_step_text2", TH.settleHint, ROI.nextStep) || tapHit(ctx, "settle/next_step", TH.nextStep, ROI.nextStep)) {
-        ctx.sleep(180);
-        continue;
-      }
-    }
-    const up = hit(ctx, "settle/bond_level_up_title", TH.settleUp, ROI.upTitle) || hit(ctx, "settle/level_up_title", TH.settleUp, ROI.upTitle);
-    if (up) {
-      titleOnlyTicks += 1;
-      if (titleOnlyTicks >= 4) {
-        ctx.tapHit(up);
-        titleOnlyTicks = 0;
-        ctx.sleep(250);
-        continue;
-      }
-    }
-    const title = hit(ctx, "settle/result_title_text", TH.resultTitle, ROI.resultTitle) || hit(ctx, "settle/quest_done_title", TH.rewardTitle, ROI.rewardTitleLeft) || hit(ctx, "settle/reward_got_title", TH.rewardTitle, ROI.rewardTitleRight);
-    if (title) {
-      titleOnlyTicks += 1;
-      if (titleOnlyTicks >= 8) {
-        ctx.tapHit(title);
-        titleOnlyTicks = 0;
-        ctx.sleep(350);
-        continue;
-      }
-    } else if (!up) {
-      titleOnlyTicks = 0;
-    }
-    const close = hit(ctx, "enhance/close_btn", TH.close, ROI.centerClose) || hit(ctx, "popup/close_text", TH.closeText, ROI.popupWide) || hit(ctx, "popup/exit_text", TH.closeText, ROI.popupWide) || hit(ctx, "popup/cancel_text2", TH.closeText, ROI.popupWide) || hit(ctx, "enhance/close_btn", TH.close, ROI.leftClose) || hit(ctx, "popup/close_text", TH.closeText, ROI.leftClose) || hit(ctx, "popup/confirm_text2", TH.settleHint, ROI.popupBtnRow);
-    if (close) {
-      ctx.tapHit(close);
-      ctx.sleep(300);
-      continue;
-    }
-    const yes = hit(ctx, "battle/是", TH.confirmYes, ROI.confirmYes);
-    if (yes) {
-      ctx.tapHit(yes);
-      ctx.sleep(350);
-      continue;
-    }
-    const frameStats = ctx.imageStats({ x: 80, y: 80, w: 1120, h: 560 });
-    if (!hasSettleTitle(ctx) && !hasSettleTapHint(ctx) && (frameStats.meanLuma < 60 || frameStats.meanLuma > 246)) {
-      ctx.sleep(250);
-      continue;
-    }
-    if (s !== "settle") {
-      idle += 1;
-      if (idle % 32 === 0) {
-        ctx.log("warn", "结算等待 " + idle + " 轮无可推进证据，当前画面=" + s);
-      }
-      if (idle >= 160) {
-        ctx.log("warn", "结算连续 160 轮无可推进证据，当前画面=" + s + "（fail-closed 保留现场）");
-        throw new Error("战后结算停滞：连续 160 轮未找到可推进的结算证据");
-      }
-    }
-    ctx.sleep(280);
-  }
-  throw new Error("战后结算超时，未确认返回强化任务列表");
+  advanceSettlement(ctx, {
+    isDonePage: isListPage,
+    isNonSettlePage,
+    detectUnexpectedScreen: (c) => {
+      const s = detectScreen(c);
+      return s === "support" || s === "formation" || s === "battle" || s === "gate" || s === "main" ? s : null;
+    },
+    timeoutMs,
+    maxIdleTicks: 160,
+    doneLabel: "强化任务列表"
+  });
 }
 async function enterGateFromMain(ctx) {
   ctx.log("info", "导航：主界面 -> 迦勒底之门");
@@ -771,7 +918,7 @@ async function ensureRankupList(ctx) {
       unknownTicks = 0;
       continue;
     }
-    const back = findBack(ctx);
+    const back = findBack2(ctx);
     if (back) {
       ctx.tapHit(back);
       ctx.sleep(700);
@@ -789,7 +936,7 @@ async function ensureRankupList(ctx) {
 async function runBattleAndSettle(ctx, opts, questTitle) {
   const args = buildBattleArgs(opts, questTitle);
   ctx.log("info", "调用 Zig 编队战斗" + (questTitle ? "：" + questTitle : ""));
-  ctx.runNative("fgo.rankup-battle", JSON.stringify(args));
+  ctx.runNative("fgo.quest-battle", JSON.stringify(args));
   ctx.log("info", "Zig 战斗结束，TS 接管战后结算");
   await settleUntilList(ctx, Math.max(90000, opts.settleMs + 30000));
 }

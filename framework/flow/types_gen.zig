@@ -35,6 +35,17 @@ pub fn generate(allocator: std.mem.Allocator, tasks: []const native_registry.Tas
         \\  readonly h: number;
         \\}
         \\
+        \\export interface NativeHit {
+        \\  /** Frame-bound hit token returned by a native recognition query (e.g. hitId). */
+        \\  readonly id: number;
+        \\}
+        \\
+        \\export interface AvgColor {
+        \\  readonly r: number;
+        \\  readonly g: number;
+        \\  readonly b: number;
+        \\}
+        \\
         \\export interface ImageStats {
         \\  readonly meanLuma: number;
         \\  readonly medianLuma: number;
@@ -71,14 +82,25 @@ pub fn generate(allocator: std.mem.Allocator, tasks: []const native_registry.Tas
         \\  matchAny(names: string[], threshold?: number, roi?: Rect): Hit | null;
         \\  matchAll(name: string, threshold?: number, roi?: Rect, limit?: number): Hit[];
         \\  waitFor(names: string[], opts?: { timeout?: number; interval?: number; threshold?: number; roi?: Rect }): Hit | null;
-        \\  tapHit(hit: Hit): void;
+        \\  tapHit(hit: Hit | NativeHit): void;
+        \\  /** Tap the center of an already-recognized ROI (caller must have OCR/template evidence). */
+        \\  tapRoi(roi: Rect): void;
         \\  ocr(roi: Rect): string;
+        \\  avgColor(roi: Rect): AvgColor;
         \\  imageStats(roi: Rect): ImageStats;
         \\  imageFingerprint(roi: Rect): string;
+        \\  /** Capture a region snapshot token for diffRatio. */
+        \\  snapshot(roi: Rect): number;
+        \\  /** Pixel diff ratio (0..1) between a snapshot and the current frame ROI (same size). */
+        \\  diffRatio(snapshot: number, roi: Rect): number;
         \\  swipe(x1: number, y1: number, x2: number, y2: number, ms: number, holdMs?: number): void;
         \\  cancelled(): boolean;
         \\  fail(message: string): never;
         \\  runNative(taskId: NativeTaskId | string, argsJson?: string): void;
+        \\  /** Read-only native query returning parsed JSON (whitelisted by capabilities.native_tasks). */
+        \\  callNative(taskId: NativeTaskId | string, argsJson?: string): unknown;
+        \\  readData(name: string): string | null;
+        \\  writeData(name: string, content: string): void;
         \\  checkpoint(state: unknown): void;
         \\}
         \\
