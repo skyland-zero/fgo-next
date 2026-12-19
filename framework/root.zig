@@ -62,6 +62,7 @@ test {
     _ = jpeg;
     _ = png;
     _ = context;
+    _ = perf_monitor;
     _ = perf_store;
     _ = notify;
     _ = notify_feishu;

@@ -111,12 +111,8 @@ const Acc = struct {
     frame_peak: f64 = 0,
     match_peak: f64 = 0,
     ocr_peak: f64 = 0,
-    decision_total_peak: f64 = 0,
-    decision_settle_peak: f64 = 0,
-    decision_perceive_peak: f64 = 0,
-    decision_skill_peak: f64 = 0,
-    decision_card_wait_peak: f64 = 0,
-    decision_card_select_peak: f64 = 0,
+    cycle_total_peak: f64 = 0,
+    cycle_phase_peak: [api.max_perf_phases]f64 = @splat(0),
     commit_peak: f64 = 0,
     proc_peak_ws_mb: f64 = 0,
 };
@@ -315,17 +311,16 @@ pub const Monitor = struct {
             s.ocr_batch_rois = d_ocr_batch_rois;
         }
 
-        // 决策分段（本秒差分，取每回合平均 ms）。
-        const d_decide = tot.decide_count -| last.decide_count;
-        if (d_decide > 0) {
-            s.decide = .{
-                .total_avg = nsToMs(tot.decide_ns -| last.decide_ns, d_decide),
-                .settle_avg = nsToMs(tot.decide_settle_ns -| last.decide_settle_ns, d_decide),
-                .perceive_avg = nsToMs(tot.decide_perceive_ns -| last.decide_perceive_ns, d_decide),
-                .skill_avg = nsToMs(tot.decide_skill_ns -| last.decide_skill_ns, d_decide),
-                .card_wait_avg = nsToMs(tot.decide_card_wait_ns -| last.decide_card_wait_ns, d_decide),
-                .card_select_avg = nsToMs(tot.decide_card_select_ns -| last.decide_card_select_ns, d_decide),
+        // 通用周期分段（本秒差分，取每周期平均 ms）。
+        const d_cycle = tot.cycle_count -| last.cycle_count;
+        if (d_cycle > 0) {
+            var ps: api.PhaseSample = .{
+                .total_avg = nsToMs(tot.cycle_ns -| last.cycle_ns, d_cycle),
             };
+            for (0..api.max_perf_phases) |i| {
+                ps.phase_avg[i] = nsToMs(tot.cycle_phase_ns[i] -| last.cycle_phase_ns[i], d_cycle);
+            }
+            s.cycle = ps;
         }
 
         // 全程累计（平均/峰值）。
@@ -343,13 +338,11 @@ pub const Monitor = struct {
         }
         if (s.match_ms) |v| a.match_peak = @max(a.match_peak, v);
         if (s.ocr_ms) |v| a.ocr_peak = @max(a.ocr_peak, v);
-        if (s.decide) |d| {
-            a.decision_total_peak = @max(a.decision_total_peak, d.total_avg);
-            a.decision_settle_peak = @max(a.decision_settle_peak, d.settle_avg);
-            a.decision_perceive_peak = @max(a.decision_perceive_peak, d.perceive_avg);
-            a.decision_skill_peak = @max(a.decision_skill_peak, d.skill_avg);
-            a.decision_card_wait_peak = @max(a.decision_card_wait_peak, d.card_wait_avg);
-            a.decision_card_select_peak = @max(a.decision_card_select_peak, d.card_select_avg);
+        if (s.cycle) |c| {
+            a.cycle_total_peak = @max(a.cycle_total_peak, c.total_avg);
+            for (0..api.max_perf_phases) |i| {
+                a.cycle_phase_peak[i] = @max(a.cycle_phase_peak[i], c.phase_avg[i]);
+            }
         }
 
         self.ring[@intCast(self.seq % self.ring.len)] = s;
@@ -379,9 +372,21 @@ pub const Monitor = struct {
         const parallel_n = t.batch_parallel_count -| b.batch_parallel_count;
         const ocr_batch_calls = t.ocr_batch_count -| b.ocr_batch_count;
         const ocr_batch_rois = t.ocr_batch_rois -| b.ocr_batch_rois;
-        const decide_n = t.decide_count -| b.decide_count;
+        const cycle_n = t.cycle_count -| b.cycle_count;
         const capture_avg = nsToMs(cap_ns, calls);
         const post_avg = nsToMs(all_ns - cap_ns, calls);
+        var cycle_stats: api.CyclePerf = .{
+            .total_avg = nsToMs(t.cycle_ns -| b.cycle_ns, cycle_n),
+            .total_peak = a.cycle_total_peak,
+            .phase_peak = a.cycle_phase_peak,
+            .cycles = cycle_n,
+        };
+        for (0..api.max_perf_phases) |i| {
+            cycle_stats.phase_avg[i] = nsToMs(t.cycle_phase_ns[i] -| b.cycle_phase_ns[i], cycle_n);
+        }
+        for (0..api.max_perf_counters) |i| {
+            cycle_stats.counters[i] = t.cycle_counters[i] -| b.cycle_counters[i];
+        }
         return .{
             .cores = self.cores,
             .cpu_avg = if (a.cpu_n > 0) a.cpu_sum / @as(f64, @floatFromInt(a.cpu_n)) else 0,
@@ -411,18 +416,7 @@ pub const Monitor = struct {
             .ocr_batch_rois = ocr_batch_rois,
             .proc_peak_ws_mb = a.proc_peak_ws_mb,
             .commit_mb = a.commit_peak,
-            .decision = .{
-                .total_avg = nsToMs(t.decide_ns -| b.decide_ns, decide_n),
-                .total_peak = a.decision_total_peak,
-                .settle_avg = nsToMs(t.decide_settle_ns -| b.decide_settle_ns, decide_n),
-                .perceive_avg = nsToMs(t.decide_perceive_ns -| b.decide_perceive_ns, decide_n),
-                .skill_avg = nsToMs(t.decide_skill_ns -| b.decide_skill_ns, decide_n),
-                .card_wait_avg = nsToMs(t.decide_card_wait_ns -| b.decide_card_wait_ns, decide_n),
-                .card_select_avg = nsToMs(t.decide_card_select_ns -| b.decide_card_select_ns, decide_n),
-                .turns = decide_n,
-                .card_tries = t.decide_card_tries -| b.decide_card_tries,
-                .skill_casts = t.decide_skill_casts -| b.decide_skill_casts,
-            },
+            .cycle = cycle_stats,
         };
     }
 
@@ -487,4 +481,27 @@ test "未运行时快照为空且 resync" {
     defer std.testing.allocator.free(json);
     try std.testing.expect(std.mem.indexOf(u8, json, "\"resync\":true") != null);
     try std.testing.expect(std.mem.indexOf(u8, json, "\"samples\":[]") != null);
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"cycle\":{") != null);
+}
+
+test "statsLocked 汇总通用周期阶段均值与计数器" {
+    var counters = context.PerfCounters{};
+    var m = Monitor.init(std.testing.allocator, std.testing.io);
+    defer m.deinit();
+    m.counters = &counters;
+    m.base_tot = counters.totals();
+    _ = counters.cycle_ns.fetchAdd(10 * std.time.ns_per_ms, .monotonic);
+    _ = counters.cycle_phase_ns[0].fetchAdd(2 * std.time.ns_per_ms, .monotonic);
+    _ = counters.cycle_phase_ns[4].fetchAdd(6 * std.time.ns_per_ms, .monotonic);
+    _ = counters.cycle_counters[0].fetchAdd(3, .monotonic);
+    _ = counters.cycle_counters[1].fetchAdd(5, .monotonic);
+    _ = counters.cycle_count.fetchAdd(2, .monotonic);
+    m.last_tot = counters.totals();
+    const st = m.statsLocked();
+    try std.testing.expectEqual(@as(u64, 2), st.cycle.cycles);
+    try std.testing.expectApproxEqAbs(@as(f64, 5.0), st.cycle.total_avg, 1e-9);
+    try std.testing.expectApproxEqAbs(@as(f64, 1.0), st.cycle.phase_avg[0], 1e-9);
+    try std.testing.expectApproxEqAbs(@as(f64, 3.0), st.cycle.phase_avg[4], 1e-9);
+    try std.testing.expectEqual(@as(u64, 3), st.cycle.counters[0]);
+    try std.testing.expectEqual(@as(u64, 5), st.cycle.counters[1]);
 }

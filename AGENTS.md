@@ -197,13 +197,10 @@ nsh run .                                   # 开发运行（热更新）
 - ✅ Phase 3 切片 3+4 核心链路（2026-12-13）：`core/detect.zig` 全量感知（FGO-py 判定/卡牌/敌方/身份/死亡监视+识别驱动点击矩形）、`core/turn.zig`（ClassicTurn+Turn 状态分派与评分）、`core/battle.zig` 单场状态环、`core/task_farm.zig` 刷本主循环并接真 `startTaskOpts`（HTTP farm 选项解析）；`games/fgo/tables/servantdata.tsv` 生成与内嵌解析。单测全绿、ReleaseFast+smoke 通过。
 - ✅ plan 执行 + 打法预设库（2026-12-13）：`core/plan.zig` 解析、`turn.PlanTurn` 执行、battle `.plan` 策略、farm 文件/预设接线；`games/fgo/tables/presets.json` 内置四类机制模板（safe/burst/np-loop/charge）。
 - ✅ Phase 4 起手（2026-12-13）：截图任务（PNG 落盘）与关闭游戏接真；`core/support.zig` 助战筛选第一版（定向从者/模板定位/旗标兜底，farm 已接入）。
-- ✅ 自动幕间副本（2026-12-13）：`core/detect_interlude.zig` + `core/task_interlude.zig` 全链落地（逐行识别/地图/纯剧情/限制编队/战斗复用 farm），模板取自 MaaFgo 并登记 AGPL；真机校准待 MuMu 空闲。
-- ✅ 整理礼物盒（2026-12-13）：`core/task_mail.zig` 落地（MaaFgo 筛选/领取/满盒判定 + FGO-py 逐行徽标；`max_stack` 保持本项目「≤ 即领取」语义），模板取自 MaaFgo/FGO-py 并登记 AGPL；真机校准待 MuMu 空闲。
-- ✅ 搓丸子/无限池连抽（2026-12-13）：`core/task_lottery.zig` 落地（MaaFgo `无限池.json` 识别 + FGO-py `lottery()` 连续 5 轮无变化停机），模板取自 MaaFgo 并登记 AGPL；真机校准待 MuMu 空闲。
-- ✅ 无限池完整版（2026-12-13）：`core/task_infinity_pool.zig` 落地（自动进池/抽空重置/多箱循环，连抽复用 `task_lottery.drawLoop`），模板取自 MaaFgo 并登记 AGPL；真机校准待 MuMu 空闲。
-- ✅ 构建从者库（2026-12-13）：`core/task_scan.zig` 完整落地从者 + 礼装（MaaFgo 8 列小图标/星级锚行相位/头像特征矩阵/礼装完整模板 CCOEFF 复核/滚动条到底判定），图鉴表 `games/fgo/tables/servantlist.tsv`、`games/fgo/tables/equiplist.tsv` 由 `dev/gen_*.ps1` 生成；礼装可选全部四五星或仅羁绊，真机校准待 MuMu 空闲。
-- ✅ 强化类三任务（2026-12-13）：`core/task_enhance.zig` 落地 `enhance`（导航 + 头像定位 + 自动填充狗粮/突破循环）、`skill-up`（3 技能）、`append-skill`（5 追加技能 + 解放分支）；MaaFgo 硬编码点击改为模板命中中心/等级 ROI 派生点，素材不足/满级/全部完成停机；真机校准待 MuMu 空闲。
-- ✅ 自动补齐礼装（2026-12-13）：`core/task_bond_fill.zig` 落地当前编队版最小闭环（编队确认页起步、只填空位、`replace_existing` 时卸下重配礼装、本地库存白名单 + 羁绊礼装优先、COST 复核后提交；不做 NarrowFigures 全量识别与联合束搜索）；礼装模板 `EquipFaces/list` 已入库，真机校准待 MuMu 空闲。
-- ✅ 地图导航数据驱动（2026-12-13）：`places.zig`（内嵌 places.tsv）+ `nav_route.zig`（有界滚动/平移预算/停驻重试）+ `nav_atlas.zig`（atlas 反查相机）+ `navigate.zig`（entrance 模板逐级下钻 → 地图地点 → 关卡行 → 助战）；空目标保留旧 `quest_node_mark` 路径；Mictlan/Ordael 按 FGO-py 固定点序列接入（用户决定固定点可用）。真机阈值待校准。
-- ⏭ 下一步：Phase 4 余项（每日任务由另一 agent 进行；story-push/free-quest 等仍为骨架）；礼装/技能等级助战筛选与具体 Boss 预设按证据补入。其余 Phase 0 探针（NSH 截图 Blob 刷新与 spawn 路径授权）待打包阶段处理。
-- ⏳ D3 真机加固：连接指南已入 README；unauthorized/offline 实机验证需真手机配合（当前仅 MuMu 在连）。
+- ✅ **已实机测试通过（2026-12-19 确认）**：
+  - `interlude`（自动幕间副本，`games/fgo/core/task_interlude.zig` + `detect_interlude.zig`）：多轮 0 AP 连刷、智能/受限编队、战败自动撤退跳关、剧情跳过、结算推进均已跑通；遗留项见 `docs/interlude-known-issues.md`。
+  - `flow:rankup_quest`（强化任务关卡 TS 流程，`games/fgo/flows/rankup_quest/` + native `fgo.rankup-battle`）：2026-12-19 `max_challenges=0` 连刷 12 个小关通过；**待优化**：`ensureTop()` 仍靠内容多次滑动回顶，尚未改为识别右侧滚动条直接拖动回顶。
+- 🧪 **已有实机跑通记录（部分验证，待回归/校准）**：`login`/`daily-fp`/`daily-permanent`（一键日常 3/3 步）、`inventory-scan`（139 从者 + 166 礼装）、`roster-scan`（83 名 4/5★ 详情）、`skill-up`（摩根 704000 强化 16 次至素材不足停机）、`farm` 战斗核心、TS 战斗策略迁移（140 条）、性能监控后端（协议 v3 泛化进行中）、飞书扫码/WS、字芯 mask 模板第一批、进程内 QuickJS Flow 运行时。
+- 🛠 **已实现待真机校准**：`enhance`、`append-skill`、`mail`、`lottery`、`infinity-pool`、`bond-fill`、`formation-import`、`map-nav`、`daily-story`（显式有偿石，未实抽）、`close-game`（仅 ADB）、`screenshot`。
+- 🚧 **第一步接真 / ⚪ 骨架**：`story-push`、`free-quest`（缺实拍模板，差异待验证）；`talisman`（仍为骨架）。
+- ⏭ **TODO 总表**：统一维护在 `docs/todo.md`（优先项：`rankup_quest` 右侧滚动条直接拖回顶部、幕间遗留项、礼装 `9403990` 漏命中、前端「性能」页、静态 UI OCR 替换第二批、D3 真机加固与打包项）。

@@ -269,7 +269,7 @@ Zig 侧在 `framework/protocol/api.zig` 定义镜像 DTO（或在 Engine 中直�
 - **指标口径差异**：CPU 为**全核心百分比**（100 = 占满所有核心）并附 `cpu_cores` 等效核数；非本文早期的「单核 100%」。取帧拆为 `capture_ms`（设备抓帧）+`post_ms`（缩放/哈希/后处理），`frame_avg=两者之和`。
 
 ### 11.2 本轮新增指标（只附加字段，DTO 不改名）
-- **战斗决策分段**：`turn.zig` 每回合经 `Context.recordDecision()` 累加（仅原子加，无分配/I/O）；`PerfStats.decision` 给出 `total/settle/perceive/skill/card_wait/card_select` 的 avg/peak 及 `turns/card_tries/skill_casts`，`PerfSample.decide` 给出本秒各段平均。
+- **通用周期/阶段分段（协议 v3 已泛化）**：`Context.recordCycle(total_ms, phase_ms, counters)`（仅原子加，无分配/I/O）；`PerfStats.cycle` 给出 `total_avg/total_peak/phase_avg[8]/phase_peak[8]/cycles/counters[4]`，`PerfSample.cycle` 给出本秒 `total_avg/phase_avg[8]`。FGO `turn.zig` 槽位映射：`phase_ms[0..5] = [settle, perceive, skill, card_wait, card_select]`，`counters[0..2] = [card_tries, skills_cast]`。
 - **批量并行率**：`batch_parallel_rate`（真正并发派发的批量占比）、`ocr_batch_calls`/`ocr_batch_rois` 绝对值。
 - **内存峰值/提交**：`proc_peak_ws_mb`、`commit_mb`（进程级、单调，非任务窗口值）；任务窗口内工作集峰值仍为 `stats.mem_peak`。
 

@@ -14,15 +14,17 @@ FGO 游戏逻辑层：**语义与常量来源以 FGO-py / MaaFgo / MaaFramework 
 | 感知 | detect.zig（✅ 全量感知）+ detect_skill/servant/material/map/home/daily.zig | 3 |
 | 回合策略 | turn.zig（✅ ClassicTurn+Turn+PlanTurn，2026-12-13；smart 融合在 Turn）/ smart_turn.zig（未单列） | 3 |
 | 战斗状态环 | battle.zig（✅ 单场状态环，2026-12-13） | 3 |
-| 刷本主循环 | task_farm.zig（✅ 已实现）+ plan.zig（✅ BBC 操作序列） | 3 |
-| 日常与礼物盒 | task_daily.zig（✅ 已实现）/ task_mail.zig（✅ 已实现；MaaFgo 筛选/领取 + FGO-py 逐行徽标） | 4 |
-| 地图导航 | navigate.zig + nav_route.zig + nav_atlas.zig + places.zig（✅ 数据驱动选关） | 4 |
-| 助战筛选 | support.zig（✅ 已实现） | 4 |
-| 生成表 | `../tables/*.tsv` + tables.zig 解析 | 3 |
-| 扩展任务（强化/技能/幕间/free 本/推主线等） | task_lottery.zig（✅ 已实现；MaaFgo 无限池 + FGO-py 停机语义）/ task_scan.zig（✅ 已实现；从者 + 礼装 8 列小图标/特征矩阵）/ task_enhance.zig（✅ 已实现；强化三任务）/ task_bond_fill.zig（✅ 已实现；当前编队最小闭环）/ task_story.zig / task_misc.zig（✅ 骨架） | 4 |
-| 任务注册表 | 游戏包 `games/fgo/native/tasks.zig` + `task_defs.zig`（✅ 已接真，preview 由通用 Engine 内置） | 2-4 |
+| 刷本主循环 | task_farm.zig（🧪 主链路已接真，战斗核心经幕间/强化任务大量验证）+ plan.zig（✅ 操作序列） | 3 |
+| 幕间与强化任务 | task_interlude.zig + detect_interlude.zig（✅ 已实机测试）/ TS 流程 `../flows/rankup_quest/` + native `fgo.rankup-battle`（✅ 已实机测试；待优化滚动条拖动回顶） | 4 |
+| 日常与礼物盒 | task_daily.zig（🧪 login/daily-fp/daily-permanent 已跑通；`talisman` ⚪ 骨架）/ task_mail.zig（🛠 已实现待校准） | 4 |
+| 编队与策略 | formation_ui.zig + formations.zig（🧪 幕间智能编队写入已验证）/ strategy_runtime.zig + strategy_types.zig（TS 策略热更新） | 4 |
+| 地图导航 | navigate.zig + nav_route.zig + nav_atlas.zig + places.zig（🛠 数据驱动已接，待真机校准） | 4 |
+| 助战筛选 | support.zig（✅ 已实现，含编队感知与职阶页签） | 4 |
+| 生成表 | `../tables/*.tsv` + tables.zig / battlemeta.zig 解析 | 3 |
+| 扩展任务（抽池/扫库/强化/补礼装/主线/杂项） | task_lottery.zig / task_infinity_pool.zig（🛠 待校准）/ task_scan.zig（🧪 `inventory-scan` 与 `roster-scan` 已跑通）/ task_enhance.zig（🧪 `skill-up` 部分验证，`enhance`/`append-skill` 待校准）/ task_bond_fill.zig（🛠 最小闭环待校准）/ task_story.zig（🚧 第一步接真）/ task_misc.zig（🛠 截图已实现） | 4 |
+| 任务注册表 | 游戏包 `games/fgo/native/tasks.zig` + `task_defs.zig`（24 条已注册；preview 由通用 Engine 内置） | 2-4 |
 
-功能对照全表（MaaFgo 35 任务 / BBChannel → 落点）见 `../../../docs/feature-matrix.md`。
+功能对照全表与最新测试/TODO 见 `../../../docs/feature-matrix.md` 与 `../../../docs/todo.md`。
 
 原则：模块语义一一对应，阈值常量逐字平移（来源以 FGO-py/MaaFgo 优先），
 每移植一个文件就跑对应测试译本（见 PLAN.md 阶段 3-4 闸口）。

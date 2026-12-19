@@ -10,6 +10,7 @@
 //! 是唯一的跨线程同步点。Refresh 替换当前帧后，之前返回的帧指针失效。
 
 const std = @import("std");
+const api_mod = @import("../protocol/api.zig");
 const env = @import("../env.zig");
 const device = @import("../device/device.zig");
 const vision = @import("../vision/vision.zig");
@@ -190,16 +191,11 @@ pub const PerfTotals = struct {
     batch_count: u64 = 0,
     batch_parallel_count: u64 = 0,
     ocr_batch_count: u64 = 0,
-    /// 战斗决策分段（每个回合累加一次；单位 ns）。
-    decide_ns: u64 = 0,
-    decide_settle_ns: u64 = 0,
-    decide_perceive_ns: u64 = 0,
-    decide_skill_ns: u64 = 0,
-    decide_card_wait_ns: u64 = 0,
-    decide_card_select_ns: u64 = 0,
-    decide_count: u64 = 0,
-    decide_card_tries: u64 = 0,
-    decide_skill_casts: u64 = 0,
+    /// 通用周期/阶段分段（每个周期累加一次；单位 ns，槽位语义由游戏包约定）。
+    cycle_ns: u64 = 0,
+    cycle_phase_ns: [api_mod.max_perf_phases]u64 = @splat(0),
+    cycle_count: u64 = 0,
+    cycle_counters: [api_mod.max_perf_counters]u64 = @splat(0),
 };
 
 pub const PerfCounters = struct {
@@ -221,19 +217,18 @@ pub const PerfCounters = struct {
     /// 仅监控使用：refresh 全部调用（含跳过路径）总耗时、其中设备抓帧耗时。
     refresh_all_ns: PerfCounter(u64) = .{},
     capture_ns: PerfCounter(u64) = .{},
-    /// 战斗决策分段（每回合由 turn.zig 累加一次；单位 ns）。
-    decide_ns: PerfCounter(u64) = .{},
-    decide_settle_ns: PerfCounter(u64) = .{},
-    decide_perceive_ns: PerfCounter(u64) = .{},
-    decide_skill_ns: PerfCounter(u64) = .{},
-    decide_card_wait_ns: PerfCounter(u64) = .{},
-    decide_card_select_ns: PerfCounter(u64) = .{},
-    decide_count: PerfCounter(u32) = .{},
-    decide_card_tries: PerfCounter(u32) = .{},
-    decide_skill_casts: PerfCounter(u32) = .{},
+    /// 通用周期/阶段分段（每周期累加一次；单位 ns，槽位语义由游戏包约定）。
+    cycle_ns: PerfCounter(u64) = .{},
+    cycle_phase_ns: [api_mod.max_perf_phases]PerfCounter(u64) = @splat(.{}),
+    cycle_count: PerfCounter(u32) = .{},
+    cycle_counters: [api_mod.max_perf_counters]PerfCounter(u32) = @splat(.{}),
 
     /// 非破坏性读取全程累计（不影响 take 的 live 清零语义）。
     pub fn totals(self: *const PerfCounters) PerfTotals {
+        var phase_ns: [api_mod.max_perf_phases]u64 = @splat(0);
+        for (0..api_mod.max_perf_phases) |i| phase_ns[i] = self.cycle_phase_ns[i].totalLoad();
+        var counters: [api_mod.max_perf_counters]u64 = @splat(0);
+        for (0..api_mod.max_perf_counters) |i| counters[i] = self.cycle_counters[i].totalLoad();
         return .{
             .new_frame_count = self.refresh_count.totalLoad(),
             .skip_count = self.frame_skip_count.totalLoad(),
@@ -251,15 +246,10 @@ pub const PerfCounters = struct {
             .batch_count = self.batch_count.totalLoad(),
             .batch_parallel_count = self.batch_parallel_count.totalLoad(),
             .ocr_batch_count = self.ocr_batch_count.totalLoad(),
-            .decide_ns = self.decide_ns.totalLoad(),
-            .decide_settle_ns = self.decide_settle_ns.totalLoad(),
-            .decide_perceive_ns = self.decide_perceive_ns.totalLoad(),
-            .decide_skill_ns = self.decide_skill_ns.totalLoad(),
-            .decide_card_wait_ns = self.decide_card_wait_ns.totalLoad(),
-            .decide_card_select_ns = self.decide_card_select_ns.totalLoad(),
-            .decide_count = self.decide_count.totalLoad(),
-            .decide_card_tries = self.decide_card_tries.totalLoad(),
-            .decide_skill_casts = self.decide_skill_casts.totalLoad(),
+            .cycle_ns = self.cycle_ns.totalLoad(),
+            .cycle_phase_ns = phase_ns,
+            .cycle_count = self.cycle_count.totalLoad(),
+            .cycle_counters = counters,
         };
     }
 
@@ -765,18 +755,13 @@ pub const Context = struct {
         return .{};
     }
 
-    /// 记录一个战斗回合的决策分段耗时（单位 ms）。仅做原子累加，无分配/无 I/O，
-    /// 任务线程可安全调用；监控采样线程随后非破坏性读取 total 轨。
-    pub fn recordDecision(
+    /// 记录一个通用任务周期的各阶段耗时（ms）与自定义计数器。
+    /// 仅做原子累加，无分配/无 I/O；各槽位语义由游戏包约定。
+    pub fn recordCycle(
         self: *const Context,
         total_ms: i64,
-        settle_ms: i64,
-        perceive_ms: i64,
-        skill_ms: i64,
-        card_wait_ms: i64,
-        card_select_ms: i64,
-        card_tries: u32,
-        skill_casts: u32,
+        phase_ms: []const i64,
+        counters: []const u32,
     ) void {
         const p = self.deps.perf orelse return;
         const ns = struct {
@@ -784,15 +769,16 @@ pub const Context = struct {
                 return @intCast(@as(u128, @intCast(@max(0, ms))) * std.time.ns_per_ms);
             }
         }.conv;
-        _ = p.decide_ns.fetchAdd(ns(total_ms), .monotonic);
-        _ = p.decide_settle_ns.fetchAdd(ns(settle_ms), .monotonic);
-        _ = p.decide_perceive_ns.fetchAdd(ns(perceive_ms), .monotonic);
-        _ = p.decide_skill_ns.fetchAdd(ns(skill_ms), .monotonic);
-        _ = p.decide_card_wait_ns.fetchAdd(ns(card_wait_ms), .monotonic);
-        _ = p.decide_card_select_ns.fetchAdd(ns(card_select_ms), .monotonic);
-        _ = p.decide_count.fetchAdd(1, .monotonic);
-        _ = p.decide_card_tries.fetchAdd(card_tries, .monotonic);
-        _ = p.decide_skill_casts.fetchAdd(skill_casts, .monotonic);
+        _ = p.cycle_ns.fetchAdd(ns(total_ms), .monotonic);
+        const np = @min(phase_ms.len, api_mod.max_perf_phases);
+        for (0..np) |i| {
+            _ = p.cycle_phase_ns[i].fetchAdd(ns(phase_ms[i]), .monotonic);
+        }
+        const nc = @min(counters.len, api_mod.max_perf_counters);
+        for (0..nc) |i| {
+            _ = p.cycle_counters[i].fetchAdd(counters[i], .monotonic);
+        }
+        _ = p.cycle_count.fetchAdd(1, .monotonic);
     }
 
     pub fn init(deps: Deps) Context {

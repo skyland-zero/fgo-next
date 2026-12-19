@@ -265,3 +265,112 @@ export interface WsFrame {
   seq: number;
   jpeg: Uint8Array;
 }
+
+// ---------------------------------------------------------------- 性能监控（协议 v3）
+
+/** 单秒通用周期/阶段平均耗时（ms）。各槽位语义由游戏包约定。 */
+export interface PhaseSample {
+  total_avg: number;
+  phase_avg: number[];
+}
+
+/** 全程通用周期/阶段统计（avg/peak 覆盖整次任务运行）。 */
+export interface CyclePerf {
+  total_avg: number;
+  total_peak: number;
+  phase_avg: number[];
+  phase_peak: number[];
+  cycles: number;
+  counters: number[];
+}
+
+export interface PerfSample {
+  t_ms: number;
+  elapsed_ms: number;
+  cpu_pct: number;
+  cpu_cores: number;
+  mem_mb: number;
+  proc_peak_ws_mb: number;
+  commit_mb: number;
+  capture_ms: number | null;
+  post_ms: number | null;
+  match_ms: number | null;
+  ocr_ms: number | null;
+  fps: number;
+  skip_rate: number;
+  batch_parallel_rate: number;
+  ocr_batch_rois: number | null;
+  ocr_batch_calls: number | null;
+  cycle: PhaseSample | null;
+}
+
+export interface PerfStats {
+  cores: number;
+  cpu_avg: number;
+  cpu_peak: number;
+  mem_avg: number;
+  mem_peak: number;
+  capture_avg: number;
+  capture_peak: number;
+  post_avg: number;
+  post_peak: number;
+  frame_avg: number;
+  frame_peak: number;
+  match_avg: number;
+  match_peak: number;
+  ocr_avg: number;
+  ocr_peak: number;
+  fps_avg: number;
+  fps_peak: number;
+  skip_rate: number;
+  match_hit_rate: number;
+  ocr_hit_rate: number;
+  ocr_batch_ratio: number;
+  prefilter_skip: number;
+  taps: number;
+  batch_parallel_rate: number;
+  ocr_batch_calls: number;
+  ocr_batch_rois: number;
+  proc_peak_ws_mb: number;
+  commit_mb: number;
+  cycle: CyclePerf;
+}
+
+export interface PerfSnapshot {
+  running: boolean;
+  sampling: boolean;
+  interval_ms: number;
+  run_id: number;
+  sample_count: number;
+  resync: boolean;
+  samples: PerfSample[];
+  stats: PerfStats;
+}
+
+export interface PerfRunSummary {
+  run_id: number;
+  task_name: string;
+  started_ms: number;
+  ended_ms: number;
+  sample_count: number;
+  cpu_avg: number;
+  cpu_peak: number;
+  mem_peak: number;
+  frame_avg: number;
+  match_avg: number;
+  ocr_avg: number;
+}
+
+export interface PerfRunList {
+  runs: PerfRunSummary[];
+  dir: string;
+}
+
+export interface PerfHistory {
+  run_id: number;
+  task_name: string;
+  sample_count: number;
+  resync: boolean;
+  samples: PerfSample[];
+  stats: PerfStats;
+}

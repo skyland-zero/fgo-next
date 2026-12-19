@@ -4,7 +4,7 @@
 //! 前端 ui/src/types.ts 与本文件一一镜像；改一处必须改两处。
 //! 本文件只放纯数据，不依赖任何实现。
 
-pub const protocol_version: u32 = 2;
+pub const protocol_version: u32 = 3;
 pub const server_version: []const u8 = "0.1.0";
 
 // 默认端口 60715：含生日 0715（6|0715）。该号落在 IANA Dynamic 段
@@ -176,26 +176,23 @@ pub fn writeJsonStringContent(writer: *std.Io.Writer, s: []const u8) !void {
 // ---------------------------------------------------------------- 性能监控
 
 /// 单秒采样。`null` = 本秒无对应调用（折线断开）。耗时单位 ms，CPU 为全核心百分比。
-pub const DecisionSample = struct {
+pub const max_perf_phases: usize = 8;
+pub const max_perf_counters: usize = 4;
+
+/// 单秒通用周期/阶段平均耗时（ms）。各槽位语义由游戏包约定，框架不解释业务含义。
+pub const PhaseSample = struct {
     total_avg: f64 = 0,
-    settle_avg: f64 = 0,
-    perceive_avg: f64 = 0,
-    skill_avg: f64 = 0,
-    card_wait_avg: f64 = 0,
-    card_select_avg: f64 = 0,
+    phase_avg: [max_perf_phases]f64 = @splat(0),
 };
 
-pub const DecisionPerf = struct {
+/// 全程通用周期/阶段统计（avg/peak 覆盖整次任务运行）。
+pub const CyclePerf = struct {
     total_avg: f64 = 0,
     total_peak: f64 = 0,
-    settle_avg: f64 = 0,
-    perceive_avg: f64 = 0,
-    skill_avg: f64 = 0,
-    card_wait_avg: f64 = 0,
-    card_select_avg: f64 = 0,
-    turns: u64 = 0,
-    card_tries: u64 = 0,
-    skill_casts: u64 = 0,
+    phase_avg: [max_perf_phases]f64 = @splat(0),
+    phase_peak: [max_perf_phases]f64 = @splat(0),
+    cycles: u64 = 0,
+    counters: [max_perf_counters]u64 = @splat(0),
 };
 
 pub const PerfSample = struct {
@@ -219,8 +216,8 @@ pub const PerfSample = struct {
     /// 本秒 OCR 批 ROI 总数 / 批调用数（无 OCR 时为 null）。
     ocr_batch_rois: ?u64 = null,
     ocr_batch_calls: ?u64 = null,
-    /// 本秒战斗决策各分段平均耗时（无决策回合时为 null）。
-    decide: ?DecisionSample = null,
+    /// 本秒通用周期各阶段平均耗时（无周期完成时为 null）。
+    cycle: ?PhaseSample = null,
 };
 
 /// 全程统计；avg/peak 覆盖整次任务运行，不受环形缓冲长度影响。
@@ -255,8 +252,8 @@ pub const PerfStats = struct {
     /// 进程级峰值工作集 / 提交大小（字节换算 MB，单调，非任务窗口值）。
     proc_peak_ws_mb: f64 = 0,
     commit_mb: f64 = 0,
-    /// 战斗决策各分段统计（仅战斗任务有值）。
-    decision: DecisionPerf = .{},
+    /// 通用周期各阶段统计（仅记录了周期的游戏任务有值）。
+    cycle: CyclePerf = .{},
 };
 
 pub const PerfSnapshot = struct {
@@ -315,5 +312,5 @@ test "默认端口包含生日并落在顺延区间内" {
     const testing = @import("std").testing;
     try testing.expectEqualStrings("127.0.0.1:60715", default_addr);
     try testing.expectEqualStrings("127.0.0.1:60716", dev_addr);
-    try testing.expectEqual(@as(u32, 2), protocol_version);
+    try testing.expectEqual(@as(u32, 3), protocol_version);
 }

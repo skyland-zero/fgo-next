@@ -725,6 +725,11 @@ data: {"kind":"frame","seq":77,"time":"…"}
   - 自采模板 `games/fgo/templates/rankup/{page_title,gate_entry,row_anchor,locked_anchor}.png`（全部 MuMu 实机截图，字芯+描边/对比轮廓，登记正负分数）；列表选关按「任务进行度」最右箭头 `imageStats.medianSat` 区分蓝色已打满（~101 跳过）与灰色未打（~43 可选），整卡置灰 / 无「强化关卡」锚点行不参与点击；回顶/到底用 `row_anchor`+`locked_anchor` 纵坐标布局签名（实测 `imageFingerprint` 受卡片闪光动画影响不可用于稳定判定）。
   - **验证**：实机 `flow:rankup_quest` 完整一轮（max_challenges=1）成功：列表回顶→选中喀耳刻2（进度饱和度 43）→助战/编队→Zig 战斗 5 回合胜利→TS 结算确认回到列表→计次 1/1，全程 7m44s；战后喀耳刻2进度打满并从列表消失；另一轮支援页启动接管同样胜利；扫描探针验证从列表底部回顶（31 次滑动 89s，布局签名稳定）与逐页到底（27 页签名变化至底部稳定）；`bun dev/build_flows.ts`、`zig build`、`zig build flow-types`、`pwsh dev/devbuild.ps1 -Target mcp` 通过；按纪律未跑单元测试。
 
+- ✅ **文档与 TODO 整理 + 幕间/强化任务已测试标记（2026-12-19）**：
+  - 确认已实机测试通过：`interlude`（自动幕间副本）与 `flow:rankup_quest`（强化任务关卡 TS 流程；2026-12-19 `max_challenges=0` 连刷 12 关 `run_id=2` `succeeded`，结算卡点修复见 `docs/flows.md`）。
+  - 新增统一总览 `docs/todo.md`，按「已实机测试通过 / P1 已知问题与优先优化 / P2 待实机验证与校准 / P3 未实现骨架与打包加固」归档；同步更新 `docs/feature-matrix.md`、`docs/flows.md`、`docs/interlude-known-issues.md`、`games/fgo/core/README.md` 与 `AGENTS.md`「阶段状态」。
+  - 记录 P1 优化项：`flow:rankup_quest` 的 `ensureTop()` 仍靠多次内容滑动回顶（日志实测已在顶部也耗 3–6s，底部 31 次滑动 89s），待改为识别右侧滚动条滑块并直接拖动回顶（对齐 `task_interlude.zig` / `formation_ui.zig`）。
+
 ## 5. 编译与资源纪律
 
 - 依赖预算：除 `third_party/` 的单头文件外零外部依赖；新增任何库先过

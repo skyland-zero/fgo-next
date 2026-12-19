@@ -36,7 +36,7 @@ Host（games/fgo/host/automation-server / automation-mcp）
 
 ### 协议与扩展接口（v2）
 
-- 协议版本：`protocol_version = 2`；`GET /api/version` 返回 protocol=2。
+- 协议版本：`protocol_version = 3`；`GET /api/version` 返回 protocol=3（`PerfSample`/`PerfStats` 已泛化为通用 `cycle` 周期/阶段数组）。
 - 鉴权：请求头 `X-Api-Token`（含 CORS allow-headers）；REST/SSE/WS 同一令牌。
 - `GET /api/game`：返回 `{id, displayName, capabilities:[...], events:[...]}`，供 UI/MCP 发现。
 - `Status` JSON：通用核心字段 + `game:{id,state}`（FGO 状态由 `games/fgo/native/runtime.zig` 的 status provider 提供）。
