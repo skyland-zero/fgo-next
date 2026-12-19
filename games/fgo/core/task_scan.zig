@@ -9,7 +9,7 @@
 //!     OpenCV 不可用或模板缺失即 fail-closed，不写半截结果覆盖旧文件。
 //!   - 头像模板 `servant_face_cn/f_*.png`（2572 张，MaaFgo AGPL-3.0）通过
 //!     图鉴表 `games/fgo/tables/servantlist.tsv`
-//!     由 `dev/gen_servantlist.ps1` 从 MaaFgo `servant_list.json` 生成。
+//!     由 `games/fgo/tools/gen_servantlist.ps1` 从 MaaFgo `servant_list.json` 生成。
 //!   - MaaFgo 的 CCOEFF 特征相似度与本工程 SQDIFF 模板分数是两套量纲，
 //!     这里按其 Python 的特征矩阵点积语义实现，不做阈值换算。
 

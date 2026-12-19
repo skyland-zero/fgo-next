@@ -165,7 +165,7 @@ FGO 同样可用 `automation-mcp -game games/fgo ...`（`games/fgo/game.json` �
 - 关卡策略打包产物 `games/fgo/strategies/dist/manifest.json` + `<category>.js` 由 `games/fgo/core/strategy_runtime.zig` 经 `framework/flow/strategy_vm.zig` 加载；复用 `flow_quickjs.dll` 但不占用流程 VM/context：向 `flow_bridge_vm_new` 传全拒绝 host 回调，`vm_eval` 加载调度 prelude + bundle，再经 `vm_call_hook("__strategy", req_json)` 调用纯 JSON 调度函数。
 - 策略脚本只接收 JSON 状态、返回 JSON 指令 patch；不暴露 `refresh/match/tapHit` 等流程 ctx 能力（策略不会收到 ctx 对象）。每次调用前空 `eval` 重置桥接层超时起点；单次调用超时/内存受限。
 - 运行时热更新按 manifest + bundle 内容哈希检测：变化时新建 VM 执行 `meta` 校验并原子替换，失败保留旧版本；`flow_quickjs.dll` 缺失或首次加载失败则 warn 一次并回落默认智能自动战斗。
-- 策略构建/校验见 `games/fgo/strategies/README.md`（`bun dev/build_strategies.ts`、`node dev/validate_strategies.mjs`）。
+- 策略构建/校验见 `games/fgo/strategies/README.md`（`bun games/fgo/tools/build_strategies.ts`、`node games/fgo/tools/validate_strategies.mjs`）。
 
 ## 已知边界/下一步
 
@@ -185,5 +185,5 @@ FGO 同样可用 `automation-mcp -game games/fgo ...`（`games/fgo/game.json` �
 - **战后结算**：复用 `settle/`、`popup/` 等既有模板推进战斗结果/战利品/牵绊提升/连续出击/好友申请弹窗，识别回到强化任务列表后计次；未知界面或非结算页出现立即 fail-closed 保留现场。
 - **结算卡点修复（2026-12-19 实机复测）**：强化任务通关后可能出现「技能 获得强化 / SKILL POWER UP」全屏插页；`settle/skill_power_up_title` 字芯模板（thr 0.02，正样本 0.0004 / 负样本 ≥0.087）先确认插页再按底部提示推进，绕开 `settle/dialog_close` 在该插页 ROI 内实测 0.1546（紧贴 0.15 阈值）误命中点在技能面板吞掉推进的问题。另修两处实测卡点：①「任务完成/获得报酬」圣晶石动画实测 >14s，旧「连续 32 轮无证据」会在动画中误报停滞，现放宽到 160 轮，且已识别为结算页时只等可点提示、不累计空转，外层 90s 截止兜底；②暗/白过场帧跳过必须放在所有识别分支之后，且仅当既无结算标题也无底部提示时生效——战利品页半透明黑遮罩整体 meanLuma<60，若提前按亮度跳过就永远点不到「下一步」（深蓝转场帧 meanLuma~34 仍在此跳过）。过场不能用 `battle/loading_text` 判加载：实测它在「获得的战利品」页会把「下一步」按钮误判为加载页（0.019），导致无限跳过卡死。2026-12-19 用 `max_challenges=0` 从头刷完 12 个小关，`run_status=succeeded`，最终列表只剩锁定关卡，AP 123/140。
 - **参数**：`flow.json` 的 `options` 与 `farm/interlude` 对齐（`max_challenges`、`skip_story`、`auto_handle_restrictions`、`strategy`、`battle_profile`、`settle_ms`、`timeout_ms`、`apples`、`apple_kind`、`preset`、`config`、`plan`、`support`、`support_template`、`skills`、`formation_mode`、`formation_id`、`formation_fallback_auto`、`formation_fallback_builtin`），启动时由 `ctx.options` 合并默认值并原样传给 `fgo.rankup-battle`。
-- **已知待优化（2026-12-19，见 [todo.md](todo.md)）**：`ensureTop()` 当前仍靠对列表内容区多次上滑 + 布局签名稳定回顶（顶部也需 3–6s，长列表底部需 31 次滑动 / 89s），尚未改为识别右侧六边形滚动条滑块后直接拖动回顶。
+- **回顶优化（2026-12-19 已验证并抽为 FGO 共享模块）**：`ensureTop()` 统一复用 FGO 专属 [scrollbar.ts](../games/fgo/flows/_shared/scrollbar.ts)（对应 Zig 侧 [scrollbar.zig](../games/fgo/core/scrollbar.zig)，**禁止放进 `framework/`**）与公共上下尖端模板 `games/fgo/templates/scrollbar/thumb_{top,bottom}.png`（25×20 `bright-rim` mask，兼容不同长度滑块，thr 0.02）：顶部窄 ROI `{x:1235,y:84,w:44,h:34}` 命中即零滑动返回；未在顶部则拖动滑块至轨道顶沿 `y=84`（`ms=500, holdMs=120`）并复核（最多 4 次）；未识别或未到位再回退内容滑动 + `sameLayout`。后续所有 FGO 列表回顶/到底均复用此模块，使用方 `flow.json` 的 `capabilities.templates` 需包含 `"scrollbar/"`。MuMu 实测：顶部 **0 滑动**同秒进入扫描，`y=493` 底部回顶 **2 次拖动 / ~2s**（原 31 次 / 89s）。
 - **识别纪律**：静态 UI（页面标题、迦门入口、行锚点）全部为本项目 MuMu 国服实机截图自采 alpha mask 模板（`games/fgo/templates/rankup/`），不复制参考项目图片；动态关卡名称才允许 OCR。

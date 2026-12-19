@@ -19,7 +19,7 @@ pwsh -NoProfile -File dev/devbuild.ps1 -Target release  # ReleaseFast 全量
 ```
 
 - TS 流程/策略热重载：`bun dev/build_flows.ts` → MCP `reload_flows`；
-  `bun dev/build_strategies.ts` → `reload_strategies`，不必重启 MCP 或重编 exe。
+  `bun games/fgo/tools/build_strategies.ts` → `reload_strategies`，不必重启 MCP 或重编 exe。
 - dev 单目标构建输出与正式 exe **同名**并覆盖 `zig-out/bin`（同为 ReleaseFast，无需恢复 Debug/Release）。
 - 正在运行的 `automation-mcp.exe` / `automation-server.exe` 会锁住文件；不能覆盖时用
   `zig build dev-mcp -Doptimize=ReleaseFast --prefix <临时目录>` 编译验证，不要擅自杀进程。

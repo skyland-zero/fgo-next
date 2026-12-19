@@ -1,4 +1,4 @@
-//! dev/game_assets.zig — Atlas Academy CN 图片资源抓取/处理工具（独立可执行文件）。
+//! games/fgo/tools/game_assets.zig — Atlas Academy CN 图片资源抓取/处理工具（独立可执行文件）。
 //!
 //! 设计目标：本项目所有自动化任务需要的图像资源，统一从 Atlas Academy CN 区
 //! （游戏内提取的数据）获取，而不是各自从 wiki/账号截图东拼西凑。

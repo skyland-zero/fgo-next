@@ -1,4 +1,4 @@
-// Generated from games/fgo/strategies/liberation/index.ts by dev/build_strategies.ts. DO NOT EDIT.
+// Generated from games/fgo/strategies/liberation/index.ts by games/fgo/tools/build_strategies.ts. DO NOT EDIT.
 (function () {
   var module = { exports: {} };
   var exports = module.exports;

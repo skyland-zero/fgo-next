@@ -1,4 +1,4 @@
-//! dev/gen_servant_templates.zig
+//! games/fgo/tools/gen_servant_templates.zig
 //!
 //! 从者战斗模板补齐工具（Zig）：从 Kazemai（茹西教王的理想鄉）抓取 Face/Commands
 //! 原图，按 FGO-py 同款裁剪参数生成 portrait.png / card.png。
@@ -6,13 +6,13 @@
 //! 纪律：只补缺漏——已有 portrait.png / card.png 的文件原样跳过，绝不覆盖。
 //!
 //! 编译（本工程 vendored stb，零外部依赖）：
-//!   zig build-exe dev/gen_servant_templates.zig -O ReleaseFast -femit-bin=dev/gen_servant_templates ^
+//!   zig build-exe games/fgo/tools/gen_servant_templates.zig -O ReleaseFast -femit-bin=zig-out/bin/gen_servant_templates ^
 //!     third_party/stb_image_impl.c third_party/stb_image_write_impl.c -Ithird_party -lc
-//!   Copy-Item dev/gen_servant_templates dev/gen_servant_templates.exe
+//!   Copy-Item zig-out/bin/gen_servant_templates zig-out/bin/gen_servant_templates.exe
 //!   （Zig 0.17 的 -femit-bin 不接受 .exe 后缀，需改名后才能在其他目录执行）
 //! 运行（工作目录 = 仓库根）：
-//!   dev/gen_servant_templates.exe             # 默认补 478..487
-//!   dev/gen_servant_templates.exe 490 491     # 指定编号
+//!   zig-out/bin/gen_servant_templates.exe     # 默认补 478..487
+//!   zig-out/bin/gen_servant_templates.exe 490 491 # 指定编号
 //!
 //! 图像来源/许可证见 games/fgo/templates/SOURCES.md；裁剪参数由 435/450/465/477
 //! 现有模板与 Kazemai 原图逐像素对拍反推。

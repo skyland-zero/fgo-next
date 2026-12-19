@@ -5,8 +5,8 @@ description: Create and calibrate automation image templates in one Zig command 
 
 # Zig 模板制作工具使用指南
 
-新增/重裁/复核自动化静态 UI 模板时使用。工具是 `dev/template_tool.zig`，
-包装器 `dev/template_tool.ps1`；它复用项目自带的 `automation_stb.dll`（解码/写 PNG）
+新增/重裁/复核自动化静态 UI 模板时使用。工具是 `tools/template_tool.zig`，
+包装器 `tools/template_tool.ps1`；它复用项目自带的 `automation_stb.dll`（解码/写 PNG）
 和 `automation_opencv_shim.dll`（模板匹配量分），不依赖 Python。
 
 ## 何时用
@@ -27,10 +27,10 @@ description: Create and calibrate automation image templates in one Zig command 
 
 ```powershell
 # 裁剪 + mask + 在源帧上量正样本分数（一步完成）
-pwsh -File dev/template_tool.ps1 make <截图> <输出.png> <x> <y> <w> <h> [规则] [--score]
+pwsh -File tools/template_tool.ps1 make <截图> <输出.png> <x> <y> <w> <h> [规则] [--score]
 
 # 在任意帧上量分（不给 ROI 则全屏搜索）
-pwsh -File dev/template_tool.ps1 score <帧图> <模板.png> [rx ry rw rh]
+pwsh -File tools/template_tool.ps1 score <帧图> <模板.png> [rx ry rw rh]
 ```
 
 参数说明：
@@ -53,6 +53,7 @@ pwsh -File dev/template_tool.ps1 score <帧图> <模板.png> [rx ry rw rh]
 | `white` | R,G,B≥200 | 白字字芯（如「强化任务」标题） |
 | `cyan` | B>R+20, G>R+10, 亮度>140 | 青色描边白字（如「请点击游戏界面」提示） |
 | `gray` | 通道差<20，亮度 80~190 | 中性灰字芯（如锁定行标题） |
+| `bright-rim` | 白/金亮芯（R≥150,G≥140,B≥110,亮度≥145）+ 1px 暗描边过渡 | 带深色描边的亮色小图标（如滚动条上下尖端） |
 | `none` | 全部不透明 | 仅做无 mask 的对照/图标类模板 |
 | 自定义 | `215,165,150,70` | 实机取样后写具体阈值 |
 
@@ -75,13 +76,13 @@ pwsh -File dev/template_tool.ps1 score <帧图> <模板.png> [rx ry rw rh]
 ## 实例（2026-12-18 强化任务卡点）
 
 ```powershell
-pwsh -File dev/template_tool.ps1 make \
+pwsh -File tools/template_tool.ps1 make \
   debug/mcp/observations/mcp-1797607491762-2.jpg \
   games/fgo/templates/settle/skill_power_up_title.png \
   568 178 502 42 yellow --score
 # saved ... 502x42 opaque=2642/21084
 # score=0.000000 x=568 y=178
-pwsh -File dev/template_tool.ps1 score <战斗负样本.jpg> games/fgo/templates/settle/skill_power_up_title.png 540 120 540 120
+pwsh -File tools/template_tool.ps1 score <战斗负样本.jpg> games/fgo/templates/settle/skill_power_up_title.png 540 120 540 120
 # score=0.1249
 ```
 阈值取 0.02：正样本 0.0004（跨帧），负样本 ≥0.087。

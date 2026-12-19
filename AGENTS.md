@@ -82,7 +82,7 @@ pwsh -File dev/smoke.ps1                    # 开发实例(60716)冒烟：versio
 
 > **开发期 ReleaseFast 纪律（2026-12-18 用户定版）**：本地调试/启动 `automation-mcp` / `automation-server`
 > 一律用 **ReleaseFast**，不用 Debug。流程/策略脚本基本都用 TS 写，改脚本走热重载
-> （`bun dev/build_flows.ts` → MCP `reload_flows`；`bun dev/build_strategies.ts` → `reload_strategies`），
+> （`bun dev/build_flows.ts` → MCP `reload_flows`；`bun games/fgo/tools/build_strategies.ts` → `reload_strategies`），
 > 无需为每次改动重编 exe；只有改 Zig/C 代码才重编，`dev-mcp`/`dev-server` 单目标 ReleaseFast 只编一个 exe 省时。
 
 ```powershell
@@ -114,8 +114,8 @@ nsh run .                                   # 开发运行（热更新）
 - 命令面 HTTP REST（路由表见 `PLAN.md` 3.1），错误统一 `{"error":"..."}`，
   鉴权头 `X-Api-Token`（后端 `-token` 非空时生效，REST/SSE/WS 通用）。
 - 数据目录 `%LOCALAPPDATA%\automation\`；旧目录由 `game.json` 的 `legacyDataDirs` 一次性迁移。
-- **框架边界纪律**：`framework/` 禁止出现任何 FGO/游戏专属字段、任务 id、模板名或游戏文档路径；
-  游戏状态/命令/事件/预载/流程类型片段全部经 `GameHost` 注册或 `game.json` 声明。`framework/` 不 import `fgo_game`。
+- **框架边界纪律**：`framework/` 禁止出现任何 FGO/游戏专属字段、任务 id、模板名、游戏专属滚动条几何或游戏文档路径；
+  游戏状态/命令/事件/预载/流程类型片段全部经 `GameHost` 注册或 `game.json` 声明。FGO 右侧列表滚动回顶/到底统一复用游戏包内的 `games/fgo/core/scrollbar.zig`（Zig）与 `games/fgo/flows/_shared/scrollbar.ts`（TS）+ `games/fgo/templates/scrollbar/thumb_{top,bottom}.png`（`list_scale.zig` 同理）。`framework/` 不 import `fgo_game`。
 - 模块名按历史约定保持 `fgo_next` / `fgo_game`；命名清理覆盖 exe/DLL/头/环境变量/URL/数据目录/UI/脚本/文档。
 - 事件面 SSE：`GET /api/events`，`id` = 事件序号（环形缓冲 512），
   断线带 `Last-Event-ID` 补发；`frame` 事件带 `seq`，截图走 `GET /api/screenshot`
@@ -199,7 +199,7 @@ nsh run .                                   # 开发运行（热更新）
 - ✅ Phase 4 起手（2026-12-13）：截图任务（PNG 落盘）与关闭游戏接真；`core/support.zig` 助战筛选第一版（定向从者/模板定位/旗标兜底，farm 已接入）。
 - ✅ **已实机测试通过（2026-12-19 确认）**：
   - `interlude`（自动幕间副本，`games/fgo/core/task_interlude.zig` + `detect_interlude.zig`）：多轮 0 AP 连刷、智能/受限编队、战败自动撤退跳关、剧情跳过、结算推进均已跑通；遗留项见 `docs/interlude-known-issues.md`。
-  - `flow:rankup_quest`（强化任务关卡 TS 流程，`games/fgo/flows/rankup_quest/` + native `fgo.rankup-battle`）：2026-12-19 `max_challenges=0` 连刷 12 个小关通过；**待优化**：`ensureTop()` 仍靠内容多次滑动回顶，尚未改为识别右侧滚动条直接拖动回顶。
+  - `flow:rankup_quest`（强化任务关卡 TS 流程，`games/fgo/flows/rankup_quest/` + native `fgo.rankup-battle`）：2026-12-19 `max_challenges=0` 连刷 12 个小关通过，且 `ensureTop()` 已改用公共滚动条上下尖端模板 `scrollbar/thumb_{top,bottom}.png` 直接拖回顶部（顶部 0 滑动、底部 ~2s）。
 - 🧪 **已有实机跑通记录（部分验证，待回归/校准）**：`login`/`daily-fp`/`daily-permanent`（一键日常 3/3 步）、`inventory-scan`（139 从者 + 166 礼装）、`roster-scan`（83 名 4/5★ 详情）、`skill-up`（摩根 704000 强化 16 次至素材不足停机）、`farm` 战斗核心、TS 战斗策略迁移（140 条）、性能监控后端（协议 v3 泛化进行中）、飞书扫码/WS、字芯 mask 模板第一批、进程内 QuickJS Flow 运行时。
 - 🛠 **已实现待真机校准**：`enhance`、`append-skill`、`mail`、`lottery`、`infinity-pool`、`bond-fill`、`formation-import`、`map-nav`、`daily-story`（显式有偿石，未实抽）、`close-game`（仅 ADB）、`screenshot`。
 - 🚧 **第一步接真 / ⚪ 骨架**：`story-push`、`free-quest`（缺实拍模板，差异待验证）；`talisman`（仍为骨架）。

@@ -11,14 +11,14 @@ description: Author or recalibrate automation image templates safely - choose so
 
 详细参数、预设与完整流程见独立 skill：`get_skill("template-tool")`（`.agents/skills/template-tool/SKILL.md`）。
 
-不用再手工 ffmpeg + PowerShell 逐像素。工具 `dev/template_tool.zig`（用项目自带的
+不用再手工 ffmpeg + PowerShell 逐像素。工具 `tools/template_tool.zig`（用项目自带的
 automation_stb.dll / automation_opencv_shim.dll 解码、写 PNG、量分）：
 
 ```powershell
 # 裁剪 + 字芯 mask + 立即在源帧上量正样本分数
-pwsh -File dev/template_tool.ps1 make <截图> <输出.png> <x> <y> <w> <h> yellow --score
+pwsh -File tools/template_tool.ps1 make <截图> <输出.png> <x> <y> <w> <h> yellow --score
 # 在任意帧上量负样本分数（可给 ROI）
-pwsh -File dev/template_tool.ps1 score <帧图> <模板.png> [rx ry rw rh]
+pwsh -File tools/template_tool.ps1 score <帧图> <模板.png> [rx ry rw rh]
 ```
 
 - 截图任意尺寸，工具自动缩放到 1280×720 再裁剪（与 MaaFgo/MaaFramework 坐标系一致）。

@@ -1,5 +1,5 @@
 //! FGO TS 战斗策略运行时：加载 games/fgo/strategies/dist 策略包，经 QuickJS 纯 JSON 调度匹配规则/hook patch。
-//! - 策略源码/打包由 dev/build_strategies.ts 生成；运行时只读 dist/manifest.json + dist/<category>.js。
+//! - 策略源码/打包由 games/fgo/tools/build_strategies.ts 生成；运行时只读 dist/manifest.json + dist/<category>.js。
 //! - 热更新：文件内容哈希变化时创建新 VM 校验并原子替换；失败保留旧版本（启动期失败则回退默认智能战斗）。
 //! - 策略 VM 不暴露设备能力；所有指令字段经 strategy_types.zig 白名单/范围校验后合并。
 

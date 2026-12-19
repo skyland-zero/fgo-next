@@ -110,7 +110,7 @@ $$\text{carry\_score}_i = \frac{\max(1000, \text{ATK}_i)}{10000} \times \text{ad
 
 ### 4.2 双源技能元数据与宝具分类口径
 
-- **元数据表（[tables.zig](file:///d:/Coding/fgo-next/games/fgo/core/tables.zig) / [skillmeta.tsv](file:///d:/Coding/fgo-next/games/fgo/tables/skillmeta.tsv)）**：由 [gen_skillmeta.ps1](file:///d:/Coding/fgo-next/dev/gen_skillmeta.ps1) 从 MaaFgo `catalog.json` 提取 `477` 行全从者技能数据（覆及图鉴 `#1..#487`），字段包含：`atk`、`np_type`、`np_color`（0=Arts, 1=Quick, 2=Buster）、`np_score` 及三技能各自的 `(cd, target_kind, tags_bitmask, charge_np)`。
+- **元数据表（[tables.zig](file:///d:/Coding/fgo-next/games/fgo/core/tables.zig) / [skillmeta.tsv](file:///d:/Coding/fgo-next/games/fgo/tables/skillmeta.tsv)）**：由 [gen_skillmeta.ps1](file:///d:/Coding/fgo-next/games/fgo/tools/gen_skillmeta.ps1) 从 MaaFgo `catalog.json` 提取 `477` 行全从者技能数据（覆及图鉴 `#1..#487`），字段包含：`atk`、`np_type`、`np_color`（0=Arts, 1=Quick, 2=Buster）、`np_score` 及三技能各自的 `(cd, target_kind, tags_bitmask, charge_np)`。
 - **`np_type` 语义**：与 `servantdata.tsv` 统一为 **`0 = 单体(ST)`、`1 = 光炮(AoE)`、`2 = 辅助(Support)`**（已修正旧版把 `0`/`2` 写反的 Bug）。
 - **`SkillTag` 位掩码**：
   - `atk_up (1)`、`card_up (2)`、`np_dmg (4)`、`crit_up (8)` → 合称 `offense = 0x0F`
@@ -159,7 +159,7 @@ $$\text{carry\_score}_i = \frac{\max(1000, \text{ATK}_i)}{10000} \times \text{ad
 
 - **从者数据表**：
   - [games/fgo/tables/servantdata.tsv](file:///d:/Coding/fgo-next/games/fgo/tables/servantdata.tsv)：`475` 行（已剔除 NPC 空占位并补至 `#487`）。
-  - [games/fgo/tables/skillmeta.tsv](file:///d:/Coding/fgo-next/games/fgo/tables/skillmeta.tsv)：`477` 行（由 [dev/gen_skillmeta.ps1](file:///d:/Coding/fgo-next/dev/gen_skillmeta.ps1) 生成，内嵌编译进可执行文件）。
+  - [games/fgo/tables/skillmeta.tsv](file:///d:/Coding/fgo-next/games/fgo/tables/skillmeta.tsv)：`477` 行（由 [games/fgo/tools/gen_skillmeta.ps1](file:///d:/Coding/fgo-next/games/fgo/tools/gen_skillmeta.ps1) 生成，内嵌编译进可执行文件）。
 - **模板资产（出处与许可证详见 [games/fgo/templates/SOURCES.md](file:///d:/Coding/fgo-next/games/fgo/templates/SOURCES.md)）**：
   - `games/fgo/templates/class/`、`class75/`、`class95/`、`class125/`：各 `51` 个全职阶模板（含 `10-3 / 13-3 / 14-3`）。
   - `games/fgo/templates/battle/{speed_1,speed_2,dialog_skill_use}.png`：来自 MIT 项目 `fgo-davinci-workshop`，按 `2/3` 缩放对齐 `1280×720`。

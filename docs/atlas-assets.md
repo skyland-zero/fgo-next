@@ -35,7 +35,7 @@ Atlas 的数据由游戏文件提取，区服选 `CN`（国服），避免混用
 
 ## 抓取工具
 
-`dev/game_assets.zig`，可执行文件 `automation-assets.exe`：
+`games/fgo/tools/game_assets.zig`，可执行文件 `automation-assets.exe`：
 
 ```powershell
 pwsh -NoProfile -File dev/devbuild.ps1 -Target assets   # 编译 automation-assets（ReleaseFast）

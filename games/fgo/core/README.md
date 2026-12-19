@@ -15,7 +15,8 @@ FGO 游戏逻辑层：**语义与常量来源以 FGO-py / MaaFgo / MaaFramework 
 | 回合策略 | turn.zig（✅ ClassicTurn+Turn+PlanTurn，2026-12-13；smart 融合在 Turn）/ smart_turn.zig（未单列） | 3 |
 | 战斗状态环 | battle.zig（✅ 单场状态环，2026-12-13） | 3 |
 | 刷本主循环 | task_farm.zig（🧪 主链路已接真，战斗核心经幕间/强化任务大量验证）+ plan.zig（✅ 操作序列） | 3 |
-| 幕间与强化任务 | task_interlude.zig + detect_interlude.zig（✅ 已实机测试）/ TS 流程 `../flows/rankup_quest/` + native `fgo.rankup-battle`（✅ 已实机测试；待优化滚动条拖动回顶） | 4 |
+| 幕间与强化任务 | task_interlude.zig + detect_interlude.zig（✅ 已实机测试）/ TS 流程 `../flows/rankup_quest/` + native `fgo.rankup-battle`（✅ 已实机测试；已统一复用 FGO 滚动条辅助） | 4 |
+| 列表辅助（FGO 专属） | list_scale.zig（密排切换）/ scrollbar.zig（右侧金白滚动条上下尖端拖动回顶/到底，TS 侧对应 `../flows/_shared/scrollbar.ts`；禁止放入 `framework/`） | 4 |
 | 日常与礼物盒 | task_daily.zig（🧪 login/daily-fp/daily-permanent 已跑通；`talisman` ⚪ 骨架）/ task_mail.zig（🛠 已实现待校准） | 4 |
 | 编队与策略 | formation_ui.zig + formations.zig（🧪 幕间智能编队写入已验证）/ strategy_runtime.zig + strategy_types.zig（TS 策略热更新） | 4 |
 | 地图导航 | navigate.zig + nav_route.zig + nav_atlas.zig + places.zig（🛠 数据驱动已接，待真机校准） | 4 |

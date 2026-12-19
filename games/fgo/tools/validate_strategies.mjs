@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 // 校验 games/fgo/strategies/dist 下的 TS 策略打包产物：manifest、类别 bundle、字段 schema、
 // key/id 唯一性、formation 从者/礼装 ID 白名单与计数一致性。
-// 用法: node dev/validate_strategies.mjs [distDir]
+// 用法: node games/fgo/tools/validate_strategies.mjs [distDir]
 import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const distDir = path.resolve(REPO_ROOT, process.argv[2] || "games/fgo/strategies/dist");
 const TARGET_MODES = new Set(["auto", "multi_class_sweep", "adds_first", "focus_boss_first", "rush_break", "stall_survive"]);
 const STATUSES = new Set(["", "auto", "partial", "fail_safe"]);

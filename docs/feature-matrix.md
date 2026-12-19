@@ -24,7 +24,7 @@ MaaFgo 按用途分四组：基础流程 / 战斗相关 / 日常行为 / 其他�
 | 大活动 / 小活动 | 战斗 | `farm` | task_farm.zig | 活动关走 quest + 导航预设，待验收 |
 | 冠位戴冠战 | 战斗 | `farm` | task_farm.zig | 职阶挑战本预设，待验收 |
 | 迦勒底之门 | 战斗 | `farm` | task_farm.zig | 副本列表预设，待验收 |
-| 挑战强化本 | 战斗 | `flow:rankup_quest` | `games/fgo/flows/rankup_quest/` + `fgo.rankup-battle` | ✅ 已实机测试（2026-12-19 连刷 12 关通过）；**TODO**：列表回顶改用右侧滚动条拖动 |
+| 挑战强化本 | 战斗 | `flow:rankup_quest` | `games/fgo/flows/rankup_quest/` + `fgo.rankup-battle` | ✅ 已实机测试（2026-12-19 连刷 12 关通过；已改用 `scrollbar/thumb_{top,bottom}.png` 拖动回顶） |
 | 地狱的试炼 | 战斗 | `farm` | task_farm.zig | 活动特殊本预设（日服 2026 年活动，参考） |
 | 芥雏子学姐连续代打 | 战斗 | `farm` | task_farm.zig | 指定次数连打预设；编队限制关处理待细化 |
 | Chaldea一键战斗 | 战斗 | `farm` | task_farm.zig + plan.zig | Chaldea 数据经 plan 接入 |
@@ -72,7 +72,7 @@ MaaFgo 按用途分四组：基础流程 / 战斗相关 / 日常行为 / 其他�
 |---|---|---|---|
 | `preview` | native | ✅ 已实现 | 实时预览与帧采样（Phase 2） |
 | `interlude` | native | ✅ 已实机测试 | 自动幕间副本；遗留见 [interlude-known-issues.md](interlude-known-issues.md) |
-| `flow:rankup_quest` | TS flow | ✅ 已实机测试 | 强化任务关卡（12 关连刷通过）；待优化滚动条拖动回顶 |
+| `flow:rankup_quest` | TS flow | ✅ 已实机测试 | 强化任务关卡（12 关连刷 + 滚动条拖动回顶通过） |
 | `farm` | native | 🧪 部分实机验证 | 主链路与战斗核心大量实机跑通；独立 preset/高难待验收 |
 | `login` / `daily-fp` / `daily-permanent` / `daily` | native | 🧪 已实机跑通 | 一键日常 3/3 步通过 |
 | `inventory-scan` / `roster-scan` | native | 🧪 已实机跑通 | 从者/礼装库存与 83 名 4/5★ 详情已生成 |

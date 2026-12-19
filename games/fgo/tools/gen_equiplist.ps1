@@ -9,7 +9,7 @@
 
   images 去 .png 后缀、逗号连接；filter_tag 为空时写 "-" 占位。
 .EXAMPLE
-  pwsh -File dev/gen_equiplist.ps1
+  pwsh -File games/fgo/tools/gen_equiplist.ps1
 #>
 param(
     [string]$Catalog = 'D:\Coding\fgo-refs\MaaFgo\agent\custom\equip_list.json',

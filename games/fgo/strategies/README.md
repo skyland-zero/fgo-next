@@ -17,8 +17,8 @@
 ## 构建与校验
 
 ```powershell
-bun dev/build_strategies.ts
-node dev/validate_strategies.mjs
+bun games/fgo/tools/build_strategies.ts
+node games/fgo/tools/validate_strategies.mjs
 ```
 
 - 构建脚本会导入各类别 `index.ts` 校验 id/keys/hook，再打包并生成 manifest。

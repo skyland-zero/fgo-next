@@ -24,6 +24,7 @@ pub const navigate = @import("navigate.zig");
 pub const places = @import("places.zig");
 pub const plan = @import("plan.zig");
 pub const presets = @import("presets.zig");
+pub const scrollbar = @import("scrollbar.zig");
 pub const servant_detail = @import("servant_detail.zig");
 pub const servant_face = @import("servant_face.zig");
 pub const story_observe = @import("story_observe.zig");

@@ -2,7 +2,7 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 const NODE = 'C:\\Program Files\\nodejs\\node.exe';
-const WATCH = 'dev/interlude_watch.mjs';
+const WATCH = 'games/fgo/tools/interlude_watch.mjs';
 const ARGS = ['--max-minutes=720', '--interval=5', '--screenshot-every=30', '--stall-seconds=75'];
 const WD = 'D:\\Coding\\fgo-next';
 const LOG = 'D:\\Coding\\fgo-next\\debug\\watch_supervisor.log';

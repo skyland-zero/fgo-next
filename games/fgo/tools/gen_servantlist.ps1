@@ -11,7 +11,7 @@
   `_build_servant_inventory` 一致），images 去 .png 后缀、逗号连接。
 
 .EXAMPLE
-  pwsh -File dev/gen_servantlist.ps1
+  pwsh -File games/fgo/tools/gen_servantlist.ps1
 #>
 param(
     [string]$Catalog = 'D:\Coding\fgo-refs\MaaFgo\agent\custom\servant_list.json',

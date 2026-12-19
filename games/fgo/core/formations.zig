@@ -476,7 +476,7 @@ pub fn templateNameForCatalogId(allocator: std.mem.Allocator, kind: []const u8, 
     return null;
 }
 
-/// 从者立绘卡图本地资源：game 包内 cards/<id>.jpg（templates 目录同级；dev/download_cards.mjs 下载到 assets/cards-src 后由 convert_cards.ps1 转 JPG）。
+/// 从者立绘卡图本地资源：game 包内 cards/<id>.jpg（templates 目录同级；games/fgo/tools/download_cards.mjs 下载到 assets/cards-src 后由 convert_cards.ps1 转 JPG）。
 /// id 必须在图鉴表中（防路径穿越）；文件缺失返回 error.FileNotFound，端点回 404 由前端回落脸图。
 pub fn servantCardBytes(allocator: std.mem.Allocator, io: std.Io, templates_dir: []const u8, id: []const u8) ![]u8 {
     if (tables.lookupServantListById(id) == null) return error.FileNotFound;

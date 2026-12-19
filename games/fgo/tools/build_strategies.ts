@@ -1,5 +1,5 @@
 // TS 关卡策略打包器（开发/编辑期使用，运行时不需要 Bun）。
-// 用法：bun dev/build_strategies.ts
+// 用法：bun games/fgo/tools/build_strategies.ts
 // 扫描 games/fgo/strategies/<category>/index.ts，按类别打包为 dist/<category>.js（单文件、无外部依赖），
 // 并生成 dist/manifest.json。导出约定：export default StrategyDef[]。
 import { readdirSync, statSync, existsSync, writeFileSync, mkdirSync, readFileSync, rmSync } from "node:fs";
@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const repoRoot = resolve(here, "..");
+const repoRoot = resolve(here, "../../..");
 const strategiesRoot = resolve(repoRoot, "games/fgo/strategies");
 const distDir = join(strategiesRoot, "dist");
 const FORBIDDEN_CATEGORIES = new Set(["dist"]);
@@ -124,7 +124,7 @@ for (const category of categories) {
   }
   const categoryEsc = JSON.stringify(category);
   const wrapped =
-    `// Generated from games/fgo/strategies/${category}/index.ts by dev/build_strategies.ts. DO NOT EDIT.\n` +
+    `// Generated from games/fgo/strategies/${category}/index.ts by games/fgo/tools/build_strategies.ts. DO NOT EDIT.\n` +
     `(function () {\n` +
     `  var module = { exports: {} };\n` +
     `  var exports = module.exports;\n` +

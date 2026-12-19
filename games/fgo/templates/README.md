@@ -122,7 +122,7 @@ AGPL-3.0）`assets/resource/cn/image/`，已登记：
 
 从者头像模板 `servant_face/f_*.png`（2572 张，158×158）与图鉴 `servant_list.json`
 同样源自 **MaaFgo**（AGPL-3.0）：本仓库内嵌格式转换后的
-`games/fgo/tables/servantlist.tsv`（见 `dev/gen_servantlist.ps1`）；头像模板已逐字节复制进主目录（与 MaaFgo 一致），
+`games/fgo/tables/servantlist.tsv`（见 `games/fgo/tools/gen_servantlist.ps1`）；头像模板已逐字节复制进主目录（与 MaaFgo 一致），
 不再依赖 `-templates-fallback` 即可自足运行；打包阶段需按许可证要求一并分发。
 
 其余模板已在本目录（FGO-py 派生，AGPL-3.0，已登记）。
@@ -138,7 +138,7 @@ AGPL-3.0）`assets/resource/cn/image/`，已登记：
 | `class/` | 48 个职阶模板（`0-0.png` 等） | FGO-py 派生 | AGPL-3.0；必须放主目录，因 `TemplateStore.names()` 不扫 fallback，否则从者身份识别失败导致技能/宝具全跳过 |
 | `class125/`、`class75/` | 各 48 张（`0-0.png` 等） | 由 `class/` 经 OpenCV 5.1.0 `cv::resize(INTER_CUBIC)` 预生成 | AGPL-3.0 派生；运行时直接加载，避免自写插值器与 FGO-py `cv2.resize` 口径不一致（实测 1.25 倍职阶匹配分数会从 ~0.19 恶化到 ~0.85） |
 | `servant/` | 435–477 号从者的 `portrait.png` / `card.png` | FGO-py `fgoImage/servant/<id>/`（AGPL-3.0） | 场上身份识别用 63px portrait 切片、指令卡归属用 47px card 切片；新从者缺失会被判 0 而跳过技能/宝具，故补入主目录 |
-| `servant/` | 478–487 号从者的 `portrait.png` / `card.png` | 茹西教王的理想鄉 Kazemai（AGPL-3.0，FGO-py 同款图像源）；参数对拍反推后自生成 | 上游 FGO-py 元数据含这些从者但模板只到 477，故按同款裁剪参数从 Kazemai Face/Commands 图补齐；脚本 `dev/gen_servant_templates.zig`（只补缺漏），来源见 `SOURCES.md` |
+| `servant/` | 478–487 号从者的 `portrait.png` / `card.png` | 茹西教王的理想鄉 Kazemai（AGPL-3.0，FGO-py 同款图像源）；参数对拍反推后自生成 | 上游 FGO-py 元数据含这些从者但模板只到 477，故按同款裁剪参数从 Kazemai Face/Commands 图补齐；脚本 `games/fgo/tools/gen_servant_templates.zig`（只补缺漏），来源见 `SOURCES.md` |
 | 根目录 | `listbar.png`、`dropitem.png` | FGO-py 派生（`dropitem` 取自 `cn/` 区服覆盖） | AGPL-3.0 |
 | `settle/` | `result_title.png`、`tap_hint.png`、`loot_title.png`、`next_step.png`、`dialog_close.png`、`continue_title.png`、`continue_close.png` | MuMu 国服实机截图裁剪（战斗结果/牵绊/战利品/连续对话框） | 自采，无第三方来源 |
 | `battle/跳过文字.png` | 剧情页右上「跳过」按钮（仅保留白字 alpha 蒙版） | MuMu 国服实机截图裁剪 | 自采，无第三方来源；OCR 对该白字小按钮实测只出 "BI"，故用模板兜底 |
@@ -194,6 +194,8 @@ AGPL-3.0）`assets/resource/cn/image/`，已登记：
 | `rankup/row_anchor.png`（76×21） | `rankup_list_top.jpg` 裁剪 `(780,132,76,21)`（卡片「强化关卡」标签）；白字字芯 + 2px 邻接橙底暗边，避免纯白/浅色背景误命中 | 正：可进入行 0.0025~0.0155；负：整卡置灰的锁定行文字为「达到灵基再临第4阶段 开放」且被整卡亮度过滤（`ROW_CARD_BODY` ROI `meanLuma≥120`/`medianVal≥150`，实测亮卡 156~159/198~200，灰卡 80/93~100）；`scanList` `matchAll`，thr 0.08 |
 | `rankup/locked_anchor.png`（244×36） | `rankup_scroll_12.jpg` 归一化裁剪 `(772,265,244,36)`（整卡置灰的锁定行标题「达到灵基再临第4阶段 开放」）；中性灰字芯 + 2px 暖暗底色轮廓 | 正：锁定行 0.0051（阈值 0.05 下当前屏只命中真实锁定行）；仅用于 `scanList`/`getLayout` 滚动签名定位；锁定行不参与选关——整片发灰由整卡信息区亮度直接排除（与标题无关） |
 | `settle/skill_power_up_title.png`（502×42） | 卡点现场 `debug/mcp/runs/1/last.jpg`（MuMu 实机 2560×1440）归一化后裁剪 `(568,178,502,42)`（「技能 获得强化」字芯 mask：R≥215/G≥165/B≤150/R−B≥70）；自采，不来自参考项目 | 正：卡点插页 0.0004；负：强化任务列表 0.131、普通战斗 0.128、活动公告 0.116；`hasSettleTitle`/`settleUntilList` 奖励插页优先推进，thr 0.02 |
+| `scrollbar/thumb_top.png`（25×20） | 自采 `debug/mcp/observations/farm_start.jpg` 归一化裁剪 `(1245,94,25,20)`，`bright-rim` mask（406/500 不透明）；**只取上尖端**，兼容不同长度滑块 | 正：强化任务顶部短滑块 0.0000、底部短滑块 0.0005、迦勒底之门 185px 长滑块 0.0023；负：菜单按钮边沿 0.0430、`after_bridge_death` 0.0583、其他非列表页 ≥0.2908；公共滚动条定位/回顶确认，thr 0.02 |
+| `scrollbar/thumb_bottom.png`（25×20） | 自采 `debug/mcp/observations/farm_start.jpg` 归一化裁剪 `(1245,129,25,20)`，`bright-rim` mask（391/500 不透明）；**只取下尖端**，兼容不同长度滑块 | 正：强化任务顶部短滑块 0.0000、底部短滑块 0.0036、迦勒底之门 185px 长滑块 0.0019；负：菜单按钮边沿 0.0482、`after_bridge_death` 0.0663、其他非列表页 ≥0.2654；公共滚动条兜底拖动/判底，thr 0.02 |
 
 **整卡发灰与任务进行度判定（`imageStats`）**：整片发灰的卡片（不论标题）不能进入——对行矩形派生的整卡信息区 ROI `(row.x+164, row.y+9, 290, 115)` 取 `imageStats`，实测亮色可进入卡 `meanLuma≈156~159 / medianVal≈198~200`，整片发灰卡 `≈80 / 93~100`，阈值取 `meanLuma≥120 && medianVal≥150`。卡片「任务进行度」有 3 个箭头（左到右填充），
 蓝色为已打进度、灰色为未打进度。流程按行矩形派生最右侧箭头 ROI

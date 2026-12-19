@@ -150,14 +150,14 @@ pub fn build(b: *std.Build) void {
     });
     b.installArtifact(mcp_exe);
 
-    // dev-assets：Atlas Academy CN 图资源抓取工具（dev/game_assets.zig）。
+    // dev-assets：Atlas Academy CN 图资源抓取工具（games/fgo/tools/game_assets.zig）。
     // 独立 exe，不进默认 install step；只在显式请求 dev-assets 时构建。
     const assets_exe = b.addExecutable(.{
         .name = "automation-assets",
         .use_llvm = if (use_self_hosted) false else null,
         .use_lld = if (use_self_hosted) false else null,
         .root_module = b.createModule(.{
-            .root_source_file = b.path("dev/game_assets.zig"),
+            .root_source_file = b.path("games/fgo/tools/game_assets.zig"),
             .target = target,
             .optimize = optimize,
             .strip = strip,

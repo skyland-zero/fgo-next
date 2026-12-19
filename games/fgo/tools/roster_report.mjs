@@ -1,11 +1,11 @@
 // 生成可读的 4/5★ 从者详情清单（Markdown）。
-// 用法：node dev/roster_report.mjs [servant_details.json] [out.md]
+// 用法：node games/fgo/tools/roster_report.mjs [servant_details.json] [out.md]
 // 默认读取仓库根 servant_details.json，写出 docs/servant-details.md。
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const inPath = path.resolve(process.argv[2] || path.join(root, 'servant_details.json'));
 const outPath = path.resolve(process.argv[3] || path.join(root, 'docs', 'servant-details.md'));
 const data = JSON.parse(fs.readFileSync(inPath, 'utf8'));
@@ -45,7 +45,7 @@ const generated = data.generated_at_epoch ? new Date(data.generated_at_epoch * 1
 const lines = [];
 lines.push('# 持有 4★/5★ 从者详情清单');
 lines.push('');
-lines.push(`> 由 \`dev/roster_report.mjs\` 从 \`${path.basename(inPath)}\` 生成（数据时间 ${generated}）。`);
+lines.push(`> 由 \`games/fgo/tools/roster_report.mjs\` 从 \`${path.basename(inPath)}\` 生成（数据时间 ${generated}）。`);
 lines.push('> 数据来源：游戏内「灵基一览」筛选（稀有度 ★5/★4 + 种类=从者，排除强化素材）后逐名进入从者详情页 OCR 读取。');
 lines.push('> `—` 表示该技能未解放（开放条件未达成）或 OCR 未读出；追加技能未解放同样记为 `—`。');
 lines.push('');

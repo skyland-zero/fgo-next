@@ -11,7 +11,7 @@
 - `servant/<id>/` (40 个新增从者目录，`#426` 起，含 `#444` Ｕ－奥尔加玛丽等):
   来自 `FGO-py` (`fgoImage/servant/`)，补全 `games/fgo/templates/servant/` 之后的从者 `portrait.png` 与 `card.png`，许可证 **AGPL-3.0**。
 - `servant_face_cn/f_*.png`、`servant_card_cn/f_*.jpg`、`equipfaces_cn/f_*.png`（Atlas Academy **CN** 区，游戏内提取数据）:
-  由 `dev/game_assets.zig`（`automation-assets.exe`）从 `https://api.atlasacademy.io/export/CN/nice_{servant,equip}.json`
+  由 `games/fgo/tools/game_assets.zig`（`automation-assets.exe`）从 `https://api.atlasacademy.io/export/CN/nice_{servant,equip}.json`
   的 `extraAssets` 取直链，再从 `https://static.atlasacademy.io/CN/` 下载。
   `servant_face_cn` 是缩略图 Faces（4 灵基阶段 + 灵衣），`servant_card_cn` 是卡面 CharaGraph，
   `equipfaces_cn` 是概念礼装脸像。`servant_card_cn` 的卡面下载后等比缩到宽 360、
@@ -31,17 +31,17 @@
   图像来自 **茹西教王的理想鄉**（`kazemai.github.io/fgo-vz`，FGO-py 同款图像源，按其 AGPL-3.0 登记）的 Face（128×128）与 Servants/Commands（256×256）图，
   按 FGO-py 同款裁剪参数自行拼接：`portrait.png` 取 `Asset/JP/Faces/f_<id>{0,1,2}.png` 各裁 81×63 @ (21,12) 竖叠，
   `card.png` 取 `Asset/JP/Servants/Commands/<id>/card_servant_{1,2,3}.png` 各裁 98×47 @ (77,62) 竖叠。
-  裁剪参数由已有 435/450/465/477 模板与 Kazemai 原图逐像素对拍反推，复现脚本 `dev/gen_servant_templates.zig`（只补缺漏、不覆盖已有）。
+  裁剪参数由已有 435/450/465/477 模板与 Kazemai 原图逐像素对拍反推，复现脚本 `games/fgo/tools/gen_servant_templates.zig`（只补缺漏、不覆盖已有）。
   上游 FGO-py 元数据含 478–487 但 `fgoImage/servant/` 只到 477（Kazemai 页面注明「新Servant的圖片尚無法取得」），故本项目自行补齐。
 - 根目录基础识别模板 (`attack.png`, `battlebegin.png`, `battlecontinue.png`, `arts.png`, `quick.png`, `buster.png`, `cardsealed*.png`, `charge0..2.png`, `critical0..9.png`, `cross.png`, `weak.png`, `resist.png`, `stage1..3.png`, `menu.png`, `skillerror.png`, `rainbow.png`, `apempty.png`, `addfriend.png`, `nofriend.png`, `choosefriend*.png`, `support.png`, `teamindex.png`, `networkerror.png`, `close.png`) 与 `cn/*.png`:
   来自 `FGO-py` (`fgoImage/cn/storysummon.png`)，许可证 **AGPL-3.0**（使 `games/fgo/templates` 战斗与基础 UI 可脱离 fallback 自足运行）。
 - `games/fgo/tables/skillmeta.tsv`:
-  由 `dev/gen_skillmeta.ps1` 从 `MaaFgo` (`agent/battle_editor/data/catalog.json`, **AGPL-3.0**) 提取数值与效果位掩码生成。
+  由 `games/fgo/tools/gen_skillmeta.ps1` 从 `MaaFgo` (`agent/battle_editor/data/catalog.json`, **AGPL-3.0**) 提取数值与效果位掩码生成。
 - `support/ref.png`:
   来自 `games/fgo/templates/support/ref.png`（「助战编队确认」按钮参照模板，用于助战条目定位），许可证 **AGPL-3.0**。
 
 - `mystic_codes_cn/`（52 个 PNG，`masterequip*.png`，Atlas Academy CN 区）:
-  由 `dev/game_assets.zig` 的 `mystic-code` 子命令从 `export/CN/nice_mystic_code.json` 的
+  由 `games/fgo/tools/game_assets.zig` 的 `mystic-code` 子命令从 `export/CN/nice_mystic_code.json` 的
   `extraAssets.item.male/female` 取直链下载（150×150），等比缩放到 102×136，
   与旧 MaaFgo 模板同源。`mystic_codes/选择界面.png` 是 UI 标记，Atlas 没有，仍保留旧目录。
 - `mystic_codes/`（53 个 PNG，含 `masterequip*.png` 与 `选择界面.png`）:

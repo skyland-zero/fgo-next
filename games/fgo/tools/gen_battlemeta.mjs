@@ -40,7 +40,7 @@
 //   1=Arts/技/蓝  2=Buster/力/红  3=Quick/迅/绿  4=crit/暴击  5=np_dmg/宝具威力
 //   6=全体宝具  7=单体宝具  8=毅力/HP/回复  9=无/不赋予/不消耗  0=其他
 //
-// 用法：node dev/gen_battlemeta.mjs
+// 用法：node games/fgo/tools/gen_battlemeta.mjs
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -48,7 +48,7 @@ import { fileURLToPath } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const REPO_ROOT = path.resolve(__dirname, '..');
+const REPO_ROOT = path.resolve(__dirname, '../../..');
 
 const CATALOG_PATH = process.env.AUTOMATION_CATALOG || 'D:\\Coding\\fgo-refs\\MaaFgo\\agent\\battle_editor\\data\\catalog.json';
 const MC_DATA_PATH = process.env.AUTOMATION_MC_DATA || 'D:\\Coding\\fgo-refs\\MaaFgo\\agent\\custom\\mystic_code_data.json';

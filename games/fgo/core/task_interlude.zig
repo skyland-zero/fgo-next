@@ -19,6 +19,7 @@ const turn = @import("turn.zig");
 const battle_mod = @import("battle.zig");
 const plan_mod = @import("plan.zig");
 const presets_mod = @import("presets.zig");
+const scrollbar = @import("scrollbar.zig");
 const support_mod = @import("support.zig");
 const task_farm = @import("task_farm.zig");
 const strategy_types = @import("strategy_types.zig");
@@ -426,32 +427,11 @@ const Runner = struct {
         const ctx = self.ctx;
         const alloc = ctx.deps.allocator;
         if (!self.skip_next_reset) {
-            // 优先用滚动条滑块几何位置判定：到顶则零滑动；未到顶一次拖动回顶。
-            // 实测 FGO 细滚动条可直接拖动（从滑块中心拖到轨道顶即回顶），
-            // 比无条件下滑最多 12 轮快得多。检测失败再退回内容滑动 + 签名兜底。
-            var at_top = false;
-            if (il.scrollThumb(ctx)) |thumb| {
-                if (thumb.at_top) {
-                    at_top = true;
-                } else {
-                    ctx.techLogf("info", "滚动条滑块 y={d}..{d}，拖动回顶", .{ thumb.top, thumb.bottom });
-                    const from = vision.toNormalized(thumb.x, thumb.center);
-                    const to = vision.toNormalized(thumb.x, 95);
-                    // 终点按住 120ms 再抬手，避免惯性滑过顶部/跳过目标。
-                    ctx.swipeHold(from.x, from.y, to.x, to.y, 500, 120) catch {};
-                    self.sleep(700);
-                    if (self.refresh()) {
-                        if (il.scrollThumb(ctx)) |after| {
-                            at_top = after.at_top;
-                            if (!at_top) {
-                                ctx.techLogf("info", "拖动后滑块 y={d}，继续内容滑动回顶", .{after.center});
-                            }
-                        }
-                    }
-                }
-            } else {
-                ctx.techLog("info", "未识别到滚动条滑块，改用内容滑动回顶");
-            }
+            // 统一复用 FGO 右侧滚动条上下尖端模板直接拖回顶部（兼容不同长度滑块）；
+            // 检测不到滑块或拖动未到位时再退回内容滑动 + 签名兜底。
+            const top_res = if (map_mode) scrollbar.Result.fallback else scrollbar.scrollToTop(ctx, .{});
+            if (top_res == .left_page) return null;
+            const at_top = (top_res == .reached);
             if (!at_top) {
                 ctx.log("info", "确保幕间列表已滚动至顶部");
                 var resets: usize = 0;
@@ -462,6 +442,7 @@ const Runner = struct {
                     ctx.swipeHold(e.x1, e.y1, e.x2, e.y2, 350, 120) catch {};
                     self.sleep(500);
                     if (!self.refresh()) return null;
+                    if (!map_mode and scrollbar.isAtTop(ctx, .{})) break;
                     // 不再用 isScrollAtTop 单点亮度提前 break（误判会跳过回顶）；
                     // 连续两次下滑后列表签名不变即为到顶。
                     const sig = il.signature(alloc, ctx) catch null;
@@ -1430,22 +1411,15 @@ const Runner = struct {
         return .aborted;
     }
 
-    /// 迦勒底之门滚动到底：优先直接拖动滚动条滑块，滑块缺失/失败时用内容滑动兜底。
+    /// 迦勒底之门滚动到底：统一复用 FGO 右侧滚动条尖端模板直接拖动，滑块缺失/未到位时用内容滑动兜底。
     fn dragGateScrollToBottom(self: *Runner) bool {
         const ctx = self.ctx;
-        if (il.isGateAtBottom(ctx)) return true;
-        if (il.scrollThumb(ctx)) |thumb| {
-            ctx.log("info", "当前不在迦勒底之门底部，拖动滚动条到底部");
-            const from = vision.toNormalized(thumb.x, thumb.center);
-            const to_y: i32 = il.interlude_tab.y + il.interlude_tab.h - 50;
-            const to = vision.toNormalized(thumb.x, to_y);
-            ctx.swipeHold(from.x, from.y, to.x, to.y, 500, 120) catch {};
-            self.sleep(800);
-            if (!self.refresh()) return false;
-            if (il.isGateAtBottom(ctx)) return true;
-        } else {
-            ctx.techLog("info", "未识别到滚动条滑块，改用内容滑动到底部");
+        switch (scrollbar.scrollToBottom(ctx, .{})) {
+            .reached => return true,
+            .left_page => return false,
+            .fallback => {},
         }
+        if (il.isGateAtBottom(ctx)) return true;
         var tries: usize = 0;
         var stable_bot: usize = 0;
         var prev_sig = il.gateSignature(ctx);

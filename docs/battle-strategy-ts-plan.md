@@ -61,7 +61,7 @@ games/fgo/strategies/
 
 ### 2.2 构建脚本
 
-- 新增 `dev/build_strategies.ts`（参考 `dev/build_flows.ts`）：
+- 新增 `games/fgo/tools/build_strategies.ts`（参考 `dev/build_flows.ts`）：
   - 遍历 `games/fgo/strategies/<category>/index.ts`；
   - 用 `Bun.build({ format: "cjs", target: "browser", minify: false, sourcemap: "none" })` 打包成单文件 CJS；
   - 包装层暴露全局入口，例如 `globalThis.__fgoStrategies = [ ...策略对象 ]`（或 `export default { strategies }` 的等价包装），并校验至少包含 `id/match/keys`；
@@ -234,8 +234,8 @@ export interface StrategyDef {
 ## 6. 验证计划
 
 1. **构建与打包**：
-   - `bun dev/build_strategies.ts` 成功生成 5 个类别 bundle + manifest；
-   - `node dev/validate_strategies.mjs`（或 bun）通过：139 条对拍、key 唯一、字段/ID 校验；
+   - `bun games/fgo/tools/build_strategies.ts` 成功生成 5 个类别 bundle + manifest；
+   - `node games/fgo/tools/validate_strategies.mjs`（或 bun）通过：139 条对拍、key 唯一、字段/ID 校验；
    - `pwsh -NoProfile -File dev/devbuild.ps1 -Target server` 与 `-Target mcp` 编译通过。
 2. **不做的事**：按项目纪律不主动运行 `zig build test`（除非用户明确指定）；验证以构建、校验脚本、回放/实机为主。
 3. **实机/回放验证**：
@@ -253,8 +253,8 @@ export interface StrategyDef {
 
 **新增**
 - `games/fgo/strategies/**`（types/helpers/各 category 源码/特例文件）
-- `dev/build_strategies.ts`
-- `dev/validate_strategies.mjs`（或 `.ts`）
+- `games/fgo/tools/build_strategies.ts`
+- `games/fgo/tools/validate_strategies.mjs`（或 `.ts`）
 - `framework/flow/strategy_vm.zig`
 - `games/fgo/core/strategy_runtime.zig`（或替代原加载器）
 - 本目录相关文档（已有 `docs/battle-strategies.md`、本文档）
@@ -288,10 +288,10 @@ export interface StrategyDef {
 
 - **策略源**：`games/fgo/strategies/` 新建 `types.ts`/`helpers.ts` 与 5 个类别目录；139 条旧 JSON 规则全量转 TS 并通过 Node 对拍（0 diff），另增 `rank_up/amor_karen.ts`（共 140 条）。
 - **特例 hook**：advanced 拆出 `hera_glory.ts` / `mystic_dry_eye.ts` / `shakha_training.ts` / `poison_paradise.ts` / `puppet_formation.ts`，各自提供 `onTurn` 返回 `DirectivePatch`。
-- **构建**：`dev/build_strategies.ts` 打包 `dist/<category>.js` + `manifest.json`（apiVersion=1、sha256、count）；`dev/validate_strategies.mjs` 校验 dist。`.gitignore` 加 `!games/fgo/strategies/dist/` 保证产物可跟踪。
+- **构建**：`games/fgo/tools/build_strategies.ts` 打包 `dist/<category>.js` + `manifest.json`（apiVersion=1、sha256、count）；`games/fgo/tools/validate_strategies.mjs` 校验 dist。`.gitignore` 加 `!games/fgo/strategies/dist/` 保证产物可跟踪。
 - **运行时**：`framework/flow/strategy_vm.zig` + `games/fgo/core/strategy_types.zig` + `strategy_runtime.zig`；删除 `interlude_strategy.zig` 与 `quest_strategies.json`、旧校验脚本及 `build.zig` 匿名导入。
 - **偏离原计划的实现选择**：不修改 `quickjs_bridge.c`/不递增 ABI；复用现有 `flow_bridge_vm_eval` + `flow_bridge_vm_call_hook`：加载「调度 prelude + 类别 bundle」，以全拒绝 host 回调与 `vm_call_hook("__strategy", ...)` 调用纯 JSON 调度函数；每次调用前空 `eval` 重置桥接层计时起点；策略 VM 不接触设备能力。DLL 缺失/ABI 不匹配/包加载失败时 warn 一次并回落默认智能战斗。
 - **hook 接入**：`Battle.init` 应用 `onBattleStart`；`Turn.runTurn` 在回合状态捕获后按 `stage_turn==1` 调 `onWaveStart`（patch 持久到本波次结束，重放在 `applyStageDirective`），每回合调 `onTurn`（仅当前回合）；状态快照 v1 含 turn/stage/stage_turn/stage_total/is_final_wave/party(np、可选 hp)/enemies(hp/cls/name)。无 hook 的策略不构建状态、不调用 JS。
 - **编队**：`SmartSpec` 增 `no_support`；`formation.noSupport` 从 TS 规则传入并在智能编队日志提示，助战位保持留空。未经过编队阶段时记录编队建议未应用提示。
 - **重载/查询**：`reload_strategies`/WS `reload`/HTTP admin reload 走新 `strategy_runtime.loadFresh` 校验并返回 `strategies/interlude_strategies/quest_strategies` 计数；MCP `strategy_match` 走新运行时（返回 source_file/rule_count）。
-- **验证**：`bun dev/build_strategies.ts`（140 条，0 警告）；`node dev/validate_strategies.mjs` 通过；`dev/devbuild.ps1 -Target mcp` 与 `-Target server` 编译通过；MCP `strategy_match` 对 139 条旧规则逐条命中一致（0 mismatch），5 个 advanced hook 的 `onTurn` 经 QuickJS 实测产出预期 patch（临时探针已移除）；未跑单元测试。
+- **验证**：`bun games/fgo/tools/build_strategies.ts`（140 条，0 警告）；`node games/fgo/tools/validate_strategies.mjs` 通过；`dev/devbuild.ps1 -Target mcp` 与 `-Target server` 编译通过；MCP `strategy_match` 对 139 条旧规则逐条命中一致（0 mismatch），5 个 advanced hook 的 `onTurn` 经 QuickJS 实测产出预期 patch（临时探针已移除）；未跑单元测试。

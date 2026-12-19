@@ -1,7 +1,7 @@
 //! 生成表（TSV 数据文件 + `@embedFile`，启动时解析 —— 见 PLAN.md 定版决策）。
 //!
 //! 当前只有 servantdata（FGO-py 元数据 servantData 的格式转换产物，
-//! 由 `dev/gen_servantdata.ps1` 生成 `games/fgo/tables/servantdata.tsv`）：
+//! 由 `games/fgo/tools/gen_servantdata.ps1` 生成 `games/fgo/tables/servantdata.tsv`）：
 //! 每行一个从者——id、职阶(class)、原始字段 x2..x4、宝具字段 np0/np1、
 //! 三个技能的 (类型, 参数)。Turn 的技能分派只用 class 与技能二元组。
 //! places/servantlist 等表在后续切片按同法生成（见 games/fgo/tables/README.md）。
@@ -157,7 +157,7 @@ pub fn loadServantData(allocator: std.mem.Allocator) ![]ServantRow {
     return rows.toOwnedSlice(allocator);
 }
 
-/// 从者图鉴/头像表（MaaFgo servant_list.json 的格式转换，见 dev/gen_servantlist.ps1）。
+/// 从者图鉴/头像表（MaaFgo servant_list.json 的格式转换，见 games/fgo/tools/gen_servantlist.ps1）。
 /// 字符串字段直接借用内嵌表的内存；images 是逗号分隔的头像模板 stem（不含 .png）。
 pub const ServantListRow = struct {
     id: []const u8,
@@ -202,7 +202,7 @@ pub fn findServantListById(rows: []const ServantListRow, id: []const u8) ?*const
     return null;
 }
 
-/// 从者数值成长表（Atlas Academy nice 的 atkGrowth/hpGrowth 每级绝对值，dev/gen_servantstats.mjs 生成）。
+/// 从者数值成长表（Atlas Academy nice 的 atkGrowth/hpGrowth 每级绝对值，games/fgo/tools/gen_servantstats.mjs 生成）。
 /// atk_raw/hp_raw 为逗号分隔的每级数值（下标 = 等级-1），仅供选人身份核验。
 pub const ServantStatsRow = struct {
     id: []const u8,
@@ -265,7 +265,7 @@ pub fn servantListHasImage(row: *const ServantListRow, stem: []const u8) bool {
     return false;
 }
 
-/// 概念礼装图鉴（MaaFgo equip_list.json 的格式转换，见 dev/gen_equiplist.ps1）。
+/// 概念礼装图鉴（MaaFgo equip_list.json 的格式转换，见 games/fgo/tools/gen_equiplist.ps1）。
 pub const EquipListRow = struct {
     id: []const u8,
     collection_no: i32,

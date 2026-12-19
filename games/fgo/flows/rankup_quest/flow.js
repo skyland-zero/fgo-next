@@ -45,6 +45,68 @@ __export(exports_flow, {
   default: () => flow_default
 });
 module.exports = __toCommonJS(exports_flow);
+
+// games/fgo/flows/_shared/scrollbar.ts
+var FGO_SCROLLBAR_TOP_TEMPLATE = "scrollbar/thumb_top";
+var FGO_SCROLLBAR_BOTTOM_TEMPLATE = "scrollbar/thumb_bottom";
+var FGO_SCROLLBAR_THRESHOLD = 0.02;
+var FGO_SCROLLBAR_ROI = {
+  track: { x: 1235, y: 84, w: 44, h: 520 },
+  topTip: { x: 1235, y: 84, w: 44, h: 34 },
+  bottomTip: { x: 1235, y: 550, w: 44, h: 54 }
+};
+function resolve(opts) {
+  return {
+    trackRoi: opts?.trackRoi ?? FGO_SCROLLBAR_ROI.track,
+    topTipRoi: opts?.topTipRoi ?? FGO_SCROLLBAR_ROI.topTip,
+    bottomTipRoi: opts?.bottomTipRoi ?? FGO_SCROLLBAR_ROI.bottomTip,
+    threshold: opts?.threshold ?? FGO_SCROLLBAR_THRESHOLD,
+    maxDrags: opts?.maxDrags ?? 4,
+    swipeMs: opts?.swipeMs ?? 500,
+    holdMs: opts?.holdMs ?? 120,
+    settleMs: opts?.settleMs ?? 500,
+    shouldContinue: opts?.shouldContinue
+  };
+}
+function isScrollbarAtTop(ctx, opts) {
+  const o = resolve(opts);
+  return ctx.match(FGO_SCROLLBAR_TOP_TEMPLATE, o.threshold, o.topTipRoi) !== null;
+}
+function findScrollbarThumb(ctx, opts, preferBottom = false) {
+  const o = resolve(opts);
+  const first = preferBottom ? FGO_SCROLLBAR_BOTTOM_TEMPLATE : FGO_SCROLLBAR_TOP_TEMPLATE;
+  const second = preferBottom ? FGO_SCROLLBAR_TOP_TEMPLATE : FGO_SCROLLBAR_BOTTOM_TEMPLATE;
+  return ctx.match(first, o.threshold, o.trackRoi) || ctx.match(second, o.threshold, o.trackRoi);
+}
+function scrollToTop(ctx, opts) {
+  const o = resolve(opts);
+  ctx.refresh();
+  if (o.shouldContinue && !o.shouldContinue())
+    return "left_page";
+  if (isScrollbarAtTop(ctx, o))
+    return "reached";
+  const targetY = o.topTipRoi.y / 720;
+  for (let i = 0;i < o.maxDrags; i++) {
+    if (ctx.cancelled())
+      throw new Error("flow cancelled");
+    const thumb = findScrollbarThumb(ctx, o, false);
+    if (!thumb) {
+      ctx.log("info", "未识别到 FGO 右侧滚动条滑块，回退内容滑动回顶");
+      return "fallback";
+    }
+    ctx.log("info", "识别到滚动条滑块 " + thumb.name + "=(" + thumb.x + "," + thumb.y + ") score=" + thumb.score.toFixed(4) + "，拖动回顶");
+    ctx.swipe(thumb.x / 1280, thumb.y / 720, thumb.x / 1280, targetY, o.swipeMs, o.holdMs);
+    ctx.sleep(o.settleMs);
+    ctx.refresh();
+    if (o.shouldContinue && !o.shouldContinue())
+      return "left_page";
+    if (isScrollbarAtTop(ctx, o))
+      return "reached";
+  }
+  return isScrollbarAtTop(ctx, o) ? "reached" : "fallback";
+}
+
+// games/fgo/flows/rankup_quest/flow.ts
 var ROI = {
   listTitle: { x: 1000, y: 0, w: 280, h: 100 },
   listAnchors: { x: 624, y: 95, w: 610, h: 610 },
@@ -449,21 +511,22 @@ function readQuestName(ctx, row) {
 }
 function ensureTop(ctx) {
   ctx.log("info", "强化任务列表：回顶复位");
+  const res = scrollToTop(ctx, {
+    shouldContinue: () => isGatePage(ctx) || isListPage(ctx)
+  });
+  if (res === "reached" || res === "left_page")
+    return;
   let stable = 0;
-  let prev = null;
+  let prev = getLayout(ctx);
   for (let i = 0;i < 64; i++) {
     if (ctx.cancelled())
       throw new Error("flow cancelled");
-    if (prev === null) {
-      ctx.refresh();
-      if (!isGatePage(ctx) && !isListPage(ctx))
-        return;
-      prev = getLayout(ctx);
-    }
     swipeRect(ctx, ROI.listContent, 0.12, 0.86, 200, 40);
     ctx.sleep(500);
     ctx.refresh();
     if (!isGatePage(ctx) && !isListPage(ctx))
+      return;
+    if (isScrollbarAtTop(ctx))
       return;
     const cur = getLayout(ctx);
     if (sameLayout(prev, cur)) {

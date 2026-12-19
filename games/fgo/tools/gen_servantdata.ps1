@@ -9,7 +9,7 @@
   数据来源 FGO-py（AGPL-3.0）元数据；本脚本只做格式转换，不含代码拷贝。
 
 .EXAMPLE
-  pwsh -File dev/gen_servantdata.ps1
+  pwsh -File games/fgo/tools/gen_servantdata.ps1
 #>
 param(
     [string]$Metadata = 'D:\Coding\fgo-refs\FGO-py\FGO-py\fgoMetadata.py',

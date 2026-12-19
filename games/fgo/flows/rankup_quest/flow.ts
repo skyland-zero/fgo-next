@@ -1,4 +1,5 @@
 import type { FlowContext, Hit, Rect } from "../../types/fgo";
+import { isScrollbarAtTop, scrollToTop } from "../_shared/scrollbar";
 
 // 强化任务（Rank Up Quest）TS 自动化：TS 负责导航/列表扫描/选关/循环与战后结算，
 // 仅把「进本准备（AP/助战/编队）+ 战斗」交给 Zig fgo.rankup-battle。
@@ -487,20 +488,21 @@ function readQuestName(ctx: FlowContext, row: RowHit): string {
 
 function ensureTop(ctx: FlowContext): void {
   ctx.log("info", "强化任务列表：回顶复位");
+  const res = scrollToTop(ctx, {
+    shouldContinue: () => isGatePage(ctx) || isListPage(ctx),
+  });
+  if (res === "reached" || res === "left_page") return;
+
+  // 兜底：无滑块或拖动未到位时，沿用列表内容滑动 + 行锚点布局签名双帧稳定判定。
   let stable = 0;
-  let prev: number[] | null = null;
+  let prev: number[] | null = getLayout(ctx);
   for (let i = 0; i < 64; i++) {
     if (ctx.cancelled()) throw new Error("flow cancelled");
-    if (prev === null) {
-      ctx.refresh();
-      if (!isGatePage(ctx) && !isListPage(ctx)) return;
-      prev = getLayout(ctx);
-    }
-    // 从识别几何派生的列表内容区做长距离滑动：手指下移=列表回到更早行。
     swipeRect(ctx, ROI.listContent, 0.12, 0.86, 200, 40);
     ctx.sleep(500);
     ctx.refresh();
     if (!isGatePage(ctx) && !isListPage(ctx)) return;
+    if (isScrollbarAtTop(ctx)) return;
     const cur = getLayout(ctx);
     if (sameLayout(prev, cur)) {
       stable += 1;

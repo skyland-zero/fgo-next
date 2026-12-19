@@ -130,7 +130,7 @@ fgo-next 的超越路线：
 
 1. **扩展元数据生成**
    - 数据源：MaaFgo `agent/battle_editor/data/catalog.json`（AGPL-3.0，已在 `games/fgo/tables/README.md` 来源说明中登记，只取数据不拷代码）。
-   - 扩展 `dev/gen_skillmeta.ps1` 或新增 `dev/gen_battlemeta.ps1`，产出：
+   - 扩展 `games/fgo/tools/gen_skillmeta.ps1` 或新增 `dev/gen_battlemeta.ps1`，产出：
      - 技能：效果类型列表（攻/防/充能/解弱/无敌贯通/生存/控制/产星等）、数值、持续回合、目标范围、冷却、选项菜单定义；
      - 宝具：类型、颜色、各宝具等级倍率、OC 效果标签；
      - 战斗公式/职阶相性必要常量；

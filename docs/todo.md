@@ -10,16 +10,15 @@
 | 模块 / 任务 | 入口 | 验证摘要 | 遗留备注 |
 |---|---|---|---|
 | 自动幕间副本 | `interlude`（`games/fgo/core/task_interlude.zig` + `detect_interlude.zig`） | 多轮 0 AP 幕间连刷、智能/受限编队、战败自动撤退跳关、剧情跳过、结算推进均已实机跑通（用户 2026-12-19 确认已测试） | 少量机制关/崩溃观察/静态 OCR 替换见下方 P1/P2 与 [interlude-known-issues.md](interlude-known-issues.md) |
-| 强化任务关卡（TS 流程） | `flow:rankup_quest`（`games/fgo/flows/rankup_quest/` + native `fgo.rankup-battle`） | 2026-12-19 `max_challenges=0` 实机从头刷完 12 个小关（`run_id=2`，`succeeded`，最终列表仅剩锁定关卡） | **回顶仍为内容多次滑动，待改为识别右侧滚动条直接拖动回顶**（见下方 P1） |
+| 强化任务关卡（TS 流程） | `flow:rankup_quest`（`games/fgo/flows/rankup_quest/` + native `fgo.rankup-battle`） | 2026-12-19 `max_challenges=0` 实机从头刷完 12 个小关（`run_id=2`，`succeeded`）；同日已完成回顶滚动条尖端模板优化并在 MuMu 实机验证 | — |
 
 > 其余已有部分实机跑通证据但未做全量回归验收的能力：`login` / `daily-fp` / `daily-permanent`（一键日常 3/3 步）、`inventory-scan`（139 从者 + 166 礼装）、`roster-scan`（83 名 4/5★ 详情全量）、`skill-up`（摩根 704000 强化 16 次至素材不足停机）、`farm` 战斗核心（随幕间/强化任务大量验证）、`mumu:0` / ADB 基础通道、飞书扫码创建与 WS 连接。
 
 ## 2. P1：已知问题与优先优化
 
-- [ ] **强化任务列表回顶改用右侧滚动条拖动（`flow:rankup_quest`）**
-  - 现状：`games/fgo/flows/rankup_quest/flow.ts` 的 `ensureTop()` 每次都对列表内容区连续上滑并比对行锚点布局签名（`stable >= 2`）；即使已在顶部也至少滑动 2 次（`run_id=2` 日志实测每次耗时 3–6s），从长列表底部回顶实测需 31 次滑动（89s）。且每打完 1 关及到底复扫都会调用 `ensureTop()`。
-  - 目标：对齐 `task_interlude.zig` / `formation_ui.zig` 的做法——识别右侧六边形滚动条滑块（`x≈1247..1268`），已在顶部时零滑动直接返回，未在顶部时一次拖动回顶并复核，失败或无滑块再回退内容滑动。
-  - 方案对比：优先自采 `rankup/scroll_thumb.png` alpha mask 模板 + 纯 TS（零 ABI 改动、可避开 `菜单` 按钮上沿白边干扰）；若后续多列表滑块高度不固定再考虑在 `FlowContext` 增加通用 `findScrollThumb(roi, opts)`（需升 `flow_quickjs.dll` ABI）。
+- [x] **强化任务列表回顶改用右侧滚动条拖动（`flow:rankup_quest`，2026-12-19 完成）**
+  - 已将 `template_tool.{zig,ps1}` 迁至 `tools/` 并补充 `bright-rim` mask 预设；自采 FGO 专属上下尖端模板 `games/fgo/templates/scrollbar/thumb_{top,bottom}.png`（25×20，兼容可变长度滑块，thr 0.02），并抽为游戏包共享模块 `games/fgo/core/scrollbar.zig`（Zig，已接入 `task_interlude.zig`）与 `games/fgo/flows/_shared/scrollbar.ts`（TS，已接入 `rankup_quest`）；**不放入 `framework/`**。
+  - 实机验证（MuMu `mumu:0`，零 AP）：顶部启动 **0 滑动**（同秒进入扫描）；从 `y=493` 底部回顶 **2 次拖动 / ~2s**（原 31 次滑动 / 89s）；在迦勒底之门 205px 长滑块上同样命中（`0.0008~0.0037`）。`task_interlude.zig` 接入后已编译通过，待下次刷幕间顺带复验。
 - [ ] **幕间遗留项**（详见 [interlude-known-issues.md](interlude-known-issues.md)）
   - [ ] `梦之终结` 3/4 四血条 Boss 策略补强与复测（此前战败已记录跳过）。
   - [ ] 长跑偶发 `automation-mcp` 崩溃（`0xC0000005`）根因排查（现由守护进程兜底）。

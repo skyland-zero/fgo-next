@@ -1,11 +1,10 @@
 //! 一条命令制作/标定模板：裁剪 + 字芯 alpha mask + 用 OpenCV shim 量分。
 //! 用法：
-//!   zig run dev/template_tool.zig -- make <src图> <out.png> <x> <y> <w> <h> [规则|preset] [--score]
-//!   zig run dev/template_tool.zig -- score <帧图> <模板.png> [rx ry rw rh]
-//! 规则 preset：yellow / yellow-soft / white / cyan / gray / none；
+//!   zig run tools/template_tool.zig -- make <src图> <out.png> <x> <y> <w> <h> [规则|preset] [--score]
+//!   zig run tools/template_tool.zig -- score <帧图> <模板.png> [rx ry rw rh]
+//! 规则 preset：yellow / yellow-soft / white / cyan / gray / bright-rim / none；
 //! 或自定义 "rmin,gmin,bmax,rbmin"（如 "215,165,150,70"）。
-//! 依赖 automation_stb.dll / automation_opencv_shim.dll（默认 zig-out/bin，可用
-//! AUTOMATION_STB_DLL / AUTOMATION_OPENCV_SHIM_DLL 覆盖）。
+//! 依赖 zig-out/bin 下的 automation_stb.dll / automation_opencv_shim.dll。
 const std = @import("std");
 const HANDLE = std.os.windows.HANDLE;
 extern "kernel32" fn LoadLibraryExW(lpLibFileName: [*:0]const u16, hFile: ?HANDLE, dwFlags: u32) ?HANDLE;
@@ -81,13 +80,14 @@ fn writePng(alloc: std.mem.Allocator, stb: Stb, io: std.Io, path: []const u8, pi
     try f.writeStreamingAll(io, sink.buf.items);
 }
 
-const Rule = struct { r: i32 = 0, g: i32 = 0, b: i32 = 256, rb: i32 = 0, mode: enum { none, custom, cyan, gray } = .none };
+const Rule = struct { r: i32 = 0, g: i32 = 0, b: i32 = 256, rb: i32 = 0, mode: enum { none, custom, cyan, gray, bright_rim } = .none };
 fn ruleFrom(s: []const u8) Rule {
     if (std.mem.eql(u8, s, "yellow")) return .{ .r = 215, .g = 165, .b = 150, .rb = 70, .mode = .custom };
     if (std.mem.eql(u8, s, "yellow-soft")) return .{ .r = 190, .g = 150, .b = 175, .rb = 55, .mode = .custom };
     if (std.mem.eql(u8, s, "white")) return .{ .r = 200, .g = 200, .b = 200, .mode = .custom };
     if (std.mem.eql(u8, s, "cyan")) return .{ .mode = .cyan };
     if (std.mem.eql(u8, s, "gray")) return .{ .mode = .gray };
+    if (std.mem.eql(u8, s, "bright-rim")) return .{ .mode = .bright_rim };
     if (std.mem.eql(u8, s, "none")) return .{ .mode = .none };
     var it = std.mem.splitScalar(u8, s, ',');
     var out = Rule{ .mode = .custom };
@@ -103,6 +103,7 @@ fn keep(rule: Rule, r: i32, g: i32, b: i32) bool {
         .custom => r >= rule.r and g >= rule.g and b <= rule.b and (r - b) >= rule.rb,
         .cyan => b > r + 20 and g > r + 10 and @divTrunc(r + g + b, 3) > 140,
         .gray => @abs(r - g) < 20 and @abs(g - b) < 20 and @divTrunc(r + g + b, 3) >= 80 and @divTrunc(r + g + b, 3) <= 190,
+        .bright_rim => r >= 150 and g >= 140 and b >= 110 and @divTrunc(r + g + b, 3) >= 145,
     };
 }
 fn score(ocv: Ocv, frame: []const u8, tpl: Img, roi: [4]i32) struct { f64, i32, i32 } {
@@ -138,16 +139,48 @@ pub fn main(init: std.process.Init) !void {
         if (x0 < 0 or y0 < 0 or w <= 0 or h <= 0 or x0 + w > 1280 or y0 + h > 720) return error.BadRoi;
         const rule = ruleFrom(if (args.len > 8 and !std.mem.eql(u8, args[8], "--score")) args[8] else "yellow");
         const out = try alloc.alloc(u8, @intCast(w * h * 4));
-        var opaque_n: usize = 0;
+        const core = try alloc.alloc(bool, @intCast(w * h));
         var y: i32 = 0;
         while (y < h) : (y += 1) {
             var x: i32 = 0;
             while (x < w) : (x += 1) {
                 const si: usize = @intCast(((y0 + y) * 1280 + (x0 + x)) * 4);
+                const r: i32 = frame[si];
+                const g: i32 = frame[si + 1];
+                const b: i32 = frame[si + 2];
+                core[@intCast(y * w + x)] = keep(rule, r, g, b);
+            }
+        }
+        var opaque_n: usize = 0;
+        y = 0;
+        while (y < h) : (y += 1) {
+            var x: i32 = 0;
+            while (x < w) : (x += 1) {
+                const si: usize = @intCast(((y0 + y) * 1280 + (x0 + x)) * 4);
                 const di: usize = @intCast((y * w + x) * 4);
-                const r: i32 = frame[si]; const g: i32 = frame[si + 1]; const b: i32 = frame[si + 2];
-                const on = keep(rule, r, g, b);
-                out[di] = frame[si]; out[di + 1] = frame[si + 1]; out[di + 2] = frame[si + 2];
+                var on = core[@intCast(y * w + x)];
+                if (!on and rule.mode == .bright_rim) {
+                    const r: i32 = frame[si];
+                    const g: i32 = frame[si + 1];
+                    const b: i32 = frame[si + 2];
+                    if (@divTrunc(r + g + b, 3) < 145) {
+                        var dy: i32 = -1;
+                        outer: while (dy <= 1) : (dy += 1) {
+                            var dx: i32 = -1;
+                            while (dx <= 1) : (dx += 1) {
+                                const nx = x + dx;
+                                const ny = y + dy;
+                                if (nx >= 0 and ny >= 0 and nx < w and ny < h and core[@intCast(ny * w + nx)]) {
+                                    on = true;
+                                    break :outer;
+                                }
+                            }
+                        }
+                    }
+                }
+                out[di] = frame[si];
+                out[di + 1] = frame[si + 1];
+                out[di + 2] = frame[si + 2];
                 out[di + 3] = if (on) 255 else 0;
                 if (on) opaque_n += 1;
             }

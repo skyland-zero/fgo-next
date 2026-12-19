@@ -144,6 +144,7 @@
   "capabilities": {
     "templates": [
       "rankup/",
+      "scrollbar/",
       "chaldea_gate/",
       "settle/",
       "popup/",
