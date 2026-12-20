@@ -66,15 +66,13 @@ function GamePreview(props: { compact?: boolean }) {
           <View class="items-center justify-center gap-1 px-2">
             <Text
               class={`font-normal text-[#6E7781] dark:text-[#9CA3AF] text-center ${
-                props.compact ? "text-[11px]" : "text-[12.5px]"
+                props.compact ? "text-[12px] leading-[16px]" : "text-[14px] leading-[20px]"
               }`}
             >
               游戏画面占位
             </Text>
             <Text
-              class={`font-normal text-[#949CA6] dark:text-[#7D8590] text-center ${
-                props.compact ? "text-[10px]" : "text-[11.5px]"
-              }`}
+              class={`font-normal text-[#949CA6] dark:text-[#7D8590] text-center text-[12px] leading-[16px]`}
               style={{ fontVariant: ["tabular-nums"] }}
             >
               {livePreviewEnabled()
@@ -90,9 +88,7 @@ function GamePreview(props: { compact?: boolean }) {
                   : "实时画面已关闭（约 5 秒/帧）"}
             </Text>
             <Text
-              class={`font-normal text-[#949CA6] dark:text-[#7D8590] text-center ${
-                props.compact ? "text-[10px]" : "text-[11px]"
-              }`}
+              class={`font-normal text-[#949CA6] dark:text-[#7D8590] text-center text-[12px] leading-[16px]`}
               style={{ fontVariant: ["tabular-nums"] }}
             >
               #{shotSeq()}
@@ -129,7 +125,7 @@ function PreviewTaskBar() {
                 : "bg-[#94A3B8]"
           }`}
         />
-        <Text class="text-[13.5px] font-medium text-foreground shrink-0">
+        <Text class="text-[14px] leading-[20px] font-semibold text-foreground shrink-0">
           {previewTask()?.name ?? "实时预览"}
         </Text>
         <If
@@ -142,7 +138,7 @@ function PreviewTaskBar() {
 
       <View class="flex-row items-center gap-1.5 shrink-0">
         <View class="flex-row items-center gap-1.5 mr-0.5">
-          <Text class="text-[11.5px] font-normal text-muted-foreground shrink-0">
+          <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground shrink-0">
             采样间隔(ms)
           </Text>
           <View class="w-[62px]">
@@ -186,11 +182,11 @@ function MetricTile(props: {
 }) {
   return (
     <View class="flex-1 min-w-0 rounded-[8px] bg-white/68 dark:bg-white/[0.055] border border-black/[0.06] dark:border-white/[0.08] px-2.5 py-2 justify-center gap-0.5">
-      <Text class="text-[10.5px] font-normal text-muted-foreground" style={{ numberOfLines: 1 }}>
+      <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground" style={{ numberOfLines: 1 }}>
         {props.label}
       </Text>
       <Text
-        class={`text-[15.5px] font-medium leading-[1.2] ${
+        class={`text-[16px] leading-[22px] font-semibold ${
           props.accent ? "text-primary" : "text-foreground"
         }`}
         style={{ fontVariant: ["tabular-nums"], numberOfLines: 1 }}
@@ -198,7 +194,7 @@ function MetricTile(props: {
         {props.value}
       </Text>
       <Text
-        class="text-[10.5px] font-normal text-[#949CA6] dark:text-[#7D8590]"
+        class="text-[12px] leading-[16px] font-normal text-[#949CA6] dark:text-[#7D8590]"
         style={{ fontVariant: ["tabular-nums"], numberOfLines: 1 }}
       >
         {props.sub}
@@ -209,15 +205,15 @@ function MetricTile(props: {
 
 function PreviewToolbar(props: { dense?: boolean; meta?: string }) {
   const dense = () => Boolean(props.dense);
-  const btnCls = () => (dense() ? "h-[22px] px-1.5" : "h-[24px] px-2");
-  const txtCls = () => (dense() ? "text-[11px]" : "text-[11.5px]");
+  const btnCls = () => (dense() ? "h-[24px] px-1.5" : "h-[24px] px-2");
+  const txtCls = () => "text-[12px] leading-[16px]";
 
   return (
     <View class="flex-row items-center justify-between gap-1.5 shrink-0">
       <View class="flex-row items-center gap-1.5 min-w-0">
         <Text
-          class={`font-medium text-foreground shrink-0 ${
-            dense() ? "text-[12px]" : "text-[12.5px]"
+          class={`font-semibold text-foreground shrink-0 ${
+            dense() ? "text-[12px] leading-[16px]" : "text-[14px] leading-[20px]"
           }`}
         >
           游戏画面
@@ -229,7 +225,7 @@ function PreviewToolbar(props: { dense?: boolean; meta?: string }) {
         />
         <If when={Boolean(props.meta)}>
           <Text
-            class="text-[11px] font-normal text-[#949CA6] dark:text-[#7D8590] shrink-0"
+            class="text-[12px] leading-[16px] font-normal text-[#949CA6] dark:text-[#7D8590] shrink-0"
             style={{ fontVariant: ["tabular-nums"] }}
           >
             {props.meta}
@@ -272,15 +268,15 @@ function LogsSection(props: {
   setScrollRef: (r: ScrollRef | undefined) => void;
 }) {
   const padClass = () => (props.compact ? "px-2.5" : "px-4");
-  const btnClass = () => (props.compact ? "h-[22px] px-1.5" : "h-[24px] px-2");
-  const btnTextClass = () => (props.compact ? "text-[11px]" : "text-[11.5px]");
+  const btnClass = () => (props.compact ? "h-[24px] px-1.5" : "h-[24px] px-2");
+  const btnTextClass = () => "text-[12px] leading-[16px]";
 
   return (
     <View class="flex-1 min-h-0 bg-transparent flex-col">
       <View class={`${padClass()} pt-2 pb-1 flex-row items-center justify-between gap-2 shrink-0`}>
         <Text
-          class={`font-medium text-foreground shrink-0 ${
-            props.compact ? "text-[12px]" : "text-[12.5px]"
+          class={`font-semibold text-foreground shrink-0 ${
+            props.compact ? "text-[12px] leading-[16px]" : "text-[14px] leading-[20px]"
           }`}
           style={{ fontVariant: ["tabular-nums"] }}
         >
@@ -354,21 +350,21 @@ function LogsSection(props: {
                     }`}
                   >
                     <Text
-                      class={`font-normal text-[#949CA6] dark:text-[#7D8590] shrink-0 ${
-                        props.compact ? "text-[10px]" : "text-[11px] w-[54px]"
+                      class={`font-normal text-[#949CA6] dark:text-[#7D8590] shrink-0 text-[12px] ${
+                        props.compact ? "" : "w-[60px]"
                       }`}
                       style={{
-                        lineHeight: props.compact ? 13 : 17,
+                        lineHeight: 16,
                         fontVariant: ["tabular-nums"],
                       }}
                     >
                       {entry().time}
                     </Text>
                     <Text
-                      class={`font-normal text-[#4B5563] dark:text-[#B4BAC3] group-hover:text-foreground transition-colors duration-100 ${
-                        props.compact ? "text-[11px]" : "flex-1 min-w-0 text-[11.5px]"
+                      class={`font-normal text-[#4B5563] dark:text-[#B4BAC3] group-hover:text-foreground transition-colors duration-100 text-[12px] ${
+                        props.compact ? "" : "flex-1 min-w-0"
                       }`}
-                      style={{ lineHeight: props.compact ? 15.5 : 17 }}
+                      style={{ lineHeight: 16 }}
                     >
                       {entry().message}
                     </Text>
@@ -378,7 +374,7 @@ function LogsSection(props: {
 
               <If when={logs().length === 0}>
                 <View class="py-8 items-center justify-center">
-                  <Text class="text-[12px] text-muted-foreground">
+                  <Text class="text-[12px] leading-[16px] text-muted-foreground">
                     暂无日志
                   </Text>
                 </View>
@@ -391,7 +387,7 @@ function LogsSection(props: {
           class="px-2.5 py-1.5 rounded-[5px] transition-colors duration-100 hover:bg-secondary focus:bg-secondary"
           onSelect={() => void copyLogsToClipboard()}
         >
-          <Text class="text-[13px] text-popover-foreground">
+          <Text class="text-[14px] leading-[20px] text-popover-foreground">
             复制当前日志
           </Text>
         </MenuItem>
@@ -401,7 +397,7 @@ function LogsSection(props: {
           class="px-2.5 py-1.5 rounded-[5px] transition-colors duration-100 hover:bg-[#FEE2E2] focus:bg-[#FEE2E2]"
           onSelect={() => clearLogs()}
         >
-          <Text class="text-[13px] text-destructive">清空日志</Text>
+          <Text class="text-[14px] leading-[20px] text-destructive">清空日志</Text>
         </MenuItem>
       </ContextMenu>
     </View>
@@ -530,9 +526,7 @@ function RunStatusPanel(props: { compact?: boolean; withPreview?: boolean }) {
               }`}
             />
             <Text
-              class={`font-medium text-foreground shrink-0 ${
-                props.compact ? "text-[12.5px]" : "text-[13.5px]"
-              }`}
+              class="font-semibold text-foreground shrink-0 text-[14px] leading-[20px]"
               style={{ numberOfLines: 1 }}
             >
               {headline()}
@@ -578,7 +572,7 @@ function RunStatusPanel(props: { compact?: boolean; withPreview?: boolean }) {
               }`}
             />
             <Text
-              class="text-[11px] font-medium text-muted-foreground shrink-0 w-[34px] text-right"
+              class="text-[12px] leading-[16px] font-normal text-muted-foreground shrink-0 w-[38px] text-right"
               style={{ fontVariant: ["tabular-nums"] }}
             >
               {Math.round((ratio() ?? 0) * 100)}%

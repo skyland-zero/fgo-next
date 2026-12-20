@@ -41,6 +41,12 @@ pub const TeamProfile = struct {
     support_skills_ten: u8 = 0,
     /// 编队确认页自动识别到的御主礼装 ID（0=未识别，禁用御主技能）。
     mystic_code_id: i32 = 0,
+    /// 当前运行期激活的软件编队槽位（1..10，0=未知）及期望御主礼装（0=不限）。
+    formation_slot: u8 = 0,
+    expected_mystic_code_id: i32 = 0,
+    /// 热门编队内部推荐的后排换入拐（collection_no，0=自动择优）及最小换人波次（0=自动）。
+    swap_prefer_support_id: i32 = 0,
+    swap_min_stage: i64 = 0,
 };
 
 pub const Hooks = struct {

@@ -2099,11 +2099,83 @@ pub const Turn = struct {
         return false;
     }
 
+    fn supportSwapScore(self: *const Turn, sid: i32, st: *const TurnState, prefer_id: i32) i32 {
+        if (!support_mod.isMetaSupportId(sid, self.rows, self.meta_rows)) return 0;
+        var score: i32 = 0;
+        if (prefer_id > 0 and sid == prefer_id) score += 200;
+        // 奥伯龙（316）优先留在终波/最后阶段换入，避免提前沉睡主 C。
+        if (sid == 316) {
+            if (!st.is_final_wave and st.waves_left >= 2) return 0;
+            score += 140;
+        } else {
+            // 按主 C 色卡匹配高价值体系拐
+            const color = self.npColorOf(self.main_carry);
+            score += switch (sid) {
+                314 => if (color == 2) @as(i32, 120) else 65, // 光之高扬斯卡娅
+                284 => if (color == 0) @as(i32, 125) else 80, // 阿尔托莉雅·卡斯特
+                357 => if (color == 1) @as(i32, 120) else 60, // 斯卡哈·斯卡蒂(Ruler)
+                215 => if (color == 1) @as(i32, 110) else 55, // 斯卡哈·斯卡蒂(Caster)
+                353 => if (color == 0) @as(i32, 100) else 50, // 阿瓦隆女士
+                150 => if (color == 2) @as(i32, 100) else 50, // 梅林
+                426 => if (color == 1) @as(i32, 95) else 45, // Kazuradrop
+                37, 241, 371 => 85, // 孔明 / 莱妮丝 / 烟雾镜
+                62, 404 => if (color == 0) @as(i32, 80) else 40,
+                else => 40,
+            };
+        }
+        return score;
+    }
+
+    fn npColorOf(self: *const Turn, pos: usize) u8 {
+        if (self.metaOf(pos)) |m| return m.np_color;
+        if (self.rowOf(pos)) |r| return @intCast(std.math.clamp(r.np[1], 0, 2));
+        return 2;
+    }
+
     fn orderChangeCandidate(self: *const Turn, st: *const TurnState) ?struct { front: usize, back: usize } {
         const mc = self.currentMysticCode() orelse return null;
         if (!mc.order_change or self.order_changed) return null;
         const tc = team_mod.cache(self.detect.ctx);
         if (!tc.valid) return null;
+        if (tc.swap_min_stage > 0 and self.stage > 0 and self.stage < tc.swap_min_stage) return null;
+
+        // 1) 后排高价值拐换入（双杀狐奥 / 双C呆奥 / 双RBA奥等热门 3T 换人体系）
+        var best_sup_back: ?usize = null;
+        var best_sup_score: i32 = 0;
+        for (3..6) |k| {
+            const sid = tc.servant_ids[k];
+            if (sid == 0) continue;
+            const sc = self.supportSwapScore(sid, st, tc.swap_prefer_support_id);
+            if (sc > best_sup_score) {
+                best_sup_score = sc;
+                best_sup_back = k;
+            }
+        }
+        if (best_sup_back) |bk| {
+            var front_sup: ?usize = null;
+            var max_spent: usize = 0;
+            for (0..3) |i| {
+                if (!self.slotActive(i) or i == self.main_carry) continue;
+                const fsid = self.servant_id[i];
+                if (fsid == 0 or !support_mod.isMetaSupportId(fsid, self.rows, self.meta_rows)) continue;
+                // 不把奥伯龙自己提前换下去
+                if (fsid == 316 and st.is_final_wave) continue;
+                var spent: usize = 0;
+                for (0..3) |s| {
+                    if (self.countdown_s[i][s] > 0) spent += 1;
+                }
+                const need_spent: usize = if (st.is_final_wave) 1 else 2;
+                if (spent >= need_spent and (front_sup == null or spent > max_spent)) {
+                    max_spent = spent;
+                    front_sup = i;
+                }
+            }
+            if (front_sup) |fi| {
+                return .{ .front = fi, .back = bk };
+            }
+        }
+
+        // 2) 后排强力输出换入（原有逻辑）
         var front_worst: usize = 0;
         var front_worst_score: f64 = 1e9;
         var back_best: ?usize = null;
@@ -2127,7 +2199,7 @@ pub const Turn = struct {
             const sid = tc.servant_ids[k];
             if (sid == 0) continue;
             const m = tables.findServantMeta(self.meta_rows, sid) orelse continue;
-            if (m.np_type == 2) continue; // 只换入输出位
+            if (m.np_type == 2) continue; // 输出位比较跳过辅助
             var adv: f64 = 1.0;
             const cls = tc.servant_classes[k];
             if (cls >= 0) {

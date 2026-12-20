@@ -20,6 +20,12 @@ copyleft 要求，整个仓库按 AGPL-3.0 提供，完整源码即本仓库本�
 Aniplex 等权利人），部分经 Atlas Academy 等公开资源站抓取。本项目是非官方、非商业的
 自动化工具研究用途，与上述权利人无关联；这些素材版权归原权利人所有，本仓库不主张任何授权。
 
+前端 `ui/src/assets/` 中的装饰素材来源：
+- `master_face_m.png`：取自 Atlas Academy CN `MasterFace/equip00001.png`（缩放至 `128×128`）。
+- `hero_banner_{saber,castoria,mash,morgan,oberon}.png`：由仓库已有 `games/fgo/assets/portraits-src/`（Atlas Academy CN 从者满破立绘：`f_1001003.png` 阿尔托莉雅·潘德拉贡、`f_5045003.png` 阿尔托莉雅·卡斯特、`f_8001003.png` 玛修·基列莱特、`f_7040003.png` 摩根、`f_28001003.png` 奥伯龙）裁切并烘焙左侧渐隐 alpha 生成（`800×220`）。
+- `hero_banner_{lostroom,arctic,anniv9,anniv8}.png`：取自 Fate/Grand Order Wiki（Fandom）`Category:My Room Backgrounds` 官方宽幅背景（`File:My Room MoonlightLostroom.png`、`File:My Room Arctic Summer World.png`、`File:My Room 9th Anniversary-5.png`、`File:My Room 8th Anniversary-1.png`），裁切缩放至 `800×220` 并烘焙左侧渐隐 alpha。
+- `hero_banner_star_{castoria,eresh,mash,voyager,jalter}.png` / `hero_banner_travel_{saber,hokusai}.png`：取自 Mooncell（`fgo.wiki`）10 周年「OVER THE SAME SKY / 英灵星行」（阿尔托莉雅·卡斯特、埃列什基伽勒、玛修·基列莱特、旅行者、贞德）及 5 周年「Under the Same Sky / 英灵纪行」（阿尔托莉雅·潘德拉贡、葛饰北斋）纪念礼装原图，裁切至 `800×220` 并烘焙左侧渐隐 alpha。
+
 ## Vendored 第三方组件
 
 | 组件 | 许可 | 位置 / 说明 |

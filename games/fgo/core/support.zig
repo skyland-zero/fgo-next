@@ -14,10 +14,13 @@ const keys = @import("keys.zig");
 const vision = @import("fgo_next").vision;
 const templates_mod = @import("fgo_next").templates;
 const mystic_code = @import("mystic_code.zig");
+const formations_mod = @import("formations.zig");
 
 pub const Config = struct {
-    /// 定向从者 id（>0 时用 servant_face_cn/f_<id> 模板在列表内查找）。
+    /// 定向从者 id（>0 时用 servant_face_cn/f_<id> 或 OCR 在列表内查找）。
     servant_id: i32 = 0,
+    /// 定向概念礼装 id（非空时用 equipfaces_cn/<stem> 在助战卡片礼装位匹配）。
+    equip_id: []u8 = &.{},
     /// 指定模板相对名（如 "servant_face_cn/f_1000100"；空=不指定）。
     template: []u8 = &.{},
     /// 刷新次数上限（无好友可用时刷新，超过即失败）。
@@ -27,6 +30,7 @@ pub const Config = struct {
 
     pub fn deinit(self: *Config, allocator: std.mem.Allocator) void {
         if (self.template.len > 0) allocator.free(self.template);
+        if (self.equip_id.len > 0) allocator.free(self.equip_id);
         self.* = .{};
     }
 };
@@ -79,11 +83,12 @@ fn fieldBool(obj: []const u8, key: []const u8, fallback: bool) bool {
     return fallback;
 }
 
-/// 解析助战配置 JSON（字段：servant_id / template / max_refresh / force_npc）；空串返回默认配置。
+/// 解析助战配置 JSON（字段：servant_id / equip_id / template / max_refresh / force_npc）；空串返回默认配置。
 pub fn parseConfig(allocator: std.mem.Allocator, json: []const u8) ParseError!Config {
     if (std.mem.trim(u8, json, " \t\r\n").len == 0) return .{};
     return .{
         .servant_id = fieldInt(json, "servant_id", 0),
+        .equip_id = try fieldString(allocator, json, "equip_id"),
         .template = try fieldString(allocator, json, "template"),
         .max_refresh = @intCast(std.math.clamp(fieldInt(json, "max_refresh", 3), 0, 99)),
         .force_npc = fieldBool(json, "force_npc", false),
@@ -311,6 +316,10 @@ pub fn cacheFormation(ctx: *context.Context, detect: *detect_mod.Detect) void {
         .support_np_lv = team_mod.cache(ctx).support_np_lv,
         .support_skills_ten = team_mod.cache(ctx).support_skills_ten,
         .mystic_code_id = team_mod.cache(ctx).mystic_code_id,
+        .formation_slot = team_mod.cache(ctx).formation_slot,
+        .expected_mystic_code_id = team_mod.cache(ctx).expected_mystic_code_id,
+        .swap_prefer_support_id = team_mod.cache(ctx).swap_prefer_support_id,
+        .swap_min_stage = team_mod.cache(ctx).swap_min_stage,
     };
     const same_team = keep_battle and prof.team_index == team_mod.cache(ctx).team_index;
     var decks: [6][3]u8 = @splat(.{ 0, 0, 0 });
@@ -1204,12 +1213,210 @@ fn tapSupportCardHit(ctx: *context.Context, hit: detect_mod.HitPoint) bool {
     return true;
 }
 
+fn buildTargetCePrecomp(store: *templates_mod.TemplateStore, equip_id: []const u8) ?CePrecomp {
+    if (equip_id.len == 0) return null;
+    const row = tables_mod.lookupEquipListById(equip_id) orelse return null;
+    const stem = formations_mod.firstImageStem(row.images_raw);
+    if (stem.len == 0) return null;
+    var path_buf: [96]u8 = undefined;
+    const tmpl_name = std.fmt.bufPrint(&path_buf, "equipfaces_cn/{s}", .{stem}) catch return null;
+    const tmpl = store.loadPinned(tmpl_name) catch return null;
+    const coarse = computeCeTemplateStats(tmpl, 4) orelse return null;
+    return .{
+        .spec = .{ .tmpl = "", .name = row.name, .kind = .none },
+        .tmpl = tmpl,
+        .coarse = coarse,
+        .fine = computeCeTemplateStats(tmpl, 2),
+    };
+}
+
+fn scoreCardTargetEquip(
+    img: *const vision.RgbaImage,
+    entry: *const CePrecomp,
+    hit_y: i32,
+) f64 {
+    if (hit_y + 132 > @as(i32, @intCast(img.height))) return -1;
+    const tmpl = entry.tmpl;
+    var coarse_best: f64 = -1;
+    var best_fx: i32 = 55;
+    var best_fy: i32 = hit_y + 89;
+    var dy: i32 = 86;
+    while (dy <= 94) : (dy += 2) {
+        var fx: i32 = 54;
+        while (fx <= 62) : (fx += 2) {
+            const s = ceStripeNccWithStats(img, tmpl, &entry.coarse, fx, hit_y + dy, 4);
+            if (s > coarse_best) {
+                coarse_best = s;
+                best_fx = fx;
+                best_fy = hit_y + dy;
+            }
+        }
+    }
+    if (coarse_best < 0.54) return coarse_best;
+    const fine_stats = entry.fine orelse return coarse_best;
+    var best_score: f64 = -1;
+    var ox: i32 = best_fx - 1;
+    while (ox <= best_fx + 1) : (ox += 1) {
+        var oy: i32 = best_fy - 1;
+        while (oy <= best_fy + 1) : (oy += 1) {
+            const fine = ceStripeNccWithStats(img, tmpl, &fine_stats, ox, oy, 2);
+            if (fine > best_score) best_score = fine;
+        }
+    }
+    return best_score;
+}
+
+const ManualCardMatch = struct {
+    found: bool = false,
+    servant_match: bool = false,
+    equip_match: bool = false,
+    hit: detect_mod.HitPoint = .{ .x = 0, .y = 0 },
+    name: []const u8 = "",
+    collection_no: i32 = 0,
+    ce_name: []const u8 = "",
+};
+
+fn cardMatchesServantFace(
+    detect: *const detect_mod.Detect,
+    card_roi: vision.Rect,
+    servant_id: i32,
+    row_opt: ?*const tables_mod.ServantListRow,
+) bool {
+    var name_buf: [64]u8 = undefined;
+    const direct_name = std.fmt.bufPrint(&name_buf, "servant_face_cn/f_{d}", .{servant_id}) catch "";
+    if (direct_name.len > 0 and detect.find(direct_name, card_roi, 0.04) != null) return true;
+    const row = row_opt orelse return false;
+    var imgs = std.mem.splitScalar(u8, row.images_raw, ',');
+    while (imgs.next()) |stem| {
+        if (stem.len == 0) continue;
+        const tname = std.fmt.bufPrint(&name_buf, "servant_face_cn/{s}", .{stem}) catch continue;
+        if (detect.find(tname, card_roi, 0.04) != null) return true;
+    }
+    return false;
+}
+
+fn scanVisibleManualMatch(
+    ctx: *const context.Context,
+    detect: *const detect_mod.Detect,
+    lrows: []const tables_mod.ServantListRow,
+    servant_id: i32,
+    equip_id: []const u8,
+    tab: ?SupportTab,
+    allow_ocr: bool,
+) ManualCardMatch {
+    const want_s = servant_id > 0;
+    const want_e = equip_id.len > 0;
+    if (!want_s and !want_e) return .{};
+
+    const alloc = ctx.deps.allocator;
+    const s_row = if (want_s) resolveManualServant(lrows, servant_id) else null;
+    const target_ce = if (want_e and ctx.deps.templates != null) buildTargetCePrecomp(ctx.deps.templates.?, equip_id) else null;
+    const frame_opt = ctx.frame();
+
+    var fallback_s = ManualCardMatch{};
+    var fallback_e = ManualCardMatch{};
+    var y_scan: i32 = 160;
+    while (y_scan + 45 <= 720) {
+        const hit = detect.findSupportRef(.{ .x = 1050, .y = y_scan, .w = 165, .h = 720 - y_scan }) orelse break;
+        const roi_y = @max(@as(i32, 140), hit.y - 45);
+        const card_roi = vision.Rect{ .x = 40, .y = roi_y, .w = 220, .h = @min(195, 720 - roi_y) };
+
+        var s_ok = false;
+        if (want_s) {
+            s_ok = cardMatchesServantFace(detect, card_roi, servant_id, s_row);
+            if (!s_ok and allow_ocr and s_row != null) {
+                const name_y = hit.y + 62;
+                if (name_y + 20 <= 720) {
+                    var pair: [2]vision.Rect = undefined;
+                    pair[0] = .{ .x = 230, .y = name_y, .w = 520, .h = @min(34, 720 - name_y) };
+                    var pair_n: usize = 1;
+                    const np_y = hit.y + 99;
+                    if (np_y + 18 <= 720) {
+                        pair[1] = .{ .x = 360, .y = np_y, .w = 440, .h = @min(30, 720 - np_y) };
+                        pair_n = 2;
+                    }
+                    var pair_got: [2]?[]u8 = .{ null, null };
+                    ocrRoisBatch(ctx, alloc, pair[0..pair_n], pair_got[0..pair_n]);
+                    defer {
+                        for (pair_got[0..pair_n]) |mt| freeOptText(alloc, mt);
+                    }
+                    const txt: []const u8 = pair_got[0] orelse "";
+                    const np_txt: []const u8 = if (pair_n == 2) (pair_got[1] orelse "") else "";
+                    if (resolveRowServant(alloc, lrows, txt, np_txt, tab)) |hit_row| {
+                        if (hit_row.collection_no == s_row.?.collection_no) s_ok = true;
+                    }
+                }
+            }
+        }
+
+        var e_ok = false;
+        if (want_e and target_ce != null and frame_opt != null) {
+            e_ok = scoreCardTargetEquip(frame_opt.?, &target_ce.?, hit.y) >= 0.68;
+        }
+
+        const cand = ManualCardMatch{
+            .found = true,
+            .servant_match = s_ok,
+            .equip_match = e_ok,
+            .hit = hit,
+            .name = if (s_ok and s_row != null) s_row.?.name else "",
+            .collection_no = if (s_ok and s_row != null) s_row.?.collection_no else 0,
+            .ce_name = if (e_ok and target_ce != null) target_ce.?.spec.name else "",
+        };
+
+        if (want_s and want_e) {
+            if (s_ok and e_ok) return cand;
+            if (s_ok and !fallback_s.found) fallback_s = cand;
+            if (e_ok and !fallback_e.found) fallback_e = cand;
+        } else if (want_s and s_ok) {
+            return cand;
+        } else if (want_e and e_ok) {
+            return cand;
+        }
+
+        y_scan = hit.y + 110;
+    }
+
+    if (fallback_s.found) return fallback_s;
+    if (fallback_e.found) return fallback_e;
+    return .{};
+}
+
+const TabPlan = struct {
+    tabs: [4]SupportTab,
+    count: usize,
+};
+
+fn preferredTabsForManual(
+    lrows: []const tables_mod.ServantListRow,
+    servant_id: i32,
+    current: ?SupportTab,
+) TabPlan {
+    var tabs: [4]SupportTab = @splat(.all);
+    var count: usize = 0;
+    if (servant_id > 0) {
+        if (resolveManualServant(lrows, servant_id)) |row| {
+            pushTabUnique(&tabs, &count, classTabForStr(row.class));
+        }
+        pushTabUnique(&tabs, &count, .all);
+        if (current) |cur| pushTabUnique(&tabs, &count, cur);
+        pushTabUnique(&tabs, &count, .mix);
+    } else {
+        if (current) |cur| pushTabUnique(&tabs, &count, cur);
+        pushTabUnique(&tabs, &count, .caster);
+        pushTabUnique(&tabs, &count, .assassin);
+        pushTabUnique(&tabs, &count, .all);
+    }
+    return .{ .tabs = tabs, .count = count };
+}
+
 /// 单帧只读助战定位（供 TS _shared/quest_prep.ts 调用；零点击、零滑动）。
-/// args: { template?, servant_id?, force_npc?, reuse_frame? }
+/// args: { template?, servant_id?, equip_id?, force_npc?, reuse_frame? }
 pub fn locateVisibleQuery(
     ctx: *context.Context,
     template: []const u8,
     servant_id: i32,
+    equip_id: []const u8,
     force_npc: bool,
     reuse_frame: bool,
     out: *std.ArrayList(u8),
@@ -1232,11 +1439,17 @@ pub fn locateVisibleQuery(
     const srows = tables_mod.getServantData();
     const mrows = tables_mod.getServantMeta();
     const cur_tab = activeSupportTab(ctx);
-    const plan = preferredTabsForTeam(team_mod.cache(ctx).need, cur_tab, team_mod.cache(ctx).enemy_class);
+    const has_manual = servant_id > 0 or equip_id.len > 0;
+    const plan = if (has_manual)
+        preferredTabsForManual(lrows, servant_id, cur_tab)
+    else
+        preferredTabsForTeam(team_mod.cache(ctx).need, cur_tab, team_mod.cache(ctx).enemy_class);
     const has_ref = detect.findSupportRef(.{ .x = 1050, .y = 160, .w = 165, .h = 560 }) != null;
 
     var found = false;
     var kind: []const u8 = "none";
+    var servant_match = false;
+    var equip_match = false;
     var score: i32 = 0;
     var cx: i32 = 0;
     var cy: i32 = 0;
@@ -1280,24 +1493,29 @@ pub fn locateVisibleQuery(
             hit_name = template;
         }
     }
-    if (!found and servant_id > 0) {
-        if (resolveManualServant(lrows, servant_id)) |row| {
-            var it = std.mem.splitScalar(u8, row.images_raw, ',');
-            while (it.next()) |stem| {
-                if (stem.len == 0) continue;
-                const nm = std.fmt.allocPrint(alloc, "servant_face_cn/{s}", .{stem}) catch continue;
-                defer alloc.free(nm);
-                if (detect.findFriend(nm)) |p| {
-                    found = true;
-                    kind = "servant_id";
-                    cx = p.x;
-                    cy = p.y;
-                    card_name = row.name;
-                    collection_no = row.collection_no;
-                    hit_name = "support/servant_id";
-                    break;
-                }
-            }
+    if (!found and has_manual) {
+        const mm = scanVisibleManualMatch(ctx, &detect, lrows, servant_id, equip_id, cur_tab, has_ref);
+        if (mm.found) {
+            found = true;
+            servant_match = mm.servant_match;
+            equip_match = mm.equip_match;
+            kind = if (mm.servant_match and mm.equip_match)
+                "servant_equip"
+            else if (mm.servant_match)
+                "servant_id"
+            else
+                "equip_id";
+            cx = std.math.clamp(mm.hit.x - 520, 220, 880);
+            cy = mm.hit.y;
+            card_name = mm.name;
+            collection_no = mm.collection_no;
+            ce_name = mm.ce_name;
+            hit_name = if (mm.servant_match and mm.equip_match)
+                "support/servant_equip"
+            else if (mm.servant_match)
+                "support/servant_id"
+            else
+                "support/equip_id";
         }
     }
     if (!found and !has_ref) {
@@ -1354,8 +1572,8 @@ pub fn locateVisibleQuery(
     defer aw.deinit();
     const w = &aw.writer;
     w.print(
-        "{{\"found\":{},\"kind\":\"{s}\",\"has_ref\":{},\"score\":{d},\"collection_no\":{d},\"np_lv\":{d},\"card_lv\":{d},\"skills_ten\":{d},\"ce_mlb\":{},\"name\":\"",
-        .{ found, kind, has_ref, score, collection_no, np_lv, card_lv, skills_ten, ce_mlb },
+        "{{\"found\":{},\"kind\":\"{s}\",\"servant_match\":{},\"equip_match\":{},\"has_ref\":{},\"score\":{d},\"collection_no\":{d},\"np_lv\":{d},\"card_lv\":{d},\"skills_ten\":{d},\"ce_mlb\":{},\"name\":\"",
+        .{ found, kind, servant_match, equip_match, has_ref, score, collection_no, np_lv, card_lv, skills_ten, ce_mlb },
     ) catch return false;
     @import("fgo_next").api.writeJsonStringContent(w, card_name) catch return false;
     w.writeAll("\",\"ce_name\":\"") catch return false;
@@ -1399,70 +1617,56 @@ fn resolveManualServant(rows: []const tables_mod.ServantListRow, id: i32) ?*cons
     return null;
 }
 
-fn chooseManualServant(
+fn chooseManualTarget(
     ctx: *context.Context,
     detect: *const detect_mod.Detect,
     servant_id: i32,
+    equip_id: []const u8,
     lrows: []const tables_mod.ServantListRow,
 ) bool {
-    const alloc = ctx.deps.allocator;
-    var name_buf: [64]u8 = undefined;
-    const direct_name = std.fmt.bufPrint(&name_buf, "servant_face_cn/f_{d}", .{servant_id}) catch "";
-    if (direct_name.len > 0) {
-        if (detect.findFriend(direct_name)) |p| return tapHit(ctx, p);
-    }
+    const want_s = servant_id > 0;
+    const want_e = equip_id.len > 0;
+    if (!want_s and !want_e) return false;
 
-    const row = resolveManualServant(lrows, servant_id) orelse return false;
-    var imgs = std.mem.splitScalar(u8, row.images_raw, ',');
-    while (imgs.next()) |stem| {
-        if (stem.len == 0) continue;
-        const tname = std.fmt.bufPrint(&name_buf, "servant_face_cn/{s}", .{stem}) catch continue;
-        if (detect.findFriend(tname)) |p| return tapHit(ctx, p);
-    }
+    const cur_tab = activeSupportTab(ctx);
+    const plan = preferredTabsForManual(lrows, servant_id, cur_tab);
+    var best_fallback_tab: ?SupportTab = null;
+    var best_fallback_is_s = false;
 
-    const target_tab = classTabForStr(row.class);
-    const tabs = [_]SupportTab{ activeSupportTab(ctx) orelse target_tab, target_tab };
-    for (tabs) |tab| {
-        switchTab(ctx, tab);
+    for (plan.tabs[0..plan.count], 0..) |tab, ti| {
+        if (ti > 0 or cur_tab != tab) switchTab(ctx, tab);
         var swipes: usize = 0;
         while (swipes <= 3 and !ctx.isCancelled()) : (swipes += 1) {
             _ = ctx.refresh() catch break;
-            var y_scan: i32 = 160;
-            while (y_scan + 45 <= 720) {
-                const hit = detect.findSupportRef(.{ .x = 1050, .y = y_scan, .w = 165, .h = 720 - y_scan }) orelse break;
-                const name_y = hit.y + 62;
-                if (name_y + 20 <= 720) {
-                    var pair: [2]vision.Rect = undefined;
-                    pair[0] = .{ .x = 230, .y = name_y, .w = 520, .h = @min(34, 720 - name_y) };
-                    var pair_n: usize = 1;
-                    const np_y = hit.y + 99;
-                    if (np_y + 18 <= 720) {
-                        pair[1] = .{ .x = 360, .y = np_y, .w = 440, .h = @min(30, 720 - np_y) };
-                        pair_n = 2;
-                    }
-                    var pair_got: [2]?[]u8 = .{ null, null };
-                    ocrRoisBatch(ctx, alloc, pair[0..pair_n], pair_got[0..pair_n]);
-                    defer {
-                        for (pair_got[0..pair_n]) |mt| {
-                            if (mt) |t| {
-                                if (t.len > 0) alloc.free(t);
-                            }
-                        }
-                    }
-                    const txt: []const u8 = if (pair_got[0]) |t| t else "";
-                    const np_txt: []const u8 = if (pair_n == 2) (pair_got[1] orelse "") else "";
-                    if (resolveRowServant(alloc, lrows, txt, np_txt, tab)) |hit_row| {
-                        if (hit_row.collection_no == row.collection_no) {
-                            ctx.techLogf("info", "助战定位目标从者「{s}」({d},{d})", .{ row.name, hit.x - 520, hit.y });
-                            return tapSupportCardHit(ctx, hit);
-                        }
-                    }
+            const mm = scanVisibleManualMatch(ctx, detect, lrows, servant_id, equip_id, tab, true);
+            if (mm.found) {
+                if ((want_s and want_e and mm.servant_match and mm.equip_match) or
+                    (want_s and !want_e and mm.servant_match) or
+                    (!want_s and want_e and mm.equip_match))
+                {
+                    ctx.techLogf("info", "助战命中指定目标「{s}」/礼装「{s}」", .{ mm.name, mm.ce_name });
+                    return tapSupportCardHit(ctx, mm.hit);
                 }
-                y_scan = hit.y + 110;
+                if (mm.servant_match and !best_fallback_is_s) {
+                    best_fallback_is_s = true;
+                    best_fallback_tab = tab;
+                } else if (!best_fallback_is_s and best_fallback_tab == null) {
+                    best_fallback_tab = tab;
+                }
             }
             if (swipes >= 3) break;
             ctx.swipe(0.5, 0.78, 0.5, 0.28, 300) catch break;
             _ = ctx.sleepMs(280);
+        }
+    }
+
+    if (want_s and want_e) {
+        if (best_fallback_tab) |ft| {
+            ctx.techLogf("warn", "未同时命中指定助战从者 {d} 与礼装 {s}，回退单条件匹配", .{ servant_id, equip_id });
+            if (activeSupportTab(ctx) != ft) switchTab(ctx, ft);
+            _ = ctx.refresh() catch return false;
+            const mm = scanVisibleManualMatch(ctx, detect, lrows, servant_id, equip_id, ft, true);
+            if (mm.found) return tapSupportCardHit(ctx, mm.hit);
         }
     }
     return false;
@@ -1478,7 +1682,7 @@ fn pushTabUnique(list: *[4]SupportTab, len: *usize, tab: SupportTab) void {
     }
 }
 
-fn preferredTabsForTeam(need: team_mod.TeamNeed, current: ?SupportTab, enemy_cls: i32) struct { tabs: [4]SupportTab, count: usize } {
+fn preferredTabsForTeam(need: team_mod.TeamNeed, current: ?SupportTab, enemy_cls: i32) TabPlan {
     var tabs: [4]SupportTab = @splat(.all);
     var count: usize = 0;
     // 优先核心需求职阶栏；不要让上场残留栏位（如 EX / ALL）抢占首位并提前截胡低配卡
@@ -1612,7 +1816,7 @@ pub fn choose(ctx: *context.Context, detect: *detect_mod.Detect, cfg: *const Con
             continue;
         };
         if (detect.isBattleFormation()) {
-            if (cfg.template.len == 0 and cfg.servant_id == 0) cacheFormation(ctx, detect);
+            if (cfg.template.len == 0 and cfg.servant_id == 0 and cfg.equip_id.len == 0) cacheFormation(ctx, detect);
             return true;
         }
         if (detect.isNoFriend()) {
@@ -1646,9 +1850,9 @@ pub fn choose(ctx: *context.Context, detect: *detect_mod.Detect, cfg: *const Con
                 if (detect.findFriend(cfg.template)) |p| return tapHit(ctx, p);
                 ctx.techLogf("warn", "助战列表未见模板 {s}，继续查找", .{cfg.template});
             }
-            if (cfg.servant_id > 0) {
-                if (chooseManualServant(ctx, detect, cfg.servant_id, lrows)) return true;
-                ctx.techLogf("warn", "未找到指定助战从者 {d}，尝试回落助战列表", .{cfg.servant_id});
+            if (cfg.servant_id > 0 or cfg.equip_id.len > 0) {
+                if (chooseManualTarget(ctx, detect, cfg.servant_id, cfg.equip_id, lrows)) return true;
+                ctx.techLogf("warn", "未找到指定助战从者 {d} / 礼装 {s}，尝试回落助战列表", .{ cfg.servant_id, cfg.equip_id });
             }
 
             // 2) 纯剧情固定 NPC（「NPC」徽标 / 「客将从者」且无玩家助战条目）直接点击
@@ -1678,7 +1882,7 @@ pub fn choose(ctx: *context.Context, detect: *detect_mod.Detect, cfg: *const Con
             }
 
             // 3) 首次尚未缓存编队画像时，先短停编队确认页读取己方阵容再择优
-            if (!team_mod.cache(ctx).valid and !peeked and has_ref and cfg.servant_id == 0 and cfg.template.len == 0) {
+            if (!team_mod.cache(ctx).valid and !peeked and has_ref and cfg.servant_id == 0 and cfg.equip_id.len == 0 and cfg.template.len == 0) {
                 peeked = true;
                 var peek_cards: [4]ScannedCard = undefined;
                 const pc = scanVisibleSupportCards(ctx, detect, lrows, srows, mrows, team_mod.cache(ctx), &peek_cards);

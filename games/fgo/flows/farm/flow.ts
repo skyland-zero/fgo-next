@@ -2,6 +2,7 @@ import type { FlowContext, FlowModule, Rect } from "../../types/fgo";
 import { createBondStopGuard, parseBondStopMode, parseBondStopSlots, probeBondStopTemplates } from "../_shared/bond_stop";
 import { createDropTrackerGuard, probeDropTrackerTemplates } from "../_shared/drop_tracker";
 import { asBool, asInt, asStr } from "../_shared/opts";
+import { navigateToQuest } from "../_shared/map_nav";
 import { runQuestBattleTS } from "../_shared/quest_prep";
 import { isOnQuestList, selectTopmostVisibleQuest } from "../_shared/quest_list_select";
 import { isMainInterface } from "../_shared/screen";
@@ -22,7 +23,17 @@ const flow: FlowModule = {
     const settleMs = Math.max(10_000, asInt(ctx.options.settle_ms, 60_000));
     let applesLeft = Math.max(0, asInt(ctx.options.apples, 0));
     const appleKind = asInt(ctx.options.apple_kind, 0);
-    const questTitle = asStr(ctx.options.quest_title, "");
+    const questMode = asStr(ctx.options.quest_mode, "topmost");
+    const warId = Math.max(0, asInt(ctx.options.war_id, 0));
+    const spotId = Math.max(0, asInt(ctx.options.spot_id, 0));
+    const questId = Math.max(0, asInt(ctx.options.quest_id, 0));
+    const spotName = asStr(ctx.options.spot_name, "").trim();
+    const questName = asStr(ctx.options.quest_name, "").trim();
+    const rawQuestTitle = asStr(ctx.options.quest_title, "").trim();
+    const questTitle = rawQuestTitle || questName || spotName;
+    if (questMode === "specific" && warId === 0 && questId === 0 && !questName) {
+      ctx.fail("flow:farm 已选「指定关卡」，但尚未选择具体关卡（请先点击「选择关卡」）");
+    }
     const strategy = asStr(ctx.options.strategy, "auto");
     const battleProfile = asStr(ctx.options.battle_profile, "fast");
     const config = asStr(ctx.options.config, "");
@@ -112,10 +123,34 @@ const flow: FlowModule = {
 
     ctx.log(
       "info",
-      `flow:farm 启动 times=${times} strategy=${strategy} profile=${battleProfile} apples=${applesLeft} teapot=${teapotMode} bond_stop=${bondStopMode} record_stats=${recordStats} drop_rules=${dropRules.map((r) => `${r.name}>=${r.minCount}`).join(",") || "(none)"}`,
+      `flow:farm 启动 times=${times} quest_mode=${questMode}${questMode === "specific" ? ` target=${questName || questId}` : ""} strategy=${strategy} profile=${battleProfile} apples=${applesLeft} teapot=${teapotMode} bond_stop=${bondStopMode} record_stats=${recordStats} drop_rules=${dropRules.map((r) => `${r.name}>=${r.minCount}`).join(",") || "(none)"}`,
     );
-    // 起手或战后回到自由关卡列表时：只选当前可视最上方完整可见关卡（绝不滑动列表）。
-    const enterTopVisibleQuestIfOnList = (): void => {
+    // 起手或战后回到主界面/关卡列表时：
+    //   - topmost（默认）：只选当前可视最上方完整可见关卡（绝不滑动列表）；
+    //   - specific：自动导航至指定关卡（未开放/失败直接 fail-closed 停机，不改刷其他本）。
+    const isAlreadyInQuestOrBattle = (): boolean => {
+      ctx.refresh();
+      return (
+        ctx.match("support/header_select", 0.08, SUPPORT_HEADER_ROI) !== null ||
+        ctx.match("attack", 0.05, ATTACK_ROI) !== null
+      );
+    };
+    const ensureQuestReady = (): boolean => {
+      if (questMode === "specific") {
+        if (isAlreadyInQuestOrBattle()) return true;
+        const navRes = navigateToQuest(ctx, {
+          warId: warId > 0 ? warId : undefined,
+          spotId: spotId > 0 ? spotId : undefined,
+          questId: questId > 0 ? questId : undefined,
+          spotName: spotName || undefined,
+          questName: questName || undefined,
+        });
+        if (navRes === "arrived") return true;
+        if (navRes === "cancelled") return false;
+        ctx.fail(
+          `flow:farm 导航至指定关卡「${questName || questId}」失败 (outcome=${navRes})，停机保留现场`,
+        );
+      }
       const sel = selectTopmostVisibleQuest(ctx);
       if (sel.status === "selected") {
         ctx.log(
@@ -124,9 +159,9 @@ const flow: FlowModule = {
         );
         ctx.tapHit(sel.hit);
         ctx.sleep(1500);
-        return;
+        return true;
       }
-      if (sel.status === "cancelled") return;
+      if (sel.status === "cancelled") return false;
       if (sel.status === "clipped" || sel.status === "unstable") {
         ctx.fail(
           `flow:farm 关卡列表无完整可见行或布局未稳定 (status=${sel.status}, hits=${sel.total})，停机保留现场（不滑动列表）`,
@@ -138,10 +173,11 @@ const flow: FlowModule = {
           `flow:farm 关卡列表选关识别不可用: ${sel.reason ?? "unknown"}（继续按当前界面试探，缺模板会 fail-closed）`,
         );
       }
+      return true;
     };
 
     while (!ctx.cancelled() && (times === 0 || done < times)) {
-      enterTopVisibleQuestIfOnList();
+      if (!ensureQuestReady()) break;
       if (ctx.cancelled()) break;
       const br = runQuestBattleTS(ctx, {
         questTitle,

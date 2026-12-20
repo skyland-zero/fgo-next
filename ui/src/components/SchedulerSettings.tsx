@@ -235,7 +235,7 @@ export function SchedulerSettings() {
   return (
     <SectionBlock class="pt-2 border-t border-border">
       <View class="flex-row items-center justify-between">
-        <Text class="text-[11.5px] font-normal text-muted-foreground">
+        <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
           定时排程（引擎级 · 间隔/每日时刻 · 设备空闲时启动）
         </Text>
         <View class="flex-row items-center gap-1.5">
@@ -249,7 +249,7 @@ export function SchedulerSettings() {
 
       <CardPanel class="p-3 gap-2">
         <View class="flex-row items-center justify-between">
-          <Text class="text-[12.5px] font-medium text-foreground">
+          <Text class="text-[14px] leading-[20px] font-semibold text-foreground">
             {draftId() ? "编辑计划任务 " + draftId() : "新建计划任务"}
           </Text>
           <View class="flex-row gap-1">
@@ -258,7 +258,7 @@ export function SchedulerSettings() {
           </View>
         </View>
         <View class="gap-1">
-          <Text class="text-[11.5px] text-muted-foreground">选择任务</Text>
+          <Text class="text-[12px] leading-[16px] text-muted-foreground">选择任务</Text>
           <SelectBox
             testID="scheduler-task-select"
             accessibilityLabel="选择排程任务"
@@ -266,17 +266,17 @@ export function SchedulerSettings() {
             value={draftTask()}
             onChange={(v) => draftTask.set(v)}
           />
-          <Text class="text-[11px] text-muted-foreground" style={{ numberOfLines: 2 }}>
+          <Text class="text-[12px] leading-[16px] text-muted-foreground" style={{ numberOfLines: 2 }}>
             {selectedDescription()}
           </Text>
           <If when={selectedHint().length > 0}>
-            <Text class="text-[11px] text-[#9A5B13]" style={{ numberOfLines: 3 }}>
+            <Text class="text-[12px] leading-[16px] text-[#9A5B13]" style={{ numberOfLines: 3 }}>
               {selectedHint()}
             </Text>
           </If>
         </View>
         <View class="gap-1">
-          <Text class="text-[11.5px] text-muted-foreground">名称（可选）</Text>
+          <Text class="text-[12px] leading-[16px] text-muted-foreground">名称（可选）</Text>
           <FieldInput value={draftName()} placeholder={taskNameOf(draftTask()) || "计划任务"} onChange={(v) => draftName.set(v)} />
         </View>
         <SegmentedRow
@@ -290,18 +290,18 @@ export function SchedulerSettings() {
         />
         <If when={draftKind() === "daily"}>
           <View class="gap-1">
-            <Text class="text-[11.5px] text-muted-foreground">每日本地时刻（HH:MM，逗号分隔多个）</Text>
+            <Text class="text-[12px] leading-[16px] text-muted-foreground">每日本地时刻（HH:MM，逗号分隔多个）</Text>
             <FieldInput value={draftTimes()} monospace placeholder="04:00,12:30" onChange={(v) => draftTimes.set(v)} />
           </View>
         </If>
         <If when={draftKind() !== "daily"}>
           <View class="gap-1">
-            <Text class="text-[11.5px] text-muted-foreground">间隔分钟（最小 1）</Text>
+            <Text class="text-[12px] leading-[16px] text-muted-foreground">间隔分钟（最小 1）</Text>
             <FieldInput value={draftEvery()} numeric onChange={(v) => draftEvery.set(v)} />
           </View>
         </If>
         <View class="flex-row items-center justify-between">
-          <Text class="text-[11.5px] text-muted-foreground">任务选项</Text>
+          <Text class="text-[12px] leading-[16px] text-muted-foreground">任务选项</Text>
           <View class="flex-row items-center gap-1">
             <ActionButton
               label="填入默认选项"
@@ -343,12 +343,12 @@ export function SchedulerSettings() {
               </Scroll>
             }
           >
-            <Text class="text-[11px] text-[#B91C1C]">
+            <Text class="text-[12px] leading-[16px] text-[#B91C1C]">
               当前选项 JSON 无效，请切换到 JSON 模式修正后再使用表单。
             </Text>
           </If>
           <If when={selectedOptions().length === 0 && parseOpts() !== null}>
-            <Text class="text-[11px] text-muted-foreground">该任务没有可配置选项。</Text>
+            <Text class="text-[12px] leading-[16px] text-muted-foreground">该任务没有可配置选项。</Text>
           </If>
         </If>
         <If when={draftOptsMode() === "json"}>
@@ -362,10 +362,10 @@ export function SchedulerSettings() {
           <CardPanel class="p-2.5 gap-1.5">
             <View class="flex-row items-center justify-between">
               <View class="flex-1 min-w-0 gap-0.5">
-                <Text class="text-[12.5px] font-medium text-foreground">
+                <Text class="text-[14px] leading-[20px] font-semibold text-foreground">
                   {job().name || taskNameOf(job().task_id) || job().id} · {job().enabled ? "已启用" : "已停用"}
                 </Text>
-                <Text class="text-[11px] font-mono text-muted-foreground">
+                <Text class="text-[12px] leading-[16px] font-mono text-muted-foreground">
                   {job().task_id} · {job().kind === "daily" ? "每日 " + job().times : "每 " + job().every_minutes + " 分钟"}
                 </Text>
               </View>
@@ -376,24 +376,24 @@ export function SchedulerSettings() {
                 <ActionButton label="删除" size="xs" variant="ghost" disabled={busy()} onPress={() => void removeJob(job())} />
               </View>
             </View>
-            <Text class="text-[11px] text-muted-foreground">
+            <Text class="text-[12px] leading-[16px] text-muted-foreground">
               下次：{fmtMs(job().next_due_ms)} · 上次：{fmtMs(job().last_run_ms)}
               {job().last_run_id > 0 ? " (run #" + String(job().last_run_id) + ")" : ""}
             </Text>
             <If when={job().last_error.length > 0}>
-              <Text class="text-[11px] text-[#B91C1C]">最近错误：{job().last_error}</Text>
+              <Text class="text-[12px] leading-[16px] text-[#B91C1C]">最近错误：{job().last_error}</Text>
             </If>
           </CardPanel>
         )}
       </Each>
 
       <If when={jobs().length === 0}>
-        <Text class="text-[11.5px] text-muted-foreground">
+        <Text class="text-[12px] leading-[16px] text-muted-foreground">
           暂无计划任务（Mock 模式下显示为空；连接后端后会自动刷新）。
         </Text>
       </If>
       <If when={message().length > 0}>
-        <Text class="text-[11.5px] text-muted-foreground">{message()}</Text>
+        <Text class="text-[12px] leading-[16px] text-muted-foreground">{message()}</Text>
       </If>
     </SectionBlock>
   );

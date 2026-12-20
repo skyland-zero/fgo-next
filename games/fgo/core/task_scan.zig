@@ -729,11 +729,15 @@ fn anchorScore(a: *const Anchor, frame: *const vision.RgbaImage, ox: i32, oy: i3
 }
 
 const RowCandidate = struct {
+    phase: i32,
     origins: []i32,
     rows: usize,
     support: usize,
     score_sum: f64,
 };
+
+const max_grid_phase_candidates = 6;
+const grid_phase_separation = 8;
 
 fn betterRow(a: RowCandidate, b: RowCandidate) bool {
     if (a.rows != b.rows) return a.rows > b.rows;
@@ -741,11 +745,18 @@ fn betterRow(a: RowCandidate, b: RowCandidate) bool {
     return a.score_sum > b.score_sum;
 }
 
-/// 星级曲线 → 至少两行、间距 pitch px 的整页相位，外推卡片顶部行（从者 149 / 礼装 142）。
-fn rowOrigins(ctx: *context.Context, alloc: std.mem.Allocator, a: *const Anchor, xs: []const i32, pitch: i32) !?[]i32 {
-    const img = ctx.frame() orelse return null;
+/// 枚举星级曲线形成的所有 ≥2 行、间距 pitch px 的整页相位候选。
+/// TM_CCORR_NORMED 会被亮色边框/星级条造成假候选，不能只按锚点行数取最大；
+/// 页面扫描会用真实头像/礼装身份命中对候选相位复核后择优（与 MaaFgo 同源）。
+fn rowCandidates(ctx: *context.Context, alloc: std.mem.Allocator, a: *const Anchor, xs: []const i32, pitch: i32) !std.ArrayList(RowCandidate) {
+    var out: std.ArrayList(RowCandidate) = .empty;
+    errdefer {
+        for (out.items) |c| alloc.free(c.origins);
+        out.deinit(alloc);
+    }
+    const img = ctx.frame() orelse return out;
     const len: usize = @intCast(rarity_search_bottom - rarity_search_top - @as(i32, @intCast(a.h)) + 1);
-    if (len == 0) return null;
+    if (len == 0) return out;
     var curves = try alloc.alloc([]f32, xs.len);
     defer {
         for (curves) |c| alloc.free(c);
@@ -766,8 +777,6 @@ fn rowOrigins(ctx: *context.Context, alloc: std.mem.Allocator, a: *const Anchor,
         }
     }
 
-    var best_candidate: ?RowCandidate = null;
-    errdefer if (best_candidate) |c| alloc.free(c.origins);
     var phase: i32 = 0;
     while (phase < pitch) : (phase += 1) {
         const first = rarity_search_top + @mod(phase - rarity_search_top, pitch);
@@ -799,27 +808,54 @@ fn rowOrigins(ctx: *context.Context, alloc: std.mem.Allocator, a: *const Anchor,
         errdefer origins.deinit(alloc);
         var top = card_phase;
         while (top < 720) : (top += pitch) try origins.append(alloc, top);
-        const candidate = RowCandidate{
-            .origins = try origins.toOwnedSlice(alloc),
+        const owned = try origins.toOwnedSlice(alloc);
+        out.append(alloc, .{
+            .phase = card_phase,
+            .origins = owned,
             .rows = rows,
             .support = support_sum,
             .score_sum = score_sum,
+        }) catch |err| {
+            alloc.free(owned);
+            return err;
         };
-        if (best_candidate == null or betterRow(candidate, best_candidate.?)) {
-            if (best_candidate) |old| alloc.free(old.origins);
-            best_candidate = candidate;
-        } else {
-            alloc.free(candidate.origins);
-        }
     }
-    const result = best_candidate orelse return null;
-    return result.origins;
+    return out;
+}
+
+fn freeRowCandidates(alloc: std.mem.Allocator, list: *std.ArrayList(RowCandidate)) void {
+    for (list.items) |c| alloc.free(c.origins);
+    list.deinit(alloc);
+}
+
+fn circularPhaseDiff(a: i32, b: i32, pitch: i32) i32 {
+    const d = @mod(a - b, pitch);
+    return @min(d, pitch - d);
+}
+
+/// 星级曲线 → 至少两行、间距 pitch px 的整页相位，外推卡片顶部行（从者 149 / 礼装 142）。
+fn rowOrigins(ctx: *context.Context, alloc: std.mem.Allocator, a: *const Anchor, xs: []const i32, pitch: i32) !?[]i32 {
+    var cands = try rowCandidates(ctx, alloc, a, xs, pitch);
+    if (cands.items.len == 0) {
+        cands.deinit(alloc);
+        return null;
+    }
+    var best_idx: usize = 0;
+    for (cands.items, 0..) |cand, i| {
+        if (i > 0 and betterRow(cand, cands.items[best_idx])) best_idx = i;
+    }
+    const chosen = cands.items[best_idx];
+    for (cands.items, 0..) |cand, i| {
+        if (i != best_idx) alloc.free(cand.origins);
+    }
+    cands.deinit(alloc);
+    return chosen.origins;
 }
 
 // ---------------------------------------------------------------- 页面身份匹配
 const CoarseHit = struct { id: []const u8, variant: usize, score: f64 };
 
-fn finerHit(ctx: *context.Context, db: *const Db, frame: *const vision.RgbaImage, origin_y: i32, x: i32, reg: FeatureRegion) ?Observed {
+fn finerHitOffset(ctx: *context.Context, db: *const Db, frame: *const vision.RgbaImage, origin_y: i32, x: i32, reg: FeatureRegion) ?Observed {
     const alloc = ctx.deps.allocator;
     const scaled_x = @as(i32, @intFromFloat(@as(f64, @floatFromInt(reg.x1)) * servant_overview_scale));
     const scaled_y = @as(i32, @intFromFloat(@as(f64, @floatFromInt(reg.y1)) * servant_overview_scale));
@@ -919,6 +955,26 @@ fn finerHit(ctx: *context.Context, db: *const Db, frame: *const vision.RgbaImage
         .cx = x + @as(i32, @intCast(card_w / 2)),
         .cy = origin_y + @as(i32, @intCast(card_w / 2)),
     };
+}
+
+/// 与 MaaFgo 同源的纵向 ±3px 抖动兜底：主相位命中直接用；主相位被阈值/边距拒绝时，
+/// 再试 -3/+3 两个偏移，取通过校验的最高分身份。命中中心仍按未偏移的卡片行坐标输出。
+fn finerHit(ctx: *context.Context, db: *const Db, frame: *const vision.RgbaImage, origin_y: i32, x: i32, reg: FeatureRegion) ?Observed {
+    if (finerHitOffset(ctx, db, frame, origin_y, x, reg)) |hit| {
+        var h = hit;
+        h.cy = origin_y + @as(i32, @intCast(card_w / 2));
+        return h;
+    }
+    var best: ?Observed = null;
+    const offsets = [_]i32{ -3, 3 };
+    for (offsets) |dy| {
+        if (finerHitOffset(ctx, db, frame, origin_y + dy, x, reg)) |hit| {
+            var h = hit;
+            h.cy = origin_y + @as(i32, @intCast(card_w / 2));
+            if (best == null or h.score > best.?.score) best = h;
+        }
+    }
+    return best;
 }
 
 // 当前帧的图鉴表（initDb 时绑定；任务线程单线程持有，无锁）。
@@ -2664,6 +2720,14 @@ pub fn verifyCellQuery(ctx: *context.Context, target_id: []const u8, cx: i32, cy
     return true;
 }
 
+fn gridRankBetter(a: RowCandidate, b: RowCandidate) bool {
+    if (a.support != b.support) return a.support > b.support;
+    const a_mean = a.score_sum / @as(f64, @floatFromInt(@max(a.rows, 1)));
+    const b_mean = b.score_sum / @as(f64, @floatFromInt(@max(b.rows, 1)));
+    if (a_mean != b_mean) return a_mean > b_mean;
+    return a.rows > b.rows;
+}
+
 /// 输出 JSON {found, kind, error?, origins?, hits:[{id,name,class?,collection_no,rarity,score,template,cx,cy,col,row,hitId?}]}
 pub fn pageScanQuery(ctx: *context.Context, kind: []const u8, layout: []const u8, reuse_frame: bool, out: *std.ArrayList(u8)) bool {
     const alloc = ctx.deps.allocator;
@@ -2680,36 +2744,104 @@ pub fn pageScanQuery(ctx: *context.Context, kind: []const u8, layout: []const u8
     const xs: []const i32 = if (std.mem.eql(u8, layout, "archive7")) &card_x_archive else &card_x;
     if (!ensurePageScanCaches(ctx, is_servants, is_equips)) return false;
     if (!reuse_frame and !refreshOk(ctx)) return false;
+    const pitch: i32 = if (is_equips and std.mem.eql(u8, layout, "archive7")) equip_row_pitch else row_pitch;
     const anchor = &page_scan_anchor.?;
-    const origins = (rowOrigins(ctx, alloc, anchor, xs, if (is_equips and std.mem.eql(u8, layout, "archive7")) equip_row_pitch else row_pitch) catch null) orelse {
-        ctx.log("warn", "fgo.collection-page-scan: 未识别到星级网格相位（no_grid，可能不在小图标列表页）");
+    var cands = rowCandidates(ctx, alloc, anchor, xs, pitch) catch {
+        ctx.log("warn", "fgo.collection-page-scan: 星级网格候选计算失败（no_grid）");
         const json = std.fmt.allocPrint(alloc, "{{\"found\":false,\"error\":\"no_grid\",\"kind\":\"{s}\",\"hits\":[]}}", .{kind}) catch return false;
         defer alloc.free(json);
         out.appendSlice(alloc, json) catch return false;
         return true;
     };
-    defer alloc.free(origins);
+    defer freeRowCandidates(alloc, &cands);
+    if (cands.items.len == 0) {
+        ctx.log("warn", "fgo.collection-page-scan: 未识别到星级网格相位（no_grid，可能不在小图标列表页）");
+        const json = std.fmt.allocPrint(alloc, "{{\"found\":false,\"error\":\"no_grid\",\"kind\":\"{s}\",\"hits\":[]}}", .{kind}) catch return false;
+        defer alloc.free(json);
+        out.appendSlice(alloc, json) catch return false;
+        return true;
+    }
+
+    // 按锚点支持排序后，对像素相位相近的候选去重，最多保留 6 个真实身份复核。
+    const order = alloc.alloc(usize, cands.items.len) catch return false;
+    defer alloc.free(order);
+    for (order, 0..) |*slot, i| slot.* = i;
+    var oi: usize = 1;
+    while (oi < order.len) : (oi += 1) {
+        const key = order[oi];
+        const key_c = cands.items[key];
+        var j = oi;
+        while (j > 0) {
+            const prev = cands.items[order[j - 1]];
+            if (!gridRankBetter(key_c, prev)) break;
+            order[j] = order[j - 1];
+            j -= 1;
+        }
+        order[j] = key;
+    }
+    var distinct: [max_grid_phase_candidates]usize = undefined;
+    var distinct_len: usize = 0;
+    for (order) |ci| {
+        const cand = cands.items[ci];
+        var separated = true;
+        for (distinct[0..distinct_len]) |di| {
+            if (circularPhaseDiff(cand.phase, cands.items[di].phase, pitch) < grid_phase_separation) {
+                separated = false;
+                break;
+            }
+        }
+        if (!separated) continue;
+        distinct[distinct_len] = ci;
+        distinct_len += 1;
+        if (distinct_len >= max_grid_phase_candidates) break;
+    }
 
     var aw = std.Io.Writer.Allocating.init(alloc);
     defer aw.deinit();
     const w = &aw.writer;
 
     if (is_servants) {
-        var list: std.ArrayList(ServantPageHit) = .empty;
-        defer list.deinit(alloc);
-        var dummy: std.StringHashMap(Observed) = .init(alloc);
-        defer dummy.deinit();
-        pageHits(ctx, &page_scan_db.?, origins, xs, &dummy, &list) catch |err| {
-            ctx.logf("error", "fgo.collection-page-scan: 从者逐格识别失败: {s}", .{@errorName(err)});
-            return false;
-        };
+        var best_list: std.ArrayList(ServantPageHit) = .empty;
+        defer best_list.deinit(alloc);
+        var chosen_origins: []const i32 = cands.items[distinct[0]].origins;
+        var best_sum: f64 = -1;
+        var best_support: usize = 0;
+        var evaluated: usize = 0;
+        for (distinct[0..distinct_len]) |ci| {
+            const cand = cands.items[ci];
+            var tmp: std.ArrayList(ServantPageHit) = .empty;
+            var dummy: std.StringHashMap(Observed) = .init(alloc);
+            defer dummy.deinit();
+            pageHits(ctx, &page_scan_db.?, cand.origins, xs, &dummy, &tmp) catch |err| {
+                tmp.deinit(alloc);
+                ctx.logf("error", "fgo.collection-page-scan: 从者逐格识别失败: {s}", .{@errorName(err)});
+                return false;
+            };
+            var sum: f64 = 0;
+            for (tmp.items) |hit| sum += hit.obs.score;
+            ctx.logf("debug", "fgo.collection-page-scan: 从者相位候选 phase={d} rows={d} support={d} hits={d} sum={d:.2}", .{ cand.phase, cand.rows, cand.support, tmp.items.len, sum });
+            const better = evaluated == 0 or tmp.items.len > best_list.items.len or
+                (tmp.items.len == best_list.items.len and (sum > best_sum or (sum == best_sum and cand.support > best_support)));
+            if (better) {
+                best_list.deinit(alloc);
+                best_list = tmp;
+                tmp = .empty;
+                best_sum = sum;
+                best_support = cand.support;
+                chosen_origins = cand.origins;
+            } else {
+                tmp.deinit(alloc);
+            }
+            evaluated += 1;
+        }
+        ctx.logf("debug", "fgo.collection-page-scan: 从者相位选定 origins[0]={d} hits={d} 候选数={d}", .{ if (chosen_origins.len > 0) chosen_origins[0] else -1, best_list.items.len, evaluated });
         w.writeAll("{\"found\":true,\"kind\":\"servants\",\"origins\":[") catch return false;
-        for (origins, 0..) |oy, oi| {
-            if (oi > 0) w.writeAll(",") catch return false;
+        for (chosen_origins, 0..) |oy, oi2| {
+            if (oi2 > 0) w.writeAll(",") catch return false;
             w.print("{d}", .{oy}) catch return false;
         }
         w.writeAll("],\"hits\":[") catch return false;
-        for (list.items, 0..) |hit, hi| {
+        for (best_list.items, 0..) |hit, hi| {
             if (hi > 0) w.writeAll(",") catch return false;
             const o = hit.obs;
             w.writeAll("{\"id\":\"") catch return false;
@@ -2731,21 +2863,47 @@ pub fn pageScanQuery(ctx: *context.Context, kind: []const u8, layout: []const u8
         return true;
     }
 
-    var list: std.ArrayList(EquipPageHit) = .empty;
-    defer list.deinit(alloc);
-    var dummy: std.StringHashMap(EquipObserved) = .init(alloc);
-    defer dummy.deinit();
-    equipPageHits(ctx, &page_scan_equip_db.?, &page_scan_equip_cache.?, origins, xs, &dummy, &list) catch |err| {
-        ctx.logf("error", "fgo.collection-page-scan: 礼装逐格识别失败: {s}", .{@errorName(err)});
-        return false;
-    };
+    var best_list: std.ArrayList(EquipPageHit) = .empty;
+    defer best_list.deinit(alloc);
+    var chosen_origins: []const i32 = cands.items[distinct[0]].origins;
+    var best_sum: f64 = -1;
+    var best_support: usize = 0;
+    var evaluated: usize = 0;
+    for (distinct[0..distinct_len]) |ci| {
+        const cand = cands.items[ci];
+        var tmp: std.ArrayList(EquipPageHit) = .empty;
+        var dummy: std.StringHashMap(EquipObserved) = .init(alloc);
+        defer dummy.deinit();
+        equipPageHits(ctx, &page_scan_equip_db.?, &page_scan_equip_cache.?, cand.origins, xs, &dummy, &tmp) catch |err| {
+            tmp.deinit(alloc);
+            ctx.logf("error", "fgo.collection-page-scan: 礼装逐格识别失败: {s}", .{@errorName(err)});
+            return false;
+        };
+        var sum: f64 = 0;
+        for (tmp.items) |hit| sum += hit.obs.score;
+        ctx.logf("debug", "fgo.collection-page-scan: 礼装相位候选 phase={d} rows={d} support={d} hits={d} sum={d:.2}", .{ cand.phase, cand.rows, cand.support, tmp.items.len, sum });
+        const better = evaluated == 0 or tmp.items.len > best_list.items.len or
+            (tmp.items.len == best_list.items.len and (sum > best_sum or (sum == best_sum and cand.support > best_support)));
+        if (better) {
+            best_list.deinit(alloc);
+            best_list = tmp;
+            tmp = .empty;
+            best_sum = sum;
+            best_support = cand.support;
+            chosen_origins = cand.origins;
+        } else {
+            tmp.deinit(alloc);
+        }
+        evaluated += 1;
+    }
+    ctx.logf("debug", "fgo.collection-page-scan: 礼装相位选定 origins[0]={d} hits={d} 候选数={d}", .{ if (chosen_origins.len > 0) chosen_origins[0] else -1, best_list.items.len, evaluated });
     w.writeAll("{\"found\":true,\"kind\":\"equips\",\"origins\":[") catch return false;
-    for (origins, 0..) |oy, oi| {
-        if (oi > 0) w.writeAll(",") catch return false;
+    for (chosen_origins, 0..) |oy, oi2| {
+        if (oi2 > 0) w.writeAll(",") catch return false;
         w.print("{d}", .{oy}) catch return false;
     }
     w.writeAll("],\"hits\":[") catch return false;
-    for (list.items, 0..) |hit, hi| {
+    for (best_list.items, 0..) |hit, hi| {
         if (hi > 0) w.writeAll(",") catch return false;
         const o = hit.obs;
         w.writeAll("{\"id\":\"") catch return false;

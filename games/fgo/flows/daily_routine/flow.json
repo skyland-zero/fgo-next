@@ -390,6 +390,7 @@
       "fgo.servant-locate",
       "fgo.equip-locate",
       "fgo.formation-cache",
+      "fgo.mystic-code-ensure",
       "fgo.battle-once",
       "fgo.atlas-locate",
       "fgo.nav-query"

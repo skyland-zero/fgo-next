@@ -3,10 +3,18 @@ import { ToastManager, type ToastEntry } from "nsh/base";
 
 export type ToastTone = "info" | "ok" | "warn" | "error";
 
+export interface ToastAction {
+  label: string;
+  onPress: () => void;
+  /** 点击操作后是否自动关闭该提示，默认 true。 */
+  dismissOnPress?: boolean;
+}
+
 export interface AppToastPayload {
   message: string;
   tone: ToastTone;
   title?: string;
+  action?: ToastAction;
 }
 
 const MAX_VISIBLE_TOASTS = 4;
@@ -59,7 +67,7 @@ function defaultTimeout(tone: ToastTone): number {
 export function pushToast(
   message: string,
   tone: ToastTone = "info",
-  opts?: { id?: string; title?: string; timeout?: number },
+  opts?: { id?: string; title?: string; timeout?: number | null; action?: ToastAction },
 ): void {
   const text = message.trim();
   if (!text) return;
@@ -68,8 +76,13 @@ export function pushToast(
     message: text,
     tone,
     title: opts?.title,
+    action: opts?.action,
   };
-  manager.push(id, payload, { timeout: opts?.timeout ?? defaultTimeout(tone) });
+  const timeout =
+    opts && Object.prototype.hasOwnProperty.call(opts, "timeout")
+      ? opts.timeout
+      : defaultTimeout(tone);
+  manager.push(id, payload, { timeout });
   syncVisible();
   ensureTick();
 }

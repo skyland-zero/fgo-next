@@ -1,4 +1,4 @@
-import { createMotion, Easing, effect, Image, signal, Text, View, type JSX } from "nsh";
+import { effect, Image, signal, Text, View, type JSX } from "nsh";
 import {
   Button,
   Dialog,
@@ -39,7 +39,7 @@ export function StatusBadge(props: {
     <View
       class={`px-1.5 py-0.5 rounded-full items-center justify-center ${BADGE_BG[tone()]} ${props.class ?? ""}`}
     >
-      <Text class={`text-[11.5px] font-normal ${BADGE_TEXT[tone()]}`}>
+      <Text class={`text-[12px] leading-[16px] font-normal ${BADGE_TEXT[tone()]}`}>
         {props.text}
       </Text>
     </View>
@@ -68,7 +68,7 @@ const BTN_VARIANT: Record<ButtonVariant, string> = {
 };
 
 const BTN_TEXT: Record<ButtonVariant, string> = {
-  primary: "text-primary-foreground font-medium",
+  primary: "text-primary-foreground font-semibold",
   secondary: "text-foreground font-normal",
   outline: "text-foreground font-normal",
   destructive: "text-white font-normal",
@@ -76,9 +76,9 @@ const BTN_TEXT: Record<ButtonVariant, string> = {
 };
 
 const BTN_SIZE: Record<ButtonSize, string> = {
-  xs: "h-[24px] px-1.5",
-  sm: "h-7 px-2.5",
-  md: "h-8 px-3",
+  xs: "h-[24px] px-2",
+  sm: "h-[30px] px-2.5",
+  md: "h-[32px] px-3",
 };
 
 export function ActionButton(props: {
@@ -107,7 +107,7 @@ export function ActionButton(props: {
       class={`flex-row items-center justify-center rounded-[6px] transition-all duration-150 ease-out active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-40 disabled:active:scale-100 ${BTN_SIZE[size()]} ${BTN_VARIANT[variant()]} ${props.class ?? ""}`}
     >
       <Text
-        class={`${size() === "xs" ? "text-[12px]" : "text-[12.5px]"} ${BTN_TEXT[variant()]} ${props.textClass ?? ""}`}
+        class={`${size() === "xs" ? "text-[12px] leading-[16px]" : "text-[14px] leading-[20px]"} ${BTN_TEXT[variant()]} ${props.textClass ?? ""}`}
       >
         {props.label}
       </Text>
@@ -135,14 +135,14 @@ export function SettingRow(props: {
   return (
     <View
       tooltip={props.tooltip}
-      class={`flex-row items-center justify-between gap-3 min-h-[38px] ${SETTING_CARD_CLASS}`}
+      class={`flex-row items-center justify-between gap-3 min-h-[40px] ${SETTING_CARD_CLASS}`}
     >
       <View class="flex-1 min-w-0 gap-0.5">
-        <Text class="text-[12.5px] font-normal text-foreground">
+        <Text class="text-[14px] leading-[20px] font-normal text-foreground">
           {props.label}
         </Text>
         <If when={Boolean(props.subtitle)}>
-          <Text class="text-[11.5px] font-normal text-muted-foreground">
+          <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
             {props.subtitle}
           </Text>
         </If>
@@ -189,7 +189,7 @@ export function SegmentedRow(props: {
                 }`}
               >
                 <Text
-                  class={`text-[12px] font-normal ${
+                  class={`text-[12px] leading-[16px] font-normal ${
                     active() ? "text-foreground" : "text-muted-foreground"
                   }`}
                 >
@@ -239,9 +239,9 @@ export function FieldInput(props: {
       scrollbar={false}
       keyboardType={props.numeric ? "numeric" : "default"}
       onChange={(e) => props.onChange?.(e.value)}
-      class={`w-full rounded-[6px] border border-input bg-card px-2.5 text-[12.5px] font-normal text-foreground placeholder:text-muted-foreground transition-colors duration-150 ease-out focus:border-ring disabled:opacity-50 ${
-        props.multiline ? "min-h-[60px] py-1.5" : "h-[28px] py-0.5"
-      } ${props.monospace ? "font-mono text-[11.5px]" : ""}`}
+      class={`w-full rounded-[6px] border border-input bg-card px-2.5 text-[14px] leading-[20px] font-normal text-foreground placeholder:text-muted-foreground transition-colors duration-150 ease-out focus:border-ring disabled:opacity-50 ${
+        props.multiline ? "min-h-[60px] py-1.5" : "h-[32px] py-0.5"
+      } ${props.monospace ? "font-mono text-[12px] leading-[16px]" : ""}`}
       style={{
         lineHeight: props.multiline ? 20 : undefined,
         fontVariant: props.numeric ? ["tabular-nums"] : undefined,
@@ -279,18 +279,18 @@ export function SelectBox(props: {
       popupStartingClass="opacity-0 scale-95 -translate-y-1"
       popupEndingClass="opacity-0 scale-95 -translate-y-1 transition-all duration-100"
       listClass="gap-0.5"
-      itemClass="px-2.5 py-1.5 rounded-[5px] text-[12.5px] font-normal text-popover-foreground transition-colors duration-100 ease-out focus:bg-accent focus:text-accent-foreground selected:bg-accent selected:text-accent-foreground"
+      itemClass="px-2.5 py-1.5 rounded-[5px] text-[14px] leading-[20px] font-normal text-popover-foreground transition-colors duration-100 ease-out focus:bg-accent focus:text-accent-foreground selected:bg-accent selected:text-accent-foreground"
       trigger={
         <View
-          class={`h-[28px] px-2.5 flex-row items-center justify-between gap-1 rounded-[6px] border border-input bg-card hover:bg-black/[0.02] transition-all duration-150 ease-out active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-ring ${props.triggerClass ?? ""}`}
+          class={`h-[32px] px-2.5 flex-row items-center justify-between gap-1 rounded-[6px] border border-input bg-card hover:bg-black/[0.02] transition-all duration-150 ease-out active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-ring ${props.triggerClass ?? ""}`}
         >
           <Text
-            class="text-[12.5px] font-normal text-foreground flex-1"
+            class="text-[14px] leading-[20px] font-normal text-foreground flex-1"
             style={{ numberOfLines: 1 }}
           >
             {currentTitle()}
           </Text>
-          <Text class="text-[11.5px] text-muted-foreground">▾</Text>
+          <Text class="text-[12px] leading-[16px] text-muted-foreground">▾</Text>
         </View>
       }
     />
@@ -309,14 +309,14 @@ export function SwitchRow(props: {
   return (
     <View
       tooltip={props.tooltip}
-      class={`flex-row items-center justify-between gap-3 min-h-[38px] ${SETTING_CARD_CLASS}`}
+      class={`flex-row items-center justify-between gap-3 min-h-[40px] ${SETTING_CARD_CLASS}`}
     >
       <View class="flex-1 min-w-0 gap-0.5">
-        <Text class="text-[12.5px] font-normal text-foreground">
+        <Text class="text-[14px] leading-[20px] font-normal text-foreground">
           {props.label}
         </Text>
         <If when={Boolean(props.subtitle)}>
-          <Text class="text-[11.5px] font-normal text-muted-foreground">
+          <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
             {props.subtitle}
           </Text>
         </If>
@@ -340,6 +340,8 @@ export function SafeImage(props: {
   label: string;
   class: string;
   fallbackSrc?: string;
+  objectFit?: "cover" | "contain";
+  objectPosition?: string;
 }) {
   const stage = signal(0); // 0=主图 1=回退图 2=占位字
   let prevKey = "";
@@ -356,7 +358,7 @@ export function SafeImage(props: {
     <View
       class={`relative items-center justify-center overflow-hidden bg-[#DCEAF9] dark:bg-[#1B2634] ${props.class}`}
     >
-      <Text class="text-[13px] font-medium text-[#2F6EA8] dark:text-[#9CC4EC]">
+      <Text class="text-[14px] leading-[20px] font-semibold text-[#2F6EA8] dark:text-[#9CC4EC]">
         {props.label.slice(0, 2) || "?"}
       </Text>
       <If when={Boolean(currentSrc())}>
@@ -364,7 +366,10 @@ export function SafeImage(props: {
           <Image
             src={currentSrc()}
             class="w-full h-full"
-            style={{ objectFit: "cover" }}
+            style={{
+              objectFit: props.objectFit ?? "cover",
+              ...(props.objectPosition ? { objectPosition: props.objectPosition } : {}),
+            }}
             fadeDuration={0}
             onError={() => stage.set(props.fallbackSrc && stage() === 0 ? 1 : 2)}
           />
@@ -374,29 +379,7 @@ export function SafeImage(props: {
   );
 }
 
-function DialogPanelBody(props: {
-  panelTestID?: string;
-  children?: JSX.Element;
-}) {
-  const panelMotion = createMotion({
-    enter: {
-      keyframes: {
-        opacity: [0, 1],
-        scale: [0.96, 1],
-        translateY: [6, 0],
-      },
-      duration: 170,
-      easing: Easing.out(Easing.cubic),
-    },
-  });
-  return (
-    <View testID={props.panelTestID} style={panelMotion.style}>
-      {props.children}
-    </View>
-  );
-}
-
-/** 居中模态弹框基础壳：保证桌面/Web 所有自定义 Dialog 在视口正中显示并带点击遮罩关闭。 */
+/** 居中模态弹框基础壳：使用 NSH 内置 Dialog 动画（fade），避免额外缩放动画在内容更新时闪动。 */
 export function CenteredDialog(props: {
   open: boolean;
   onOpenChange?: (e: { open: boolean; reason: DialogChangeReason }) => void;
@@ -419,9 +402,7 @@ export function CenteredDialog(props: {
       class={`m-auto max-w-[92%] ${(props.class ?? "").includes("w-[") ? props.class : "w-[420px] " + (props.class ?? "")} bg-card border border-border rounded-[10px] shadow-xl overflow-hidden`}
     >
       <If when={props.open}>
-        <DialogPanelBody panelTestID={props.panelTestID}>
-          {props.children}
-        </DialogPanelBody>
+        <View testID={props.panelTestID}>{props.children}</View>
       </If>
     </Dialog>
   );

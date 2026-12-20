@@ -26,17 +26,17 @@ function TaskNavRow(props: { task: MockTaskMeta; testPrefix?: string }) {
       accessibilityLabel={props.task.name}
       selected={isSelected()}
       onPress={() => selectTask(props.task.id)}
-      class={`w-full min-h-[26px] pr-1.5 pl-[28px] py-0.5 rounded-[7px] flex-row items-center justify-between gap-1.5 transition-all duration-150 ease-out active:scale-[0.985] ${
+      class={`w-full min-h-[28px] pr-1.5 pl-[28px] py-0.5 rounded-[7px] flex-row items-center justify-between gap-1.5 transition-all duration-150 ease-out active:scale-[0.985] ${
         isSelected()
           ? "bg-[#0067C0]/[0.12] dark:bg-[#3B82F6]/[0.2]"
           : "bg-transparent hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
       }`}
     >
       <Text
-        class={`text-[12px] flex-1 min-w-0 ${
+        class={`text-[14px] leading-[20px] flex-1 min-w-0 ${
           isSelected()
-            ? "font-medium text-[#005A9E] dark:text-[#93C5FD]"
-            : "font-normal text-[#4B5563] dark:text-foreground/80"
+            ? "font-semibold text-[#005A9E] dark:text-[#93C5FD]"
+            : "font-normal text-[#374151] dark:text-foreground/85"
         }`}
         style={{ numberOfLines: 1 }}
       >
@@ -46,7 +46,7 @@ function TaskNavRow(props: { task: MockTaskMeta; testPrefix?: string }) {
       <If when={isActiveRun()}>
         <View class="flex-row items-center gap-1 shrink-0">
           <View class="size-1.5 rounded-full bg-[#16A34A]" />
-          <Text class="text-[11px] font-normal text-primary">运行中</Text>
+          <Text class="text-[12px] leading-[16px] font-normal text-primary">运行中</Text>
         </View>
       </If>
     </Button>
@@ -190,7 +190,7 @@ function NavGlyph(props: { kind: NavGlyphKind; active?: boolean }) {
 function NavChevron(props: { open: boolean }) {
   return (
     <Text
-      class={`w-3 text-center text-[11px] text-muted-foreground transition-transform duration-150 ease-out ${
+      class={`w-3 text-center text-[12px] leading-[16px] text-muted-foreground transition-transform duration-150 ease-out ${
         props.open ? "rotate-90" : "rotate-0"
       }`}
     >
@@ -242,7 +242,7 @@ export function TaskSidebar() {
           value={searchQuery()}
           placeholder="搜索任务…"
           onChange={(e) => searchQuery.set(e.value)}
-          class="h-[28px] px-2 rounded-[6px] border border-black/[0.06] dark:border-white/[0.08] bg-white/55 dark:bg-white/[0.06] text-[12px] text-foreground placeholder:text-muted-foreground transition-colors duration-150 ease-out focus:bg-white/85 dark:focus:bg-white/[0.1] focus:border-ring"
+          class="h-[32px] px-2.5 rounded-[6px] border border-black/[0.06] dark:border-white/[0.08] bg-white/55 dark:bg-white/[0.06] text-[14px] leading-[20px] text-foreground placeholder:text-muted-foreground transition-colors duration-150 ease-out focus:bg-white/85 dark:focus:bg-white/[0.1] focus:border-ring"
         />
       </View>
 
@@ -254,7 +254,7 @@ export function TaskSidebar() {
             accessibilityLabel="首页"
             selected={isHomeSelected()}
             onPress={() => selectHome()}
-            class={`w-full min-h-[28px] pl-2 pr-1.5 py-0.5 rounded-[7px] flex-row items-center justify-between gap-1 transition-all duration-150 ease-out active:scale-[0.985] ${
+            class={`w-full min-h-[32px] pl-2 pr-1.5 py-0.5 rounded-[7px] flex-row items-center justify-between gap-1 transition-all duration-150 ease-out active:scale-[0.985] ${
               isHomeSelected()
                 ? "bg-[#0067C0]/[0.12] dark:bg-[#3B82F6]/[0.2]"
                 : "bg-transparent hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
@@ -263,10 +263,10 @@ export function TaskSidebar() {
             <View class="flex-1 flex-row items-center gap-1.5">
               <NavGlyph kind="home" active={isHomeSelected()} />
               <Text
-                class={`text-[12.5px] font-medium flex-1 ${
+                class={`text-[14px] leading-[20px] flex-1 ${
                   isHomeSelected()
-                    ? "text-[#005A9E] dark:text-[#93C5FD]"
-                    : "text-[#4B5563] dark:text-foreground/85"
+                    ? "font-semibold text-[#005A9E] dark:text-[#93C5FD]"
+                    : "font-normal text-[#374151] dark:text-foreground/85"
                 }`}
                 style={{ numberOfLines: 1 }}
               >
@@ -282,7 +282,7 @@ export function TaskSidebar() {
             accessibilityLabel="编队"
             selected={isFormationSelected()}
             onPress={() => selectFormation()}
-            class={`w-full min-h-[28px] pl-2 pr-1.5 py-0.5 rounded-[7px] flex-row items-center justify-between gap-1 transition-all duration-150 ease-out active:scale-[0.985] ${
+            class={`w-full min-h-[32px] pl-2 pr-1.5 py-0.5 rounded-[7px] flex-row items-center justify-between gap-1 transition-all duration-150 ease-out active:scale-[0.985] ${
               isFormationSelected()
                 ? "bg-[#0067C0]/[0.12] dark:bg-[#3B82F6]/[0.2]"
                 : "bg-transparent hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
@@ -291,10 +291,10 @@ export function TaskSidebar() {
             <View class="flex-1 flex-row items-center gap-1.5">
               <NavGlyph kind="formation" active={isFormationSelected()} />
               <Text
-                class={`text-[12.5px] font-medium flex-1 ${
+                class={`text-[14px] leading-[20px] flex-1 ${
                   isFormationSelected()
-                    ? "text-[#005A9E] dark:text-[#93C5FD]"
-                    : "text-[#4B5563] dark:text-foreground/85"
+                    ? "font-semibold text-[#005A9E] dark:text-[#93C5FD]"
+                    : "font-normal text-[#374151] dark:text-foreground/85"
                 }`}
                 style={{ numberOfLines: 1 }}
               >
@@ -313,18 +313,18 @@ export function TaskSidebar() {
                 const first = pinnedTasks()[0];
                 if (first) selectTask(first.id);
               }}
-              class="w-full min-h-[28px] pl-2 pr-1 py-0.5 rounded-[6px] flex-row items-center justify-between hover:bg-black/[0.04] transition-colors duration-150 ease-out active:scale-[0.99]"
+              class="w-full min-h-[32px] pl-2 pr-1 py-0.5 rounded-[6px] flex-row items-center justify-between hover:bg-black/[0.04] transition-colors duration-150 ease-out active:scale-[0.99]"
             >
               <View class="flex-row items-center gap-1.5">
                 <NavGlyph kind="pinned" />
-                <Text class="text-[12.5px] font-medium text-foreground">
+                <Text class="text-[14px] leading-[20px] font-semibold text-foreground">
                   常用
                 </Text>
               </View>
               <View class="flex-row items-center gap-1">
                 <View class="px-1.5 rounded-full bg-black/[0.045] dark:bg-white/[0.08]">
                   <Text
-                    class="text-[10.5px] font-normal text-muted-foreground"
+                    class="text-[12px] leading-[16px] font-normal text-muted-foreground"
                     style={{ fontVariant: ["tabular-nums"] }}
                   >
                     {pinnedTasks().length}
@@ -364,18 +364,18 @@ export function TaskSidebar() {
                     accessibilityLabel={`折叠或展开 ${groupName()}`}
                     accessibilityState={{ expanded: !isCollapsed() }}
                     onPress={() => toggleGroupCollapsed(groupName())}
-                    class="w-full min-h-[28px] pl-2 pr-1 py-0.5 rounded-[6px] flex-row items-center justify-between hover:bg-black/[0.04] transition-colors duration-150 ease-out active:scale-[0.99]"
+                    class="w-full min-h-[32px] pl-2 pr-1 py-0.5 rounded-[6px] flex-row items-center justify-between hover:bg-black/[0.04] transition-colors duration-150 ease-out active:scale-[0.99]"
                   >
                     <View class="flex-row items-center gap-1.5">
                       <NavGlyph kind={GROUP_GLYPH[groupName()] ?? "other"} />
-                      <Text class="text-[12.5px] font-medium text-foreground">
+                      <Text class="text-[14px] leading-[20px] font-semibold text-foreground">
                         {groupName()}
                       </Text>
                     </View>
                     <View class="flex-row items-center gap-1">
                       <View class="px-1.5 rounded-full bg-black/[0.045] dark:bg-white/[0.08]">
                         <Text
-                          class="text-[10.5px] font-normal text-muted-foreground"
+                          class="text-[12px] leading-[16px] font-normal text-muted-foreground"
                           style={{ fontVariant: ["tabular-nums"] }}
                         >
                           {groupItems().length}
@@ -392,7 +392,7 @@ export function TaskSidebar() {
 
         <If when={!showHomeNav() && !showFormationNav() && filteredTasks().length === 0}>
           <View class="py-8 px-3 items-center justify-center">
-            <Text class="text-[13px] text-muted-foreground">
+            <Text class="text-[14px] leading-[20px] text-muted-foreground">
               没有匹配的任务
             </Text>
           </View>
@@ -406,7 +406,7 @@ export function TaskSidebar() {
           accessibilityLabel="设置"
           selected={isSettingsSelected()}
           onPress={() => selectSettings()}
-          class={`w-full min-h-[28px] pl-2 pr-1.5 py-0.5 rounded-[7px] flex-row items-center gap-1.5 transition-all duration-150 ease-out active:scale-[0.985] ${
+          class={`w-full min-h-[32px] pl-2 pr-1.5 py-0.5 rounded-[7px] flex-row items-center gap-1.5 transition-all duration-150 ease-out active:scale-[0.985] ${
             isSettingsSelected()
               ? "bg-[#0067C0]/[0.12] dark:bg-[#3B82F6]/[0.2]"
               : "bg-transparent hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
@@ -414,10 +414,10 @@ export function TaskSidebar() {
         >
           <NavGlyph kind="settings" active={isSettingsSelected()} />
           <Text
-            class={`text-[12.5px] font-medium flex-1 ${
+            class={`text-[14px] leading-[20px] flex-1 ${
               isSettingsSelected()
-                ? "text-[#005A9E] dark:text-[#93C5FD]"
-                : "text-[#4B5563] dark:text-foreground/85"
+                ? "font-semibold text-[#005A9E] dark:text-[#93C5FD]"
+                : "font-normal text-[#374151] dark:text-foreground/85"
             }`}
             style={{ numberOfLines: 1 }}
           >

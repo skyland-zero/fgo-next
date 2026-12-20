@@ -1,5 +1,10 @@
 import type { FlowContext, NativeHit, Rect } from "../../types/fgo";
-import { onFormationConfirmPage, prepareFormation, type PrepareFormationOptions } from "./formation";
+import {
+  onFormationConfirmPage,
+  prepareFormation,
+  resolveFormationSupport,
+  type PrepareFormationOptions,
+} from "./formation";
 import { dismissSafePopups } from "./popup";
 import { isSettleLike } from "./settle";
 
@@ -39,6 +44,7 @@ export interface QuestBattleOptions {
   readonly appleKind?: number;
   readonly supportTemplate?: string;
   readonly supportServantId?: number;
+  readonly supportEquipId?: string;
   readonly forceNpc?: boolean;
   readonly maxRefresh?: number;
   readonly timeoutMs?: number;
@@ -70,6 +76,8 @@ interface SupportLocateResp {
   skills_ten?: number;
   ce_name?: string;
   ce_mlb?: boolean;
+  servant_match?: boolean;
+  equip_match?: boolean;
   active_tab: number | null;
   preferred_tabs: number[];
   hitId?: number;
@@ -115,30 +123,68 @@ function switchSupportTab(ctx: FlowContext, tabIdx: number): void {
   ctx.refresh();
 }
 
-function pickSupportOnce(ctx: FlowContext, opts: QuestBattleOptions): { picked: boolean; forcedNpc: boolean } {
-  const first = ctx.callNative(
-    "fgo.support-locate",
-    JSON.stringify({
-      template: opts.supportTemplate || "",
-      servant_id: opts.supportServantId || 0,
-      force_npc: opts.forceNpc === true,
-      reuse_frame: true,
-    }),
-  ) as SupportLocateResp | null;
+function isExactSupportMatch(
+  resp: SupportLocateResp,
+  wantServant: boolean,
+  wantEquip: boolean,
+): boolean {
+  if (!resp.found || typeof resp.hitId !== "number") return false;
+  if (resp.kind === "npc" || resp.kind === "guest_npc" || resp.kind === "template") return true;
+  if (resp.kind === "servant_equip") return true;
+  if (wantServant && !wantEquip && resp.kind === "servant_id") return true;
+  if (!wantServant && wantEquip && resp.kind === "equip_id") return true;
+  return false;
+}
+
+function supportLocatePayload(
+  opts: QuestBattleOptions,
+  effectiveServantId: number,
+  effectiveEquipId: string,
+): string {
+  return JSON.stringify({
+    template: opts.supportTemplate || "",
+    servant_id: effectiveServantId,
+    equip_id: effectiveEquipId,
+    force_npc: opts.forceNpc === true,
+    reuse_frame: true,
+  });
+}
+
+function manualFallbackRank(resp: SupportLocateResp): number {
+  if (resp.kind === "servant_equip") return 3;
+  if (resp.servant_match || resp.kind === "servant_id") return 2;
+  if (resp.equip_match || resp.kind === "equip_id") return 1;
+  return 0;
+}
+
+function pickSupportOnce(
+  ctx: FlowContext,
+  opts: QuestBattleOptions,
+  effectiveServantId: number,
+  effectiveEquipId: string,
+): { picked: boolean; forcedNpc: boolean } {
+  const wantServant = effectiveServantId > 0;
+  const wantEquip = effectiveEquipId.length > 0;
+  const wantManual = wantServant || wantEquip;
+  const payload = supportLocatePayload(opts, effectiveServantId, effectiveEquipId);
+
+  const first = ctx.callNative("fgo.support-locate", payload) as SupportLocateResp | null;
   if (!first) return { picked: false, forcedNpc: false };
-  if (first.found && typeof first.hitId === "number") {
-    if (first.kind === "npc" || first.kind === "guest_npc" || first.kind === "template" || first.kind === "servant_id") {
-      ctx.log("info", `quest_prep: 助战命中 ${first.kind}${first.name ? ` (${first.name})` : ""}`);
-      ctx.tapHit({ id: first.hitId } as NativeHit);
-      ctx.sleep(300);
-      return { picked: true, forcedNpc: first.kind === "npc" || first.kind === "guest_npc" };
-    }
+  if (isExactSupportMatch(first, wantServant, wantEquip)) {
+    ctx.log(
+      "info",
+      `quest_prep: 助战命中 ${first.kind}${first.name ? ` (${first.name})` : ""}${first.ce_name ? ` + ${first.ce_name}` : ""}`,
+    );
+    ctx.tapHit({ id: first.hitId! } as NativeHit);
+    ctx.sleep(300);
+    return { picked: true, forcedNpc: first.kind === "npc" || first.kind === "guest_npc" };
   }
   if (!first.has_ref) return { picked: false, forcedNpc: false };
 
   const tabs = first.preferred_tabs.length > 0 ? first.preferred_tabs : [first.active_tab ?? 0];
+  let bestRank = first.found ? manualFallbackRank(first) : -1;
   let bestScore = first.found ? first.score : -1;
-  let bestTab = first.active_tab;
+  let bestTab = first.found ? first.active_tab : null;
   let bestHit = first.found ? first.hitId : undefined;
 
   for (let ti = 0; ti < tabs.length && !ctx.cancelled(); ti++) {
@@ -146,23 +192,26 @@ function pickSupportOnce(ctx: FlowContext, opts: QuestBattleOptions): { picked: 
     if (ti > 0 || tab !== first.active_tab) switchSupportTab(ctx, tab);
     const maxSwipes = ti <= 1 ? 1 : 0;
     for (let sw = 0; sw <= maxSwipes && !ctx.cancelled(); sw++) {
-      const resp = ctx.callNative(
-        "fgo.support-locate",
-        JSON.stringify({
-          template: opts.supportTemplate || "",
-          servant_id: opts.supportServantId || 0,
-          force_npc: opts.forceNpc === true,
-          reuse_frame: true,
-        }),
-      ) as SupportLocateResp | null;
+      const resp = ctx.callNative("fgo.support-locate", payload) as SupportLocateResp | null;
       if (resp && resp.found && typeof resp.hitId === "number") {
-        if (resp.score >= 165 || resp.kind === "npc" || resp.kind === "guest_npc") {
-          ctx.log("info", `quest_prep: 智能助战命中「${resp.name ?? resp.kind}」分=${resp.score}`);
+        if (isExactSupportMatch(resp, wantServant, wantEquip)) {
+          ctx.log(
+            "info",
+            `quest_prep: 助战定向命中 ${resp.kind}${resp.name ? ` (${resp.name})` : ""}${resp.ce_name ? ` + ${resp.ce_name}` : ""}`,
+          );
           ctx.tapHit({ id: resp.hitId } as NativeHit);
           ctx.sleep(300);
           return { picked: true, forcedNpc: resp.kind === "npc" || resp.kind === "guest_npc" };
         }
-        if (resp.score > bestScore) {
+        if (!wantManual && resp.score >= 165) {
+          ctx.log("info", `quest_prep: 智能助战命中「${resp.name ?? resp.kind}」分=${resp.score}`);
+          ctx.tapHit({ id: resp.hitId } as NativeHit);
+          ctx.sleep(300);
+          return { picked: true, forcedNpc: false };
+        }
+        const rank = manualFallbackRank(resp);
+        if (rank > bestRank || (rank === bestRank && resp.score > bestScore)) {
+          bestRank = rank;
           bestScore = resp.score;
           bestTab = tab;
           bestHit = resp.hitId;
@@ -179,17 +228,12 @@ function pickSupportOnce(ctx: FlowContext, opts: QuestBattleOptions): { picked: 
   // 切回最佳 tab 重扫当前帧并点击新鲜 hitId（绝不点击过期坐标）
   if (bestTab !== null) {
     switchSupportTab(ctx, bestTab);
-    const live = ctx.callNative(
-      "fgo.support-locate",
-      JSON.stringify({
-        template: opts.supportTemplate || "",
-        servant_id: opts.supportServantId || 0,
-        force_npc: opts.forceNpc === true,
-        reuse_frame: true,
-      }),
-    ) as SupportLocateResp | null;
+    const live = ctx.callNative("fgo.support-locate", payload) as SupportLocateResp | null;
     if (live && live.found && typeof live.hitId === "number") {
-      ctx.log("info", `quest_prep: 择优助战「${live.name ?? live.kind}」分=${live.score}`);
+      ctx.log(
+        "info",
+        `quest_prep: ${wantManual ? "助战降级择优" : "择优助战"}「${live.name ?? live.kind}」${live.ce_name ? ` + ${live.ce_name}` : ""} 分=${live.score}`,
+      );
       ctx.tapHit({ id: live.hitId } as NativeHit);
       ctx.sleep(300);
       return { picked: true, forcedNpc: live.kind === "npc" || live.kind === "guest_npc" };
@@ -220,6 +264,30 @@ export function runQuestBattleTS(ctx: FlowContext, opts: QuestBattleOptions): Qu
   let beforeBattleDone = false;
   let beginTaps = 0;
   const deadline = Date.now() + timeoutMs;
+
+  let effectiveSupportServantId = opts.supportServantId || 0;
+  let effectiveSupportEquipId = (opts.supportEquipId ?? "").trim();
+  if (
+    effectiveSupportServantId <= 0 &&
+    !effectiveSupportEquipId &&
+    !opts.supportTemplate &&
+    !opts.forceNpc &&
+    opts.formationMode &&
+    opts.formationMode !== "builtin"
+  ) {
+    const spec = resolveFormationSupport(ctx, {
+      mode: opts.formationMode,
+      formationId: opts.formationId,
+    });
+    if (spec) {
+      effectiveSupportServantId = spec.servantId;
+      effectiveSupportEquipId = spec.equipId;
+      ctx.log(
+        "info",
+        `quest_prep: 从编队读取助战配置 servant_id=${effectiveSupportServantId} equip_id=${effectiveSupportEquipId || "-"}`,
+      );
+    }
+  }
 
   const isNonSettle = (c: FlowContext): boolean => isSupportPage(c) || onFormationConfirmPage(c) || isBattlePage(c);
 
@@ -252,7 +320,7 @@ export function runQuestBattleTS(ctx: FlowContext, opts: QuestBattleOptions): Qu
       continue;
     }
     if (isSupportPage(ctx)) {
-      const sp = pickSupportOnce(ctx, opts);
+      const sp = pickSupportOnce(ctx, opts, effectiveSupportServantId, effectiveSupportEquipId);
       if (sp.picked) {
         if (sp.forcedNpc) forcedNpc = true;
         ctx.sleep(500);

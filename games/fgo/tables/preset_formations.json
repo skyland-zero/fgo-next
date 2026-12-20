@@ -1,0 +1,1029 @@
+{
+  "version": 1,
+  "presets": [
+    {
+      "id": "buster-morgan-koyans-oberon",
+      "name": "双杀狐奥 · 摩根 3T 泛用",
+      "category": "farm",
+      "color": "buster",
+      "source": "Mooncell / 社区常用",
+      "tags": ["3T", "红卡", "换人", "90++", "泛用"],
+      "summary": "经典红卡爆破体系，狂阶泛用压制多数周回与 90++ 副本。",
+      "requirements": "摩根建议 2 宝+ 且被动 2 满；双光之高扬斯卡娅建议 310；奥伯龙建议 310；决战服。",
+      "guide": "W1/W2 摩根与双杀狐交充能及魔放清面；W3 换入奥伯龙补满 NP 与红放/宝具威力收尾。",
+      "cost_hint": 108,
+      "swap_required": true,
+      "no_support": false,
+      "mystic_code_id": 210,
+      "slots": [
+        { "servant_id": "704000", "equip_id": "9400480", "support": false },
+        { "servant_id": "604200", "equip_id": "9403520", "support": false },
+        { "servant_id": "604200", "equip_id": "9403520", "support": true },
+        { "servant_id": "2800100", "equip_id": "9403520", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false }
+      ],
+      "battle": {
+        "profile": "fast",
+        "target_mode": "auto",
+        "no_wave_hold": true,
+        "sync_buff_with_np": true,
+        "prefer_same_color_chain": false,
+        "prefer_arts_charge": false,
+        "protect_support": false,
+        "allow_support_np": false,
+        "swap_support_id": 316,
+        "swap_min_stage": 3
+      }
+    },
+    {
+      "id": "buster-kuku-koyans-oberon",
+      "name": "双杀狐奥 · 库库尔坎 3T 爆发",
+      "category": "farm",
+      "color": "buster",
+      "source": "Mooncell / AppMedia",
+      "tags": ["3T", "红卡", "换人", "90++", "高火力"],
+      "summary": "超一线红卡光炮爆发队，高血量 90++ 三面首选。",
+      "requirements": "库库尔坎建议 2 宝+ 且被动 2 满；杀狐/奥伯龙建议 310；黑之圣杯（未满破可换白杯或 50NP 礼装）。",
+      "guide": "前两面依靠杀狐减 CD 与星爆稳定清场；终面换入奥伯龙提供 70NP 与宝具翻倍收尾。",
+      "cost_hint": 108,
+      "swap_required": true,
+      "no_support": false,
+      "mystic_code_id": 210,
+      "slots": [
+        { "servant_id": "2501100", "equip_id": "9400480", "support": false },
+        { "servant_id": "604200", "equip_id": "9403520", "support": false },
+        { "servant_id": "604200", "equip_id": "9403520", "support": true },
+        { "servant_id": "2800100", "equip_id": "9403520", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false }
+      ],
+      "battle": {
+        "profile": "fast",
+        "target_mode": "auto",
+        "no_wave_hold": true,
+        "sync_buff_with_np": true,
+        "swap_support_id": 316,
+        "swap_min_stage": 3
+      }
+    },
+    {
+      "id": "buster-arjuna-koyans-oberon",
+      "name": "双杀狐奥 · 狂周那 3T 特攻",
+      "category": "farm",
+      "color": "buster",
+      "source": "NGA / Mooncell",
+      "tags": ["3T", "红卡", "换人", "特攻", "泛用"],
+      "summary": "弱体特攻稳定高伤，红卡宝具带降红耐，克制面极广。",
+      "requirements": "狂周那建议 2 宝+ 且被动 2 满；配 50NP 礼装（如圣夜晚餐/黄金相扑）也可稳 3T。",
+      "guide": "利用杀狐充能与减 CD 实现狂周那三连发，W3 换入奥伯龙补 NP 与决战服加攻。",
+      "cost_hint": 108,
+      "swap_required": true,
+      "no_support": false,
+      "mystic_code_id": 210,
+      "slots": [
+        { "servant_id": "703300", "equip_id": "9402090", "support": false },
+        { "servant_id": "604200", "equip_id": "9403520", "support": false },
+        { "servant_id": "604200", "equip_id": "9403520", "support": true },
+        { "servant_id": "2800100", "equip_id": "9403520", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false }
+      ],
+      "battle": {
+        "profile": "fast",
+        "target_mode": "auto",
+        "no_wave_hold": true,
+        "sync_buff_with_np": true,
+        "swap_support_id": 316,
+        "swap_min_stage": 3
+      }
+    },
+    {
+      "id": "buster-melusine-koyans-oberon",
+      "name": "双杀狐奥 · 妖兰 3T 黑杯",
+      "category": "farm",
+      "color": "buster",
+      "source": "Mooncell / AppMedia",
+      "tags": ["3T", "红卡", "换人", "黑杯", "弓本"],
+      "summary": "妖精骑士兰斯洛特 3 技能变身红光炮，弓本及 1/1/1 混合本利器。",
+      "requirements": "妖兰建议 2 宝+ 且 1/3 技能点满；黑之圣杯最佳（可换白杯）。",
+      "guide": "W1 单体或直接 3 技能变身光炮；W2/W3 依靠杀狐减 CD 与奥伯龙 70NP 收尾。",
+      "cost_hint": 108,
+      "swap_required": true,
+      "no_support": false,
+      "mystic_code_id": 210,
+      "slots": [
+        { "servant_id": "304800", "equip_id": "9400480", "support": false },
+        { "servant_id": "604200", "equip_id": "9403520", "support": false },
+        { "servant_id": "604200", "equip_id": "9403520", "support": true },
+        { "servant_id": "2800100", "equip_id": "9403520", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false }
+      ],
+      "battle": {
+        "profile": "fast",
+        "target_mode": "auto",
+        "no_wave_hold": true,
+        "sync_buff_with_np": true,
+        "swap_support_id": 316,
+        "swap_min_stage": 3
+      }
+    },
+    {
+      "id": "buster-arc-double-koyan",
+      "name": "双杀狐 · 爱尔奎特 不换人 3T",
+      "category": "farm",
+      "color": "buster",
+      "source": "NGA / 社区常用",
+      "tags": ["3T", "红卡", "不换人", "5加成", "泛用"],
+      "summary": "自带 100NP 充能，免换人极速连发，混沌特攻伤害突出。",
+      "requirements": "Archetype：Earth 建议 2 宝+ 且 2 技能满；礼装可自由带黑杯或活动加成。",
+      "guide": "全程不换人，依赖自带 100NP 与双杀狐减 CD/充能直接三面连发，极地服增伤。",
+      "cost_hint": 92,
+      "swap_required": false,
+      "no_support": false,
+      "mystic_code_id": 110,
+      "slots": [
+        { "servant_id": "2300500", "equip_id": "9400480", "support": false },
+        { "servant_id": "604200", "equip_id": "9403520", "support": false },
+        { "servant_id": "604200", "equip_id": "9403520", "support": true },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false }
+      ],
+      "battle": {
+        "profile": "fast",
+        "target_mode": "auto",
+        "no_wave_hold": true,
+        "sync_buff_with_np": true
+      }
+    },
+    {
+      "id": "buster-tonelico-koyans-oberon",
+      "name": "双杀狐奥 · 雨之魔女梣 3T",
+      "category": "farm",
+      "color": "buster",
+      "source": "Mooncell / 社区常用",
+      "tags": ["3T", "红卡", "换人", "杀本", "多核"],
+      "summary": "自带全体 50NP 与高额黑杯相性，兼具单核与多核潜力的术阶红炮。",
+      "requirements": "梣建议 2 宝+ 且技能 1/3 满级；配 50NP 礼装或黑杯（按敌面血量选）。",
+      "guide": "利用杀狐减 CD 与梣自身充能连发；W3 换入奥伯龙补 NP 与终盘爆发。",
+      "cost_hint": 108,
+      "swap_required": true,
+      "no_support": false,
+      "mystic_code_id": 210,
+      "slots": [
+        { "servant_id": "505300", "equip_id": "9400480", "support": false },
+        { "servant_id": "604200", "equip_id": "9403520", "support": false },
+        { "servant_id": "604200", "equip_id": "9403520", "support": true },
+        { "servant_id": "2800100", "equip_id": "9403520", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false }
+      ],
+      "battle": {
+        "profile": "fast",
+        "target_mode": "auto",
+        "no_wave_hold": true,
+        "sync_buff_with_np": true,
+        "swap_support_id": 316,
+        "swap_min_stage": 3
+      }
+    },
+    {
+      "id": "buster-multi-morgan-tonelico",
+      "name": "摩根梣双核 · 90++ 变形本",
+      "category": "farm",
+      "color": "buster",
+      "source": "NGA / AppMedia",
+      "tags": ["3T", "红卡", "多核", "换人", "90++"],
+      "summary": "摩根+梣经典双核配合，互吃群充与 Buff，轻松应付 1/1/3 等变形本。",
+      "requirements": "摩根与梣建议 2 宝+、被动 2 满；杀狐建议 310；奥伯龙建议 310。",
+      "guide": "W1/W2 由摩根与梣交替宝具并互相充能，W3 换入奥伯龙补刀终盘高血主怪。",
+      "cost_hint": 112,
+      "swap_required": true,
+      "no_support": false,
+      "mystic_code_id": 210,
+      "slots": [
+        { "servant_id": "704000", "equip_id": "9402090", "support": false },
+        { "servant_id": "505300", "equip_id": "9400480", "support": false },
+        { "servant_id": "604200", "equip_id": "9403520", "support": true },
+        { "servant_id": "2800100", "equip_id": "9403520", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false }
+      ],
+      "battle": {
+        "profile": "fast",
+        "target_mode": "auto",
+        "no_wave_hold": true,
+        "sync_buff_with_np": true,
+        "swap_support_id": 316,
+        "swap_min_stage": 3
+      }
+    },
+    {
+      "id": "buster-u-olga-koyans-oberon",
+      "name": "双杀狐奥 · U-奥尔加玛丽 90++",
+      "category": "farm",
+      "color": "buster",
+      "source": "AppMedia / 社区常用",
+      "tags": ["3T", "红卡", "换人", "90++", "高难向"],
+      "summary": "超规格红卡全体输出与自充暴击兼备，兼顾高难与畸形周回。",
+      "requirements": "U-奥尔加玛丽建议 2 宝+；双杀狐 310；奥伯龙 310。",
+      "guide": "利用高额自充与杀狐充能/暴击压制前两面，W3 奥伯龙收尾。",
+      "cost_hint": 108,
+      "swap_required": true,
+      "no_support": false,
+      "mystic_code_id": 210,
+      "slots": [
+        { "servant_id": "4000100", "equip_id": "9400480", "support": false },
+        { "servant_id": "604200", "equip_id": "9403520", "support": false },
+        { "servant_id": "604200", "equip_id": "9403520", "support": true },
+        { "servant_id": "2800100", "equip_id": "9403520", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false }
+      ],
+      "battle": {
+        "profile": "fast",
+        "target_mode": "auto",
+        "no_wave_hold": true,
+        "sync_buff_with_np": true,
+        "swap_support_id": 316,
+        "swap_min_stage": 3
+      }
+    },
+    {
+      "id": "buster-ciel-koyans-oberon",
+      "name": "双杀狐奥 · C.I.E.L 暴击爆破",
+      "category": "farm",
+      "color": "buster",
+      "source": "AppMedia / NGA",
+      "tags": ["3T", "红卡", "暴击", "换人", "90++"],
+      "summary": "锁卡红暴与单体高伤宝具结合，专治 1/1/1 与超高血单体关底。",
+      "requirements": "C.I.E.L 建议 2 宝+ 且 3 技能满；黑之圣杯最佳。",
+      "guide": "优先打出 C.I.E.L 红卡暴击链清面，终面配合杀狐与奥伯龙爆发收割。",
+      "cost_hint": 108,
+      "swap_required": true,
+      "no_support": false,
+      "mystic_code_id": 210,
+      "slots": [
+        { "servant_id": "2300900", "equip_id": "9400480", "support": false },
+        { "servant_id": "604200", "equip_id": "9403520", "support": false },
+        { "servant_id": "604200", "equip_id": "9403520", "support": true },
+        { "servant_id": "2800100", "equip_id": "9403520", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false }
+      ],
+      "battle": {
+        "profile": "fast",
+        "target_mode": "focus_boss_first",
+        "no_wave_hold": true,
+        "sync_buff_with_np": true,
+        "swap_support_id": 316,
+        "swap_min_stage": 3
+      }
+    },
+    {
+      "id": "arts-sibuki-double-castoria",
+      "name": "双C呆 · 水伊吹 不换人 3T",
+      "category": "farm",
+      "color": "arts",
+      "source": "Mooncell / 社区常用",
+      "tags": ["3T", "蓝卡", "不换人", "黑杯", "泛用"],
+      "summary": "蓝卡周回天花板之一，狂阶泛用+地之力特攻，不换人极速三连。",
+      "requirements": "水伊吹建议 2 宝+；双 C 呆建议 310；带黑之圣杯或 50NP 活动加成礼装。",
+      "guide": "双 C 呆开满 Buff 直接三面连发，极地服/迦勒底服补终面伤害。",
+      "cost_hint": 92,
+      "swap_required": false,
+      "no_support": false,
+      "mystic_code_id": 110,
+      "slots": [
+        { "servant_id": "704300", "equip_id": "9400480", "support": false },
+        { "servant_id": "504500", "equip_id": "9403520", "support": false },
+        { "servant_id": "504500", "equip_id": "9403520", "support": true },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false }
+      ],
+      "battle": {
+        "profile": "fast",
+        "target_mode": "auto",
+        "no_wave_hold": true,
+        "prefer_arts_charge": true,
+        "sync_buff_with_np": true
+      }
+    },
+    {
+      "id": "arts-sibuki-castoria-oberon",
+      "name": "双C呆奥 · 水伊吹 90++ 3T",
+      "category": "farm",
+      "color": "arts",
+      "source": "Mooncell / NGA",
+      "tags": ["3T", "蓝卡", "换人", "90++", "黑杯"],
+      "summary": "蓝卡最强上限配置，面对低回收变形本与百万血关底依然稳定。",
+      "requirements": "水伊吹建议 2 宝+ 且被动 2 满；双 C 呆与奥伯龙 310；决战服。",
+      "guide": "W1/W2 吃双 C 呆黄金律回收；W3 换入奥伯龙补满 NP 并开启宝具威力翻倍。",
+      "cost_hint": 108,
+      "swap_required": true,
+      "no_support": false,
+      "mystic_code_id": 210,
+      "slots": [
+        { "servant_id": "704300", "equip_id": "9400480", "support": false },
+        { "servant_id": "504500", "equip_id": "9403520", "support": false },
+        { "servant_id": "504500", "equip_id": "9403520", "support": true },
+        { "servant_id": "2800100", "equip_id": "9403520", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false }
+      ],
+      "battle": {
+        "profile": "fast",
+        "target_mode": "auto",
+        "no_wave_hold": true,
+        "prefer_arts_charge": true,
+        "sync_buff_with_np": true,
+        "swap_support_id": 316,
+        "swap_min_stage": 3
+      }
+    },
+    {
+      "id": "arts-spishtar-double-castoria",
+      "name": "双C呆 · 仇凛 不换人 3T",
+      "category": "farm",
+      "color": "arts",
+      "source": "Mooncell / 社区常用",
+      "tags": ["3T", "蓝卡", "不换人", "泛用", "经典"],
+      "summary": "经典白值泛用蓝卡打手，自带 50NP 自充，不挑绝大多数常规本。",
+      "requirements": "太空伊什塔尔建议 2 宝+ 且 2/3 技能满；双 C 呆 310；可带黑杯或加成礼装。",
+      "guide": "注意 W1 开启宝具色卡切换为蓝卡，随后靠回收与自充不换人三连。",
+      "cost_hint": 92,
+      "swap_required": false,
+      "no_support": false,
+      "mystic_code_id": 110,
+      "slots": [
+        { "servant_id": "1100900", "equip_id": "9400480", "support": false },
+        { "servant_id": "504500", "equip_id": "9403520", "support": false },
+        { "servant_id": "504500", "equip_id": "9403520", "support": true },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false }
+      ],
+      "battle": {
+        "profile": "fast",
+        "target_mode": "auto",
+        "no_wave_hold": true,
+        "prefer_arts_charge": true,
+        "sync_buff_with_np": true
+      }
+    },
+    {
+      "id": "arts-melusine-ruler-double-castoria",
+      "name": "双C呆 · 水妖兰 不换人 3T",
+      "category": "farm",
+      "color": "arts",
+      "source": "AppMedia / Mooncell",
+      "tags": ["3T", "蓝卡", "不换人", "高自充", "泛用"],
+      "summary": "自带 80NP 自充与稳定回收的裁阶蓝炮，不换人 5 加成极度丝滑。",
+      "requirements": "梅柳齐娜(Ruler) 建议 2 宝+；双 C 呆 310。",
+      "guide": "依靠超高自充即使面对畸形怪数也可轻松连发，极地服补三面火力。",
+      "cost_hint": 92,
+      "swap_required": false,
+      "no_support": false,
+      "mystic_code_id": 110,
+      "slots": [
+        { "servant_id": "901700", "equip_id": "9400480", "support": false },
+        { "servant_id": "504500", "equip_id": "9403520", "support": false },
+        { "servant_id": "504500", "equip_id": "9403520", "support": true },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false }
+      ],
+      "battle": {
+        "profile": "fast",
+        "target_mode": "auto",
+        "no_wave_hold": true,
+        "prefer_arts_charge": true,
+        "sync_buff_with_np": true
+      }
+    },
+    {
+      "id": "arts-muramasa-double-castoria",
+      "name": "双C呆 · 千子村正 枪本速刷",
+      "category": "farm",
+      "color": "arts",
+      "source": "Mooncell / 社区常用",
+      "tags": ["3T", "蓝卡", "不换人", "枪本", "经典"],
+      "summary": "剑阶顶级蓝卡光炮，自带 50NP 与魔性特攻，枪本/狂本无脑 3T。",
+      "requirements": "千子村正建议 1~2 宝；双 C 呆 310；黑杯最佳。",
+      "guide": "双 C 呆上齐 Buff 后连续释放宝具清场，极地服加攻给 W3。",
+      "cost_hint": 92,
+      "swap_required": false,
+      "no_support": false,
+      "mystic_code_id": 110,
+      "slots": [
+        { "servant_id": "104900", "equip_id": "9400480", "support": false },
+        { "servant_id": "504500", "equip_id": "9403520", "support": false },
+        { "servant_id": "504500", "equip_id": "9403520", "support": true },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false }
+      ],
+      "battle": {
+        "profile": "fast",
+        "target_mode": "auto",
+        "no_wave_hold": true,
+        "prefer_arts_charge": true,
+        "sync_buff_with_np": true
+      }
+    },
+    {
+      "id": "arts-beast-eresh-double-castoria",
+      "name": "双C呆 · 兽艾蕾 3T 泛用",
+      "category": "farm",
+      "color": "arts",
+      "source": "AppMedia / 社区常用",
+      "tags": ["3T", "蓝卡", "不换人", "高火力", "泛用"],
+      "summary": "兽阶广克制面配合好感度叠伤，兼顾周回与多血条活动关。",
+      "requirements": "埃列什基伽勒(Beast) 建议 2 宝+；双 C 呆 310。",
+      "guide": "前排全开 Buff 连续释放宝具，自动提升好感度强化终面爆发。",
+      "cost_hint": 92,
+      "swap_required": false,
+      "no_support": false,
+      "mystic_code_id": 110,
+      "slots": [
+        { "servant_id": "3300200", "equip_id": "9400480", "support": false },
+        { "servant_id": "504500", "equip_id": "9403520", "support": false },
+        { "servant_id": "504500", "equip_id": "9403520", "support": true },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false }
+      ],
+      "battle": {
+        "profile": "fast",
+        "target_mode": "auto",
+        "no_wave_hold": true,
+        "prefer_arts_charge": true,
+        "sync_buff_with_np": true
+      }
+    },
+    {
+      "id": "arts-tez-castoria-oberon",
+      "name": "双C呆奥 · 烟雾镜 90++",
+      "category": "farm",
+      "color": "arts",
+      "source": "NGA / AppMedia",
+      "tags": ["3T", "蓝卡", "换人", "90++", "骑本"],
+      "summary": "特斯卡特利波卡兼具群充与超强杀阶蓝炮，骑本与多核畸形本王牌。",
+      "requirements": "烟雾镜建议 2 宝+；双 C 呆与奥伯龙 310。",
+      "guide": "W1/W2 借助 50自充与双 C 呆顺滑连发，W3 换入奥伯龙爆发收官。",
+      "cost_hint": 108,
+      "swap_required": true,
+      "no_support": false,
+      "mystic_code_id": 210,
+      "slots": [
+        { "servant_id": "604700", "equip_id": "9400480", "support": false },
+        { "servant_id": "504500", "equip_id": "9403520", "support": false },
+        { "servant_id": "504500", "equip_id": "9403520", "support": true },
+        { "servant_id": "2800100", "equip_id": "9403520", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false }
+      ],
+      "battle": {
+        "profile": "fast",
+        "target_mode": "auto",
+        "no_wave_hold": true,
+        "prefer_arts_charge": true,
+        "sync_buff_with_np": true,
+        "swap_support_id": 316,
+        "swap_min_stage": 3
+      }
+    },
+    {
+      "id": "quick-louhi-double-rba",
+      "name": "双RBA · 娄希 不换人 3T",
+      "category": "farm",
+      "color": "quick",
+      "source": "AppMedia / 社区常用",
+      "tags": ["3T", "绿卡", "不换人", "泛用", "黑杯"],
+      "summary": "自带 80NP 自充与狂阶全体绿炮，彻底解放绿卡周回稳定性。",
+      "requirements": "娄希建议 2 宝+ 且被动 2 满；双斯卡哈·斯卡蒂(Ruler) 310。",
+      "guide": "依赖自带高充能与双 RBA 绿放/暴击稳定三连，不挑怪数。",
+      "cost_hint": 92,
+      "swap_required": false,
+      "no_support": false,
+      "mystic_code_id": 110,
+      "slots": [
+        { "servant_id": "705000", "equip_id": "9400480", "support": false },
+        { "servant_id": "901400", "equip_id": "9403520", "support": false },
+        { "servant_id": "901400", "equip_id": "9403520", "support": true },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false }
+      ],
+      "battle": {
+        "profile": "fast",
+        "target_mode": "auto",
+        "no_wave_hold": true,
+        "sync_buff_with_np": true
+      }
+    },
+    {
+      "id": "quick-dantes-rba-skadi-oberon",
+      "name": "双斯卡蒂奥 · 岩窟王 绿卡连发",
+      "category": "farm",
+      "color": "quick",
+      "source": "Mooncell / 社区经典",
+      "tags": ["3T", "绿卡", "换人", "经典", "泛用"],
+      "summary": "经典绿卡连发队进化版，RBA+CBA 搭配奥伯龙补齐终面火力。",
+      "requirements": "岩窟王建议 2 宝+；万华镜（满破佳，未满破可换虚数/被动2）；双蒂 310。",
+      "guide": "W1/W2 吃双蒂绿放与回收宝具连发，W3 换入奥伯龙 70NP 收尾。",
+      "cost_hint": 108,
+      "swap_required": true,
+      "no_support": false,
+      "mystic_code_id": 210,
+      "slots": [
+        { "servant_id": "1100200", "equip_id": "9400340", "support": false },
+        { "servant_id": "901400", "equip_id": "9403520", "support": false },
+        { "servant_id": "503900", "equip_id": "9403520", "support": true },
+        { "servant_id": "2800100", "equip_id": "9403520", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false }
+      ],
+      "battle": {
+        "profile": "fast",
+        "target_mode": "auto",
+        "no_wave_hold": true,
+        "sync_buff_with_np": true,
+        "swap_support_id": 316,
+        "swap_min_stage": 3
+      }
+    },
+    {
+      "id": "quick-charlemagne-double-rba",
+      "name": "双RBA · 查理曼 枪本连发",
+      "category": "farm",
+      "color": "quick",
+      "source": "Mooncell / 社区常用",
+      "tags": ["3T", "绿卡", "不换人", "枪本"],
+      "summary": "查理曼高频绿卡回收极佳，搭配双 RBA 稳定 3T 枪阶周回。",
+      "requirements": "查理曼建议 2 宝+；双 RBA 310；带圣夜晚餐或黑杯。",
+      "guide": "借助双 RBA 绿放与魔性特攻顺滑连发，极地服强化终面。",
+      "cost_hint": 92,
+      "swap_required": false,
+      "no_support": false,
+      "mystic_code_id": 110,
+      "slots": [
+        { "servant_id": "105200", "equip_id": "9400480", "support": false },
+        { "servant_id": "901400", "equip_id": "9403520", "support": false },
+        { "servant_id": "901400", "equip_id": "9403520", "support": true },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false }
+      ],
+      "battle": {
+        "profile": "fast",
+        "target_mode": "auto",
+        "no_wave_hold": true,
+        "sync_buff_with_np": true
+      }
+    },
+    {
+      "id": "event-chengong-castoria-chain",
+      "name": "陈宫换弹 · 无限池高效率",
+      "category": "event",
+      "color": "arts",
+      "source": "NGA / Mooncell",
+      "tags": ["3T", "蓝卡", "换人", "无限池", "低星主C"],
+      "summary": "低星高倍率光炮天花板，借献祭机制轮换后排充能拐持续爆发。",
+      "requirements": "陈宫建议 5 宝且可喂杯；双 C 呆与后排拐（孔明/莱妮丝）技能尽量拉满。",
+      "guide": "陈宫开宝具献祭左侧拐后自动拉入后排满技能充能拐，三面循环高伤。",
+      "cost_hint": 99,
+      "swap_required": true,
+      "no_support": false,
+      "mystic_code_id": 210,
+      "slots": [
+        { "servant_id": "504400", "equip_id": "9400480", "support": false },
+        { "servant_id": "504500", "equip_id": "9403520", "support": false },
+        { "servant_id": "504500", "equip_id": "9403520", "support": true },
+        { "servant_id": "403200", "equip_id": "9403520", "support": false },
+        { "servant_id": "501900", "equip_id": "9403520", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false }
+      ],
+      "battle": {
+        "profile": "fast",
+        "target_mode": "auto",
+        "no_wave_hold": true,
+        "prefer_arts_charge": true,
+        "sync_buff_with_np": true
+      }
+    },
+    {
+      "id": "event-arc-oberon-bond",
+      "name": "爱尔奎特+奥伯龙 · 5加成速刷",
+      "category": "event",
+      "color": "buster",
+      "source": "NGA / 社区常用",
+      "tags": ["3T", "红卡", "无限池", "5加成", "省键"],
+      "summary": "活动无限池常用高效率阵容，自由位带 5 张活动加成礼装。",
+      "requirements": "Archetype：Earth 建议 2 宝+ 且被动 2 满；后排可放蹭羁绊从者。",
+      "guide": "靠爱尔奎特 100NP 自充与奥伯龙/杀狐充能无缝三面，活动期把礼装换成活动加成。",
+      "cost_hint": 92,
+      "swap_required": false,
+      "no_support": false,
+      "mystic_code_id": 210,
+      "slots": [
+        { "servant_id": "2300500", "equip_id": "9402090", "support": false },
+        { "servant_id": "2800100", "equip_id": "9403520", "support": false },
+        { "servant_id": "604200", "equip_id": "9403520", "support": true },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false }
+      ],
+      "battle": {
+        "profile": "fast",
+        "target_mode": "auto",
+        "no_wave_hold": true,
+        "sync_buff_with_np": true
+      }
+    },
+    {
+      "id": "event-douman-insta-death",
+      "name": "芦屋道满 · 即死活动周回",
+      "category": "event",
+      "color": "quick",
+      "source": "Mooncell / 社区常用",
+      "tags": ["3T", "即死", "不换人", "活动", "省键"],
+      "summary": "专治铜银小怪高血量活动本，靠概率即死绕开血量门槛快速清场。",
+      "requirements": "道满与尼托建议 2 技能点高；礼装可配魔性菩萨/50NP 或活动加成。",
+      "guide": "前两面用尼托/道满高概率即死清小怪，终面靠道满暴击或双道满宝具补刀。",
+      "cost_hint": 84,
+      "swap_required": false,
+      "no_support": false,
+      "mystic_code_id": 110,
+      "slots": [
+        { "servant_id": "1001000", "equip_id": "9402100", "support": false },
+        { "servant_id": "501200", "equip_id": "9400280", "support": false },
+        { "servant_id": "1001000", "equip_id": "9403520", "support": true },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false }
+      ],
+      "battle": {
+        "profile": "fast",
+        "target_mode": "auto",
+        "no_wave_hold": true
+      }
+    },
+    {
+      "id": "daily-qp-habetrot-davinci",
+      "name": "QP 宝物库 · 哈贝喵骑达芬奇 3T",
+      "category": "daily",
+      "color": "arts",
+      "source": "Mooncell / 社区常用",
+      "tags": ["3T", "QP", "不换人", "双QP礼装", "日常"],
+      "summary": "术阶门本专属满收益 QP 队，前排双贝拉丽莎+蒙娜丽莎最大化掉落。",
+      "requirements": "哈贝特洛特建议 2 技能满；骑达芬奇可换其他 50NP 骑光炮；助战优先贝拉丽莎。",
+      "guide": "W1 哈贝喵 80 自充配合魔术协会 20NP 清面退场，骑达芬奇与助战无缝收尾。",
+      "cost_hint": 82,
+      "swap_required": false,
+      "no_support": false,
+      "mystic_code_id": 30,
+      "slots": [
+        { "servant_id": "404200", "equip_id": "9403690", "support": false },
+        { "servant_id": "403500", "equip_id": "9400780", "support": false },
+        { "servant_id": "403200", "equip_id": "9403690", "support": true },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false }
+      ],
+      "battle": {
+        "profile": "fast",
+        "target_mode": "auto",
+        "no_wave_hold": true,
+        "prefer_arts_charge": true
+      }
+    },
+    {
+      "id": "daily-qp-rider-double-castoria",
+      "name": "QP 宝物库 · 骑达芬奇双C呆",
+      "category": "daily",
+      "color": "arts",
+      "source": "社区常用",
+      "tags": ["3T", "QP", "不换人", "日常", "蓝卡"],
+      "summary": "极速无脑 3T 极级宝物库，稳定高回收无视暴击。",
+      "requirements": "骑达芬奇 1 宝即可；礼装可全带 QP 加成。",
+      "guide": "双 C 呆给骑达芬奇上齐充能与蓝放，三回合稳定宝具清门。",
+      "cost_hint": 92,
+      "swap_required": false,
+      "no_support": false,
+      "mystic_code_id": 110,
+      "slots": [
+        { "servant_id": "403500", "equip_id": "9400780", "support": false },
+        { "servant_id": "504500", "equip_id": "9403690", "support": false },
+        { "servant_id": "504500", "equip_id": "9403690", "support": true },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false }
+      ],
+      "battle": {
+        "profile": "fast",
+        "target_mode": "auto",
+        "no_wave_hold": true,
+        "prefer_arts_charge": true
+      }
+    },
+    {
+      "id": "daily-ember-arash-nitocris",
+      "name": "种火速刷 · 阿拉什+尼托 3T",
+      "category": "daily",
+      "color": "arts",
+      "source": "Mooncell / 社区常用",
+      "tags": ["3T", "种火", "不换人", "日常", "低配"],
+      "summary": "极速刷种火经典组合，大英雄炸一面，尼托即死/高伤清后两面。",
+      "requirements": "阿拉什 3 技能建议 6 级+（满破龙脉/虚数/万华镜）；尼托 2 技能 8 级+。",
+      "guide": "W1 阿拉什宝具退场拉入后排，尼托配合助战奥伯龙充能连发收尾。",
+      "cost_hint": 64,
+      "swap_required": false,
+      "no_support": false,
+      "mystic_code_id": 110,
+      "slots": [
+        { "servant_id": "201300", "equip_id": "9400340", "support": false },
+        { "servant_id": "501200", "equip_id": "9400280", "support": false },
+        { "servant_id": "2800100", "equip_id": "9403520", "support": true },
+        { "servant_id": "704000", "equip_id": "9400280", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false }
+      ],
+      "battle": {
+        "profile": "fast",
+        "target_mode": "auto",
+        "no_wave_hold": true
+      }
+    },
+    {
+      "id": "daily-ember-arash-morgan-koyan",
+      "name": "种火速刷 · 阿拉什+摩根 不换人",
+      "category": "daily",
+      "color": "buster",
+      "source": "社区常用",
+      "tags": ["3T", "种火", "不换人", "日常", "红卡"],
+      "summary": "不挑种火职阶的全能速刷队，一键开打无需换人。",
+      "requirements": "阿拉什与摩根配 NP 礼装（龙脉/虚数/万华镜），后排随便带蹭羁绊。",
+      "guide": "W1 阿拉什清面，后排顺位补位；W2/W3 摩根吃杀狐充能连发收场。",
+      "cost_hint": 72,
+      "swap_required": false,
+      "no_support": false,
+      "mystic_code_id": 1,
+      "slots": [
+        { "servant_id": "201300", "equip_id": "9400180", "support": false },
+        { "servant_id": "704000", "equip_id": "9400280", "support": false },
+        { "servant_id": "604200", "equip_id": "9403520", "support": true },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false }
+      ],
+      "battle": {
+        "profile": "fast",
+        "target_mode": "auto",
+        "no_wave_hold": true
+      }
+    },
+    {
+      "id": "challenge-himiko-castoria-merlin",
+      "name": "卑梅呆 · 无限对肃正高难铁桶",
+      "category": "challenge",
+      "color": "arts",
+      "source": "Mooncell / 社区经典",
+      "tags": ["高难", "稳健", "铁桶", "长线", "对肃正"],
+      "summary": "最经典高难长线国家队，靠卑弥呼OC+2让 C 呆宝具稳定叠加多重肃正防。",
+      "requirements": "三人建议尽量高技能等级；礼装优先宇宙棱镜/2030，御主服优先阿特拉斯院。",
+      "guide": "稳健优先保 C 呆与梅林宝具循环，尽量凑蓝链和宝具连携叠加肃正防层数。",
+      "cost_hint": 84,
+      "swap_required": false,
+      "no_support": false,
+      "mystic_code_id": 40,
+      "slots": [
+        { "servant_id": "901000", "equip_id": "9400400", "support": false },
+        { "servant_id": "504500", "equip_id": "9400650", "support": false },
+        { "servant_id": "500800", "equip_id": "9400400", "support": true },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false }
+      ],
+      "battle": {
+        "profile": "safe",
+        "target_mode": "stall_survive",
+        "prefer_arts_charge": true,
+        "protect_support": true,
+        "allow_support_np": true,
+        "focus_danger_np": true
+      }
+    },
+    {
+      "id": "challenge-morgan-castoria-avalon",
+      "name": "摩梅呆 · 现代铁桶高难国家队",
+      "category": "challenge",
+      "color": "arts",
+      "source": "NGA / AppMedia",
+      "tags": ["高难", "稳健", "铁桶", "对肃正", "泛用"],
+      "summary": "卑梅呆升级版，摩根兼具狂阶输出与 OC+1 宝具，攻坚效率更高。",
+      "requirements": "推荐全员宇宙棱镜/2030 提升周转；阿特拉斯院制服提供无敌/解弱/减CD。",
+      "guide": "开启稳健模式保住 C 呆与阿瓦隆女士宝具循环，摩根兼顾清小怪与稳血。",
+      "cost_hint": 84,
+      "swap_required": false,
+      "no_support": false,
+      "mystic_code_id": 40,
+      "slots": [
+        { "servant_id": "704000", "equip_id": "9400400", "support": false },
+        { "servant_id": "504500", "equip_id": "9400650", "support": false },
+        { "servant_id": "2800300", "equip_id": "9400400", "support": true },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false }
+      ],
+      "battle": {
+        "profile": "safe",
+        "target_mode": "stall_survive",
+        "prefer_arts_charge": true,
+        "protect_support": true,
+        "allow_support_np": true,
+        "focus_danger_np": true
+      }
+    },
+    {
+      "id": "challenge-draco-castoria-avalon",
+      "name": "德拉科 · 七职阶高难单体攻坚",
+      "category": "challenge",
+      "color": "arts",
+      "source": "AppMedia / Mooncell",
+      "tags": ["高难", "蓝卡", "单体", "兽阶", "攻坚"],
+      "summary": "对正规七职阶全克制攻防优势，搭配双蓝拐稳健击破高难 Boss。",
+      "requirements": "德拉科建议 1~2 宝+；黑之圣杯最佳（长线可换宇宙棱镜）。",
+      "guide": "以 Boss 为优先目标，靠 C 呆和阿瓦隆女士保护生存并持续提供蓝放。",
+      "cost_hint": 84,
+      "swap_required": false,
+      "no_support": false,
+      "mystic_code_id": 40,
+      "slots": [
+        { "servant_id": "3300100", "equip_id": "9400480", "support": false },
+        { "servant_id": "504500", "equip_id": "9400650", "support": false },
+        { "servant_id": "2800300", "equip_id": "9400400", "support": true },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false }
+      ],
+      "battle": {
+        "profile": "safe",
+        "target_mode": "focus_boss_first",
+        "prefer_arts_charge": true,
+        "protect_support": true,
+        "allow_support_np": true,
+        "sync_buff_with_np": true
+      }
+    },
+    {
+      "id": "challenge-summer-castoria-double-castoria",
+      "name": "水C呆 · 单体高难破血条爆破",
+      "category": "challenge",
+      "color": "arts",
+      "source": "Mooncell / 社区常用",
+      "tags": ["高难", "蓝卡", "单体", "爆破", "换人"],
+      "summary": "神性/混沌特攻狂阶单体顶流，适合多血条 Boss 竞速破条。",
+      "requirements": "水 C 呆建议 1~2 宝+；黑之圣杯最佳；奥伯龙后排补终管。",
+      "guide": "前排双 C 呆叠加蓝放与肃正防快速连破血条，终管换入奥伯龙一击收尾。",
+      "cost_hint": 108,
+      "swap_required": true,
+      "no_support": false,
+      "mystic_code_id": 210,
+      "slots": [
+        { "servant_id": "704700", "equip_id": "9400480", "support": false },
+        { "servant_id": "504500", "equip_id": "9403520", "support": false },
+        { "servant_id": "504500", "equip_id": "9403520", "support": true },
+        { "servant_id": "2800100", "equip_id": "9403520", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false }
+      ],
+      "battle": {
+        "profile": "safe",
+        "target_mode": "rush_break",
+        "prefer_arts_charge": true,
+        "sync_buff_with_np": true,
+        "swap_support_id": 316,
+        "swap_min_stage": 1
+      }
+    },
+    {
+      "id": "challenge-heracles-solo-anchor",
+      "name": "海叔殿后 · 双嘲讽单挑兜底",
+      "category": "challenge",
+      "color": "buster",
+      "source": "Mooncell / 经典逃课",
+      "tags": ["高难", "稳健", "单挑", "低配", "兜底"],
+      "summary": "前排双嘲讽光速退场送 NP，留给后排赫拉克勒斯单挑硬刚关底。",
+      "requirements": "海叔强烈建议带羁绊礼装「雪之城」；前排嘲讽拐带无慈悲者更稳。",
+      "guide": "稳健保命，前排吃满伤害退场后由海叔依靠战续与回避单挑收官。",
+      "cost_hint": 64,
+      "swap_required": false,
+      "no_support": false,
+      "mystic_code_id": 40,
+      "slots": [
+        { "servant_id": "400600", "equip_id": "9401370", "support": false },
+        { "servant_id": "300900", "equip_id": "9401370", "support": false },
+        { "servant_id": "504500", "equip_id": "9403520", "support": true },
+        { "servant_id": "700100", "equip_id": "9400480", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false }
+      ],
+      "battle": {
+        "profile": "safe",
+        "target_mode": "focus_boss_first",
+        "protect_support": false,
+        "focus_danger_np": true
+      }
+    },
+    {
+      "id": "f2p-arash-spartacus-waver",
+      "name": "平民速刷 · 阿拉什+斯巴达+清姬",
+      "category": "f2p",
+      "color": "buster",
+      "source": "社区新手推荐",
+      "tags": ["平民", "低星", "3T", "开荒", "不换人"],
+      "summary": "低星高性价比开荒阵容，只需要借一个好友孔明即可横推主线自由本。",
+      "requirements": "阿拉什 3 技能、斯巴达 2 技能点高；配满破龙脉即可起步。",
+      "guide": "W1 阿拉什炸面，W2 斯巴达 2 技能+孔明充能，W3 清姬补刀清场。",
+      "cost_hint": 39,
+      "swap_required": false,
+      "no_support": false,
+      "mystic_code_id": 1,
+      "slots": [
+        { "servant_id": "201300", "equip_id": "9400180", "support": false },
+        { "servant_id": "700500", "equip_id": "9400180", "support": false },
+        { "servant_id": "501900", "equip_id": "9403520", "support": true },
+        { "servant_id": "701300", "equip_id": "9400280", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false }
+      ],
+      "battle": {
+        "profile": "fast",
+        "target_mode": "auto",
+        "no_wave_hold": true
+      }
+    },
+    {
+      "id": "f2p-jason-xufu-castoria",
+      "name": "平民蓝卡 · 伊阿宋+徐福+C呆",
+      "category": "f2p",
+      "color": "arts",
+      "source": "NGA / 平民作业",
+      "tags": ["平民", "低星", "蓝卡", "枪本", "不换人"],
+      "summary": "三星徐福堪称平民小 C 呆，搭配伊阿宋可实现零五星自有枪本连发。",
+      "requirements": "伊阿宋 1~5 宝易满；徐福（表中名方巿）建议 3 技能拉高；借好友 C 呆。",
+      "guide": "依靠徐福蓝放+充能与好友 C 呆实现稳定蓝卡周回，魔术协会补 20NP。",
+      "cost_hint": 26,
+      "swap_required": false,
+      "no_support": false,
+      "mystic_code_id": 30,
+      "slots": [
+        { "servant_id": "103800", "equip_id": "9400180", "support": false },
+        { "servant_id": "1001400", "equip_id": "9400180", "support": false },
+        { "servant_id": "504500", "equip_id": "9403520", "support": true },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false }
+      ],
+      "battle": {
+        "profile": "fast",
+        "target_mode": "auto",
+        "no_wave_hold": true,
+        "prefer_arts_charge": true
+      }
+    },
+    {
+      "id": "f2p-taunts-friend-arjuna",
+      "name": "新手开荒 · 双嘲讽+好友狂周那",
+      "category": "f2p",
+      "color": "buster",
+      "source": "社区新手推荐",
+      "tags": ["平民", "新手", "开荒", "稳健", "借拐"],
+      "summary": "练度极低也能过主线高难，低星嘲讽全职保护好友大佬主 C 输出。",
+      "requirements": "乔尔乔斯/列奥尼达/玛修基本零练度需求；助战借高宝狂周那或摩根。",
+      "guide": "开启稳健模式保护助战输出，前排嘲讽吸收致命伤害保障主 C 站场清怪。",
+      "cost_hint": 28,
+      "swap_required": false,
+      "no_support": false,
+      "mystic_code_id": 1,
+      "slots": [
+        { "servant_id": "400600", "equip_id": "9401370", "support": false },
+        { "servant_id": "300900", "equip_id": "9401370", "support": false },
+        { "servant_id": "703300", "equip_id": "9400480", "support": true },
+        { "servant_id": "800100", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false },
+        { "servant_id": "", "equip_id": "", "support": false }
+      ],
+      "battle": {
+        "profile": "safe",
+        "target_mode": "focus_boss_first",
+        "protect_support": true,
+        "focus_danger_np": true
+      }
+    }
+  ]
+}

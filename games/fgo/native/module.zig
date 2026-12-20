@@ -23,7 +23,8 @@ pub const task_meta = [_]fgo.flow_native_registry.TaskMeta{
     .{ .id = "fgo.equip-locate", .title = "礼装列表定位（只读查询）", .description = "在 8 列最密礼装选择列表当前帧按 EquipFaces/list 彩色余弦定位目标礼装；argsJson {equip_id,threshold?:0.82,reuse_frame?:bool}；返回 JSON {found,equip_id,score,second,center,rect,hitId?}；不点击不改状态" },
     .{ .id = "fgo.formation-read-slots", .title = "编队槽位识别（只读查询）", .description = "识别当前帧编队 6 槽位的空槽状态及库存过滤后的从者/礼装 ID；argsJson {reuse_frame?:bool,include_equips?:bool,slot_empty_only?:bool}；不点击不改状态" },
     .{ .id = "fgo.support-locate", .title = "助战卡片定位（只读查询）", .description = "单帧只读定位助战列表目标（NPC/模板/从者ID/智能打分最优卡/旗标锚点）；argsJson {template?,servant_id?,force_npc?,reuse_frame?:bool}；返回含 hitId 与 preferred_tabs 的 JSON" },
-    .{ .id = "fgo.formation-cache", .title = "缓存编队画像（只读查询）", .description = "在队伍确认页读取己方阵容、NP/技能等级与御主礼装 ID 写入战斗上下文缓存；argsJson {reuse_frame?:bool}" },
+    .{ .id = "fgo.formation-cache", .title = "缓存编队画像（只读查询）", .description = "在队伍确认页读取己方阵容、NP/技能等级与御主礼装 ID 写入战斗上下文缓存；argsJson {reuse_frame?:bool,formation_slot?:number,expected_mystic_code_id?:number}" },
+    .{ .id = "fgo.mystic-code-ensure", .title = "自动切换御主服装", .description = "在队伍确认页核对并自动切换至指定御主服装 ID；argsJson {id:number}" },
 };
 
 pub fn getTaskMeta() []const fgo.flow_native_registry.TaskMeta {
@@ -120,6 +121,12 @@ pub fn register(host: *fgo.GameHost) void {
         .title = task_meta[13].title,
         .description = task_meta[13].description,
         .query = runFormationCacheQuery,
+    });
+    host.registerNativeTask(.{
+        .id = task_meta[14].id,
+        .title = task_meta[14].title,
+        .description = task_meta[14].description,
+        .query = runMysticCodeEnsureQuery,
     });
     tasks.register(host);
 }
@@ -512,6 +519,7 @@ fn runSupportLocateQuery(ctx: *fgo.context.Context, args_json: []const u8, out: 
     defer arena.deinit();
     var template: []const u8 = "";
     var servant_id: i32 = 0;
+    var equip_id: []const u8 = "";
     var force_npc = false;
     var reuse = false;
     if (args_json.len > 0) {
@@ -527,6 +535,9 @@ fn runSupportLocateQuery(ctx: *fgo.context.Context, args_json: []const u8, out: 
         if (o.get("servant_id")) |v| if (v == .integer) {
             servant_id = @intCast(v.integer);
         };
+        if (o.get("equip_id")) |v| if (v == .string) {
+            equip_id = v.string;
+        };
         if (o.get("force_npc")) |v| if (v == .bool) {
             force_npc = v.bool;
         };
@@ -534,18 +545,27 @@ fn runSupportLocateQuery(ctx: *fgo.context.Context, args_json: []const u8, out: 
             reuse = v.bool;
         };
     }
-    return core.support.locateVisibleQuery(ctx, template, servant_id, force_npc, reuse, out);
+    return core.support.locateVisibleQuery(ctx, template, servant_id, equip_id, force_npc, reuse, out);
 }
 
 fn runFormationCacheQuery(ctx: *fgo.context.Context, args_json: []const u8, out: *std.ArrayList(u8)) bool {
     var arena = std.heap.ArenaAllocator.init(ctx.deps.allocator);
     defer arena.deinit();
     var reuse = false;
+    var formation_slot: ?u8 = null;
+    var expected_mc: ?i32 = null;
     if (args_json.len > 0) {
         const parsed = std.json.parseFromSlice(std.json.Value, arena.allocator(), args_json, .{}) catch return false;
         if (parsed.value == .object) {
-            if (parsed.value.object.get("reuse_frame")) |v| if (v == .bool) {
+            const obj = parsed.value.object;
+            if (obj.get("reuse_frame")) |v| if (v == .bool) {
                 reuse = v.bool;
+            };
+            if (obj.get("formation_slot")) |v| if (v == .integer and v.integer >= 0 and v.integer <= core.formations.formation_count) {
+                formation_slot = @intCast(v.integer);
+            };
+            if (obj.get("expected_mystic_code_id")) |v| if (v == .integer and v.integer >= 0 and v.integer <= 99999) {
+                expected_mc = @intCast(v.integer);
             };
         }
     }
@@ -555,6 +575,9 @@ fn runFormationCacheQuery(ctx: *fgo.context.Context, args_json: []const u8, out:
             return true;
         };
     }
+    const tc_pre = core.team.cache(ctx);
+    if (formation_slot) |s| tc_pre.formation_slot = s;
+    if (expected_mc) |m| tc_pre.expected_mystic_code_id = m;
     var detect = core.detect.Detect.init(ctx);
     defer detect.deinit();
     core.support.cacheFormation(ctx, &detect);
@@ -563,6 +586,35 @@ fn runFormationCacheQuery(ctx: *fgo.context.Context, args_json: []const u8, out:
         ctx.deps.allocator,
         "{{\"ok\":true,\"valid\":{},\"mystic_code_id\":{d},\"primary_color\":{d},\"need\":\"{s}\"}}",
         .{ tc.valid, tc.mystic_code_id, tc.primary_color, @tagName(tc.need) },
+    ) catch return false;
+    defer ctx.deps.allocator.free(json);
+    out.appendSlice(ctx.deps.allocator, json) catch return false;
+    return true;
+}
+
+fn runMysticCodeEnsureQuery(ctx: *fgo.context.Context, args_json: []const u8, out: *std.ArrayList(u8)) bool {
+    var arena = std.heap.ArenaAllocator.init(ctx.deps.allocator);
+    defer arena.deinit();
+    var target_id: i32 = 0;
+    if (args_json.len > 0) {
+        const parsed = std.json.parseFromSlice(std.json.Value, arena.allocator(), args_json, .{}) catch return false;
+        if (parsed.value == .object) {
+            if (parsed.value.object.get("id")) |v| if (v == .integer and v.integer >= 0 and v.integer <= 99999) {
+                target_id = @intCast(v.integer);
+            };
+        }
+    }
+    if (target_id <= 0) {
+        out.appendSlice(ctx.deps.allocator, "{\"ok\":true,\"skipped\":true}") catch return false;
+        return true;
+    }
+    var detect = core.detect.Detect.init(ctx);
+    defer detect.deinit();
+    const ok = core.mystic_code.ensureEquipped(ctx, &detect, target_id);
+    const json = std.fmt.allocPrint(
+        ctx.deps.allocator,
+        "{{\"ok\":{},\"target_id\":{d}}}",
+        .{ ok, target_id },
     ) catch return false;
     defer ctx.deps.allocator.free(json);
     out.appendSlice(ctx.deps.allocator, json) catch return false;
@@ -686,8 +738,17 @@ fn runBattleOnce(ctx: *fgo.context.Context, args_json: []const u8) bool {
     defer strategies.deinit();
     strategies.refreshCtx(ctx, config_dir);
     const rule = if (quest_title.len > 0) strategies.matchQuest(quest_title, "") else null;
-    const directive = core.strategy_types.directiveFor(rule, forced_npc or core.team.cache(ctx).forced_npc);
-    const eff_profile = if (directive.force_safe) core.battle.BattleProfile.safe else profile;
+    var directive = core.strategy_types.directiveFor(rule, forced_npc or core.team.cache(ctx).forced_npc);
+    const preset_ovr = if (mode == .smart)
+        core.formation_presets.applyActiveFormationPreset(ctx, "", rule != null, forced_npc or core.team.cache(ctx).forced_npc, &directive)
+    else
+        core.formation_presets.ActiveBattleOverride{};
+    const eff_profile = if (directive.force_safe)
+        core.battle.BattleProfile.safe
+    else if (preset_ovr.profile) |p|
+        p
+    else
+        profile;
 
     var dummy: u8 = 0;
     const progress = core.task_farm.Progress{ .ptr = &dummy, .set = ignoreProgress };

@@ -352,6 +352,7 @@ function selectServant(ctx, servantId, name, kind, expBonus) {
   const maxRounds = expBonus ? 80 * EXP_SAMPLE_DELAYS_MS.length : 80;
   let expPhase = 0;
   const interfaceName = kind === "skill" ? "enhance/skill_interface" : "enhance/append_interface";
+  const onServantList = () => ctx.match("inventory/icon_scale_small", TH2, ZOOM_ROI2) !== null || ctx.match("bond_fill/icon_scale_dense", TH2, ZOOM_ROI2) !== null || ctx.match("bond_fill/icon_scale_large", TH2, ZOOM_ROI2) !== null;
   for (let round = 0;round < maxRounds && !ctx.cancelled(); round++) {
     const loc = ctx.callNative("fgo.servant-locate", JSON.stringify({ servant_id: servantId, banned, layout: "enhance" }));
     if (loc && loc.found && typeof loc.hitId === "number") {
@@ -362,6 +363,15 @@ function selectServant(ctx, servantId, name, kind, expBonus) {
       if (vr.ok) {
         ctx.log("info", `已选中目标从者 ${name}（score=${loc.score.toFixed(3)}）`);
         return true;
+      }
+      ctx.refresh();
+      if (onServantList()) {
+        ctx.sleep(500);
+        ctx.refresh();
+        if (onServantList()) {
+          ctx.log("warn", `目标从者卡片不可选（持有技能/追加技能可能已满或未解锁），停止定位 ${name} (${servantId})`);
+          return false;
+        }
       }
       if (loc.center && banned.length < 32) {
         banned.push({ x: loc.center.x, y: loc.center.y });

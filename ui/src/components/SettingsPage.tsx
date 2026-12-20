@@ -42,7 +42,7 @@ export function SettingsPage() {
       <View style={contentMotion.style} class="flex-1 min-h-0 flex-col">
         <View class="px-4 pt-3.5 pb-2.5 border-b border-black/[0.06] dark:border-white/[0.08] gap-1 shrink-0">
           <View class="flex-row items-center gap-2">
-            <Text class="text-[16.5px] font-medium text-foreground leading-[1.25]">
+            <Text class="text-[16px] leading-[22px] font-semibold text-foreground shrink-0">
               工作台设置
             </Text>
             <StatusBadge
@@ -50,7 +50,7 @@ export function SettingsPage() {
               tone={backendMode() === "real" ? "info" : "warn"}
             />
           </View>
-          <Text class="text-[12px] font-normal text-muted-foreground">
+          <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
             界面外观、设备连接、维护工具、通知提醒与定时任务
           </Text>
         </View>
@@ -58,7 +58,7 @@ export function SettingsPage() {
         <Scroll scrollbar={false} class="flex-1" contentClass="px-4 py-3.5 gap-4">
           {/* 外观与护眼设置 */}
           <SectionBlock>
-            <Text class="text-[11.5px] font-normal text-muted-foreground">
+            <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
               界面外观
             </Text>
             <View class="gap-1.5">
@@ -86,7 +86,7 @@ export function SettingsPage() {
 
           {/* 调试与维护（原标题栏工具统一收纳） */}
           <SectionBlock>
-            <Text class="text-[11.5px] font-normal text-muted-foreground">
+            <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
               调试与维护
             </Text>
             <SettingRow
@@ -134,12 +134,12 @@ export function SettingsPage() {
 
           {/* 连接设置 */}
           <SectionBlock>
-            <Text class="text-[11.5px] font-normal text-muted-foreground">
+            <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
               连接设置
             </Text>
             <View class={`${SETTING_CARD_CLASS} py-3 gap-2.5 rounded-[8px]`}>
               <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-[12px] font-normal text-muted-foreground">
+                <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
                   当前状态：{wsConnectionState() === "connected" ? "已连接" : wsConnectionState() === "connecting" ? "连接中" : "未连接"}
                 </Text>
                 <ActionButton
@@ -152,7 +152,7 @@ export function SettingsPage() {
               </View>
 
               <View class="gap-1">
-                <Text class="text-[12.5px] font-normal text-foreground">
+                <Text class="text-[14px] leading-[20px] font-normal text-foreground">
                   服务地址
                 </Text>
                 <FieldInput
@@ -164,7 +164,7 @@ export function SettingsPage() {
               </View>
 
               <View class="gap-1">
-                <Text class="text-[12.5px] font-normal text-foreground">
+                <Text class="text-[14px] leading-[20px] font-normal text-foreground">
                   访问令牌（可选）
                 </Text>
                 <FieldInput
@@ -175,11 +175,11 @@ export function SettingsPage() {
                   onChange={(v) => backendToken.set(v)}
                 />
               </View>
-              <Text class="text-[11px] font-normal text-muted-foreground">
+              <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
                 修改地址或令牌后点击「重新连接」生效。
               </Text>
               <If when={Boolean(wsLastError())}>
-                <Text class="text-[11px] font-normal text-destructive">
+                <Text class="text-[12px] leading-[16px] font-normal text-destructive">
                   {wsLastError()}
                 </Text>
               </If>

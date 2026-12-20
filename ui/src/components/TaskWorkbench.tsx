@@ -38,6 +38,7 @@ import {
   FormationSettingsBlock,
   hasFormationOptions,
 } from "./FormationSettingsBlock";
+import { QuestTargetControl } from "./QuestTargetPicker";
 import {
   ActionButton,
   CenteredDialog,
@@ -77,7 +78,7 @@ function GenericTaskOptions(props: {
       <Each of={grouped()} key={(s) => s.name}>
         {(sec) => (
           <SectionBlock>
-            <Text class="text-[11.5px] font-normal text-muted-foreground">
+            <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
               {sec().name}
             </Text>
             <Each of={sec().opts} key={(o) => o.key}>
@@ -100,18 +101,18 @@ function GenericTaskOptions(props: {
         >
           <AccordionItem value="advanced">
             <AccordionHeader level={3}>
-              <AccordionTrigger class={`w-full min-h-[38px] hover:bg-white transition-colors duration-150 ease-out active:scale-[0.995] flex-row items-center justify-between group ${SETTING_CARD_CLASS}`}>
+              <AccordionTrigger class={`w-full min-h-[40px] hover:bg-white transition-colors duration-150 ease-out active:scale-[0.995] flex-row items-center justify-between group ${SETTING_CARD_CLASS}`}>
                 <View class="flex-row items-center gap-2">
-                  <Text class="text-[12.5px] font-normal text-foreground">
+                  <Text class="text-[14px] leading-[20px] font-normal text-foreground">
                     高级配置（{advancedOptions().length} 项）
                   </Text>
                 </View>
                 <View class="flex-row items-center gap-1">
-                  <Text class="text-[11.5px] font-normal text-muted-foreground">
+                  <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
                     {advancedOpen().includes("advanced") ? "收起" : "展开"}
                   </Text>
                   <Text
-                    class={`text-[11.5px] text-muted-foreground transition-transform duration-150 ease-out ${
+                    class={`text-[12px] leading-[16px] text-muted-foreground transition-transform duration-150 ease-out ${
                       advancedOpen().includes("advanced") ? "rotate-180" : "rotate-0"
                     }`}
                   >
@@ -175,8 +176,6 @@ function FarmForm(props: {
   }
 
   const timesOpt = byKey("times");
-  const questOpt = byKey("quest");
-  const teamOpt = byKey("team");
   const strategyOpt = byKey("strategy");
   const profileOpt = byKey("battle_profile");
   const presetOpt = byKey("preset");
@@ -191,7 +190,7 @@ function FarmForm(props: {
     <View class="gap-4">
       {/* 1. 基础战斗（单列左文右控，充足留白） */}
       <SectionBlock>
-        <Text class="text-[11.5px] font-normal text-muted-foreground">
+        <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
           基础战斗
         </Text>
 
@@ -204,27 +203,13 @@ function FarmForm(props: {
           />
         ) : null}
 
-        {teamOpt ? (
-          <OptionField
-            taskId="farm"
-            opt={teamOpt}
-            label="编队编号"
-            placeholder="0 = 当前编队"
-            value={val("team")}
-            disabled={props.disabled()}
-          />
-        ) : null}
-
-        {questOpt ? (
-          <OptionField
-            taskId="farm"
-            opt={questOpt}
-            label="关卡编号"
-            placeholder="如 1-0-0-0，空为手动"
-            value={val("quest")}
-            disabled={props.disabled()}
-          />
-        ) : null}
+        <SettingRow
+          label="关卡目标"
+          subtitle="默认刷当前页面第一个，不滑动列表；指定关卡自动导航请用「常用 → 自动刷本」"
+          controlWidth="w-[140px]"
+        >
+          <StatusBadge text="当前页面第一个" tone="ok" class="px-2 py-0.5" />
+        </SettingRow>
 
         {strategyOpt ? (
           <OptionField
@@ -256,7 +241,7 @@ function FarmForm(props: {
 
       {/* 编队设置 */}
       <SectionBlock>
-        <Text class="text-[11.5px] font-normal text-muted-foreground">
+        <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
           编队设置
         </Text>
         <FormationSettingsBlock
@@ -268,7 +253,7 @@ function FarmForm(props: {
 
       {/* 2. 体力与结算 */}
       <SectionBlock>
-        <Text class="text-[11.5px] font-normal text-muted-foreground">
+        <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
           体力与结算
         </Text>
 
@@ -333,9 +318,9 @@ function FarmForm(props: {
       >
         <AccordionItem value="advanced">
           <AccordionHeader level={3}>
-            <AccordionTrigger class={`w-full min-h-[38px] hover:bg-white transition-colors duration-150 ease-out active:scale-[0.995] flex-row items-center justify-between group ${SETTING_CARD_CLASS}`}>
+            <AccordionTrigger class={`w-full min-h-[40px] hover:bg-white transition-colors duration-150 ease-out active:scale-[0.995] flex-row items-center justify-between group ${SETTING_CARD_CLASS}`}>
               <View class="flex-row items-center gap-2">
-                <Text class="text-[12.5px] font-normal text-foreground">
+                <Text class="text-[14px] leading-[20px] font-normal text-foreground">
                   高级配置（自定义打法 / 助战 / 技能）
                 </Text>
                 <If when={advancedCount() > 0}>
@@ -343,11 +328,11 @@ function FarmForm(props: {
                 </If>
               </View>
               <View class="flex-row items-center gap-1">
-                <Text class="text-[11.5px] font-normal text-muted-foreground">
+                <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
                   {advancedOpen().includes("advanced") ? "收起" : "展开"}
                 </Text>
                 <Text
-                  class={`text-[11.5px] text-muted-foreground transition-transform duration-150 ease-out ${
+                  class={`text-[12px] leading-[16px] text-muted-foreground transition-transform duration-150 ease-out ${
                     advancedOpen().includes("advanced") ? "rotate-180" : "rotate-0"
                   }`}
                 >
@@ -360,7 +345,7 @@ function FarmForm(props: {
             <View class="pt-1.5 gap-1.5">
               <If when={Boolean(planOpt)}>
                 <View tooltip={planOpt!.help} class={`gap-1.5 ${SETTING_CARD_CLASS} py-2`}>
-                  <Text class="text-[12.5px] font-normal text-foreground">
+                  <Text class="text-[14px] leading-[20px] font-normal text-foreground">
                     {planOpt!.label}
                   </Text>
                   <View class="flex-row items-center gap-1.5">
@@ -429,7 +414,7 @@ function MailForm(props: {
   return (
     <View class="gap-3.5">
       <SectionBlock>
-        <Text class="px-0.5 text-[11.5px] font-normal text-muted-foreground">
+        <Text class="px-0.5 text-[12px] leading-[16px] font-normal text-muted-foreground">
           领取规则
         </Text>
         {mode ? (
@@ -466,7 +451,7 @@ function MailForm(props: {
       </SectionBlock>
 
       <SectionBlock>
-        <Text class="text-[11.5px] font-normal text-muted-foreground">
+        <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
           狗粮星级筛选
         </Text>
         {star5 ? (
@@ -496,7 +481,7 @@ function MailForm(props: {
       </SectionBlock>
 
       <SectionBlock>
-        <Text class="text-[11.5px] font-normal text-muted-foreground">
+        <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
           翻页上限
         </Text>
         {scrolls ? (
@@ -552,7 +537,7 @@ function DailyForm(props: {
   return (
     <View class="gap-4">
       <SectionBlock>
-        <Text class="text-[11.5px] font-normal text-muted-foreground">
+        <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
           执行步骤与安全
         </Text>
 
@@ -609,7 +594,7 @@ function DailyForm(props: {
 
         <If when={val("paid") === "true"}>
           <View class="px-3 py-2 rounded-[6px] bg-[#FEE2E2]">
-            <Text class="text-[12px] font-normal text-[#B91C1C]">
+            <Text class="text-[12px] leading-[16px] font-normal text-[#B91C1C]">
               已开启「每日1石」，执行将消耗 1 个有偿圣晶石
             </Text>
           </View>
@@ -629,7 +614,7 @@ function DailyForm(props: {
       </SectionBlock>
 
       <SectionBlock>
-        <Text class="text-[11.5px] font-normal text-muted-foreground">
+        <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
           战斗与登录参数
         </Text>
         {battleTimes ? (
@@ -670,7 +655,7 @@ function DailyForm(props: {
       </SectionBlock>
 
       <SectionBlock>
-        <Text class="text-[11.5px] font-normal text-muted-foreground">
+        <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
           编队设置
         </Text>
         <FormationSettingsBlock
@@ -791,8 +776,8 @@ function EnhanceServantPicker(props: { taskId: string; disabled: () => boolean }
   return (
     <SectionBlock>
       <View class="flex-row items-center justify-between gap-2">
-        <Text class="text-[11.5px] font-normal text-muted-foreground">从者选择</Text>
-        <Text class="text-[11px] text-muted-foreground" style={{ numberOfLines: 1 }}>
+        <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">从者选择</Text>
+        <Text class="text-[12px] leading-[16px] text-muted-foreground" style={{ numberOfLines: 1 }}>
           {selectedItem()
             ? selectedItem()?.name + "（ID " + selectedId() + "）"
             : selectedId()
@@ -814,14 +799,14 @@ function EnhanceServantPicker(props: { taskId: string; disabled: () => boolean }
             class="w-[40px] h-[40px] rounded-[6px] shrink-0"
           />
           <View class="flex-1 min-w-0 gap-0.5">
-            <Text class="text-[12px] font-medium text-foreground" style={{ numberOfLines: 1 }}>
+            <Text class="text-[12px] leading-[16px] font-semibold text-foreground" style={{ numberOfLines: 1 }}>
               {selectedItem()?.name ?? (selectedId() ? "ID " + selectedId() : "未选择从者")}
             </Text>
-            <Text class="text-[10.5px] text-muted-foreground" style={{ numberOfLines: 1 }}>
+            <Text class="text-[12px] leading-[16px] text-muted-foreground" style={{ numberOfLines: 1 }}>
               {selMeta()}
             </Text>
           </View>
-          <Text class="text-[11px] text-muted-foreground shrink-0">点击选择</Text>
+          <Text class="text-[12px] leading-[16px] text-muted-foreground shrink-0">点击选择</Text>
         </Button>
       </If>
       <CenteredDialog
@@ -836,7 +821,7 @@ function EnhanceServantPicker(props: { taskId: string; disabled: () => boolean }
       >
         <View class="flex-col gap-2 p-3">
           <View class="flex-row items-center justify-between gap-2">
-            <Text class="text-[14px] font-medium text-foreground">选择强化目标从者</Text>
+            <Text class="text-[14px] leading-[20px] font-semibold text-foreground">选择强化目标从者</Text>
             <ActionButton
               testID="enhance-servant-close"
               label="关闭"
@@ -924,20 +909,20 @@ function EnhanceServantPicker(props: { taskId: string; disabled: () => boolean }
                           class="w-[58px] h-[58px] rounded-[6px]"
                         />
                         <Text
-                          class="text-[10.5px] font-medium text-foreground"
+                          class="text-[12px] leading-[16px] font-normal text-foreground"
                           style={{ numberOfLines: 1 }}
                         >
                           {s().name}
                         </Text>
                         <Text
-                          class="text-[9px] text-[#C9971C] dark:text-[#F0C36A]"
+                          class="text-[12px] leading-[16px] text-[#C9971C] dark:text-[#F0C36A]"
                           style={{ numberOfLines: 1 }}
                         >
                           {starText(s().rarity)}
                         </Text>
                         <Text
                           class={
-                            "text-[9px] " +
+                            "text-[12px] leading-[16px] " +
                             (s().owned
                               ? "text-green-600 dark:text-green-400"
                               : "text-muted-foreground")
@@ -953,7 +938,7 @@ function EnhanceServantPicker(props: { taskId: string; disabled: () => boolean }
               </View>
               <If when={filtered().length === 0}>
                 <View class="py-8 items-center justify-center">
-                  <Text class="text-[11.5px] text-muted-foreground">没有匹配的从者</Text>
+                  <Text class="text-[12px] leading-[16px] text-muted-foreground">没有匹配的从者</Text>
                 </View>
               </If>
             </Scroll>
@@ -965,13 +950,13 @@ function EnhanceServantPicker(props: { taskId: string; disabled: () => boolean }
                 class="w-full h-[268px] rounded-[8px]"
               />
               <View class="gap-0.5">
-                <Text class="text-[13px] font-medium text-foreground" style={{ numberOfLines: 1 }}>
+                <Text class="text-[14px] leading-[20px] font-semibold text-foreground" style={{ numberOfLines: 1 }}>
                   {preview()?.name ?? "未选择"}
                 </Text>
-                <Text class="text-[10.5px] text-muted-foreground" style={{ numberOfLines: 1 }}>
+                <Text class="text-[12px] leading-[16px] text-muted-foreground" style={{ numberOfLines: 1 }}>
                   {previewMeta()}
                 </Text>
-                <Text class="text-[10px] text-muted-foreground">{preview()?.id ? "ID " + preview()?.id : ""}</Text>
+                <Text class="text-[12px] leading-[16px] text-muted-foreground">{preview()?.id ? "ID " + preview()?.id : ""}</Text>
               </View>
               <StatusBadge
                 text={preview()?.owned ? "已拥有" : "未拥有"}
@@ -991,7 +976,7 @@ function EnhanceServantPicker(props: { taskId: string; disabled: () => boolean }
             </View>
           </View>
           <If when={catalog().length > filtered().length}>
-            <Text class="text-[10px] text-muted-foreground">
+            <Text class="text-[12px] leading-[16px] text-muted-foreground">
               仅显示前 {filtered().length} / {catalog().length} 项，输入关键词或过滤可缩小范围
             </Text>
           </If>
@@ -999,8 +984,8 @@ function EnhanceServantPicker(props: { taskId: string; disabled: () => boolean }
       </CenteredDialog>
       <If when={catalog().length === 0}>
         <View class="flex-row items-baseline justify-between gap-2">
-          <Text class="text-[12px] font-normal text-muted-foreground">目标从者ID</Text>
-          <Text class="text-[10.5px] text-muted-foreground">
+          <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">目标从者ID</Text>
+          <Text class="text-[12px] leading-[16px] text-muted-foreground">
             {loadState() === "loading" ? "目录加载中…" : loadState() === "error" ? "目录加载失败，可手填 ID" : "手填图鉴 ID"}
           </Text>
         </View>
@@ -1029,6 +1014,9 @@ export function TaskWorkbench() {
     !isLegacyFarm() &&
     !isLegacyDaily() &&
     hasFormationOptions({ options: task().options });
+  const showQuestTargetPicker = () =>
+    task().id === "flow:farm" &&
+    (task().options ?? []).some((o) => o.key === "quest_mode");
   const showServantPicker = () =>
     ["enhance", "flow:servant_enhance", "flow:servant_skill"].includes(task().id) &&
     (task().options ?? []).some((o) => o.key === "servant_id") &&
@@ -1042,6 +1030,15 @@ export function TaskWorkbench() {
             o.key === "formation_id" ||
             o.key === "formation_fallback_auto" ||
             o.key === "formation_fallback_builtin")
+        ) &&
+        !(
+          showQuestTargetPicker() &&
+          (o.key === "quest_mode" ||
+            o.key === "war_id" ||
+            o.key === "spot_id" ||
+            o.key === "quest_id" ||
+            o.key === "spot_name" ||
+            o.key === "quest_name")
         ) &&
         !(showServantPicker() && o.key === "servant_id"),
     );
@@ -1070,13 +1067,13 @@ export function TaskWorkbench() {
       >
         <View class="flex-row items-center justify-between gap-2">
           <Text
-            class="text-[12.5px] font-medium text-[#005A9E]"
+            class="text-[14px] leading-[20px] font-semibold text-[#005A9E]"
             style={{ fontVariant: ["tabular-nums"] }}
           >
             {isThisRunning() ? "执行中" : `运行中：${status().task_name}`} · {status().stage}
           </Text>
           <Text
-            class="text-[11.5px] font-normal text-[#0067C0]"
+            class="text-[12px] leading-[16px] font-normal text-[#0067C0]"
             style={{ fontVariant: ["tabular-nums"] }}
           >
             {status().progress ? `进度 ${status().progress}` : ""}
@@ -1104,7 +1101,7 @@ export function TaskWorkbench() {
       <View class="px-4 pt-3.5 pb-2 gap-1.5">
         <View class="flex-row items-start justify-between gap-2">
           <View class="flex-row flex-wrap items-center gap-x-2 gap-y-1 flex-1 min-w-0">
-            <Text class="text-[16.5px] font-medium text-foreground leading-[1.25]">
+            <Text class="text-[16px] leading-[22px] font-semibold text-foreground">
               {task().name}
             </Text>
           </View>
@@ -1129,13 +1126,13 @@ export function TaskWorkbench() {
           </View>
         </View>
 
-        <Text class="text-[12px] font-normal text-muted-foreground leading-[1.5]">
+        <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
           {task().description || "暂无任务说明"}
         </Text>
 
         <If when={Boolean(task().hint)}>
           <View class="mt-0.5 px-2.5 py-1.5 rounded-[6px] bg-[#FEF3C7]">
-            <Text class="text-[11.5px] font-normal text-[#9A5B13]">
+            <Text class="text-[12px] leading-[16px] font-normal text-[#9A5B13]">
               {task().hint}
             </Text>
           </View>
@@ -1160,9 +1157,17 @@ export function TaskWorkbench() {
           <DailyForm task={task()} opts={opts} disabled={isRunning} />
         </If>
 
+        <If when={showQuestTargetPicker()}>
+          <QuestTargetControl
+            taskId={task().id}
+            opts={opts}
+            disabled={isRunning}
+          />
+        </If>
+
         <If when={showFormationBlock()}>
           <SectionBlock>
-            <Text class="text-[11.5px] font-normal text-muted-foreground">
+            <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
               编队设置
             </Text>
             <FormationSettingsBlock
@@ -1196,10 +1201,10 @@ export function TaskWorkbench() {
 
         <If when={!hasOptions()}>
           <View class={`${SETTING_CARD_CLASS} py-3 gap-1.5`}>
-            <Text class="text-[12.5px] font-normal text-foreground">
+            <Text class="text-[14px] leading-[20px] font-normal text-foreground">
               免配置任务
             </Text>
-            <Text class="text-[12px] font-normal text-muted-foreground leading-[1.5]">
+            <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
               确保设备就绪并进入对应界面后，点击右上角「开始执行」即可。
             </Text>
           </View>

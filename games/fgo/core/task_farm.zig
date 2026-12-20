@@ -22,6 +22,8 @@ const support_mod = @import("support.zig");
 const strategy_types = @import("strategy_types.zig");
 const strategy_runtime = @import("strategy_runtime.zig");
 const formation_mod = @import("formation.zig");
+const formation_presets = @import("formation_presets.zig");
+const formations_mod = @import("formations.zig");
 const quest_list = @import("quest_list.zig");
 
 /// 战斗/关卡核心选项（历史非战斗跨任务字段已随 TS 迁移清理）。
@@ -438,7 +440,13 @@ pub fn run(ctx: *context.Context, opts_in: FarmOptions, progress: Progress) void
         if (support_cfg.template.len > 0) alloc.free(support_cfg.template);
         support_cfg.template = alloc.dupe(u8, opts.support_template) catch &.{};
     }
+    if (support_cfg.servant_id == 0 and support_cfg.equip_id.len == 0 and support_cfg.template.len == 0 and !support_cfg.force_npc and opts.formation_mode.len > 0) {
+        const spec = formations_mod.resolveSupportSpecForOptions(alloc, ctx.deps.io, opts.formation_mode, opts.formation_id, null);
+        if (spec.servant_id > 0) support_cfg.servant_id = spec.servant_id;
+        if (spec.equip_len > 0) support_cfg.equip_id = alloc.dupe(u8, spec.equip()) catch &.{};
+    }
     if (support_cfg.servant_id > 0) ctx.logf("info", "助战定向从者 {d}", .{support_cfg.servant_id});
+    if (support_cfg.equip_id.len > 0) ctx.logf("info", "助战定向礼装 {s}", .{support_cfg.equip_id});
     if (support_cfg.template.len > 0) ctx.logf("info", "助战定向模板 {s}", .{support_cfg.template});
 
     var battles_done: i64 = 0;
@@ -642,7 +650,7 @@ pub fn run(ctx: *context.Context, opts_in: FarmOptions, progress: Progress) void
                 ctx.techLogf("info", "攻略提供编队建议（{d} 人）但本场未经智能编队接管，当前队伍可能不满足推荐编队", .{r.formation.servants.len});
             }
         }
-        const directive = strategy_types.directiveFor(rule, is_forced_npc);
+        var directive = strategy_types.directiveFor(rule, is_forced_npc);
         if (directive.guide_name.len > 0) {
             ctx.techLogf("info", "套用关卡攻略[{s}/{s}/{s}]: {s} (npc={} source={s}{s}{s})", .{
                 directive.guide_category,
@@ -659,7 +667,16 @@ pub fn run(ctx: *context.Context, opts_in: FarmOptions, progress: Progress) void
                 title_primary, title_secondary, is_forced_npc,
             });
         }
-        const eff_profile = if (directive.force_safe) battle_mod.BattleProfile.safe else battleProfile(opts.battle_profile);
+        const preset_ovr = if (mode == .smart)
+            formation_presets.applyActiveFormationPreset(ctx, opts.formation_id, rule != null, is_forced_npc, &directive)
+        else
+            formation_presets.ActiveBattleOverride{};
+        const eff_profile = if (directive.force_safe)
+            battle_mod.BattleProfile.safe
+        else if (preset_ovr.profile) |p|
+            p
+        else
+            battleProfile(opts.battle_profile);
         battles_done += 1;
         ctx.logf("info", "第 {d} 场战斗", .{battles_done});
         const result = fightOnceFull(ctx, mode, cfg, &plan, opts.max_turn, eff_profile, directive, &strategies, opts.skip_story, progress);

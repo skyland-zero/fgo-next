@@ -15,7 +15,9 @@ const context = @import("fgo_next").context;
 const detect_mod = @import("detect.zig");
 const keys = @import("keys.zig");
 const formations = @import("formations.zig");
+const mystic_code = @import("mystic_code.zig");
 const tables = @import("tables.zig");
+const team_mod = @import("team.zig");
 const formation_ui = @import("formation_ui.zig");
 
 /// 攻略（智能编队）推荐的己方从者/礼装（5 槽以内，按非助战槽位顺序）。
@@ -91,6 +93,8 @@ fn prepareLineup(
     out.* = .{};
     out.slot = src.slot;
     out.setName(src.nameSlice());
+    out.setPresetId(src.presetIdSlice());
+    out.mystic_code_id = src.mystic_code_id;
     for (src.slots, 0..) |sl, i| {
         out.slots[i] = sl;
     }
@@ -365,7 +369,6 @@ fn trySpecified(
     formation_id: []const u8,
     strict: bool,
 ) bool {
-    _ = detect;
     const slot = parseSlotId(cfg, formation_id) orelse {
         if (strict) {
             ctx.logf("error", "指定编队无效或未选择（formation_id='{s}'），停止任务并告警", .{formation_id});
@@ -389,7 +392,15 @@ fn trySpecified(
     if (!inv.servants_ready) {
         ctx.log("warn", "本地从者库存未就绪，无法预检指定编队；将在游戏选择列表中实际核验，失败则停机告警");
     }
-    if (applyLineupLogged(ctx, slot, &lineup, strict)) return true;
+    if (applyLineupLogged(ctx, slot, &lineup, strict)) {
+        const tc = team_mod.cache(ctx);
+        tc.formation_slot = slot;
+        tc.expected_mystic_code_id = src.mystic_code_id;
+        if (src.mystic_code_id > 0) {
+            _ = mystic_code.ensureEquipped(ctx, detect, src.mystic_code_id);
+        }
+        return true;
+    }
     return false;
 }
 
@@ -415,6 +426,9 @@ fn tryProgramAuto(
         ctx.log("warn", "程序自动编队应用失败");
         return false;
     }
+    const tc = team_mod.cache(ctx);
+    tc.formation_slot = formations.smart_slot;
+    tc.expected_mystic_code_id = 0;
     return true;
 }
 

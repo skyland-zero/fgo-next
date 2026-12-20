@@ -79,14 +79,14 @@ export function TitleBarBar(props: {
             }}
             class="h-[26px] w-[26px] rounded-[6px] bg-transparent hover:bg-black/[0.05] transition-all duration-150 ease-out active:scale-95 flex-row items-center justify-center"
           >
-            <Text class="text-[13px] font-medium text-foreground">
+            <Text class="text-[14px] leading-[20px] font-semibold text-foreground">
               {sidebarCollapsed() ? "»" : "«"}
             </Text>
           </Button>
         </If>
 
         <View class="flex-row items-center gap-1.5 pr-0.5">
-          <Text class="text-[13.5px] font-medium text-foreground">
+          <Text class="text-[14px] leading-[20px] font-semibold text-foreground">
             automation
           </Text>
           <StatusBadge text={backendMode() === "real" ? "实时" : "Mock"} tone={backendMode() === "real" ? "ok" : "neutral"} />
@@ -115,7 +115,7 @@ export function TitleBarBar(props: {
                     ? selectSettings()
                     : selectTask(id)
             }
-            triggerClass="w-[136px] h-[24px]"
+            triggerClass="w-[152px] h-[28px]"
           />
         </If>
 
@@ -141,22 +141,22 @@ export function TitleBarBar(props: {
                 }`}
               />
               <Text
-                class="text-[12px] font-normal text-foreground"
+                class="text-[12px] leading-[16px] font-normal text-foreground"
                 style={{ fontVariant: ["tabular-nums"], numberOfLines: 1 }}
               >
                 {currentDevice()?.serial ?? "未连接设备"}
               </Text>
               <If when={currentDevice()?.kind === "mumu"}>
-                <Text class="text-[12px] font-normal text-primary">
+                <Text class="text-[12px] leading-[16px] font-normal text-primary">
                   高速
                 </Text>
               </If>
-              <Text class="text-[12px] text-muted-foreground">▾</Text>
+              <Text class="text-[12px] leading-[16px] text-muted-foreground">▾</Text>
             </View>
           }
         >
           <View class="flex-row items-center justify-between pb-1.5 border-b border-border">
-            <Text class="text-[12.5px] font-medium text-foreground">
+            <Text class="text-[14px] leading-[20px] font-semibold text-foreground">
               可用设备
             </Text>
             <View class="flex-row items-center gap-1.5">
@@ -191,7 +191,7 @@ export function TitleBarBar(props: {
                   >
                     <View class="flex-1 gap-0.5">
                       <View class="flex-row items-center gap-1.5">
-                        <Text class="text-[12.5px] font-normal text-foreground">
+                        <Text class="text-[14px] leading-[20px] font-normal text-foreground">
                           {d().name || d().serial}
                         </Text>
                         <If when={d().kind === "mumu"}>
@@ -202,7 +202,7 @@ export function TitleBarBar(props: {
                         </If>
                       </View>
                       <Text
-                        class="text-[12px] text-muted-foreground"
+                        class="text-[12px] leading-[16px] text-muted-foreground"
                         style={{ fontVariant: ["tabular-nums"] }}
                       >
                         {d().serial}

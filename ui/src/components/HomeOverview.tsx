@@ -1,15 +1,52 @@
 import {
   Canvas,
   createMotion,
+  Easing,
+  Image,
   Scroll,
-  signal,
   Text,
   View,
   windowSize,
   type CanvasRenderingContext2D,
 } from "nsh";
 import { Button } from "nsh/base";
-import { SERVER_CHOICES, type AccountProfile } from "../mockData";
+import heroBannerAnniv8 from "../assets/hero_banner_anniv8.png";
+import heroBannerAnniv9 from "../assets/hero_banner_anniv9.png";
+import heroBannerArctic from "../assets/hero_banner_arctic.png";
+import heroBannerCastoria from "../assets/hero_banner_castoria.png";
+import heroBannerLostroom from "../assets/hero_banner_lostroom.png";
+import heroBannerMash from "../assets/hero_banner_mash.png";
+import heroBannerMorgan from "../assets/hero_banner_morgan.png";
+import heroBannerOberon from "../assets/hero_banner_oberon.png";
+import heroBannerSaber from "../assets/hero_banner_saber.png";
+import heroBannerStarCastoria from "../assets/hero_banner_star_castoria.png";
+import heroBannerStarEresh from "../assets/hero_banner_star_eresh.png";
+import heroBannerStarJalter from "../assets/hero_banner_star_jalter.png";
+import heroBannerStarMash from "../assets/hero_banner_star_mash.png";
+import heroBannerStarVoyager from "../assets/hero_banner_star_voyager.png";
+import heroBannerTravelHokusai from "../assets/hero_banner_travel_hokusai.png";
+import heroBannerTravelSaber from "../assets/hero_banner_travel_saber.png";
+import masterFaceM from "../assets/master_face_m.png";
+
+const HERO_BANNERS = [
+  { id: "star_castoria", label: "英灵星行 · 阿尔托莉雅·卡斯特", src: heroBannerStarCastoria },
+  { id: "star_eresh", label: "英灵星行 · 埃列什基伽勒", src: heroBannerStarEresh },
+  { id: "star_mash", label: "英灵星行 · 玛修·基列莱特", src: heroBannerStarMash },
+  { id: "star_voyager", label: "英灵星行 · 旅行者", src: heroBannerStarVoyager },
+  { id: "star_jalter", label: "英灵星行 · 贞德〔Alter〕", src: heroBannerStarJalter },
+  { id: "travel_saber", label: "英灵纪行 · 阿尔托莉雅·潘德拉贡", src: heroBannerTravelSaber },
+  { id: "travel_hokusai", label: "英灵纪行 · 葛饰北斋", src: heroBannerTravelHokusai },
+  { id: "lostroom", label: "失落之室", src: heroBannerLostroom },
+  { id: "arctic", label: "极地夏日邮轮", src: heroBannerArctic },
+  { id: "anniv9", label: "都市夜景（9周年）", src: heroBannerAnniv9 },
+  { id: "anniv8", label: "夏夜祭典（8周年）", src: heroBannerAnniv8 },
+  { id: "saber", label: "阿尔托莉雅·潘德拉贡", src: heroBannerSaber },
+  { id: "castoria", label: "阿尔托莉雅·卡斯特", src: heroBannerCastoria },
+  { id: "mash", label: "玛修·基列莱特", src: heroBannerMash },
+  { id: "morgan", label: "摩根", src: heroBannerMorgan },
+  { id: "oberon", label: "奥伯龙", src: heroBannerOberon },
+] as const;
+
 import {
   accountProfile,
   backendBaseUrl,
@@ -21,29 +58,14 @@ import {
   isRunning,
   lastTaskSummary,
   probeAp,
-  profileDialogOpen,
   selectTask,
   status,
   stopTask,
   taskOptsMap,
   todayRuns,
-  uidMasked,
   updateAccountProfile,
 } from "../store";
-import {
-  ActionButton,
-  CenteredDialog,
-  FieldInput,
-  SelectBox,
-  StatusBadge,
-} from "./ui";
-
-function maskUid(uid: string): string {
-  const s = uid.trim();
-  if (!s) return "未填写";
-  if (s.length <= 6) return "***";
-  return `${s.slice(0, 3)} *** ${s.slice(-3)}`;
-}
+import { ActionButton, StatusBadge } from "./ui";
 
 function deviceBadge(devState?: string): {
   text: string;
@@ -57,7 +79,7 @@ function deviceBadge(devState?: string): {
 
 function formatApEta(curAp: number, maxAp: number): string {
   const diff = maxAp - curAp;
-  if (diff <= 0) return "体力已满 · 建议清本";
+  if (diff <= 0) return "体力已满";
   const totalMin = diff * 5;
   const h = Math.floor(totalMin / 60);
   const m = totalMin % 60;
@@ -66,87 +88,102 @@ function formatApEta(curAp: number, maxAp: number): string {
   return `距回满约 ${h}h ${m}m`;
 }
 
-/** 顶部御主徽章（硬件矢量绘制，高 DPI 锐利）。 */
-function ChaldeaEmblem() {
+/** 顶部御主头像（Atlas Academy CN 迦勒底制服）。 */
+function MasterAvatar() {
   return (
-    <Canvas
-      style={{ width: 38, height: 38 }}
-      draw={(cx: CanvasRenderingContext2D) => {
-        const g = cx.createLinearGradient(0, 0, 38, 38);
-        g.addColorStop(0, "#0067C0");
-        g.addColorStop(1, "#38BDF8");
-        cx.fillStyle = g;
-        cx.beginPath();
-        cx.arc(19, 19, 18, 0, Math.PI * 2);
-        cx.fill();
-
-        cx.strokeStyle = "rgba(255,255,255,0.45)";
-        cx.lineWidth = 1.1;
-        cx.beginPath();
-        cx.arc(19, 19, 13.5, 0, Math.PI * 2);
-        cx.stroke();
-
-        cx.strokeStyle = "#FFFFFF";
-        cx.lineWidth = 1.5;
-        cx.lineJoin = "round";
-        cx.beginPath();
-        cx.moveTo(19, 8.5);
-        cx.lineTo(24.5, 19);
-        cx.lineTo(19, 29.5);
-        cx.lineTo(13.5, 19);
-        cx.closePath();
-        cx.stroke();
-
-        cx.fillStyle = "#FFFFFF";
-        cx.beginPath();
-        cx.arc(19, 19, 2.2, 0, Math.PI * 2);
-        cx.fill();
-      }}
-    />
+    <View class="w-[42px] h-[42px] rounded-full overflow-hidden border border-black/[0.08] dark:border-white/[0.14] bg-white/80 dark:bg-white/[0.06] shrink-0">
+      <Image
+        src={masterFaceM}
+        class="w-full h-full"
+        style={{ objectFit: "cover" }}
+        fadeDuration={0}
+        accessibilityLabel="御主头像"
+      />
+    </View>
   );
 }
 
-/** Hero 卡片右侧轻天体星环纹样。 */
-function HeroAstrolabe() {
+function BannerSlide(props: { src: typeof heroBannerSaber }) {
+  const fade = createMotion({
+    enter: {
+      keyframes: { opacity: [0, 1] },
+      duration: 240,
+      easing: Easing.out(Easing.cubic),
+    },
+  });
   return (
-    <Canvas
-      style={{ width: 92, height: 58 }}
-      draw={(cx: CanvasRenderingContext2D) => {
-        cx.strokeStyle = "rgba(0, 103, 192, 0.16)";
-        cx.lineWidth = 1.2;
-        cx.beginPath();
-        cx.ellipse(54, 29, 34, 15, -0.28, 0, Math.PI * 2);
-        cx.stroke();
+    <View style={fade.style} class="w-full h-full">
+      <Image
+        src={props.src}
+        class="w-full h-full"
+        style={{ objectFit: "cover" }}
+        fadeDuration={0}
+      />
+    </View>
+  );
+}
 
-        cx.strokeStyle = "rgba(14, 165, 233, 0.22)";
-        cx.lineWidth = 1.0;
-        cx.beginPath();
-        cx.arc(54, 29, 22, 0, Math.PI * 2);
-        cx.stroke();
-
-        cx.strokeStyle = "rgba(0, 103, 192, 0.12)";
-        cx.setLineDash([3, 3]);
-        cx.beginPath();
-        cx.arc(54, 29, 28, -0.4, 2.7);
-        cx.stroke();
-        cx.setLineDash([]);
-
-        cx.fillStyle = "#0EA5E9";
-        cx.beginPath();
-        cx.arc(23, 39, 2.2, 0, Math.PI * 2);
-        cx.fill();
-
-        cx.fillStyle = "#0067C0";
-        cx.beginPath();
-        cx.arc(82, 18, 2.0, 0, Math.PI * 2);
-        cx.fill();
-      }}
-    />
+/** Hero 卡片右侧宽幅横幅（左侧 alpha 渐变自然融入 Mica 底板，铺满卡片全高）。 */
+function HeroBanner(props: { bannerId: string }) {
+  return (
+    <View
+      class="absolute right-0 top-0 bottom-0 w-[420px] opacity-[0.88] dark:opacity-[0.68]"
+      style={{ pointerEvents: "none" }}
+    >
+      <If when={props.bannerId === "star_castoria"}>
+        <BannerSlide src={heroBannerStarCastoria} />
+      </If>
+      <If when={props.bannerId === "star_eresh"}>
+        <BannerSlide src={heroBannerStarEresh} />
+      </If>
+      <If when={props.bannerId === "star_mash"}>
+        <BannerSlide src={heroBannerStarMash} />
+      </If>
+      <If when={props.bannerId === "star_voyager"}>
+        <BannerSlide src={heroBannerStarVoyager} />
+      </If>
+      <If when={props.bannerId === "star_jalter"}>
+        <BannerSlide src={heroBannerStarJalter} />
+      </If>
+      <If when={props.bannerId === "travel_saber"}>
+        <BannerSlide src={heroBannerTravelSaber} />
+      </If>
+      <If when={props.bannerId === "travel_hokusai"}>
+        <BannerSlide src={heroBannerTravelHokusai} />
+      </If>
+      <If when={props.bannerId === "lostroom"}>
+        <BannerSlide src={heroBannerLostroom} />
+      </If>
+      <If when={props.bannerId === "arctic"}>
+        <BannerSlide src={heroBannerArctic} />
+      </If>
+      <If when={props.bannerId === "anniv9"}>
+        <BannerSlide src={heroBannerAnniv9} />
+      </If>
+      <If when={props.bannerId === "anniv8"}>
+        <BannerSlide src={heroBannerAnniv8} />
+      </If>
+      <If when={props.bannerId === "saber"}>
+        <BannerSlide src={heroBannerSaber} />
+      </If>
+      <If when={props.bannerId === "castoria"}>
+        <BannerSlide src={heroBannerCastoria} />
+      </If>
+      <If when={props.bannerId === "mash"}>
+        <BannerSlide src={heroBannerMash} />
+      </If>
+      <If when={props.bannerId === "morgan"}>
+        <BannerSlide src={heroBannerMorgan} />
+      </If>
+      <If when={props.bannerId === "oberon"}>
+        <BannerSlide src={heroBannerOberon} />
+      </If>
+    </View>
   );
 }
 
 /** AP 环形仪表盘。 */
-function ApRingGauge(props: { ratio: number }) {
+function ApRingGauge(props: { ratio: number; label: string }) {
   const pct = () => Math.max(0, Math.min(100, props.ratio));
   return (
     <View class="relative w-[64px] h-[64px] items-center justify-center shrink-0">
@@ -179,10 +216,10 @@ function ApRingGauge(props: { ratio: number }) {
       />
       <View class="absolute inset-0 items-center justify-center">
         <Text
-          class="text-[12.5px] font-medium text-foreground"
+          class="text-[12px] leading-[16px] font-semibold text-foreground"
           style={{ fontVariant: ["tabular-nums"] }}
         >
-          {pct()}%
+          {props.label}
         </Text>
       </View>
     </View>
@@ -250,237 +287,79 @@ function PortalGlyph(props: { kind: GlyphKind; tint: string }) {
   );
 }
 
-function ProfileEditDialog(props: {
-  draft: () => AccountProfile;
-  setField: <K extends keyof AccountProfile>(key: K, val: AccountProfile[K]) => void;
-  onSave: () => void;
-}) {
-  return (
-    <CenteredDialog
-      testID="profile-dialog"
-      panelTestID="profile-dialog-panel"
-      backdropTestID="profile-backdrop"
-      open={profileDialogOpen()}
-      accessibilityLabel="编辑账号资料"
-      onOpenChange={(e) => profileDialogOpen.set(e.open)}
-    >
-      <View class="px-4 py-2.5 border-b border-border flex-row items-center justify-between">
-        <View class="flex-row items-center gap-2">
-          <Text class="text-[15px] font-medium text-foreground">
-            编辑御主资料
-          </Text>
-          <StatusBadge text="本地保存" tone="neutral" />
-        </View>
-        <ActionButton
-          label="关闭"
-          size="xs"
-          variant="ghost"
-          onPress={() => profileDialogOpen.set(false)}
-        />
-      </View>
-
-      <View class="p-3.5 gap-2.5">
-        <View class="flex-row gap-2">
-          <View class="flex-1 gap-1">
-            <Text class="text-[12px] font-normal text-foreground">御主名称</Text>
-            <FieldInput
-              testID="profile-master-input"
-              accessibilityLabel="御主名称"
-              value={props.draft().masterName}
-              placeholder="藤丸立香"
-              onChange={(v) => props.setField("masterName", v)}
-            />
-          </View>
-          <View class="w-[88px] gap-1">
-            <Text class="text-[12px] font-normal text-foreground">等级</Text>
-            <FieldInput
-              testID="profile-level-input"
-              accessibilityLabel="御主等级"
-              numeric
-              value={props.draft().level}
-              placeholder="162"
-              onChange={(v) => props.setField("level", v)}
-            />
-          </View>
-        </View>
-
-        <View class="flex-row gap-2">
-          <View class="w-[152px] gap-1">
-            <Text class="text-[12px] font-normal text-foreground">区服</Text>
-            <SelectBox
-              testID="profile-server-select"
-              accessibilityLabel="区服"
-              items={SERVER_CHOICES}
-              value={props.draft().server}
-              onChange={(v) => props.setField("server", v)}
-            />
-          </View>
-          <View class="flex-1 gap-1">
-            <Text class="text-[12px] font-normal text-foreground">UID / 好友码</Text>
-            <FieldInput
-              testID="profile-uid-input"
-              accessibilityLabel="UID 好友码"
-              value={props.draft().uid}
-              placeholder="100,100,100,100"
-              onChange={(v) => props.setField("uid", v)}
-            />
-          </View>
-        </View>
-
-        <View class="gap-1">
-          <Text class="text-[12px] font-normal text-foreground">游戏包名（登录 / 关闭游戏使用）</Text>
-          <FieldInput
-            testID="profile-pkg-input"
-            accessibilityLabel="游戏包名"
-            value={props.draft().pkg}
-            placeholder="com.bilibili.fatego"
-            onChange={(v) => props.setField("pkg", v)}
-          />
-        </View>
-
-        <View class="flex-row gap-2">
-          <View class="flex-1 gap-1">
-            <Text class="text-[12px] font-normal text-foreground">当前体力 AP</Text>
-            <FieldInput
-              numeric
-              value={props.draft().apCurrent}
-              placeholder="134"
-              onChange={(v) => props.setField("apCurrent", v)}
-            />
-          </View>
-          <View class="flex-1 gap-1">
-            <Text class="text-[12px] font-normal text-foreground">体力上限</Text>
-            <FieldInput
-              numeric
-              value={props.draft().apMax}
-              placeholder="144"
-              onChange={(v) => props.setField("apMax", v)}
-            />
-          </View>
-          <View class="flex-1 gap-1">
-            <Text class="text-[12px] font-normal text-foreground">从者库数</Text>
-            <FieldInput
-              numeric
-              value={props.draft().servantCount}
-              placeholder="148"
-              onChange={(v) => props.setField("servantCount", v)}
-            />
-          </View>
-        </View>
-
-        <View class="flex-row gap-2">
-          <View class="flex-1 gap-1">
-            <Text class="text-[12px] font-normal text-foreground">金苹果</Text>
-            <FieldInput
-              numeric
-              value={props.draft().applesGold}
-              onChange={(v) => props.setField("applesGold", v)}
-            />
-          </View>
-          <View class="flex-1 gap-1">
-            <Text class="text-[12px] font-normal text-foreground">银苹果</Text>
-            <FieldInput
-              numeric
-              value={props.draft().applesSilver}
-              onChange={(v) => props.setField("applesSilver", v)}
-            />
-          </View>
-          <View class="flex-1 gap-1">
-            <Text class="text-[12px] font-normal text-foreground">铜苹果</Text>
-            <FieldInput
-              numeric
-              value={props.draft().applesBronze}
-              onChange={(v) => props.setField("applesBronze", v)}
-            />
-          </View>
-          <View class="flex-1 gap-1">
-            <Text class="text-[12px] font-normal text-foreground">青苹果</Text>
-            <FieldInput
-              numeric
-              value={props.draft().applesBlue}
-              onChange={(v) => props.setField("applesBlue", v)}
-            />
-          </View>
-        </View>
-
-        <View class="gap-1">
-          <Text class="text-[12px] font-normal text-foreground">账号备注</Text>
-          <FieldInput
-            value={props.draft().note}
-            placeholder="例如：周回 / 活动自用"
-            onChange={(v) => props.setField("note", v)}
-          />
-        </View>
-
-        <View class="flex-row items-center justify-end gap-2 pt-2 border-t border-border">
-          <ActionButton
-            label="取消"
-            size="sm"
-            variant="ghost"
-            onPress={() => profileDialogOpen.set(false)}
-          />
-          <ActionButton
-            testID="save-profile-btn"
-            label="保存资料"
-            size="sm"
-            variant="primary"
-            onPress={props.onSave}
-          />
-        </View>
-      </View>
-    </CenteredDialog>
-  );
-}
-
 export function HomeOverview() {
   const profile = () => accountProfile();
-  const draft = signal<AccountProfile>({ ...accountProfile() });
+  const isReal = () => backendMode() === "real";
   const narrow = () => (windowSize().width || 740) < 560;
 
   const contentMotion = createMotion({ enter: "fadeIn", duration: 180 });
 
-  const openEdit = () => {
-    draft.set({ ...accountProfile() });
-    profileDialogOpen.set(true);
-  };
+  const curBanner = () =>
+    HERO_BANNERS.find((b) => b.id === profile().heroBanner) ?? HERO_BANNERS[0];
 
-  const setDraftField = <K extends keyof AccountProfile>(key: K, val: AccountProfile[K]) => {
-    draft.update((prev) => ({ ...prev, [key]: val }));
-  };
-
-  const saveEdit = () => {
-    const d = draft();
-    updateAccountProfile({
-      ...d,
-      masterName: d.masterName.trim() || "藤丸立香",
-      level: d.level.trim() || "1",
-      uid: d.uid.trim(),
-      pkg: d.pkg.trim() || "com.bilibili.fatego",
-    });
-    profileDialogOpen.set(false);
+  const cycleBanner = () => {
+    const idx = HERO_BANNERS.findIndex((b) => b.id === curBanner().id);
+    const next = HERO_BANNERS[(idx + 1) % HERO_BANNERS.length];
+    updateAccountProfile(
+      { heroBanner: next.id },
+      { silent: true, toast: `背景已切换：${next.label}` },
+    );
   };
 
   const gameState = () => status().game?.state ?? {};
+  const gameStateStr = (key: string): string => {
+    const v = gameState()[key];
+    return typeof v === "string" ? v.trim() : "";
+  };
+  const serverText = () =>
+    isReal() ? gameStateStr("server") || "-" : profile().server;
+  const masterName = () =>
+    isReal() ? gameStateStr("master_name") || "-" : profile().masterName;
+  const masterLevel = () => {
+    const lvl = gameState().master_level ?? -1;
+    if (lvl >= 0) return String(lvl);
+    return isReal() ? "-" : profile().level;
+  };
+  const uidValue = () => (isReal() ? gameStateStr("uid") : profile().uid);
   const realAp = () => {
     const s = gameState();
     const c = s.ap_current ?? -1;
     return c >= 0 ? { cur: c, max: s.ap_max ?? -1 } : null;
   };
-  const curAp = () => realAp()?.cur ?? Math.max(0, Number(profile().apCurrent) || 0);
-  const ownedInfo = () => (backendMode() === "real" ? catalogOwned() : null);
+  const curApVal = (): number | null => {
+    const r = realAp();
+    if (r) return r.cur;
+    return isReal() ? null : Math.max(0, Number(profile().apCurrent) || 0);
+  };
+  const maxApVal = (): number | null => {
+    const r = realAp();
+    if (r) return r.max > 0 ? r.max : null;
+    return isReal() ? null : Math.max(1, Number(profile().apMax) || 144);
+  };
+  const ownedInfo = () => (isReal() ? catalogOwned() : null);
   const servantDisplay = () => {
     const o = ownedInfo();
-    return o ? String(o.owned) : profile().servantCount;
+    if (o) return String(o.owned);
+    return isReal() ? "-" : profile().servantCount;
   };
   const fruitDisplay = (realVal: number | undefined, manual: string) => {
     const v = realVal ?? -1;
-    return v >= 0 ? String(v) : manual;
+    if (v >= 0) return String(v);
+    return isReal() ? "-" : manual;
   };
-  const maxAp = () => {
-    const r = realAp();
-    return r && r.max > 0 ? r.max : Math.max(1, Number(profile().apMax) || 144);
+  const apRatio = () => {
+    const c = curApVal();
+    const m = maxApVal();
+    if (c === null || m === null || m <= 0) return 0;
+    return Math.min(100, Math.round((c / m) * 100));
   };
-  const apRatio = () => Math.min(100, Math.round((curAp() / maxAp()) * 100));
+  const apRingLabel = () =>
+    curApVal() !== null && maxApVal() !== null ? `${apRatio()}%` : "-";
+  const apEtaText = () => {
+    const c = curApVal();
+    const m = maxApVal();
+    return c !== null && m !== null ? formatApEta(c, m) : "-";
+  };
 
   const farmSummary = () => {
     const map = taskOptsMap();
@@ -504,7 +383,7 @@ export function HomeOverview() {
           <If when={isRunning()}>
             <View class="px-3 py-2 rounded-[9px] bg-[#EBF3FC] border border-[#CFE4F9] flex-row items-center justify-between gap-2">
               <Text
-                class="text-[12px] font-medium text-[#005A9E] flex-1"
+                class="text-[14px] leading-[20px] font-semibold text-[#005A9E] flex-1"
                 style={{ numberOfLines: 1 }}
               >
                 后台运行中：{status().task_name} · {status().stage}
@@ -526,99 +405,79 @@ export function HomeOverview() {
             </View>
           </If>
 
-          {/* 1. 门户 Hero 主视觉名片 */}
-          <View class="rounded-[8px] p-3.5 bg-white/62 dark:bg-white/[0.055] border border-black/[0.06] dark:border-white/[0.08] gap-3">
-            <View class="flex-row items-start justify-between gap-2">
-              <View class="flex-1 min-w-0 gap-1.5">
-                <View class="flex-row flex-wrap items-center gap-1.5">
-                  <View class="px-1.5 py-0.5 rounded-[4px] bg-[#0067C0]/[0.1] dark:bg-[#1E3A5F]">
-                    <Text class="text-[10px] font-medium text-[#005A9E] dark:text-[#93C5FD]">
-                      CHALDEA PORTAL
-                    </Text>
-                  </View>
-                  <StatusBadge text={profile().server} tone="info" />
-                  <StatusBadge text="单账号" tone="neutral" />
-                </View>
-
-                <View class="flex-row items-center gap-2.5 pt-0.5">
-                  <ChaldeaEmblem />
-                  <View class="flex-1 min-w-0 gap-0.5">
-                    <View class="flex-row items-center gap-2">
-                      <Text
-                        testID="home-master-name"
-                        class="text-[19px] font-medium text-foreground leading-[1.2]"
-                        style={{ numberOfLines: 1 }}
-                      >
-                        {profile().masterName}
-                      </Text>
-                      <View class="px-2 py-0.5 rounded-full bg-black/[0.05] dark:bg-white/[0.1]">
-                        <Text
-                          class="text-[11px] font-normal text-foreground/80 dark:text-[#93C5FD]"
-                          style={{ fontVariant: ["tabular-nums"] }}
-                        >
-                          Lv.{(gameState().master_level ?? -1) >= 0 ? gameState().master_level : profile().level}
-                        </Text>
-                      </View>
-                    </View>
-                    <If when={Boolean(profile().note.trim())}>
-                      <Text
-                        class="text-[11.5px] font-normal text-muted-foreground"
-                        style={{ numberOfLines: 1 }}
-                      >
-                        {profile().note}
-                      </Text>
-                    </If>
-                  </View>
-                </View>
-              </View>
-
-              <View class="items-end gap-1.5 shrink-0">
-                <HeroAstrolabe />
-                <ActionButton
-                  testID="edit-profile-btn"
-                  label="编辑资料"
-                  size="xs"
-                  variant="secondary"
-                  onPress={openEdit}
+          {/* 1. 门户 Hero 主视觉名片（背景贯穿全高，统一单层布局） */}
+          <View class="relative overflow-hidden rounded-[8px] px-3.5 py-3.5 bg-white/62 dark:bg-white/[0.055] border border-black/[0.06] dark:border-white/[0.08]">
+            <HeroBanner bannerId={curBanner().id} />
+            <View class="relative gap-2">
+              <View class="flex-row flex-wrap items-center gap-1.5">
+                <StatusBadge
+                  text={serverText()}
+                  tone={serverText() === "-" ? "neutral" : "info"}
                 />
               </View>
-            </View>
 
-            {/* 底部轻量元信息条 */}
-            <View class="pt-2 border-t border-black/[0.06] dark:border-white/[0.08] flex-row flex-wrap items-center justify-between gap-2">
-              <View class="flex-row items-center gap-1.5">
-                <Text class="text-[11.5px] font-normal text-muted-foreground">
+              <View class="flex-row items-center gap-2.5">
+                <MasterAvatar />
+                <View class="flex-1 min-w-0 gap-0.5">
+                  <View class="flex-row items-center gap-2">
+                    <Text
+                      testID="home-master-name"
+                      class="text-[20px] leading-[26px] font-semibold text-foreground"
+                      style={{ numberOfLines: 1 }}
+                    >
+                      {masterName()}
+                    </Text>
+                    <View class="px-2 py-0.5 rounded-full bg-black/[0.05] dark:bg-white/[0.1]">
+                      <Text
+                        class="text-[12px] leading-[16px] font-normal text-foreground/80 dark:text-[#93C5FD]"
+                        style={{ fontVariant: ["tabular-nums"] }}
+                      >
+                        Lv.{masterLevel()}
+                      </Text>
+                    </View>
+                  </View>
+                </View>
+              </View>
+
+              <View class="flex-row flex-wrap items-center gap-x-1.5 gap-y-1 pt-0.5">
+                <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
                   UID
                 </Text>
                 <Text
                   testID="home-uid-value"
-                  class="text-[12px] font-normal text-foreground"
+                  class="text-[12px] leading-[16px] font-normal text-foreground"
                   style={{ fontVariant: ["tabular-nums"] }}
                 >
-                  {uidMasked() ? maskUid(profile().uid) : profile().uid || "未填写"}
+                  {uidValue() || "-"}
                 </Text>
-                <ActionButton
-                  testID="toggle-uid-mask-btn"
-                  label={uidMasked() ? "显示" : "隐藏"}
-                  size="xs"
-                  variant="ghost"
-                  onPress={() => uidMasked.update((v) => !v)}
-                />
                 <ActionButton
                   testID="copy-uid-btn"
                   label="复制"
                   size="xs"
                   variant="ghost"
-                  onPress={() => void copyUidToClipboard()}
+                  disabled={!uidValue()}
+                  onPress={() => void copyUidToClipboard(uidValue())}
+                />
+                <If when={isReal()}>
+                  <ActionButton
+                    testID="refresh-profile-btn"
+                    label="刷新"
+                    tooltip="从游戏主界面识别体力与等级"
+                    size="xs"
+                    variant="ghost"
+                    disabled={!status().connected || isRunning()}
+                    onPress={() => probeAp()}
+                  />
+                </If>
+                <ActionButton
+                  testID="switch-hero-banner-btn"
+                  label="换背景"
+                  tooltip={`当前：${curBanner().label}（点击切换）`}
+                  size="xs"
+                  variant="ghost"
+                  onPress={cycleBanner}
                 />
               </View>
-
-              <Text
-                class="text-[11.5px] font-normal text-muted-foreground"
-                style={{ numberOfLines: 1 }}
-              >
-                包名 {profile().pkg}
-              </Text>
             </View>
           </View>
 
@@ -626,50 +485,29 @@ export function HomeOverview() {
           <View class={`${narrow() ? "flex-col" : "flex-row"} gap-2.5`}>
             {/* AP 体力环形仪表卡 */}
             <View class="flex-[1.2] rounded-[8px] bg-white/68 dark:bg-white/[0.055] border border-black/[0.06] dark:border-white/[0.08] p-3 flex-row items-center gap-3">
-              <ApRingGauge ratio={apRatio()} />
+              <ApRingGauge ratio={apRatio()} label={apRingLabel()} />
               <View class="flex-1 min-w-0 gap-1">
                 <View class="flex-row items-center justify-between">
-                  <Text class="text-[11.5px] font-normal text-muted-foreground">
+                  <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
                     当前体力 AP
                   </Text>
-                  <View class="flex-row items-center gap-1">
-                    <If when={realAp()}>
-                      <Text class="text-[10.5px] font-normal text-muted-foreground">
-                        实时
-                      </Text>
-                    </If>
-                    <If when={!realAp() && backendMode() === "real"}>
-                      <Text class="text-[10.5px] font-normal text-muted-foreground">
-                        手动资料
-                      </Text>
-                    </If>
-                    <If when={backendMode() === "real"}>
-                      <Button
-                        accessibilityLabel="刷新体力与等级"
-                        onPress={() => probeAp()}
-                        class="px-1 py-0.5 rounded-[4px] hover:bg-black/[0.04] transition-colors"
-                      >
-                        <Text class="text-[10.5px] font-normal text-primary">刷新</Text>
-                      </Button>
-                    </If>
-                  </View>
                 </View>
                 <View class="flex-row items-baseline gap-1">
                   <Text
-                    class="text-[22px] font-medium text-foreground leading-[1.1]"
-                    style={{ fontVariant: ["tabular-nums"] }}
+                    class="text-[22px] leading-[28px] font-semibold text-foreground"
+                    style={{ fontVariant: ["tabular-nums"], letterSpacing: -0.3 }}
                   >
-                    {curAp()}
+                    {curApVal() ?? "-"}
                   </Text>
                   <Text
-                    class="text-[12px] font-normal text-muted-foreground"
+                    class="text-[12px] leading-[16px] font-normal text-muted-foreground"
                     style={{ fontVariant: ["tabular-nums"] }}
                   >
-                    / {maxAp()}
+                    / {maxApVal() ?? "-"}
                   </Text>
                 </View>
-                <Text class="text-[11px] font-normal text-primary dark:text-[#93C5FD]">
-                  {formatApEta(curAp(), maxAp())}
+                <Text class="text-[12px] leading-[16px] font-normal text-primary dark:text-[#93C5FD]">
+                  {apEtaText()}
                 </Text>
               </View>
             </View>
@@ -677,7 +515,7 @@ export function HomeOverview() {
             {/* 连接设备与后端状态卡 */}
             <View class="flex-1 rounded-[8px] bg-white/68 dark:bg-white/[0.055] border border-black/[0.06] dark:border-white/[0.08] p-3 justify-between gap-2">
               <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-[11.5px] font-normal text-muted-foreground">
+                <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
                   设备通道
                 </Text>
                 <StatusBadge text={devBadge().text} tone={devBadge().tone} />
@@ -685,13 +523,13 @@ export function HomeOverview() {
 
               <View class="gap-0.5">
                 <Text
-                  class="text-[14px] font-medium text-foreground"
+                  class="text-[14px] leading-[20px] font-semibold text-foreground"
                   style={{ numberOfLines: 1 }}
                 >
                   {currentDevice()?.name || "未连接设备"}
                 </Text>
                 <Text
-                  class="text-[11.5px] font-normal text-muted-foreground"
+                  class="text-[12px] leading-[16px] font-normal text-muted-foreground"
                   style={{ numberOfLines: 1 }}
                 >
                   {currentDevice()?.serial ?? "-"} ·{" "}
@@ -701,7 +539,7 @@ export function HomeOverview() {
 
               <View class="flex-row items-center justify-between gap-1 pt-0.5">
                 <Text
-                  class="text-[11px] font-normal text-muted-foreground flex-1"
+                  class="text-[12px] leading-[16px] font-normal text-muted-foreground flex-1"
                   style={{ numberOfLines: 1, fontVariant: ["tabular-nums"] }}
                 >
                   {backendBaseUrl().replace(/^https?:\/\//, "")}
@@ -711,7 +549,7 @@ export function HomeOverview() {
                   onPress={() => devicePopoverOpen.set(true)}
                   class="px-1.5 py-0.5 rounded-[5px] hover:bg-black/[0.04] transition-colors"
                 >
-                  <Text class="text-[11.5px] font-normal text-primary">
+                  <Text class="text-[12px] leading-[16px] font-normal text-primary">
                     切换 ›
                   </Text>
                 </Button>
@@ -724,7 +562,7 @@ export function HomeOverview() {
             {/* 果实库存 */}
             <View class="flex-[1.3] rounded-[8px] bg-white/68 dark:bg-white/[0.055] border border-black/[0.06] dark:border-white/[0.08] p-3 justify-between gap-2">
               <View class="flex-row items-center justify-between gap-1">
-                <Text class="text-[11.5px] font-normal text-muted-foreground">
+                <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
                   果实库存
                 </Text>
               </View>
@@ -775,7 +613,7 @@ export function HomeOverview() {
             {/* 个人从者库 */}
             <View class="flex-1 rounded-[8px] bg-white/68 dark:bg-white/[0.055] border border-black/[0.06] dark:border-white/[0.08] p-3 justify-between gap-1.5">
               <View class="flex-row items-center justify-between gap-1">
-                <Text class="text-[11.5px] font-normal text-muted-foreground">
+                <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
                   从者灵基
                 </Text>
                 <Button
@@ -784,47 +622,47 @@ export function HomeOverview() {
                   onPress={() => selectTask("flow:bag_scan")}
                   class="px-1 py-0.5 rounded-[4px] hover:bg-black/[0.04] transition-colors"
                 >
-                  <Text class="text-[11px] font-normal text-primary">
+                  <Text class="text-[12px] leading-[16px] font-normal text-primary">
                     扫描 ›
                   </Text>
                 </Button>
               </View>
               <View class="flex-row items-baseline gap-1">
                 <Text
-                  class="text-[21px] font-medium text-foreground leading-[1.1]"
-                  style={{ fontVariant: ["tabular-nums"] }}
+                  class="text-[22px] leading-[28px] font-semibold text-foreground"
+                  style={{ fontVariant: ["tabular-nums"], letterSpacing: -0.3 }}
                 >
                   {servantDisplay()}
                 </Text>
-                <Text class="text-[11.5px] font-normal text-muted-foreground">
+                <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
                   骑
                 </Text>
               </View>
-              <Text class="text-[11px] font-normal text-muted-foreground">
-                {ownedInfo() ? `图鉴已拥有 · 共 ${ownedInfo()?.total} 骑` : "已收录图鉴档案"}
+              <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
+                {ownedInfo() ? `共 ${ownedInfo()?.total} 骑` : "-"}
               </Text>
             </View>
 
             {/* 今日运行 */}
             <View class="flex-1 rounded-[8px] bg-white/68 dark:bg-white/[0.055] border border-black/[0.06] dark:border-white/[0.08] p-3 justify-between gap-1.5">
               <View class="flex-row items-center justify-between gap-1">
-                <Text class="text-[11.5px] font-normal text-muted-foreground">
+                <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
                   今日挂机
                 </Text>
               </View>
               <View class="flex-row items-baseline gap-1">
                 <Text
-                  class="text-[21px] font-medium text-foreground leading-[1.1]"
-                  style={{ fontVariant: ["tabular-nums"] }}
+                  class="text-[22px] leading-[28px] font-semibold text-foreground"
+                  style={{ fontVariant: ["tabular-nums"], letterSpacing: -0.3 }}
                 >
                   {todayRuns()}
                 </Text>
-                <Text class="text-[11.5px] font-normal text-muted-foreground">
+                <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
                   场
                 </Text>
               </View>
               <Text
-                class="text-[11px] font-normal text-muted-foreground"
+                class="text-[12px] leading-[16px] font-normal text-muted-foreground"
                 style={{ numberOfLines: 1 }}
               >
                 {lastTaskSummary()}
@@ -835,11 +673,8 @@ export function HomeOverview() {
           {/* 4. 门户快捷启动台（统一 Fluent 2 中性半透卡片，仅图标徽章轻点缀） */}
           <View class="gap-2 pt-0.5">
             <View class="flex-row items-center justify-between px-0.5">
-              <Text class="text-[12px] font-medium text-foreground">
+              <Text class="text-[14px] leading-[20px] font-semibold text-foreground">
                 快捷启动台
-              </Text>
-              <Text class="text-[11px] font-normal text-muted-foreground">
-                点击直达
               </Text>
             </View>
 
@@ -854,16 +689,16 @@ export function HomeOverview() {
                   <View class="w-7 h-7 rounded-[6px] bg-[#0067C0]/[0.1] dark:bg-[#1E3A5F] items-center justify-center">
                     <PortalGlyph kind="farm" tint="#0067C0" />
                   </View>
-                  <Text class="text-[12px] font-normal text-muted-foreground">
+                  <Text class="text-[14px] leading-[20px] font-normal text-muted-foreground">
                     →
                   </Text>
                 </View>
                 <View class="gap-0.5">
-                  <Text class="text-[13px] font-medium text-foreground">
+                  <Text class="text-[14px] leading-[20px] font-semibold text-foreground">
                     自动刷本
                   </Text>
                   <Text
-                    class="text-[11px] font-normal text-muted-foreground"
+                    class="text-[12px] leading-[16px] font-normal text-muted-foreground"
                     style={{ fontVariant: ["tabular-nums"], numberOfLines: 1 }}
                   >
                     {farmSummary()}
@@ -881,16 +716,16 @@ export function HomeOverview() {
                   <View class="w-7 h-7 rounded-[6px] bg-[#15803D]/[0.1] dark:bg-[#143523] items-center justify-center">
                     <PortalGlyph kind="daily" tint="#15803D" />
                   </View>
-                  <Text class="text-[12px] font-normal text-muted-foreground">
+                  <Text class="text-[14px] leading-[20px] font-normal text-muted-foreground">
                     →
                   </Text>
                 </View>
                 <View class="gap-0.5">
-                  <Text class="text-[13px] font-medium text-foreground">
+                  <Text class="text-[14px] leading-[20px] font-semibold text-foreground">
                     一键日常
                   </Text>
                   <Text
-                    class="text-[11px] font-normal text-muted-foreground"
+                    class="text-[12px] leading-[16px] font-normal text-muted-foreground"
                     style={{ numberOfLines: 1 }}
                   >
                     友情十连 · 礼物盒
@@ -908,16 +743,16 @@ export function HomeOverview() {
                   <View class="w-7 h-7 rounded-[6px] bg-[#4338CA]/[0.1] dark:bg-[#232A4A] items-center justify-center">
                     <PortalGlyph kind="preview" tint="#4338CA" />
                   </View>
-                  <Text class="text-[12px] font-normal text-muted-foreground">
+                  <Text class="text-[14px] leading-[20px] font-normal text-muted-foreground">
                     →
                   </Text>
                 </View>
                 <View class="gap-0.5">
-                  <Text class="text-[13px] font-medium text-foreground">
+                  <Text class="text-[14px] leading-[20px] font-semibold text-foreground">
                     实时预览
                   </Text>
                   <Text
-                    class="text-[11px] font-normal text-muted-foreground"
+                    class="text-[12px] leading-[16px] font-normal text-muted-foreground"
                     style={{ numberOfLines: 1 }}
                   >
                     画面监控与运行日志
@@ -928,12 +763,6 @@ export function HomeOverview() {
           </View>
         </View>
       </Scroll>
-
-      <ProfileEditDialog
-        draft={draft}
-        setField={setDraftField}
-        onSave={saveEdit}
-      />
     </View>
   );
 }

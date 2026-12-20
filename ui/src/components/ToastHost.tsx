@@ -30,10 +30,17 @@ function readPayload(raw: unknown): AppToastPayload {
       obj.tone === "ok" || obj.tone === "warn" || obj.tone === "error"
         ? obj.tone
         : "info";
+    const action =
+      obj.action &&
+      typeof obj.action.label === "string" &&
+      typeof obj.action.onPress === "function"
+        ? obj.action
+        : undefined;
     return {
       message: String(obj.message ?? ""),
       tone,
       title: typeof obj.title === "string" && obj.title ? obj.title : undefined,
+      action,
     };
   }
   return { message: String(raw ?? ""), tone: "info" };
@@ -45,7 +52,7 @@ export function ToastHost() {
       <Overlay class="fixed right-3 bottom-10" style={{ pointerEvents: "box-none" }}>
         <ToastStack
           placement="bottomRight"
-          class="w-[300px]"
+          class="w-[320px]"
           onExpandedChange={(e) => setToastStackPaused(e.expanded)}
           onCancel={() => dismissNewestToast()}
         >
@@ -64,28 +71,47 @@ export function ToastHost() {
                   }
                   swipeDirection="right"
                   onDismissRequest={() => dismissToast(entry().id)}
-                  class={`w-[300px] px-3 py-2.5 rounded-[8px] border shadow-lg flex-row items-start gap-2 transition-all duration-200 ease-out ${SURFACE_CLASS[payload().tone]}`}
+                  class={`w-[320px] px-3 py-2.5 rounded-[8px] border shadow-lg flex-row items-center gap-2 transition-all duration-200 ease-out ${SURFACE_CLASS[payload().tone]}`}
                   startingClass="opacity-0 translate-y-2 scale-95"
                   endingClass="opacity-0 translate-x-6 scale-95"
                   swipingClass="transition-none"
                 >
                   <View
-                    class={`mt-[5px] size-2 rounded-full shrink-0 ${DOT_CLASS[payload().tone]}`}
+                    class={`size-2 rounded-full shrink-0 ${DOT_CLASS[payload().tone]}`}
                   />
                   <View class="flex-1 min-w-0 gap-0.5">
                     <If when={Boolean(payload().title)}>
-                      <Text class="text-[12px] font-medium text-foreground">
+                      <Text class="text-[12px] leading-[16px] font-semibold text-foreground">
                         {payload().title}
                       </Text>
                     </If>
-                    <Text class="text-[12px] font-normal text-foreground/90 leading-[1.4]">
+                    <Text class="text-[12px] leading-[16px] font-normal text-foreground/90">
                       {payload().message}
                     </Text>
                   </View>
+                  <If when={Boolean(payload().action)}>
+                    <Button
+                      testID={`toast-action-${entry().id}`}
+                      accessibilityLabel={payload().action?.label ?? "操作"}
+                      onPress={() => {
+                        const act = payload().action;
+                        if (!act) return;
+                        act.onPress();
+                        if (act.dismissOnPress !== false) {
+                          dismissToast(entry().id);
+                        }
+                      }}
+                      class="h-[24px] px-2.5 rounded-[5px] bg-primary hover:bg-primary/90 active:scale-[0.97] items-center justify-center shrink-0 transition-all duration-150 ease-out"
+                    >
+                      <Text class="text-[12px] leading-[16px] font-semibold text-primary-foreground">
+                        {payload().action?.label ?? ""}
+                      </Text>
+                    </Button>
+                  </If>
                   <Button
                     accessibilityLabel="关闭提示"
                     onPress={() => dismissToast(entry().id)}
-                    class="w-[20px] h-[20px] -mr-1 -mt-0.5 rounded-[5px] items-center justify-center bg-transparent hover:bg-black/[0.06] dark:hover:bg-white/[0.1] shrink-0"
+                    class="w-[20px] h-[20px] -mr-1 rounded-[5px] items-center justify-center bg-transparent hover:bg-black/[0.06] dark:hover:bg-white/[0.1] shrink-0"
                   >
                     <Text class="text-[12px] text-muted-foreground">×</Text>
                   </Button>

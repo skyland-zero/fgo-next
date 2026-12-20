@@ -51,6 +51,8 @@ export interface FormationSlot {
 export interface FormationEntry {
   slot: number;
   name: string;
+  preset_id?: string;
+  mystic_code_id?: number;
   slots: FormationSlot[];
 }
 
@@ -119,7 +121,7 @@ export function switchGameTeamTab(ctx: FlowContext, slot: number): boolean {
   return false;
 }
 
-function parseSlotId(cfg: FormationsConfig, raw: string): number | null {
+export function parseFormationSlotId(cfg: FormationsConfig, raw: string): number | null {
   const t = raw.trim();
   if (!t) return null;
   const n = Number.parseInt(t, 10);
@@ -128,6 +130,53 @@ function parseSlotId(cfg: FormationsConfig, raw: string): number | null {
     if (f.slot >= 1 && f.slot < SMART_SLOT && f.name && f.name === t) return f.slot;
   }
   return null;
+}
+
+export interface FormationSupportSpec {
+  readonly servantId: number;
+  readonly equipId: string;
+}
+
+/** 将图鉴/配置 ID 解析为正整数助战从者 ID（与 core/support.zig resolveManualServant 一致）。 */
+function parseSupportServantId(raw: string): number {
+  const t = raw.trim();
+  if (!t) return 0;
+  const n = Number.parseInt(t, 10);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return n;
+}
+
+/**
+ * 从 formations.json 读取指定编队（或智能编队）的助战位预期从者/礼装。
+ * 若mode为空/builtin，或助战位两者都留空，返回 null（沿用自动助战筛选）。
+ */
+export function resolveFormationSupport(
+  ctx: FlowContext,
+  opts?: { readonly mode?: string; readonly formationId?: string },
+): FormationSupportSpec | null {
+  const mode = (opts?.mode ?? "").trim();
+  if (!mode || mode === "builtin") return null;
+  const cfg = loadFormationsConfig(ctx);
+  if (!cfg) return null;
+
+  const extractFromSlot = (slotNo: number): FormationSupportSpec | null => {
+    const entry = cfg.formations.find((f) => f.slot === slotNo);
+    if (!entry || !Array.isArray(entry.slots)) return null;
+    const sp = entry.slots.find((s) => s && s.support === true);
+    if (!sp) return null;
+    const servantId = parseSupportServantId(sp.servant_id ?? "");
+    const equipId = (sp.equip_id ?? "").trim();
+    if (servantId <= 0 && !equipId) return null;
+    return { servantId, equipId };
+  };
+
+  if (mode === "smart" || mode === "auto") {
+    const smartSpec = extractFromSlot(SMART_SLOT);
+    if (smartSpec) return smartSpec;
+  }
+  const targetSlot = parseFormationSlotId(cfg, opts?.formationId ?? "1");
+  if (targetSlot === null) return null;
+  return extractFromSlot(targetSlot);
 }
 
 function loadFormationsConfig(ctx: FlowContext): FormationsConfig | null {
@@ -361,16 +410,40 @@ export function useBuiltinAutoFormation(ctx: FlowContext): boolean {
   return true;
 }
 
-export function cacheCurrentFormationProfile(ctx: FlowContext, reuseFrame = true): void {
+export function cacheCurrentFormationProfile(
+  ctx: FlowContext,
+  reuseFrame = true,
+  meta?: { readonly formationSlot?: number; readonly expectedMysticCodeId?: number },
+): void {
   try {
-    ctx.callNative("fgo.formation-cache", JSON.stringify({ reuse_frame: reuseFrame }));
+    const payload: Record<string, unknown> = { reuse_frame: reuseFrame };
+    if (meta?.formationSlot && meta.formationSlot > 0) payload.formation_slot = meta.formationSlot;
+    if (meta?.expectedMysticCodeId && meta.expectedMysticCodeId >= 0) {
+      payload.expected_mystic_code_id = meta.expectedMysticCodeId;
+    }
+    ctx.callNative("fgo.formation-cache", JSON.stringify(payload));
   } catch {
     // 非关键告警，不阻断战斗
   }
 }
 
+function tryEnsureMysticCode(ctx: FlowContext, mysticCodeId: number | undefined): void {
+  const id = Number(mysticCodeId ?? 0);
+  if (!Number.isFinite(id) || id <= 0) return;
+  try {
+    const res = ctx.callNative("fgo.mystic-code-ensure", JSON.stringify({ id: Math.trunc(id) })) as
+      | { ok?: boolean }
+      | null;
+    if (res && res.ok === false) {
+      ctx.log("warn", `formation: 御主服装(${id})未能自动切换，将按实际穿戴自适应战斗`);
+    }
+  } catch {
+    ctx.log("warn", `formation: 调用御主服装自动切换失败(${id})，继续执行`);
+  }
+}
+
 /**
- * 统一编队准备入口（替代 core/formation.zig prepareAtFormationPage）。
+ * 统一编队准备入口（对齐 core/formation.zig prepareAtFormationPage）。
  * 返回 true = 已确认并准备好可点开战；false = fail-closed 停机。
  */
 export function prepareFormation(ctx: FlowContext, opts?: PrepareFormationOptions): boolean {
@@ -390,14 +463,25 @@ export function prepareFormation(ctx: FlowContext, opts?: PrepareFormationOption
       ctx.log("error", "formation: 未找到 formations.json，无法应用指定编队");
       return false;
     }
-    const slot = parseSlotId(cfg, opts?.formationId ?? "1");
+    const slot = parseFormationSlotId(cfg, opts?.formationId ?? "1");
     if (slot === null) {
       ctx.log("error", `formation: 无效的指定编队 ${opts?.formationId ?? ""}`);
       return false;
     }
-    const ok = switchGameTeamTab(ctx, slot);
-    if (ok) cacheCurrentFormationProfile(ctx, false);
-    return ok;
+    const entry = cfg.formations.find((f) => f.slot === slot);
+    const hasConfiguredServant = Boolean(
+      entry?.slots?.some((s) => !s.support && Boolean((s.servant_id ?? "").trim())),
+    );
+    const ok = entry && hasConfiguredServant
+      ? applyLineup(ctx, slot, entry)
+      : switchGameTeamTab(ctx, slot);
+    if (!ok) return false;
+    tryEnsureMysticCode(ctx, entry?.mystic_code_id);
+    cacheCurrentFormationProfile(ctx, false, {
+      formationSlot: slot,
+      expectedMysticCodeId: Number(entry?.mystic_code_id ?? 0),
+    });
+    return true;
   }
 
   // smart / auto：优先攻略推荐（库存校验）→ 回退指定槽 → 可选自动 / 内置自动编成
@@ -420,16 +504,21 @@ export function prepareFormation(ctx: FlowContext, opts?: PrepareFormationOption
         ri++;
       }
       if (applyLineup(ctx, SMART_SLOT, { slot: SMART_SLOT, name: "smart", slots })) {
-        cacheCurrentFormationProfile(ctx, false);
+        cacheCurrentFormationProfile(ctx, false, { formationSlot: SMART_SLOT });
         return true;
       }
     }
   }
 
   if (cfg) {
-    const fallbackSlot = parseSlotId(cfg, opts?.formationId ?? "1");
+    const fallbackSlot = parseFormationSlotId(cfg, opts?.formationId ?? "1");
     if (fallbackSlot !== null && switchGameTeamTab(ctx, fallbackSlot)) {
-      cacheCurrentFormationProfile(ctx, false);
+      const entry = cfg.formations.find((f) => f.slot === fallbackSlot);
+      tryEnsureMysticCode(ctx, entry?.mystic_code_id);
+      cacheCurrentFormationProfile(ctx, false, {
+        formationSlot: fallbackSlot,
+        expectedMysticCodeId: Number(entry?.mystic_code_id ?? 0),
+      });
       return true;
     }
   }

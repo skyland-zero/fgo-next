@@ -149,20 +149,35 @@ const flow: FlowModule = {
     }
 
     let cfg = loadExistingNames();
+    const preservedSupport: ({ servant_id: string; equip_id: string } | null)[] = Array.from(
+      { length: FORMATION_COUNT },
+      () => null,
+    );
     try {
       const existing = ctx.readData("formations.json");
       if (existing) {
         const parsed = JSON.parse(existing) as Partial<FormationsConfigJson>;
         if (parsed && Array.isArray(parsed.formations)) {
           for (const f of parsed.formations) {
-            if (typeof f.slot === "number" && f.slot >= 1 && f.slot <= FORMATION_COUNT && typeof f.name === "string") {
-              cfg.formations[f.slot - 1].name = f.name;
+            if (typeof f.slot === "number" && f.slot >= 1 && f.slot <= FORMATION_COUNT) {
+              if (typeof f.name === "string") {
+                cfg.formations[f.slot - 1].name = f.name;
+              }
+              if (Array.isArray(f.slots)) {
+                const sp = f.slots.find((s) => s && s.support === true);
+                if (sp && (sp.servant_id || sp.equip_id)) {
+                  preservedSupport[f.slot - 1] = {
+                    servant_id: typeof sp.servant_id === "string" ? sp.servant_id : "",
+                    equip_id: typeof sp.equip_id === "string" ? sp.equip_id : "",
+                  };
+                }
+              }
             }
           }
         }
       }
     } catch {
-      ctx.log("warn", "formation_import: 读取现有 formations.json 名称失败，使用空名称");
+      ctx.log("warn", "formation_import: 读取现有 formations.json 名称/助战配置失败，使用默认值");
     }
 
     let totalServants = 0;
@@ -196,7 +211,12 @@ const flow: FlowModule = {
       for (let i = 0; i < SLOT_COUNT; i++) {
         const rs = resp.slots[i];
         if (supportIdx === i) {
-          entry.slots[i] = { servant_id: "", equip_id: "", support: true };
+          const keep = preservedSupport[slot - 1];
+          entry.slots[i] = {
+            servant_id: keep?.servant_id ?? "",
+            equip_id: keep?.equip_id ?? "",
+            support: true,
+          };
           continue;
         }
         let sid = rs.servant_id || "";

@@ -25,6 +25,7 @@ const task_farm = @import("task_farm.zig");
 const strategy_types = @import("strategy_types.zig");
 const strategy_runtime = @import("strategy_runtime.zig");
 const formation_mod = @import("formation.zig");
+const formations_mod = @import("formations.zig");
 const tables_mod = @import("tables.zig");
 
 pub const task_id = "interlude";
@@ -168,6 +169,11 @@ const Runner = struct {
         if (opts.support_template.len > 0) {
             if (r.support_cfg.template.len > 0) alloc.free(r.support_cfg.template);
             r.support_cfg.template = alloc.dupe(u8, opts.support_template) catch &.{};
+        }
+        if (r.support_cfg.servant_id == 0 and r.support_cfg.equip_id.len == 0 and r.support_cfg.template.len == 0 and !r.support_cfg.force_npc and opts.formation_mode.len > 0) {
+            const spec = formations_mod.resolveSupportSpecForOptions(alloc, ctx.deps.io, opts.formation_mode, opts.formation_id, null);
+            if (spec.servant_id > 0) r.support_cfg.servant_id = spec.servant_id;
+            if (spec.equip_len > 0) r.support_cfg.equip_id = alloc.dupe(u8, spec.equip()) catch &.{};
         }
         r.strategies = strategy_runtime.Runtime.init(alloc, ctx.deps.io);
         if (r.strategies) |*s| s.refreshCtx(ctx, opts.config);

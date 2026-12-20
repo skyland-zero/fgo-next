@@ -1,6 +1,6 @@
-// 单个编队卡位卡片（先发/支援、蓝金卡头、头像与礼装图标、助战位占位）。
+// 单个编队卡位（参考游戏内布局）：上方纵版从者编队卡面，下方横版概念礼装卡面，各自独立点击编辑。
 
-import { Text, View, windowSize } from "nsh";
+import { Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { catalogImageUrl } from "../api";
 import type { EquipCatalogItem, FormationSlot, ServantCatalogItem } from "../types";
@@ -11,13 +11,15 @@ export function SlotCard(props: {
   index: number;
   slot: () => FormationSlot;
   canEdit: () => boolean;
-  onPress: () => void;
+  onPickServant: () => void;
+  onPickEquip: () => void;
   baseUrl: () => string;
   servantOf: (id: string) => ServantCatalogItem | undefined;
   equipOf: (id: string) => EquipCatalogItem | undefined;
+  inventoryReady?: () => boolean;
 }) {
   const pos = POSITION_LABELS[props.index] ?? `第${props.index + 1}`;
-  const group = props.index < 3 ? "先发成员" : "支援成员";
+  const group = props.index < 3 ? "前排" : "后排";
   const support = () => props.slot().support;
   const servantId = () => props.slot().servant_id;
   const equipId = () => props.slot().equip_id;
@@ -26,133 +28,196 @@ export function SlotCard(props: {
   const servantName = () => servant()?.name ?? servantId();
   const equipName = () => equip()?.name ?? equipId();
   const rarity = () => Number(servant()?.rarity ?? 0);
-  const narrow = () => (windowSize().width || 740) < 580;
+  const invReady = () => Boolean(props.inventoryReady?.());
+  const servantMissing = () =>
+    !support() && invReady() && Boolean(servantId()) && Boolean(servant()) && !servant()?.owned;
+  const equipMissing = () =>
+    !support() && invReady() && Boolean(equipId()) && Boolean(equip()) && !equip()?.owned;
 
   return (
-    <Button
+    <View
       testID={`formation-slot-${props.index + 1}`}
-      accessibilityLabel={`${pos} ${group} ${
-        support() ? "助战位" : servantName() || "空位"
-      }`}
-      disabled={!props.canEdit()}
-      onPress={() => props.onPress()}
-      style={{ width: narrow() ? "31.5%" : "15%" }}
-      class={`shrink-0 min-h-[232px] flex-col items-stretch rounded-[10px] border overflow-hidden bg-white dark:bg-[#252B35] transition-all duration-150 ease-out disabled:opacity-100 disabled:active:scale-100 ${
+      class={`flex-1 min-w-0 flex-col rounded-[8px] border overflow-hidden bg-white/75 dark:bg-white/[0.055] ${
         support()
-          ? "border-[#E2C27A] dark:border-[#8F6E2E]"
+          ? "border-[#E5C57B]/75 dark:border-[#9A742B]/65"
           : servantId()
-            ? "border-[#B9CEE6] dark:border-white/15 hover:border-[#D9A441]"
-            : "border-[#C9D7E8] dark:border-white/10 hover:border-[#8FB6DD]"
+            ? "border-black/[0.09] dark:border-white/[0.14]"
+            : "border-black/[0.06] dark:border-white/[0.08]"
       }`}
     >
-      {/* 蓝/金卡头：位置 + 先发/支援 + 职阶 */}
+      {/* 柔和卡头：位置 + 先发/支援 + 星级 */}
       <View
-        class={`px-2 pt-1.5 pb-1 gap-0.5 ${
+        class={`px-2 py-1 border-b flex-row items-center justify-between gap-1 ${
           support()
-            ? "bg-[#B7812A] dark:bg-[#7C5A22]"
-            : "bg-[#0E5BA6] dark:bg-[#17456F]"
+            ? "bg-[#FEF3C7]/90 dark:bg-[#3A2B12] border-[#E5C57B]/40 dark:border-[#9A742B]/40"
+            : "bg-[#0067C0]/[0.08] dark:bg-[#1E3A5F] border-black/[0.05] dark:border-white/[0.08]"
         }`}
       >
-        <View class="flex-row items-center justify-between gap-1">
-          <View class="flex-row items-center gap-1">
-            <Text class="text-[10px] font-semibold text-white">{pos}</Text>
-            <Text class="text-[9.5px] font-normal text-white/80">{group}</Text>
-          </View>
-          <If when={!support() && rarity() > 0}>
-            <Text class="text-[9.5px] text-[#FFE08A]">{starText(rarity())}</Text>
-          </If>
+        <View class="flex-row items-center gap-1 min-w-0">
+          <Text
+            class={`text-[12px] leading-[16px] font-semibold shrink-0 ${
+              support()
+                ? "text-[#9A5B13] dark:text-[#FCD34D]"
+                : "text-[#005A9E] dark:text-[#93C5FD]"
+            }`}
+          >
+            {pos}
+          </Text>
+          <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground shrink-0">
+            {support() ? "助战位" : group}
+          </Text>
         </View>
-        <Text
-          class="text-[11px] font-medium text-white"
-          style={{ numberOfLines: 1 }}
-        >
-          {support()
-            ? "助战位"
-            : servantId()
-              ? servant()?.class || "从者"
-              : "空位"}
-        </Text>
+        <If when={rarity() > 0}>
+          <Text
+            class="text-[12px] leading-[16px] text-[#B45309] dark:text-[#FCD34D] shrink-0"
+            style={{ numberOfLines: 1 }}
+          >
+            {starText(rarity())}
+          </Text>
+        </If>
       </View>
 
-      {/* 助战位内容 */}
-      <If when={support()}>
-        <View class="flex-1 min-h-[168px] items-center justify-center gap-1 px-1.5 py-3 bg-[#FFF8E7] dark:bg-[#2C261B]">
-          <Text class="text-[17px] font-medium text-[#B7812A] dark:text-[#F0C36A]">
-            + 助战
-          </Text>
-          <Text
-            class="text-[10px] font-normal text-muted-foreground"
-            style={{ numberOfLines: 2 }}
-          >
-            助战从者与礼装由助战选择流程决定
-          </Text>
-        </View>
-      </If>
-
-      {/* 普通空位 */}
-      <If when={!support() && !servantId()}>
-        <View class="flex-1 min-h-[168px] items-center justify-center gap-1 px-1.5 py-3 bg-[#F1F6FC] dark:bg-white/[0.03]">
-          <Text class="text-[11.5px] font-medium text-muted-foreground">空位 / 点击选择</Text>
-          <Text class="text-[10px] font-normal text-muted-foreground">
-            打开选择面板配置从者与礼装
-          </Text>
-        </View>
-      </If>
-
-      {/* 已配置从者：头像 + 名字 + 星级 + 礼装 */}
-      <If when={!support() && Boolean(servantId())}>
-        <View class="flex-1 min-h-[168px] gap-1.5 p-1.5">
-          <SafeImage
-            src={
-              servant()?.image
-                ? catalogImageUrl(props.baseUrl(), "servant", servantId())
-                : ""
-            }
-            label={servantName()}
-            class="w-full h-[102px] rounded-[6px]"
-          />
-          <View class="gap-0.5 px-0.5">
+      {/* 上半区：从者编队卡面（点击选择从者，助战位也可指定期望从者） */}
+      <Button
+        testID={`formation-slot-${props.index + 1}-servant`}
+        accessibilityLabel={`${pos} ${support() ? (servantId() ? `助战 ${servantName()}` : "指定助战从者") : servantName() || "选择从者"}`}
+        disabled={!props.canEdit()}
+        onPress={() => props.onPickServant()}
+        class={`relative h-[138px] w-full flex-col items-stretch justify-center overflow-hidden transition-colors duration-150 disabled:opacity-100 ${
+          support()
+            ? "bg-[#FFFBEB]/70 hover:bg-[#FEF3C7]/75 dark:bg-[#2C2415]/60 dark:hover:bg-[#3A2F1B]/70"
+            : "bg-black/[0.015] hover:bg-[#0067C0]/[0.04] dark:bg-white/[0.02] dark:hover:bg-white/[0.05]"
+        }`}
+      >
+        <If when={support() && !servantId()}>
+          <View class="flex-1 items-center justify-center gap-1 px-2">
+            <Text class="text-[16px] leading-[22px] font-semibold text-[#B45309] dark:text-[#FCD34D]">
+              + 助战
+            </Text>
             <Text
-              class="text-[11.5px] font-medium text-foreground"
+              class="text-[12px] leading-[16px] font-normal text-muted-foreground text-center"
               style={{ numberOfLines: 2 }}
             >
-              {servantName()}
-            </Text>
-            <Text
-              class="text-[10.5px] text-[#C9971C] dark:text-[#F0C36A]"
-              style={{ numberOfLines: 1 }}
-            >
-              {starText(rarity()) || "—"}
+              留空自动匹配
             </Text>
           </View>
-          <View class="flex-row items-center gap-1 px-0.5 py-0.5 rounded-[5px] bg-[#F4F8FD] dark:bg-white/[0.04]">
-            <If
-              when={Boolean(equipId())}
-              else={
-                <View class="w-[22px] h-[22px] rounded-[4px] bg-[#E3ECF7] dark:bg-white/[0.08] items-center justify-center shrink-0">
-                  <Text class="text-[10px] text-muted-foreground">礼</Text>
-                </View>
+        </If>
+
+        <If when={!support() && !servantId()}>
+          <View class="flex-1 items-center justify-center gap-1 px-2">
+            <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
+              + 选择从者
+            </Text>
+          </View>
+        </If>
+
+        <If when={Boolean(servantId())}>
+          <View class="relative flex-1 w-full h-full">
+            <SafeImage
+              src={catalogImageUrl(props.baseUrl(), "servant_card", servantId())}
+              fallbackSrc={
+                servant()?.image
+                  ? catalogImageUrl(props.baseUrl(), "servant", servantId())
+                  : ""
               }
-            >
-              <SafeImage
-                src={
-                  equip()?.image
-                    ? catalogImageUrl(props.baseUrl(), "equip", equipId())
-                    : ""
-                }
-                label="礼"
-                class="w-[22px] h-[22px] rounded-[4px] shrink-0"
-              />
+              label={servantName()}
+              objectFit="cover"
+              objectPosition="50% 18%"
+              class="w-full h-full"
+            />
+            <If when={support()}>
+              <View class="absolute left-1.5 top-1.5 px-1.5 py-0.5 rounded-[4px] bg-[#B45309]/85">
+                <Text class="text-[12px] leading-[16px] font-normal text-white">
+                  指定助战
+                </Text>
+              </View>
             </If>
-            <Text
-              class="flex-1 text-[10px] font-normal text-muted-foreground"
-              style={{ numberOfLines: 2 }}
-            >
-              {equipId() ? equipName() : "未装备礼装"}
+            <If when={servantMissing()}>
+              <View class="absolute right-1 top-1 px-1.5 py-0.5 rounded-[4px] bg-[#DC2626]/90">
+                <Text class="text-[11px] leading-[14px] font-semibold text-white">
+                  未拥有
+                </Text>
+              </View>
+            </If>
+            <View class="absolute left-0 right-0 bottom-0 px-1.5 py-1 bg-black/55">
+              <Text
+                class="text-[12px] leading-[16px] font-semibold text-white"
+                style={{ numberOfLines: 1 }}
+              >
+                {servantName()}
+              </Text>
+              <Text
+                class="text-[12px] leading-[16px] font-normal text-white/80"
+                style={{ numberOfLines: 1 }}
+              >
+                {servant()?.class || "从者"}
+              </Text>
+            </View>
+          </View>
+        </If>
+      </Button>
+
+      {/* 下半区：概念礼装横版卡面（点击选择礼装，助战位也可指定期望礼装） */}
+      <Button
+        testID={`formation-slot-${props.index + 1}-equip`}
+        accessibilityLabel={`${pos} ${support() ? (equipId() ? `助战礼装 ${equipName()}` : "指定助战礼装") : equipName() || "选择礼装"}`}
+        disabled={!props.canEdit()}
+        onPress={() => props.onPickEquip()}
+        class={`relative h-[54px] w-full border-t border-black/[0.06] dark:border-white/[0.08] flex-col items-stretch justify-center overflow-hidden transition-colors duration-150 disabled:opacity-100 ${
+          support()
+            ? "bg-[#FFFBEB]/45 hover:bg-[#FEF3C7]/70 dark:bg-[#2C2415]/40 dark:hover:bg-[#3A2F1B]/60"
+            : "bg-black/[0.02] hover:bg-[#0067C0]/[0.05] dark:bg-white/[0.03] dark:hover:bg-white/[0.07]"
+        }`}
+      >
+        <If when={support() && !equipId()}>
+          <View class="flex-1 items-center justify-center px-2">
+            <Text class="text-[12px] leading-[16px] font-normal text-[#9A5B13]/85 dark:text-[#FCD34D]/85">
+              + 指定礼装
+            </Text>
+            <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
+              留空自动匹配
             </Text>
           </View>
-        </View>
-      </If>
-    </Button>
+        </If>
+
+        <If when={!support() && !equipId()}>
+          <View class="flex-1 items-center justify-center px-2">
+            <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
+              + 选择礼装
+            </Text>
+          </View>
+        </If>
+
+        <If when={Boolean(equipId())}>
+          <View class="relative flex-1 w-full h-full">
+            <SafeImage
+              src={
+                equip()?.image
+                  ? catalogImageUrl(props.baseUrl(), "equip", equipId())
+                  : ""
+              }
+              label={equipName()}
+              objectFit="cover"
+              class="w-full h-full"
+            />
+            <If when={equipMissing()}>
+              <View class="absolute right-1 top-1 px-1 py-0 rounded-[4px] bg-[#D97706]/90">
+                <Text class="text-[11px] leading-[14px] font-semibold text-white">
+                  未拥有
+                </Text>
+              </View>
+            </If>
+            <View class="absolute left-0 right-0 bottom-0 px-1.5 py-0.5 bg-black/55">
+              <Text
+                class="text-[12px] leading-[16px] font-normal text-white"
+                style={{ numberOfLines: 1 }}
+              >
+                {equipName()}
+              </Text>
+            </View>
+          </View>
+        </If>
+      </Button>
+    </View>
   );
 }

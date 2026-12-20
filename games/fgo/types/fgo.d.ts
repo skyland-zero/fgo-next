@@ -54,7 +54,7 @@ export interface OcrLine {
 export type LogLevel = "debug" | "info" | "warn" | "error";
 
 export type NativeTaskId =
-  | "fgo.launch-app"  | "fgo.battle-once"  | "fgo.servant-locate"  | "fgo.servant-verify"  | "fgo.servant-info"  | "fgo.atlas-locate"  | "fgo.nav-query"  | "fgo.collection-page-scan"  | "fgo.stock-sidebar-read"  | "fgo.bright-count"  | "fgo.equip-locate"  | "fgo.formation-read-slots"  | "fgo.support-locate"  | "fgo.formation-cache";
+  | "fgo.launch-app"  | "fgo.battle-once"  | "fgo.servant-locate"  | "fgo.servant-verify"  | "fgo.servant-info"  | "fgo.atlas-locate"  | "fgo.nav-query"  | "fgo.collection-page-scan"  | "fgo.stock-sidebar-read"  | "fgo.bright-count"  | "fgo.equip-locate"  | "fgo.formation-read-slots"  | "fgo.support-locate"  | "fgo.formation-cache"  | "fgo.mystic-code-ensure";
 
 export interface FlowContext {
   readonly runId: number;
@@ -146,5 +146,6 @@ export const nativeTasks: readonly { id: NativeTaskId; title: string; descriptio
   { id: "fgo.equip-locate", title: "礼装列表定位（只读查询）", description: "在 8 列最密礼装选择列表当前帧按 EquipFaces/list 彩色余弦定位目标礼装；argsJson {equip_id,threshold?:0.82,reuse_frame?:bool}；返回 JSON {found,equip_id,score,second,center,rect,hitId?}；不点击不改状态" },
   { id: "fgo.formation-read-slots", title: "编队槽位识别（只读查询）", description: "识别当前帧编队 6 槽位的空槽状态及库存过滤后的从者/礼装 ID；argsJson {reuse_frame?:bool,include_equips?:bool,slot_empty_only?:bool}；不点击不改状态" },
   { id: "fgo.support-locate", title: "助战卡片定位（只读查询）", description: "单帧只读定位助战列表目标（NPC/模板/从者ID/智能打分最优卡/旗标锚点）；argsJson {template?,servant_id?,force_npc?,reuse_frame?:bool}；返回含 hitId 与 preferred_tabs 的 JSON" },
-  { id: "fgo.formation-cache", title: "缓存编队画像（只读查询）", description: "在队伍确认页读取己方阵容、NP/技能等级与御主礼装 ID 写入战斗上下文缓存；argsJson {reuse_frame?:bool}" },
+  { id: "fgo.formation-cache", title: "缓存编队画像（只读查询）", description: "在队伍确认页读取己方阵容、NP/技能等级与御主礼装 ID 写入战斗上下文缓存；argsJson {reuse_frame?:bool,formation_slot?:number,expected_mystic_code_id?:number}" },
+  { id: "fgo.mystic-code-ensure", title: "自动切换御主服装", description: "在队伍确认页核对并自动切换至指定御主服装 ID；argsJson {id:number}" },
 ];

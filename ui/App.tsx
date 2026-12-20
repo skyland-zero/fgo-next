@@ -9,6 +9,7 @@ import { TaskSidebar } from "./src/components/TaskSidebar";
 import { TaskWorkbench } from "./src/components/TaskWorkbench";
 import { TitleBarBar } from "./src/components/TitleBarBar";
 import { ToastHost } from "./src/components/ToastHost";
+import { initAppUpdater } from "./src/updater";
 import {
   activePage,
   applyLivePreviewWant,
@@ -62,7 +63,7 @@ function TaskStatusBar() {
       accessibilityLabel="打开运行监控"
       tooltip="点击切换到「运行监控」视图"
       onPress={() => compactTab.set("monitor")}
-      class="min-h-[31px] px-3.5 py-1 border-t border-black/[0.06] dark:border-white/[0.08] bg-white/40 dark:bg-white/[0.025] hover:bg-white/65 dark:hover:bg-white/[0.06] transition-colors duration-150 flex-row items-center justify-between gap-2 shrink-0"
+      class="min-h-[34px] px-3.5 py-1 border-t border-black/[0.06] dark:border-white/[0.08] bg-white/40 dark:bg-white/[0.025] hover:bg-white/65 dark:hover:bg-white/[0.06] transition-colors duration-150 flex-row items-center justify-between gap-2 shrink-0"
     >
       <View class="flex-1 min-w-0 flex-row items-center gap-1.5">
         <View
@@ -75,14 +76,14 @@ function TaskStatusBar() {
           }`}
         />
         <Text
-          class="text-[11.5px] font-medium text-foreground shrink-0"
+          class="text-[12px] leading-[16px] font-semibold text-foreground shrink-0"
           style={{ fontVariant: ["tabular-nums"] }}
         >
           {stageText()}
         </Text>
         <If when={Boolean(progressBadge())}>
           <Text
-            class="text-[11px] font-medium text-primary shrink-0"
+            class="text-[12px] leading-[16px] font-semibold text-primary shrink-0"
             style={{ fontVariant: ["tabular-nums"] }}
           >
             {progressBadge()}
@@ -90,7 +91,7 @@ function TaskStatusBar() {
         </If>
         <If when={s().turn > 0}>
           <Text
-            class="text-[11px] font-normal text-muted-foreground shrink-0"
+            class="text-[12px] leading-[16px] font-normal text-muted-foreground shrink-0"
             style={{ fontVariant: ["tabular-nums"] }}
           >
             T{s().turn}
@@ -98,15 +99,15 @@ function TaskStatusBar() {
         </If>
         <If when={m().startedAtMs !== null}>
           <Text
-            class="text-[11px] font-normal text-muted-foreground shrink-0"
+            class="text-[12px] leading-[16px] font-normal text-muted-foreground shrink-0"
             style={{ fontVariant: ["tabular-nums"] }}
           >
             {formatElapsed(m().elapsedSec)}
           </Text>
         </If>
-        <Text class="text-[11px] text-muted-foreground shrink-0">·</Text>
+        <Text class="text-[12px] leading-[16px] text-muted-foreground shrink-0">·</Text>
         <Text
-          class="text-[11.5px] font-normal text-muted-foreground flex-1 min-w-0"
+          class="text-[12px] leading-[16px] font-normal text-muted-foreground flex-1 min-w-0"
           style={{ numberOfLines: 1 }}
         >
           {latestLog()?.message ?? "暂无日志"}
@@ -115,12 +116,12 @@ function TaskStatusBar() {
 
       <View class="flex-row items-center gap-1.5 shrink-0">
         <Text
-          class="text-[10.5px] font-normal text-[#949CA6] dark:text-[#7D8590]"
+          class="text-[12px] leading-[16px] font-normal text-[#949CA6] dark:text-[#7D8590]"
           style={{ fontVariant: ["tabular-nums"] }}
         >
           {logs().length}条
         </Text>
-        <Text class="text-[11px] font-normal text-primary">运行监控 ›</Text>
+        <Text class="text-[12px] leading-[16px] font-normal text-primary">运行监控 ›</Text>
       </View>
     </Button>
   );
@@ -196,10 +197,10 @@ function WorkbenchShell() {
                                   class="pb-2 px-0.5"
                                 >
                                   <Text
-                                    class={`text-[13px] font-medium transition-colors duration-150 ${
+                                    class={`text-[14px] leading-[20px] transition-colors duration-150 ${
                                       compactTab() === "config"
-                                        ? "text-foreground"
-                                        : "text-muted-foreground"
+                                        ? "font-semibold text-foreground"
+                                        : "font-normal text-muted-foreground"
                                     }`}
                                   >
                                     任务配置
@@ -212,10 +213,10 @@ function WorkbenchShell() {
                                   class="pb-2 px-0.5 flex-row items-center gap-1.5"
                                 >
                                   <Text
-                                    class={`text-[13px] font-medium transition-colors duration-150 ${
+                                    class={`text-[14px] leading-[20px] transition-colors duration-150 ${
                                       compactTab() === "monitor"
-                                        ? "text-foreground"
-                                        : "text-muted-foreground"
+                                        ? "font-semibold text-foreground"
+                                        : "font-normal text-muted-foreground"
                                     }`}
                                   >
                                     运行监控
@@ -228,7 +229,7 @@ function WorkbenchShell() {
 
                               <If when={!compactSidebar()}>
                                 <Text
-                                  class="pb-1.5 text-[10.5px] font-normal text-muted-foreground"
+                                  class="pb-1.5 text-[12px] leading-[16px] font-normal text-muted-foreground"
                                   style={{ fontVariant: ["tabular-nums"] }}
                                 >
                                   拉宽窗口可同屏并排
@@ -305,6 +306,7 @@ function WorkbenchShell() {
 function App() {
   void hydratePersistedState().then(() => initBackendConnection());
   void hydrateNotify();
+  initAppUpdater();
 
   // 订阅门控：实时画面仅在监控视图可见时订阅；日志在任一任务页持续订阅以驱动底部状态条。
   effect(() => {

@@ -259,20 +259,36 @@ export function readEnhanceStock(ctx: FlowContext): HeldStockSnapshot {
 
 export function exitEnhanceToMain(ctx: FlowContext): boolean {
   try {
-    for (let step = 0; step < 7; step++) {
+    for (let step = 0; step < 9; step++) {
+      if (ctx.cancelled()) return false;
       if (!refreshOk(ctx)) return false;
       if (isMainInterface(ctx)) return true;
       const closeHit = ctx.match("stock/select_close", 0.01, R.closeBtn);
       if (closeHit) {
         ctx.tapHit(closeHit);
-        ctx.sleep(850);
+        ctx.sleep(800);
         continue;
       }
-      if (returnToMain(ctx, { maxSteps: 6, stepSleepMs: 800, refresh: refreshOk })) return true;
+      // 关闭顶层页后切回终端主界面会有数秒黑屏/加载过渡；此时既无关闭也无返回模板，
+      // 不能立刻判失败。先原地轮询等待主界面出现，期间若又回到可关闭页则交由上层继续点。
+      let sawClose = false;
+      for (let i = 0; i < 20; i++) {
+        ctx.sleep(350);
+        if (ctx.cancelled()) return false;
+        if (!refreshOk(ctx)) continue;
+        if (isMainInterface(ctx)) return true;
+        if (ctx.match("stock/select_close", 0.01, R.closeBtn)) {
+          sawClose = true;
+          break;
+        }
+      }
+      if (sawClose) continue;
+      if (returnToMain(ctx, { maxSteps: 4, stepSleepMs: 800, refresh: refreshOk })) return true;
       break;
     }
-    return isMainInterface(ctx);
+    return refreshOk(ctx) && isMainInterface(ctx);
   } catch (e) {
+    ctx.log("warn", "[所持栏位] 退出强化页异常: " + String(e));
     return false;
   }
 }

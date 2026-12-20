@@ -58,6 +58,7 @@ export interface AccountProfile {
   applesBlue: string;
   servantCount: string;
   note: string;
+  heroBanner?: string;
 }
 
 export const SERVER_CHOICES = [
@@ -79,7 +80,8 @@ export const DEFAULT_ACCOUNT_PROFILE: AccountProfile = {
   applesBronze: "35",
   applesBlue: "6",
   servantCount: "148",
-  note: "单账号 · 周回 / 活动日常自用",
+  note: "",
+  heroBanner: "star_castoria",
 };
 
 export const MOCK_DEVICES: DeviceInfo[] = [
@@ -146,12 +148,11 @@ const NATIVE_MOCK_TASKS: MockTaskMeta[] = [
   },
   {
     id: "farm",
-    name: "自动刷本",
-    description: "自动打完 N 场：可选关、智能/配置施放技能与宝具、助战筛选、吃苹果、统计掉落。",
+    name: "自动刷本（原生）",
+    description: "原生直跑连刷：默认刷当前关卡列表最上方第一个完整可见关卡（不滑动列表）。如需指定关卡自动导航，请使用「常用 → 自动刷本」。",
     group: "战斗相关",
     implemented: true,
     phase: "Phase 3",
-    pinned: true,
     options: [
       { key: "times", label: "战斗次数", type: "number", default: "1" },
       { key: "max_turn", label: "单场回合上限", type: "number", default: "40" },
@@ -216,8 +217,9 @@ const NATIVE_MOCK_TASKS: MockTaskMeta[] = [
 ];
 
 const TASK_DISPLAY_NAMES: Record<string, string> = {
+  farm: "自动刷本（原生）",
   "flow:daily_routine": "一键日常",
-  "flow:farm": "自动刷本（高级流程）",
+  "flow:farm": "自动刷本",
   "flow:spike_demo": "流程示例",
 };
 
@@ -524,7 +526,7 @@ function normalizeTaskOptions(options: TaskDef["options"]): TaskDef["options"] {
   }));
 }
 
-const PINNED_FLOW_IDS = new Set(["flow:daily_routine"]);
+const PINNED_FLOW_IDS = new Set(["flow:daily_routine", "flow:farm"]);
 
 export const MOCK_TASKS: MockTaskMeta[] = [
   ...NATIVE_MOCK_TASKS.map((t) => ({

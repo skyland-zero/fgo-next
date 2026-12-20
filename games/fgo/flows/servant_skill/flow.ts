@@ -265,6 +265,10 @@ function selectServant(ctx: FlowContext, servantId: string, name: string, kind: 
   const maxRounds = expBonus ? 80 * EXP_SAMPLE_DELAYS_MS.length : 80;
   let expPhase = 0;
   const interfaceName = kind === "skill" ? "enhance/skill_interface" : "enhance/append_interface";
+  const onServantList = (): boolean =>
+    ctx.match("inventory/icon_scale_small", TH, ZOOM_ROI) !== null ||
+    ctx.match("bond_fill/icon_scale_dense", TH, ZOOM_ROI) !== null ||
+    ctx.match("bond_fill/icon_scale_large", TH, ZOOM_ROI) !== null;
 
   for (let round = 0; round < maxRounds && !ctx.cancelled(); round++) {
     const loc = ctx.callNative(
@@ -279,6 +283,17 @@ function selectServant(ctx: FlowContext, servantId: string, name: string, kind: 
       if (vr.ok) {
         ctx.log("info", `已选中目标从者 ${name}（score=${loc.score.toFixed(3)}）`);
         return true;
+      }
+      ctx.refresh();
+      if (onServantList()) {
+        // 卡片已定位并点击但界面仍停在选择列表：该卡不可选（常见于技能已满/未解锁），
+        // 继续翻页只会反复命中同一张卡；直接 fail-closed 避免 80 轮空转。
+        ctx.sleep(500);
+        ctx.refresh();
+        if (onServantList()) {
+          ctx.log("warn", `目标从者卡片不可选（持有技能/追加技能可能已满或未解锁），停止定位 ${name} (${servantId})`);
+          return false;
+        }
       }
       if (loc.center && banned.length < 32) {
         banned.push({ x: loc.center.x, y: loc.center.y });

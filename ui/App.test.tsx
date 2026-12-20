@@ -8,7 +8,9 @@ test("renders light desktop workbench with Home portal by default without monito
   expect(texts).toContain("automation");
   expect(texts).toContain("Mock");
   expect(texts).toContain("首页");
-  expect(texts).toContain("CHALDEA PORTAL");
+  expect(texts).not.toContain("CHALDEA PORTAL");
+  expect(texts).not.toContain("单账号");
+  expect(texts).not.toContain("点击直达");
   expect(texts).toContain("藤丸立香");
   expect(texts).toContain("Lv.162");
   expect(texts).toContain("当前体力 AP");
@@ -35,25 +37,10 @@ test("renders light desktop workbench with Home portal by default without monito
   expect(app.shows("id:task-item-flow:mail")).toBe(false);
   expect(app.shows("id:task-item-close-game")).toBe(false);
 
-  // UID 显示切换、编辑单账号御主资料弹窗居中及保存。
-  expect(app.texts()).toContain("100 *** 100");
-  await app.press("id:toggle-uid-mask-btn");
+  // UID 直接显示，无显示/隐藏开关；首页不再提供手动编辑御主资料弹窗。
+  expect(app.shows("id:edit-profile-btn")).toBe(false);
+  expect(app.shows("id:toggle-uid-mask-btn")).toBe(false);
   expect(app.texts()).toContain("100,100,100,100");
-
-  await app.press("id:edit-profile-btn");
-  expect(app.texts()).toContain("编辑御主资料");
-  const panel = app.layout("id:profile-dialog-panel");
-  expect(panel).not.toBeNull();
-  if (panel) {
-    const rightGap = 740 - (panel.x + panel.width);
-    const bottomGap = 615 - (panel.y + panel.height);
-    expect(Math.abs(panel.x - rightGap)).toBeLessThanOrEqual(4);
-    expect(Math.abs(panel.y - bottomGap)).toBeLessThanOrEqual(4);
-  }
-  await app.clear("id:profile-master-input");
-  await app.type("id:profile-master-input", "玛修·基列莱特");
-  await app.press("id:save-profile-btn");
-  expect(app.texts()).toContain("玛修·基列莱特");
 
   // 点击快捷入口切到「实时预览」后直接展示完整画面与日志，切回首页后隐藏。
   await app.press("id:home-goto-preview-btn");

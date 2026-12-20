@@ -11,7 +11,11 @@ import type {
   ServerEvent,
   GameMeta,
   Formation,
+  FormationPresetsResponse,
   FormationsResponse,
+  MysticCodeCatalogItem,
+  NavQuestCatalogItem,
+  NavWarCatalogItem,
   NotifyConfig,
   NotifyRegisterBegin,
   NotifyRegisterPoll,
@@ -292,10 +296,51 @@ export function fetchEquipCatalog(
   return getJson<EquipCatalogItem[]>(baseUrl, "/api/catalog/equips", token);
 }
 
+/** 御主服装目录（含换人与技能标签）。 */
+export function fetchMysticCodeCatalog(
+  baseUrl: string = DEFAULT_BASE_URL,
+  token?: string,
+): Promise<MysticCodeCatalogItem[]> {
+  return getJson<MysticCodeCatalogItem[]>(baseUrl, "/api/catalog/mystic_codes", token);
+}
+
+/** 内置热门编队库。 */
+export function fetchFormationPresets(
+  baseUrl: string = DEFAULT_BASE_URL,
+  token?: string,
+): Promise<FormationPresetsResponse> {
+  return getJson<FormationPresetsResponse>(baseUrl, "/api/formations/presets", token);
+}
+
+/** 已国服实装章节目录（供刷本关卡选择）。 */
+export function fetchNavWars(
+  baseUrl: string = DEFAULT_BASE_URL,
+  token?: string,
+  freeOnly: boolean = true,
+): Promise<NavWarCatalogItem[]> {
+  const qs = freeOnly ? "" : "?all=1";
+  return getJson<NavWarCatalogItem[]>(baseUrl, `/api/catalog/nav/wars${qs}`, token);
+}
+
+/** 指定章节内的地点与关卡目录。 */
+export function fetchNavQuests(
+  warId: number,
+  baseUrl: string = DEFAULT_BASE_URL,
+  token?: string,
+  freeOnly: boolean = true,
+): Promise<NavQuestCatalogItem[]> {
+  const qs = freeOnly ? "" : "&all=1";
+  return getJson<NavQuestCatalogItem[]>(
+    baseUrl,
+    `/api/catalog/nav/quests?war_id=${encodeURIComponent(String(warId))}${qs}`,
+    token,
+  );
+}
+
 /** 目录头像/图标 URL（PNG 字节；供 <Image src> 直接使用）。 */
 export function catalogImageUrl(
   baseUrl: string,
-  kind: "servant" | "equip" | "servant_card",
+  kind: "servant" | "equip" | "servant_card" | "mystic_code",
   id: string,
 ): string {
   return `${baseUrl}/api/catalog/image?kind=${kind}&id=${encodeURIComponent(id)}`;

@@ -9,6 +9,7 @@ pub const detect = @import("detect.zig");
 pub const detect_interlude = @import("detect_interlude.zig");
 pub const equip_face = @import("equip_face.zig");
 pub const formation = @import("formation.zig");
+pub const formation_presets = @import("formation_presets.zig");
 pub const formation_ui = @import("formation_ui.zig");
 pub const formations = @import("formations.zig");
 pub const strategy_types = @import("strategy_types.zig");

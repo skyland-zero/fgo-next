@@ -1137,7 +1137,7 @@ function switchGameTeamTab(ctx, slot) {
   ctx.log("warn", `formation: 切换游戏编队栏 ${slot} 失败`);
   return false;
 }
-function parseSlotId(cfg, raw) {
+function parseFormationSlotId(cfg, raw) {
   const t = raw.trim();
   if (!t)
     return null;
@@ -1149,6 +1149,45 @@ function parseSlotId(cfg, raw) {
       return f.slot;
   }
   return null;
+}
+function parseSupportServantId(raw) {
+  const t = raw.trim();
+  if (!t)
+    return 0;
+  const n = Number.parseInt(t, 10);
+  if (!Number.isFinite(n) || n <= 0)
+    return 0;
+  return n;
+}
+function resolveFormationSupport(ctx, opts) {
+  const mode = (opts?.mode ?? "").trim();
+  if (!mode || mode === "builtin")
+    return null;
+  const cfg = loadFormationsConfig(ctx);
+  if (!cfg)
+    return null;
+  const extractFromSlot = (slotNo) => {
+    const entry = cfg.formations.find((f) => f.slot === slotNo);
+    if (!entry || !Array.isArray(entry.slots))
+      return null;
+    const sp = entry.slots.find((s) => s && s.support === true);
+    if (!sp)
+      return null;
+    const servantId = parseSupportServantId(sp.servant_id ?? "");
+    const equipId = (sp.equip_id ?? "").trim();
+    if (servantId <= 0 && !equipId)
+      return null;
+    return { servantId, equipId };
+  };
+  if (mode === "smart" || mode === "auto") {
+    const smartSpec = extractFromSlot(SMART_SLOT);
+    if (smartSpec)
+      return smartSpec;
+  }
+  const targetSlot = parseFormationSlotId(cfg, opts?.formationId ?? "1");
+  if (targetSlot === null)
+    return null;
+  return extractFromSlot(targetSlot);
 }
 function loadFormationsConfig(ctx) {
   try {
@@ -1379,10 +1418,29 @@ function useBuiltinAutoFormation(ctx) {
   ctx.sleep(900);
   return true;
 }
-function cacheCurrentFormationProfile(ctx, reuseFrame = true) {
+function cacheCurrentFormationProfile(ctx, reuseFrame = true, meta) {
   try {
-    ctx.callNative("fgo.formation-cache", JSON.stringify({ reuse_frame: reuseFrame }));
+    const payload = { reuse_frame: reuseFrame };
+    if (meta?.formationSlot && meta.formationSlot > 0)
+      payload.formation_slot = meta.formationSlot;
+    if (meta?.expectedMysticCodeId && meta.expectedMysticCodeId >= 0) {
+      payload.expected_mystic_code_id = meta.expectedMysticCodeId;
+    }
+    ctx.callNative("fgo.formation-cache", JSON.stringify(payload));
   } catch {}
+}
+function tryEnsureMysticCode(ctx, mysticCodeId) {
+  const id = Number(mysticCodeId ?? 0);
+  if (!Number.isFinite(id) || id <= 0)
+    return;
+  try {
+    const res = ctx.callNative("fgo.mystic-code-ensure", JSON.stringify({ id: Math.trunc(id) }));
+    if (res && res.ok === false) {
+      ctx.log("warn", `formation: 御主服装(${id})未能自动切换，将按实际穿戴自适应战斗`);
+    }
+  } catch {
+    ctx.log("warn", `formation: 调用御主服装自动切换失败(${id})，继续执行`);
+  }
 }
 function prepareFormation(ctx, opts) {
   const mode = (opts?.mode ?? "").trim();
@@ -1402,15 +1460,22 @@ function prepareFormation(ctx, opts) {
       ctx.log("error", "formation: 未找到 formations.json，无法应用指定编队");
       return false;
     }
-    const slot = parseSlotId(cfg, opts?.formationId ?? "1");
+    const slot = parseFormationSlotId(cfg, opts?.formationId ?? "1");
     if (slot === null) {
       ctx.log("error", `formation: 无效的指定编队 ${opts?.formationId ?? ""}`);
       return false;
     }
-    const ok = switchGameTeamTab(ctx, slot);
-    if (ok)
-      cacheCurrentFormationProfile(ctx, false);
-    return ok;
+    const entry = cfg.formations.find((f) => f.slot === slot);
+    const hasConfiguredServant = Boolean(entry?.slots?.some((s) => !s.support && Boolean((s.servant_id ?? "").trim())));
+    const ok = entry && hasConfiguredServant ? applyLineup(ctx, slot, entry) : switchGameTeamTab(ctx, slot);
+    if (!ok)
+      return false;
+    tryEnsureMysticCode(ctx, entry?.mystic_code_id);
+    cacheCurrentFormationProfile(ctx, false, {
+      formationSlot: slot,
+      expectedMysticCodeId: Number(entry?.mystic_code_id ?? 0)
+    });
+    return true;
   }
   if (mode === "smart" && opts?.recommendedServants && opts.recommendedServants.length > 0) {
     const ownedS = loadOwnedIds(ctx, "servant_inventory.json", "servants");
@@ -1431,15 +1496,20 @@ function prepareFormation(ctx, opts) {
         ri++;
       }
       if (applyLineup(ctx, SMART_SLOT, { slot: SMART_SLOT, name: "smart", slots })) {
-        cacheCurrentFormationProfile(ctx, false);
+        cacheCurrentFormationProfile(ctx, false, { formationSlot: SMART_SLOT });
         return true;
       }
     }
   }
   if (cfg) {
-    const fallbackSlot = parseSlotId(cfg, opts?.formationId ?? "1");
+    const fallbackSlot = parseFormationSlotId(cfg, opts?.formationId ?? "1");
     if (fallbackSlot !== null && switchGameTeamTab(ctx, fallbackSlot)) {
-      cacheCurrentFormationProfile(ctx, false);
+      const entry = cfg.formations.find((f) => f.slot === fallbackSlot);
+      tryEnsureMysticCode(ctx, entry?.mystic_code_id);
+      cacheCurrentFormationProfile(ctx, false, {
+        formationSlot: fallbackSlot,
+        expectedMysticCodeId: Number(entry?.mystic_code_id ?? 0)
+      });
       return true;
     }
   }
@@ -1505,28 +1575,57 @@ function switchSupportTab(ctx, tabIdx) {
   ctx.sleep(450);
   ctx.refresh();
 }
-function pickSupportOnce(ctx, opts) {
-  const first = ctx.callNative("fgo.support-locate", JSON.stringify({
+function isExactSupportMatch(resp, wantServant, wantEquip) {
+  if (!resp.found || typeof resp.hitId !== "number")
+    return false;
+  if (resp.kind === "npc" || resp.kind === "guest_npc" || resp.kind === "template")
+    return true;
+  if (resp.kind === "servant_equip")
+    return true;
+  if (wantServant && !wantEquip && resp.kind === "servant_id")
+    return true;
+  if (!wantServant && wantEquip && resp.kind === "equip_id")
+    return true;
+  return false;
+}
+function supportLocatePayload(opts, effectiveServantId, effectiveEquipId) {
+  return JSON.stringify({
     template: opts.supportTemplate || "",
-    servant_id: opts.supportServantId || 0,
+    servant_id: effectiveServantId,
+    equip_id: effectiveEquipId,
     force_npc: opts.forceNpc === true,
     reuse_frame: true
-  }));
+  });
+}
+function manualFallbackRank(resp) {
+  if (resp.kind === "servant_equip")
+    return 3;
+  if (resp.servant_match || resp.kind === "servant_id")
+    return 2;
+  if (resp.equip_match || resp.kind === "equip_id")
+    return 1;
+  return 0;
+}
+function pickSupportOnce(ctx, opts, effectiveServantId, effectiveEquipId) {
+  const wantServant = effectiveServantId > 0;
+  const wantEquip = effectiveEquipId.length > 0;
+  const wantManual = wantServant || wantEquip;
+  const payload = supportLocatePayload(opts, effectiveServantId, effectiveEquipId);
+  const first = ctx.callNative("fgo.support-locate", payload);
   if (!first)
     return { picked: false, forcedNpc: false };
-  if (first.found && typeof first.hitId === "number") {
-    if (first.kind === "npc" || first.kind === "guest_npc" || first.kind === "template" || first.kind === "servant_id") {
-      ctx.log("info", `quest_prep: 助战命中 ${first.kind}${first.name ? ` (${first.name})` : ""}`);
-      ctx.tapHit({ id: first.hitId });
-      ctx.sleep(300);
-      return { picked: true, forcedNpc: first.kind === "npc" || first.kind === "guest_npc" };
-    }
+  if (isExactSupportMatch(first, wantServant, wantEquip)) {
+    ctx.log("info", `quest_prep: 助战命中 ${first.kind}${first.name ? ` (${first.name})` : ""}${first.ce_name ? ` + ${first.ce_name}` : ""}`);
+    ctx.tapHit({ id: first.hitId });
+    ctx.sleep(300);
+    return { picked: true, forcedNpc: first.kind === "npc" || first.kind === "guest_npc" };
   }
   if (!first.has_ref)
     return { picked: false, forcedNpc: false };
   const tabs = first.preferred_tabs.length > 0 ? first.preferred_tabs : [first.active_tab ?? 0];
+  let bestRank = first.found ? manualFallbackRank(first) : -1;
   let bestScore = first.found ? first.score : -1;
-  let bestTab = first.active_tab;
+  let bestTab = first.found ? first.active_tab : null;
   let bestHit = first.found ? first.hitId : undefined;
   for (let ti = 0;ti < tabs.length && !ctx.cancelled(); ti++) {
     const tab = tabs[ti];
@@ -1534,20 +1633,23 @@ function pickSupportOnce(ctx, opts) {
       switchSupportTab(ctx, tab);
     const maxSwipes = ti <= 1 ? 1 : 0;
     for (let sw = 0;sw <= maxSwipes && !ctx.cancelled(); sw++) {
-      const resp = ctx.callNative("fgo.support-locate", JSON.stringify({
-        template: opts.supportTemplate || "",
-        servant_id: opts.supportServantId || 0,
-        force_npc: opts.forceNpc === true,
-        reuse_frame: true
-      }));
+      const resp = ctx.callNative("fgo.support-locate", payload);
       if (resp && resp.found && typeof resp.hitId === "number") {
-        if (resp.score >= 165 || resp.kind === "npc" || resp.kind === "guest_npc") {
-          ctx.log("info", `quest_prep: 智能助战命中「${resp.name ?? resp.kind}」分=${resp.score}`);
+        if (isExactSupportMatch(resp, wantServant, wantEquip)) {
+          ctx.log("info", `quest_prep: 助战定向命中 ${resp.kind}${resp.name ? ` (${resp.name})` : ""}${resp.ce_name ? ` + ${resp.ce_name}` : ""}`);
           ctx.tapHit({ id: resp.hitId });
           ctx.sleep(300);
           return { picked: true, forcedNpc: resp.kind === "npc" || resp.kind === "guest_npc" };
         }
-        if (resp.score > bestScore) {
+        if (!wantManual && resp.score >= 165) {
+          ctx.log("info", `quest_prep: 智能助战命中「${resp.name ?? resp.kind}」分=${resp.score}`);
+          ctx.tapHit({ id: resp.hitId });
+          ctx.sleep(300);
+          return { picked: true, forcedNpc: false };
+        }
+        const rank = manualFallbackRank(resp);
+        if (rank > bestRank || rank === bestRank && resp.score > bestScore) {
+          bestRank = rank;
           bestScore = resp.score;
           bestTab = tab;
           bestHit = resp.hitId;
@@ -1562,14 +1664,9 @@ function pickSupportOnce(ctx, opts) {
   }
   if (bestTab !== null) {
     switchSupportTab(ctx, bestTab);
-    const live = ctx.callNative("fgo.support-locate", JSON.stringify({
-      template: opts.supportTemplate || "",
-      servant_id: opts.supportServantId || 0,
-      force_npc: opts.forceNpc === true,
-      reuse_frame: true
-    }));
+    const live = ctx.callNative("fgo.support-locate", payload);
     if (live && live.found && typeof live.hitId === "number") {
-      ctx.log("info", `quest_prep: 择优助战「${live.name ?? live.kind}」分=${live.score}`);
+      ctx.log("info", `quest_prep: ${wantManual ? "助战降级择优" : "择优助战"}「${live.name ?? live.kind}」${live.ce_name ? ` + ${live.ce_name}` : ""} 分=${live.score}`);
       ctx.tapHit({ id: live.hitId });
       ctx.sleep(300);
       return { picked: true, forcedNpc: live.kind === "npc" || live.kind === "guest_npc" };
@@ -1595,6 +1692,19 @@ function runQuestBattleTS(ctx, opts) {
   let beforeBattleDone = false;
   let beginTaps = 0;
   const deadline = Date.now() + timeoutMs;
+  let effectiveSupportServantId = opts.supportServantId || 0;
+  let effectiveSupportEquipId = (opts.supportEquipId ?? "").trim();
+  if (effectiveSupportServantId <= 0 && !effectiveSupportEquipId && !opts.supportTemplate && !opts.forceNpc && opts.formationMode && opts.formationMode !== "builtin") {
+    const spec = resolveFormationSupport(ctx, {
+      mode: opts.formationMode,
+      formationId: opts.formationId
+    });
+    if (spec) {
+      effectiveSupportServantId = spec.servantId;
+      effectiveSupportEquipId = spec.equipId;
+      ctx.log("info", `quest_prep: 从编队读取助战配置 servant_id=${effectiveSupportServantId} equip_id=${effectiveSupportEquipId || "-"}`);
+    }
+  }
   const isNonSettle = (c) => isSupportPage(c) || onFormationConfirmPage(c) || isBattlePage(c);
   while (!ctx.cancelled() && Date.now() < deadline) {
     ctx.refresh();
@@ -1625,7 +1735,7 @@ function runQuestBattleTS(ctx, opts) {
       continue;
     }
     if (isSupportPage(ctx)) {
-      const sp = pickSupportOnce(ctx, opts);
+      const sp = pickSupportOnce(ctx, opts, effectiveSupportServantId, effectiveSupportEquipId);
       if (sp.picked) {
         if (sp.forcedNpc)
           forcedNpc = true;

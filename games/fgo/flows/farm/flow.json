@@ -28,11 +28,67 @@
       "section": "基础战斗"
     },
     {
+      "key": "quest_mode",
+      "label": "关卡目标",
+      "type": "select",
+      "default": "topmost",
+      "choices": [
+        "topmost",
+        "specific"
+      ],
+      "help": "topmost=默认刷当前页面最上方第一个完整可见关卡（不滑动）；specific=先自动导航至指定关卡再开刷。",
+      "section": "基础战斗",
+      "choice_titles": [
+        "当前页面第一个（不滑动）",
+        "指定关卡（自动导航）"
+      ]
+    },
+    {
+      "key": "war_id",
+      "label": "章节 ID(自动填充)",
+      "type": "number",
+      "default": "0",
+      "help": "指定关卡模式下目标章节 Atlas warId，0 表示未指定。",
+      "section": "基础战斗"
+    },
+    {
+      "key": "spot_id",
+      "label": "地点 ID(自动填充)",
+      "type": "number",
+      "default": "0",
+      "help": "指定关卡模式下目标地点 spotId，0 表示未指定。",
+      "section": "基础战斗"
+    },
+    {
+      "key": "quest_id",
+      "label": "关卡 ID(自动填充)",
+      "type": "number",
+      "default": "0",
+      "help": "指定关卡模式下目标关卡 questId，0 表示未指定。",
+      "section": "基础战斗"
+    },
+    {
+      "key": "spot_name",
+      "label": "地点名称(自动填充)",
+      "type": "text",
+      "default": "",
+      "help": "指定关卡模式下目标地点名称。",
+      "section": "基础战斗"
+    },
+    {
+      "key": "quest_name",
+      "label": "关卡名称(自动填充)",
+      "type": "text",
+      "default": "",
+      "help": "指定关卡模式下目标关卡名称。",
+      "section": "基础战斗"
+    },
+    {
       "key": "quest_title",
       "label": "关卡标题(用于策略匹配)",
       "type": "text",
       "default": "",
-      "help": "关卡标题，仅用于匹配关卡策略；不负责导航。",
+      "help": "关卡标题，仅用于匹配关卡策略；指定关卡时会自动同步。",
       "section": "基础战斗"
     },
     {
@@ -255,6 +311,7 @@
       "apempty",
       "nofriend",
       "menu",
+      "menu_cn",
       "后退按钮",
       "networkerror",
       "settle/",
@@ -273,7 +330,10 @@
       "fgo.servant-locate",
       "fgo.equip-locate",
       "fgo.formation-cache",
-      "fgo.battle-once"
+      "fgo.mystic-code-ensure",
+      "fgo.battle-once",
+      "fgo.atlas-locate",
+      "fgo.nav-query"
     ],
     "ocr": true,
     "data": [

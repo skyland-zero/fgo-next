@@ -226,6 +226,7 @@
       "fgo.servant-locate",
       "fgo.equip-locate",
       "fgo.formation-cache",
+      "fgo.mystic-code-ensure",
       "fgo.battle-once"
     ],
     "ocr": true
@@ -254,6 +255,7 @@
       "fgo.servant-locate",
       "fgo.equip-locate",
       "fgo.formation-cache",
+      "fgo.mystic-code-ensure",
       "fgo.battle-once",
       "fgo.atlas-locate",
       "fgo.nav-query"
@@ -383,7 +385,8 @@
       "fgo.formation-read-slots",
       "fgo.servant-locate",
       "fgo.equip-locate",
-      "fgo.formation-cache"
+      "fgo.formation-cache",
+      "fgo.mystic-code-ensure"
     ],
     "ocr": true
   },
@@ -414,6 +417,7 @@
       "fgo.servant-locate",
       "fgo.equip-locate",
       "fgo.formation-cache",
+      "fgo.mystic-code-ensure",
       "fgo.battle-once"
     ],
     "ocr": true

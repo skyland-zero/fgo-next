@@ -90,11 +90,11 @@ export function OptionField(props: {
     return (
       <View tooltip={tip} class={`gap-1.5 ${SETTING_CARD_CLASS} py-2`}>
         <View class="flex-row items-baseline justify-between gap-2">
-          <Text class="text-[12.5px] font-normal text-foreground">
+          <Text class="text-[14px] leading-[20px] font-normal text-foreground">
             {displayLabel}
           </Text>
           <If when={Boolean(props.subtitle)}>
-            <Text class="text-[11.5px] font-normal text-muted-foreground">
+            <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
               {props.subtitle}
             </Text>
           </If>
@@ -110,7 +110,7 @@ export function OptionField(props: {
           onChange={(v) => emit(v)}
         />
         <If when={Boolean(opt.help)}>
-          <Text class="text-[11px] font-normal text-muted-foreground leading-[1.45]">
+          <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
             {opt.help}
           </Text>
         </If>

@@ -1,8 +1,8 @@
 //! 编队配置存储与目录/库存辅助。
 //!
 //! 数据模型对应游戏编队：10 个栏位（1..9 用户指定编队，10 预留智能/自动编队），
-//! 每栏 6 个卡位（先发 3 + 支援 3），其中 1 个为助战位（support=true，助战
-//! 从者/礼装由助战选择流程决定，不写入固定 ID），其余为己方从者及其礼装。
+//! 每栏 6 个卡位（先发 3 + 支援 3），其中 1 个为助战位（support=true，可保存期望的
+//! 助战从者/礼装 ID 并在选助战阶段匹配；留空则自动择优），其余为己方从者及其礼装。
 //!
 //! 配置文件：%LOCALAPPDATA%\automation\formations.json（由 framework/app_paths 解析，旧目录经清单 legacyDataDirs 迁移）。
 //! 固定长度内部表示避免运行期切片生命周期问题；JSON 读写仅用临时 arena。
@@ -17,6 +17,7 @@ pub const smart_slot: u8 = 10;
 pub const slot_count: usize = 6;
 pub const max_id_len: usize = 24;
 pub const max_name_len: usize = 64;
+pub const max_preset_id_len: usize = 64;
 
 pub const config_rel_name = "formations.json";
 pub const inventory_servants_path = "servant_inventory.json";
@@ -56,6 +57,9 @@ pub const OwnedFormation = struct {
     slot: u8 = 1,
     name: [max_name_len]u8 = @splat(0),
     name_len: u8 = 0,
+    preset_id: [max_preset_id_len]u8 = @splat(0),
+    preset_id_len: u8 = 0,
+    mystic_code_id: i32 = 0,
     slots: [slot_count]OwnedSlot = @splat(.{}),
 
     pub fn nameSlice(self: *const OwnedFormation) []const u8 {
@@ -67,6 +71,14 @@ pub const OwnedFormation = struct {
         while (n > 0 and !std.unicode.utf8ValidateSlice(s[0..n])) : (n -= 1) {}
         if (n > 0) @memcpy(self.name[0..n], s[0..n]);
         self.name_len = @intCast(n);
+    }
+    pub fn presetIdSlice(self: *const OwnedFormation) []const u8 {
+        return self.preset_id[0..self.preset_id_len];
+    }
+    pub fn setPresetId(self: *OwnedFormation, s: []const u8) void {
+        const n = @min(s.len, max_preset_id_len);
+        if (n > 0) @memcpy(self.preset_id[0..n], s[0..n]);
+        self.preset_id_len = @intCast(n);
     }
     pub fn supportIndex(self: *const OwnedFormation) ?usize {
         for (self.slots, 0..) |sl, i| {
@@ -145,6 +157,17 @@ pub fn parseConfig(allocator: std.mem.Allocator, raw: []const u8, out: *Config) 
             if (obj.get("name")) |nv| {
                 if (nv == .string) setFormationName(f, nv.string);
             }
+            if (obj.get("preset_id")) |pv| {
+                if (pv == .string) {
+                    try validatePresetId(pv.string);
+                    f.setPresetId(pv.string);
+                } else if (pv != .null) return error.InvalidPresetId;
+            }
+            if (obj.get("mystic_code_id")) |mv| {
+                if (mv == .integer and mv.integer >= 0 and mv.integer <= 99999) {
+                    f.mystic_code_id = @intCast(mv.integer);
+                } else if (mv != .null) return error.InvalidMysticCodeId;
+            }
             if (f.name_len == 0) {
                 var buf: [32]u8 = undefined;
                 const title = if (slot == smart_slot) "智能编队" else std.fmt.bufPrint(&buf, "编队 {d}", .{slot}) catch "编队";
@@ -188,22 +211,99 @@ pub fn validateId(id: []const u8) !void {
     }
 }
 
+pub fn validatePresetId(id: []const u8) !void {
+    if (id.len > max_preset_id_len) return error.InvalidPresetId;
+    for (id) |c| {
+        const ok = (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '-' or c == '_';
+        if (!ok) return error.InvalidPresetId;
+    }
+}
+
 pub fn validateConfig(cfg: *const Config) !void {
     for (&cfg.formations) |*f| {
         var support_count: usize = 0;
         for (&f.slots, 0..) |*sl, i| {
             if (sl.support) {
                 support_count += 1;
-                if (sl.servant_len != 0 or sl.equip_len != 0) return error.SupportSlotNotEmpty;
+                continue;
             }
             if (sl.servant_len > 0) {
                 for (f.slots[0..i]) |*prev| {
+                    if (prev.support) continue;
                     if (prev.servant_len > 0 and std.mem.eql(u8, prev.servant(), sl.servant())) return error.DuplicateServant;
                 }
             }
         }
         if (support_count > 1) return error.MultipleSupportSlots;
     }
+}
+
+pub const SupportSpec = struct {
+    servant_id: i32 = 0,
+    equip_id: [max_id_len]u8 = @splat(0),
+    equip_len: u8 = 0,
+
+    pub fn equip(self: *const SupportSpec) []const u8 {
+        return self.equip_id[0..self.equip_len];
+    }
+
+    pub fn isEmpty(self: *const SupportSpec) bool {
+        return self.servant_id <= 0 and self.equip_len == 0;
+    }
+};
+
+fn parseTargetSlotId(cfg: *const Config, raw: []const u8) ?u8 {
+    const t = std.mem.trim(u8, raw, " \t\r\n");
+    if (t.len == 0) return null;
+    if (std.fmt.parseInt(u8, t, 10)) |v| {
+        if (v >= 1 and v <= smart_slot) return v;
+        return null;
+    } else |_| {}
+    for (&cfg.formations) |*f| {
+        if (f.nameSlice().len > 0 and std.mem.eql(u8, f.nameSlice(), t)) return f.slot;
+    }
+    return null;
+}
+
+/// 从指定编队槽位提取助战位期望的从者与礼装 ID；未指定时返回空 SupportSpec。
+pub fn supportSpecForSlot(cfg: *const Config, slot: u8) SupportSpec {
+    var out = SupportSpec{};
+    const f = cfg.getConst(slot) orelse return out;
+    const idx = f.supportIndex() orelse return out;
+    const sl = &f.slots[idx];
+    if (sl.servant_len > 0) {
+        out.servant_id = std.fmt.parseInt(i32, sl.servant(), 10) catch 0;
+    }
+    if (sl.equip_len > 0) {
+        @memcpy(out.equip_id[0..sl.equip_len], sl.equip());
+        out.equip_len = sl.equip_len;
+    }
+    return out;
+}
+
+/// 按任务 formation_mode/formation_id 解析 formations.json 中的助战位指定。
+pub fn resolveSupportSpecForOptions(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    formation_mode: []const u8,
+    formation_id: []const u8,
+    path_override: ?[]const u8,
+) SupportSpec {
+    const mode = std.mem.trim(u8, formation_mode, " \t\r\n");
+    if (mode.len == 0 or std.mem.eql(u8, mode, "builtin")) return .{};
+    const cfg = loadConfig(allocator, io, path_override);
+    if (std.mem.eql(u8, mode, "specified")) {
+        const slot = parseTargetSlotId(&cfg, formation_id) orelse return .{};
+        return supportSpecForSlot(&cfg, slot);
+    }
+    if (std.mem.eql(u8, mode, "smart") or std.mem.eql(u8, mode, "auto")) {
+        const smart = supportSpecForSlot(&cfg, smart_slot);
+        if (!smart.isEmpty()) return smart;
+        if (parseTargetSlotId(&cfg, formation_id)) |slot| {
+            return supportSpecForSlot(&cfg, slot);
+        }
+    }
+    return .{};
 }
 
 pub fn loadConfig(allocator: std.mem.Allocator, io: std.Io, path_override: ?[]const u8) Config {
@@ -242,7 +342,9 @@ pub fn writeConfigJson(allocator: std.mem.Allocator, cfg: *const Config) ![]u8 {
         if (fi > 0) try w.writeByte(',');
         try w.print("{{\"slot\":{d},\"name\":\"", .{f.slot});
         try api.writeJsonStringContent(w, f.nameSlice());
-        try w.writeAll("\",\"slots\":[");
+        try w.writeAll("\",\"preset_id\":\"");
+        try api.writeJsonStringContent(w, f.presetIdSlice());
+        try w.print("\",\"mystic_code_id\":{d},\"slots\":[", .{f.mystic_code_id});
         for (f.slots, 0..) |sl, si| {
             if (si > 0) try w.writeByte(',');
             try w.writeAll("{\"servant_id\":\"");
@@ -406,7 +508,7 @@ pub fn configResponseJson(allocator: std.mem.Allocator, io: std.Io, path_overrid
     return aw.toOwnedSlice();
 }
 
-fn firstImageStem(images_raw: []const u8) []const u8 {
+pub fn firstImageStem(images_raw: []const u8) []const u8 {
     var it = std.mem.splitScalar(u8, images_raw, ',');
     return it.next() orelse "";
 }

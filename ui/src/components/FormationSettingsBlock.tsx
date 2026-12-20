@@ -211,14 +211,14 @@ export function FormationSettingsBlock(props: {
       </If>
 
       <View class="px-3 py-1.5 rounded-[7px] bg-white/80 dark:bg-white/[0.04] border border-black/[0.04] dark:border-white/[0.06] gap-0.5">
-        <Text class="text-[11px] font-normal text-muted-foreground leading-[1.5]">
+        <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
           编队方式不是「沿用旧设置」时，旧「编队编号」将被忽略。
         </Text>
-        <Text class="text-[11px] font-normal text-muted-foreground leading-[1.5]">
+        <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
           {chainText()}
         </Text>
         <If when={!hasList() && Boolean(loadError())}>
-          <Text class="text-[10.5px] font-normal text-muted-foreground">
+          <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
             未能加载编队列表，已使用编号输入。
           </Text>
         </If>

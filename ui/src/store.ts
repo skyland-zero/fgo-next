@@ -182,7 +182,6 @@ export const selectedTaskId = signal<string>(DEFAULT_PREFS.selectedTaskId);
 export const accountProfile = signal<AccountProfile>({
   ...DEFAULT_ACCOUNT_PROFILE,
 });
-export const profileDialogOpen = signal<boolean>(false);
 export const uidMasked = signal<boolean>(true);
 export const todayRuns = signal<number>(12);
 
@@ -1096,30 +1095,48 @@ export function probeAp(): void {
         | {
             data?: {
               ok?: boolean;
-              result?: { ap_current?: number; ap_max?: number; master_level?: number };
+              result?: {
+                ap_current?: number;
+                ap_max?: number;
+                master_level?: number;
+                apples_gold?: number;
+                apples_silver?: number;
+                apples_copper?: number;
+                apples_blue?: number;
+              };
             };
           }
         | null;
       const d = res?.data?.result;
-      if (d && typeof d.ap_current === "number" && d.ap_current >= 0) {
-        status.update((s) => {
-          const prevState = s.game?.state ?? {};
-          return {
+      if (d) {
+        const patch: Record<string, number> = {};
+        const numericKeys = [
+          "ap_current",
+          "ap_max",
+          "master_level",
+          "apples_gold",
+          "apples_silver",
+          "apples_copper",
+          "apples_blue",
+        ] as const;
+        for (const k of numericKeys) {
+          const val = d[k];
+          if (typeof val === "number" && val >= 0) {
+            patch[k] = val;
+          }
+        }
+        if (Object.keys(patch).length > 0) {
+          status.update((s) => ({
             ...s,
             game: {
               ...s.game,
               state: {
-                ...prevState,
-                ap_current: d.ap_current as number,
-                ap_max: typeof d.ap_max === "number" ? d.ap_max : prevState.ap_max,
-                master_level:
-                  typeof d.master_level === "number" && d.master_level >= 0
-                    ? d.master_level
-                    : prevState.master_level,
+                ...(s.game?.state ?? {}),
+                ...patch,
               },
             },
-          };
-        });
+          }));
+        }
       }
     } catch {}
     void refreshRealData();
@@ -1531,22 +1548,29 @@ export function selectTask(id: string): void {
   savePrefsNow();
 }
 
-export function updateAccountProfile(next: Partial<AccountProfile>): void {
+export function updateAccountProfile(
+  next: Partial<AccountProfile>,
+  opts?: { silent?: boolean; toast?: string },
+): void {
   accountProfile.update((prev) => ({
     ...prev,
     ...next,
   }));
   saveProfileNow();
   const cur = accountProfile();
-  appendLog("info", `已更新御主资料：${cur.masterName} (Lv.${cur.level})`);
-  pushToast(`已更新御主资料：${cur.masterName}`, "ok", { id: "profile" });
+  if (!opts?.silent) {
+    appendLog("info", `已更新御主资料：${cur.masterName} (Lv.${cur.level})`);
+    pushToast(opts?.toast ?? `已更新御主资料：${cur.masterName}`, "ok", { id: "profile" });
+  } else if (opts.toast) {
+    pushToast(opts.toast, "info", { id: "hero-banner" });
+  }
 }
 
-export async function copyUidToClipboard(): Promise<void> {
-  const uid = accountProfile().uid.trim();
+export async function copyUidToClipboard(rawUid?: string): Promise<void> {
+  const uid = (rawUid ?? (backendMode() === "real" ? "" : accountProfile().uid)).trim();
   if (!uid) {
-    appendLog("warn", "当前未填写 UID");
-    pushToast("当前未填写 UID", "warn", { id: "clipboard" });
+    appendLog("warn", "当前未识别 UID");
+    pushToast("当前未识别 UID", "warn", { id: "clipboard" });
     return;
   }
   try {

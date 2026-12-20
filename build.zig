@@ -72,6 +72,7 @@ pub fn build(b: *std.Build) void {
     fgo_game_mod.addAnonymousImport("builtin_daily", .{ .root_source_file = b.path("games/fgo/tables/daily.json") });
     fgo_game_mod.addAnonymousImport("battlemeta_tsv", .{ .root_source_file = b.path("games/fgo/tables/battlemeta.tsv") });
     fgo_game_mod.addAnonymousImport("mysticcode_tsv", .{ .root_source_file = b.path("games/fgo/tables/mysticcode.tsv") });
+    fgo_game_mod.addAnonymousImport("preset_formations_json", .{ .root_source_file = b.path("games/fgo/tables/preset_formations.json") });
     // vendored quickjs-ng 0.18.0（MIT，见 third_party/quickjs/SOURCE.txt）：
     // 进程内 TS/JS 任务运行时。C 库 + bridge 编成独立 DLL（与 automation_stb / OpenCV shim
     // 同模式：主 exe 不引 libc，Debug 自研后端仍可 ~4s 增量编译）；运行时按需
@@ -321,6 +322,7 @@ pub fn build(b: *std.Build) void {
     battle_test_mod.addAnonymousImport("builtin_daily", .{ .root_source_file = b.path("games/fgo/tables/daily.json") });
     battle_test_mod.addAnonymousImport("battlemeta_tsv", .{ .root_source_file = b.path("games/fgo/tables/battlemeta.tsv") });
     battle_test_mod.addAnonymousImport("mysticcode_tsv", .{ .root_source_file = b.path("games/fgo/tables/mysticcode.tsv") });
+    battle_test_mod.addAnonymousImport("preset_formations_json", .{ .root_source_file = b.path("games/fgo/tables/preset_formations.json") });
     const battle_tests = b.addTest(.{
         .root_module = battle_test_mod,
         .use_llvm = if (use_self_hosted) false else null,

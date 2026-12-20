@@ -1,11 +1,14 @@
-// 编队（Formation）确认页：1..9 用户编队可编辑，10 为智能编队保留只读。
-// 数据契约见 src/types.ts / games/fgo/core/formations.zig；所有编辑先写本地草稿，点击「保存编队」才落盘。
+// 编队确认页：1..9 用户编队可编辑，10 为智能编队（只读）。
+// 所有操作提示统一走 Toast；编辑先存草稿，点击「保存编队」后生效。
 
-import { computed, createMotion, Scroll, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
+import { computed, createMotion, effect, Scroll, signal, Text, View, windowSize } from "nsh";
+import { Button, Input } from "nsh/base";
 import {
+  catalogImageUrl,
   fetchEquipCatalog,
+  fetchFormationPresets,
   fetchFormations,
+  fetchMysticCodeCatalog,
   fetchServantCatalog,
   fetchStatus,
   saveFormations,
@@ -17,15 +20,18 @@ import type {
   EquipCatalogItem,
   Formation,
   FormationInventoryStatus,
+  FormationPreset,
   FormationSlot,
   FormationsResponse,
+  MysticCodeCatalogItem,
   ServantCatalogItem,
 } from "../types";
-import { ActionButton, StatusBadge } from "./ui";
+import { ActionButton, SafeImage, StatusBadge } from "./ui";
 import { SlotCard } from "./FormationCard";
-import { FormationPicker } from "./FormationPicker";
+import { FormationPicker, type PickerMode, type PickerTarget } from "./FormationPicker";
+import { FormationPresetModal, type ApplyPresetOptions } from "./FormationPresetModal";
+import { MysticCodePicker } from "./MysticCodePicker";
 import {
-  CARD_INDICES,
   EMPTY_SLOT,
   cloneSlot,
   POSITION_LABELS,
@@ -39,6 +45,8 @@ import {
 } from "./formationShared";
 
 const FORMATION_TAB_NUMBERS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+const FRONT_INDICES = [0, 1, 2];
+const BACK_INDICES = [3, 4, 5];
 
 export function FormationPage() {
   const loading = signal(true);
@@ -51,16 +59,22 @@ export function FormationPage() {
   const baseline = signal<string>(JSON.stringify(defaultFormations()));
   const inventory = signal<FormationInventoryStatus | null>(null);
   const selectedSlot = signal(1);
-  const pickerIndex = signal<number | null>(null);
+  const editingName = signal(false);
+  const pickerTarget = signal<PickerTarget | null>(null);
   const servantCatalog = signal<ServantCatalogItem[]>([]);
   const equipCatalog = signal<EquipCatalogItem[]>([]);
+  const mysticCodeCatalog = signal<MysticCodeCatalogItem[]>([]);
+  const presets = signal<FormationPreset[]>([]);
+  const presetsLoading = signal(false);
+  const presetsError = signal("");
+  const presetModalOpen = signal(false);
+  const mcPickerOpen = signal(false);
   const catalogError = signal("");
   const catalogLoading = signal(false);
-  const message = signal("");
-  const messageTone = signal<"info" | "ok" | "error">("info");
 
   const busy = () => saving() || importing();
   const dirty = () => JSON.stringify(formations()) !== baseline();
+  const sixUp = () => (windowSize().width || 740) >= 960;
   const inventoryReady = () => {
     const inv = inventory();
     return Boolean(inv && inv.servants_ready && inv.equips_ready);
@@ -69,15 +83,15 @@ export function FormationPage() {
 
   const inventorySummary = () => {
     const inv = inventory();
-    if (!inv) return "库存状态未知";
-    return `库存：从者 ${inv.servants_count}（${
-      inv.servants_ready ? "就绪" : "未就绪"
-    }） · 礼装 ${inv.equips_count}（${inv.equips_ready ? "就绪" : "未就绪"}）`;
+    if (!inv) return "暂未获取到图鉴数量";
+    return `从者 ${inv.servants_count}（${
+      inv.servants_ready ? "已就绪" : "未同步"
+    }） · 礼装 ${inv.equips_count}（${inv.equips_ready ? "已就绪" : "未同步"}）`;
   };
   const inventoryTooltip = () => {
     const inv = inventory();
-    if (!inv) return "尚未读取到库存状态";
-    return `从者库存：${inv.servants_path}\n礼装库存：${inv.equips_path}`;
+    if (!inv) return "尚未读取到图鉴状态";
+    return `从者图鉴：${inv.servants_count} 条\n礼装图鉴：${inv.equips_count} 条`;
   };
 
   const currentFormation = computed<Formation>(() => {
@@ -86,7 +100,7 @@ export function FormationPage() {
     return list.find((f) => f.slot === slot) ?? list[0] ?? defaultFormation(slot);
   });
   const selectedFormationTitle = () => {
-    if (selectedSlot() === SMART_SLOT) return "智能编队（保留）";
+    if (selectedSlot() === SMART_SLOT) return "智能编队";
     const f = currentFormation();
     return f.name || `编队 ${f.slot}`;
   };
@@ -104,11 +118,41 @@ export function FormationPage() {
     }
     return m;
   });
-
-  function setMessage(text: string, tone: "info" | "ok" | "error"): void {
-    message.set(text);
-    messageTone.set(tone);
-  }
+  const mysticCodeMap = computed(() => {
+    const m = new Map<number, MysticCodeCatalogItem>();
+    for (const mc of mysticCodeCatalog()) {
+      if (mc && mc.id) m.set(Number(mc.id), mc);
+    }
+    return m;
+  });
+  const presetMap = computed(() => {
+    const m = new Map<string, FormationPreset>();
+    for (const p of presets()) {
+      if (p && p.id) m.set(p.id, p);
+    }
+    return m;
+  });
+  const currentMysticCode = computed(() => {
+    const id = Number(currentFormation().mystic_code_id ?? 0);
+    if (!id) return undefined;
+    return mysticCodeMap().get(id);
+  });
+  const currentPreset = computed(() => {
+    const pid = String(currentFormation().preset_id ?? "").trim();
+    if (!pid) return undefined;
+    return presetMap().get(pid);
+  });
+  const currentPresetMatches = computed(() => {
+    const p = currentPreset();
+    if (!p) return false;
+    const f = currentFormation();
+    const have = new Set(
+      f.slots.filter((s) => !s.support && s.servant_id).map((s) => s.servant_id),
+    );
+    const req = p.slots.filter((s) => !s.support && s.servant_id).map((s) => s.servant_id);
+    if (req.length === 0) return false;
+    return req.every((id) => have.has(id));
+  });
 
   function applyLoaded(resp: FormationsResponse): void {
     const list = normalizeFormations(resp.formations);
@@ -118,21 +162,41 @@ export function FormationPage() {
     inventory.set(resp.inventory ?? null);
   }
 
+  async function loadPresets(): Promise<void> {
+    presetsLoading.set(true);
+    presetsError.set("");
+    const base = backendBaseUrl();
+    const token = backendToken() || undefined;
+    try {
+      const resp = await fetchFormationPresets(base, token);
+      if (Array.isArray(resp.presets)) {
+        presets.set(resp.presets);
+      } else {
+        presetsError.set("热门编队格式异常");
+      }
+    } catch (e) {
+      presetsError.set(`读取热门编队失败：${errText(e)}`);
+    } finally {
+      presetsLoading.set(false);
+    }
+  }
+
   async function loadCatalogs(): Promise<void> {
     catalogLoading.set(true);
     catalogError.set("");
     const base = backendBaseUrl();
     const token = backendToken() || undefined;
-    const [servantsRes, equipsRes] = await Promise.allSettled([
+    const [servantsRes, equipsRes, mcRes] = await Promise.allSettled([
       fetchServantCatalog(base, token),
       fetchEquipCatalog(base, token),
+      fetchMysticCodeCatalog(base, token),
     ]);
     const errors: string[] = [];
     if (servantsRes.status === "fulfilled" && Array.isArray(servantsRes.value)) {
       servantCatalog.set(servantsRes.value);
     } else {
       errors.push(
-        `从者目录: ${
+        `从者目录：${
           servantsRes.status === "rejected"
             ? errText(servantsRes.reason)
             : "返回格式异常"
@@ -143,12 +207,15 @@ export function FormationPage() {
       equipCatalog.set(equipsRes.value);
     } else {
       errors.push(
-        `礼装目录: ${
+        `礼装目录：${
           equipsRes.status === "rejected"
             ? errText(equipsRes.reason)
             : "返回格式异常"
         }`,
       );
+    }
+    if (mcRes.status === "fulfilled" && Array.isArray(mcRes.value)) {
+      mysticCodeCatalog.set(mcRes.value);
     }
     catalogError.set(errors.join("；"));
     catalogLoading.set(false);
@@ -159,13 +226,13 @@ export function FormationPage() {
     const base = backendBaseUrl();
     const token = backendToken() || undefined;
     void loadCatalogs();
+    void loadPresets();
     try {
       const resp = await fetchFormations(base, token);
       applyLoaded(resp);
       loadError.set("");
-      setMessage("", "info");
     } catch (e) {
-      loadError.set(`读取编队失败: ${errText(e)}`);
+      loadError.set(`读取编队失败：${errText(e)}`);
     } finally {
       loading.set(false);
     }
@@ -173,9 +240,40 @@ export function FormationPage() {
 
   void loadAll();
 
-  function openPicker(index: number): void {
+  let prevSlotForName = 1;
+  effect(() => {
+    const slotNo = selectedSlot();
+    if (slotNo !== prevSlotForName) {
+      prevSlotForName = slotNo;
+      editingName.set(false);
+    }
+  });
+
+  function updateFormationName(raw: string): void {
+    const slotNo = selectedSlot();
+    if (slotNo === SMART_SLOT || busy()) return;
+    formations.update((list) =>
+      list.map((f) => (f.slot === slotNo ? { ...f, name: raw } : f)),
+    );
+  }
+
+  function finishEditingName(): void {
+    const slotNo = selectedSlot();
+    if (slotNo !== SMART_SLOT) {
+      formations.update((list) =>
+        list.map((f) => {
+          if (f.slot !== slotNo) return f;
+          const trimmed = f.name.trim();
+          return { ...f, name: trimmed || `编队 ${slotNo}` };
+        }),
+      );
+    }
+    editingName.set(false);
+  }
+
+  function openPicker(index: number, mode: PickerMode): void {
     if (selectedSlot() === SMART_SLOT || busy()) return;
-    pickerIndex.set(index);
+    pickerTarget.set({ index, mode });
   }
 
   function mutateSlot(index: number, fn: (slot: FormationSlot) => FormationSlot): void {
@@ -193,49 +291,55 @@ export function FormationPage() {
   }
 
   function pickServant(id: string): void {
-    const idx = pickerIndex();
-    if (idx === null) return;
-    mutateSlot(idx, (s) => (s.support ? s : { ...s, servant_id: id }));
+    const t = pickerTarget();
+    if (!t) return;
+    mutateSlot(t.index, (s) => ({ ...s, servant_id: id }));
   }
 
   function pickEquip(id: string): void {
-    const idx = pickerIndex();
-    if (idx === null) return;
-    mutateSlot(idx, (s) => (s.support ? s : { ...s, equip_id: id }));
+    const t = pickerTarget();
+    if (!t) return;
+    mutateSlot(t.index, (s) => ({ ...s, equip_id: id }));
   }
 
   function clearEquip(): void {
-    const idx = pickerIndex();
-    if (idx === null) return;
-    mutateSlot(idx, (s) => (s.support ? s : { ...s, equip_id: "" }));
+    const t = pickerTarget();
+    if (!t) return;
+    mutateSlot(t.index, (s) => ({ ...s, equip_id: "" }));
   }
 
   function clearSlot(): void {
-    const idx = pickerIndex();
-    if (idx === null) return;
-    mutateSlot(idx, (s) => ({ servant_id: "", equip_id: "", support: s.support }));
+    const t = pickerTarget();
+    if (!t) return;
+    mutateSlot(t.index, (s) => ({ servant_id: "", equip_id: "", support: s.support }));
   }
 
   function setSupportSlot(): void {
-    const idx = pickerIndex();
-    if (idx === null) return;
+    const t = pickerTarget();
+    if (!t) return;
+    const idx = t.index;
     if (selectedSlot() === SMART_SLOT || busy()) return;
     const slotNo = selectedSlot();
     formations.update((list) =>
       list.map((f) => {
         if (f.slot !== slotNo) return f;
+        const prevSupport = f.slots.find((s) => s.support);
+        const keepServant = prevSupport?.servant_id ?? "";
+        const keepEquip = prevSupport?.equip_id ?? "";
         return {
           ...f,
           slots: f.slots.map((s, i) => {
-            if (i === idx) return { servant_id: "", equip_id: "", support: true };
+            if (i === idx) {
+              return { servant_id: keepServant, equip_id: keepEquip, support: true };
+            }
             if (s.support) return { servant_id: "", equip_id: "", support: false };
             return s;
           }),
         };
       }),
     );
-    pickerIndex.set(null);
-    const tip = `已将「${selectedFormationTitle()}」${POSITION_LABELS[idx] ?? `第${idx + 1}`}卡位设为助战位`;
+    pickerTarget.set(null);
+    const tip = `已将「${selectedFormationTitle()}」${POSITION_LABELS[idx] ?? `第${idx + 1}`}设为助战位`;
     appendLog("info", tip);
     pushToast(tip, "ok", { id: "formation-support" });
   }
@@ -244,7 +348,10 @@ export function FormationPage() {
     if (busy()) return;
     importing.set(true);
     importStage.set("");
-    setMessage("正在从游戏读取编队…", "info");
+    pushToast("正在从游戏读取编队…", "info", {
+      id: "formation-import",
+      timeout: null,
+    });
     const base = backendBaseUrl();
     const token = backendToken() || undefined;
     appendLog("info", "开始从游戏读取编队");
@@ -271,11 +378,9 @@ export function FormationPage() {
       const resp = await fetchFormations(base, token);
       applyLoaded(resp);
       loadError.set("");
-      setMessage("读取任务已结束并刷新编队（若识别失败请查看日志）", "ok");
       appendLog("info", "读取任务已结束并刷新编队");
-      pushToast("编队读取完成并已刷新", "ok", { id: "formation-import" });
+      pushToast("已从游戏读取并刷新编队", "ok", { id: "formation-import" });
     } catch (e) {
-      setMessage(`读取失败: ${errText(e)}`, "error");
       appendLog("error", `从游戏读取编队失败：${errText(e)}`);
       pushToast(`读取编队失败：${errText(e)}`, "error", { id: "formation-import" });
     } finally {
@@ -289,23 +394,23 @@ export function FormationPage() {
     const draft = normalizeFormations(formations());
     const invalid = validateFormations(draft);
     if (invalid) {
-      setMessage(invalid, "error");
       pushToast(invalid, "warn", { id: "formation-save" });
       return;
     }
     saving.set(true);
-    setMessage("正在保存编队…", "info");
+    pushToast("正在保存编队…", "info", {
+      id: "formation-save",
+      timeout: null,
+    });
     const base = backendBaseUrl();
     const token = backendToken() || undefined;
     try {
       await saveFormations(version(), draft, base, token);
       formations.set(draft);
       baseline.set(JSON.stringify(draft));
-      setMessage("编队已保存", "ok");
       appendLog("info", "编队配置已保存");
       pushToast("编队已保存", "ok", { id: "formation-save" });
     } catch (e) {
-      setMessage(`保存失败: ${errText(e)}`, "error");
       appendLog("error", `保存编队失败：${errText(e)}`);
       pushToast(`保存编队失败：${errText(e)}`, "error", { id: "formation-save" });
     } finally {
@@ -313,18 +418,63 @@ export function FormationPage() {
     }
   }
 
-  const messageBoxClass = () => {
-    const tone = messageTone();
-    if (tone === "ok") return "bg-[#E6F4EA] dark:bg-[#143523] border-[#86EFAC]/40";
-    if (tone === "error") return "bg-[#FDE8E8] dark:bg-[#3F1919] border-[#FCA5A5]/40";
-    return "bg-[#EBF3FC] dark:bg-[#1E3A5F] border-[#93C5FD]/40";
-  };
-  const messageTextClass = () => {
-    const tone = messageTone();
-    if (tone === "ok") return "text-[#15803D] dark:text-[#86EFAC]";
-    if (tone === "error") return "text-[#B91C1C] dark:text-[#FCA5A5]";
-    return "text-[#005A9E] dark:text-[#93C5FD]";
-  };
+  function setMysticCode(id: number): void {
+    const slotNo = selectedSlot();
+    if (slotNo === SMART_SLOT || busy()) return;
+    formations.update((list) =>
+      list.map((f) => (f.slot === slotNo ? { ...f, mystic_code_id: id } : f)),
+    );
+  }
+
+  function applyPreset(preset: FormationPreset, options: ApplyPresetOptions): void {
+    const slotNo = options.targetSlot;
+    if (slotNo < 1 || slotNo >= SMART_SLOT || busy()) return;
+    formations.update((list) =>
+      list.map((f) => {
+        if (f.slot !== slotNo) return f;
+        const prevSup = f.slots.find((s) => s.support);
+        const nextSlots = preset.slots.map((s) => {
+          if (s.support && !options.includeSupport) {
+            return {
+              servant_id: prevSup?.servant_id ?? "",
+              equip_id: prevSup?.equip_id ?? "",
+              support: true,
+            };
+          }
+          return cloneSlot(s);
+        });
+        return {
+          ...f,
+          name: options.overwriteName ? preset.name : f.name,
+          preset_id: preset.id,
+          mystic_code_id: options.includeMysticCode
+            ? Number(preset.mystic_code_id || 0)
+            : Number(f.mystic_code_id || 0),
+          slots: nextSlots,
+        };
+      }),
+    );
+    selectedSlot.set(slotNo);
+    presetModalOpen.set(false);
+    const msg = `已将「${preset.name}」应用到编队 ${slotNo}${options.saveNow ? "，正在保存…" : "（草稿）"}`;
+    appendLog("info", msg);
+    pushToast(msg, options.saveNow ? "info" : "ok", { id: "formation-preset" });
+    if (options.saveNow) void handleSave();
+  }
+
+  const renderSlot = (i: number) => (
+    <SlotCard
+      index={i}
+      slot={() => currentFormation().slots[i] ?? EMPTY_SLOT}
+      canEdit={() => selectedSlot() !== SMART_SLOT && !busy()}
+      onPickServant={() => openPicker(i, "servant")}
+      onPickEquip={() => openPicker(i, "equip")}
+      baseUrl={() => backendBaseUrl()}
+      servantOf={(id) => servantMap().get(id)}
+      equipOf={(id) => equipMap().get(id)}
+      inventoryReady={() => inventoryReady()}
+    />
+  );
 
   return (
     <View
@@ -332,256 +482,397 @@ export function FormationPage() {
       class="flex-1 h-full bg-transparent flex-col overflow-hidden"
     >
       <View style={contentMotion.style} class="flex-1 flex-col min-h-0">
-      {/* 顶部蓝色标题栏 + 1..10 圆形编队页签 */}
-      <View class="px-4 pt-3 pb-2.5 bg-[#0B4C8C] dark:bg-[#123A63] gap-2">
-        <View class="flex-row items-center justify-between gap-2 flex-wrap">
-          <View class="flex-row items-center gap-2 min-w-0">
-            <Text class="text-[17px] font-medium text-white">编队</Text>
-            <Text
-              testID="formation-current-name"
-              class="text-[12.5px] font-medium text-[#FFE08A]"
-              style={{ numberOfLines: 1 }}
-            >
-              {selectedFormationTitle()}
-            </Text>
-            <If when={selectedSlot() === SMART_SLOT}>
-              <View
-                testID="formation-smart-readonly-badge"
-                class="px-1.5 py-0.5 rounded-full bg-white/15"
-              >
-                <Text class="text-[10px] font-normal text-white">只读</Text>
-              </View>
-            </If>
-          </View>
-          <View class="flex-row items-center gap-1.5">
-            <If when={dirty()}>
-              <StatusBadge text="有未保存修改" tone="warn" class="px-1.5" />
-            </If>
-            <If when={loading()}>
-              <Text class="text-[10.5px] text-white/80">加载中…</Text>
-            </If>
-          </View>
-        </View>
-        <View
-          testID="formation-tabs"
-          class="flex-row flex-wrap items-center gap-1.5"
-        >
-          <Each of={FORMATION_TAB_NUMBERS} key={(n) => String(n)}>
-            {(n) => {
-              const active = () => selectedSlot() === n();
-              const smart = () => n() === SMART_SLOT;
-              return (
-                <Button
-                  testID={`formation-tab-${n()}`}
-                  accessibilityLabel={
-                    smart() ? "智能编队（保留）" : `编队 ${n()}`
-                  }
-                  selected={active()}
-                  disabled={busy()}
-                  onPress={() => selectedSlot.set(n())}
-                  class={`w-[28px] h-[28px] rounded-full items-center justify-center border transition-all duration-150 ease-out active:scale-95 disabled:opacity-50 ${
-                    active()
-                      ? "bg-white border-white"
-                      : smart()
-                        ? "bg-transparent border-[#FFE08A]/70 hover:bg-white/15"
-                        : "bg-white/10 border-white/30 hover:bg-white/20"
-                  }`}
-                >
-                  <Text
-                    class={`text-[11.5px] font-medium ${
-                      active()
-                        ? "text-[#0B4C8C]"
-                        : smart()
-                          ? "text-[#FFE08A]"
-                          : "text-white"
-                    }`}
-                    style={{ fontVariant: ["tabular-nums"] }}
+        {/* 顶部轻量抬头（支持直接点击编队名编辑）+ 从游戏读取 + 横向可滚动胶囊栏 */}
+        <View class="px-4 pt-3.5 pb-2.5 border-b border-black/[0.06] dark:border-white/[0.08] gap-2 shrink-0">
+          <View class="flex-row items-center justify-between gap-2 flex-wrap">
+            <View class="flex-row items-center gap-2 min-w-0 flex-1">
+              <Text class="text-[16px] leading-[22px] font-semibold text-foreground shrink-0">
+                编队
+              </Text>
+              <If
+                when={selectedSlot() !== SMART_SLOT && editingName()}
+                else={
+                  <If
+                    when={selectedSlot() !== SMART_SLOT}
+                    else={
+                      <View class="flex-row items-center gap-1.5 min-w-0">
+                        <Text
+                          testID="formation-current-name"
+                          class="text-[14px] leading-[20px] font-semibold text-primary dark:text-[#93C5FD]"
+                          style={{ numberOfLines: 1 }}
+                        >
+                          {selectedFormationTitle()}
+                        </Text>
+                        <StatusBadge text="只读" tone="warn" class="px-1.5" />
+                      </View>
+                    }
                   >
-                    {n()}
-                  </Text>
-                </Button>
-              );
-            }}
-          </Each>
-        </View>
-        <View class="flex-row items-center gap-1 flex-wrap">
-          <Text class="text-[10.5px] font-normal text-white/70">1-9 用户编队可编辑</Text>
-          <Text class="text-[10.5px] font-normal text-white/50">·</Text>
-          <Text class="text-[10.5px] font-normal text-[#FFE08A]">10</Text>
-          <Text class="text-[10.5px] font-normal text-[#FFE08A]">智能编队（保留）</Text>
-          <Text class="text-[10.5px] font-normal text-white/70">只读</Text>
-        </View>
-      </View>
-
-      <Scroll
-        scrollbar={false}
-        class="flex-1"
-        contentClass="px-4 py-3 gap-2.5"
-      >
-        <If when={Boolean(loadError())}>
-          <View class="px-3 py-2 rounded-[8px] bg-[#FDE8E8] dark:bg-[#3F1919] border border-[#FCA5A5]/40 flex-row items-center justify-between gap-2">
-            <Text class="flex-1 text-[11.5px] text-[#B91C1C] dark:text-[#FCA5A5]">
-              {loadError()}
-            </Text>
-            <ActionButton
-              testID="formation-retry-btn"
-              label="重试"
-              size="xs"
-              variant="secondary"
-              disabled={loading()}
-              onPress={() => void loadAll()}
-            />
+                    <Button
+                      testID="formation-name-edit-btn"
+                      accessibilityLabel="点击编辑编队名称"
+                      tooltip="点击修改编队名称"
+                      disabled={busy()}
+                      onPress={() => editingName.set(true)}
+                      class="px-2 py-0.5 rounded-[5px] bg-transparent hover:bg-black/[0.045] dark:hover:bg-white/[0.08] border border-transparent hover:border-black/[0.08] transition-colors flex-row items-center gap-1 min-w-0 disabled:opacity-60"
+                    >
+                      <Text
+                        testID="formation-current-name"
+                        class="text-[14px] leading-[20px] font-semibold text-primary dark:text-[#93C5FD]"
+                        style={{ numberOfLines: 1 }}
+                      >
+                        {selectedFormationTitle()}
+                      </Text>
+                      <Text class="text-[12px] leading-[16px] text-muted-foreground shrink-0">
+                        ✎
+                      </Text>
+                    </Button>
+                    <If when={Boolean(currentFormation().preset_id)}>
+                      <StatusBadge
+                        text={
+                          currentPreset()
+                            ? currentPresetMatches()
+                              ? "自动最优"
+                              : "预设已调整"
+                            : "已关联预设"
+                        }
+                        tone={currentPresetMatches() ? "ok" : "neutral"}
+                        class="px-1.5 py-0 shrink-0"
+                      />
+                    </If>
+                  </If>
+                }
+              >
+                <View class="flex-row items-center gap-1 min-w-0">
+                  <Input
+                    testID="formation-name-input"
+                    accessibilityLabel="编队名称"
+                    value={currentFormation().name}
+                    placeholder={`编队 ${selectedSlot()}`}
+                    onChange={(e) => updateFormationName(e.value)}
+                    onBlur={() => finishEditingName()}
+                    class="w-[148px] h-[32px] px-2.5 rounded-[5px] border border-primary/40 bg-white dark:bg-card text-[14px] leading-[20px] text-foreground"
+                  />
+                  <ActionButton
+                    testID="formation-name-done-btn"
+                    label="完成"
+                    size="xs"
+                    variant="ghost"
+                    onPress={finishEditingName}
+                  />
+                </View>
+              </If>
+            </View>
+            <View class="flex-row items-center gap-1.5 shrink-0">
+              <If when={dirty()}>
+                <StatusBadge text="未保存" tone="warn" class="px-1.5" />
+              </If>
+              <If when={loading()}>
+                <Text class="text-[12px] leading-[16px] text-muted-foreground">加载中…</Text>
+              </If>
+              <ActionButton
+                testID="formation-preset-btn"
+                label="热门编队"
+                size="xs"
+                variant="secondary"
+                disabled={busy() || loading()}
+                onPress={() => presetModalOpen.set(true)}
+              />
+              <ActionButton
+                testID="formation-import-btn"
+                label={importing() ? "读取中…" : "从游戏读取"}
+                size="xs"
+                variant="secondary"
+                disabled={busy() || loading()}
+                onPress={() => void importFromGame()}
+              />
+            </View>
           </View>
-        </If>
 
-        <If when={message().length > 0}>
-          <View
-            testID="formation-message"
-            class={`px-3 py-2 rounded-[8px] border flex-row items-center justify-between gap-2 ${messageBoxClass()}`}
+          <Scroll
+            horizontal
+            scrollbar={false}
+            class="w-full"
+            contentClass="flex-row items-center gap-1.5 pr-2"
           >
-            <Text class={`flex-1 text-[11.5px] ${messageTextClass()}`}>
-              {message()}
+            <View testID="formation-tabs" class="flex-row items-center gap-1.5">
+              <Each of={FORMATION_TAB_NUMBERS} key={(n) => String(n)}>
+                {(n) => {
+                  const active = () => selectedSlot() === n();
+                  const smart = () => n() === SMART_SLOT;
+                  return (
+                    <Button
+                      testID={`formation-tab-${n()}`}
+                      accessibilityLabel={smart() ? "智能编队" : `编队 ${n()}`}
+                      selected={active()}
+                      disabled={busy()}
+                      onPress={() => selectedSlot.set(n())}
+                      class={`h-[30px] px-3 rounded-full items-center justify-center shrink-0 border transition-all duration-150 ease-out active:scale-[0.97] disabled:opacity-50 ${
+                        smart() ? "min-w-[56px]" : "min-w-[44px]"
+                      } ${
+                        active()
+                          ? smart()
+                            ? "bg-[#FEF3C7] border-[#D97706]/45 dark:bg-[#3A2B12] dark:border-[#F59E0B]/50"
+                            : "bg-[#0067C0]/[0.12] border-[#0067C0]/30 dark:bg-[#3B82F6]/[0.2] dark:border-[#60A5FA]/40"
+                          : smart()
+                            ? "bg-white/55 border-[#D97706]/25 hover:bg-[#FEF3C7]/60 dark:bg-white/[0.04] dark:border-[#F59E0B]/25"
+                            : "bg-white/55 border-black/[0.06] hover:bg-white/85 dark:bg-white/[0.05] dark:border-white/[0.08] dark:hover:bg-white/[0.1]"
+                      }`}
+                    >
+                      <Text
+                        class={`text-[14px] leading-[20px] ${
+                          active()
+                            ? smart()
+                              ? "font-semibold text-[#9A5B13] dark:text-[#FCD34D]"
+                              : "font-semibold text-[#005A9E] dark:text-[#93C5FD]"
+                            : smart()
+                              ? "font-normal text-[#9A5B13]/90 dark:text-[#FCD34D]/90"
+                              : "font-normal text-foreground/85"
+                        }`}
+                        style={{ fontVariant: ["tabular-nums"], numberOfLines: 1 }}
+                      >
+                        {smart() ? "智能" : String(n())}
+                      </Text>
+                    </Button>
+                  );
+                }}
+              </Each>
+            </View>
+          </Scroll>
+        </View>
+
+        <Scroll
+          scrollbar={false}
+          class="flex-1"
+          contentClass="px-4 py-3 gap-3"
+        >
+          <If when={Boolean(loadError())}>
+            <View class="px-3 py-2 rounded-[8px] bg-[#FDE8E8]/90 dark:bg-[#3F1919] border border-[#FCA5A5]/45 flex-row items-center justify-between gap-2">
+              <Text class="flex-1 text-[12px] leading-[16px] text-[#B91C1C] dark:text-[#FCA5A5]">
+                {loadError()}
+              </Text>
+              <ActionButton
+                testID="formation-retry-btn"
+                label="重试"
+                size="xs"
+                variant="secondary"
+                disabled={loading()}
+                onPress={() => void loadAll()}
+              />
+            </View>
+          </If>
+
+          <If when={selectedSlot() === SMART_SLOT}>
+            <View
+              testID="formation-smart-note"
+              class="px-3 py-2 rounded-[8px] bg-[#FEF3C7]/85 dark:bg-[#3A2B12] border border-[#E8B34B]/35 flex-row items-center justify-between gap-2"
+            >
+              <View class="flex-row items-center gap-1.5">
+                <Text class="text-[14px] leading-[20px] font-semibold text-[#7A4A0B] dark:text-[#FCD34D]">
+                  智能编队
+                </Text>
+                <StatusBadge text="只读" tone="warn" class="px-1.5 py-0" />
+              </View>
+              <Text class="text-[12px] leading-[16px] font-normal text-[#9A5B13] dark:text-[#FDE68A]">
+                由系统自动维护，暂不支持手动修改
+              </Text>
+            </View>
+          </If>
+
+          <If
+            when={sixUp()}
+            else={
+              <View class="gap-3">
+                <View class="gap-1.5">
+                  <View class="flex-row items-center justify-between px-0.5">
+                    <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
+                      前排（第一 ~ 第三）
+                    </Text>
+                    <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
+                      {selectedSlot() === SMART_SLOT
+                        ? "只读预览"
+                        : "点击卡位编辑 · 保存后生效"}
+                    </Text>
+                  </View>
+                  <View class="flex-row items-stretch gap-2">
+                    <Each of={FRONT_INDICES} key={(i) => String(i)}>
+                      {(i) => renderSlot(i())}
+                    </Each>
+                  </View>
+                </View>
+
+                <View class="gap-1.5">
+                  <View class="flex-row items-center justify-between px-0.5">
+                    <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
+                      后排（第四 ~ 第六）
+                    </Text>
+                  </View>
+                  <View class="flex-row items-stretch gap-2">
+                    <Each of={BACK_INDICES} key={(i) => String(i)}>
+                      {(i) => renderSlot(i())}
+                    </Each>
+                  </View>
+                </View>
+              </View>
+            }
+          >
+            <View class="gap-1.5">
+              <View class="flex-row items-center justify-between px-0.5">
+                <View class="flex-row items-center gap-2">
+                  <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
+                    前排（第一 ~ 第三）
+                  </Text>
+                  <Text class="text-[12px] leading-[16px] text-muted-foreground/60">·</Text>
+                  <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
+                    后排（第四 ~ 第六）
+                  </Text>
+                </View>
+                <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
+                  {selectedSlot() === SMART_SLOT
+                    ? "只读预览"
+                    : "点击卡位编辑 · 保存后生效"}
+                </Text>
+              </View>
+              <View class="flex-row items-stretch gap-2">
+                <Each of={FRONT_INDICES} key={(i) => String(i)}>
+                  {(i) => renderSlot(i())}
+                </Each>
+                <View class="w-[1px] my-2 bg-black/[0.08] dark:bg-white/[0.1]" />
+                <Each of={BACK_INDICES} key={(i) => String(i)}>
+                  {(i) => renderSlot(i())}
+                </Each>
+              </View>
+            </View>
+          </If>
+
+          <If when={selectedSlot() !== SMART_SLOT}>
+            <View
+              testID="formation-mystic-code-bar"
+              class="px-3 py-2 rounded-[8px] border border-black/[0.06] dark:border-white/[0.08] bg-white/65 dark:bg-white/[0.04] flex-row items-center justify-between gap-2.5"
+            >
+              <View class="flex-row items-center gap-2.5 min-w-0 flex-1">
+                <View class="w-[34px] h-[34px] rounded-[6px] overflow-hidden border border-black/[0.08] dark:border-white/[0.1] shrink-0 bg-black/[0.04] items-center justify-center">
+                  <If
+                    when={Boolean(currentMysticCode()?.has_icon)}
+                    else={
+                      <Text class="text-[11px] leading-[14px] text-muted-foreground">
+                        服
+                      </Text>
+                    }
+                  >
+                    <SafeImage
+                      src={catalogImageUrl(
+                        backendBaseUrl(),
+                        "mystic_code",
+                        String(currentMysticCode()!.id),
+                      )}
+                      label={currentMysticCode()!.name}
+                      objectFit="cover"
+                      class="w-full h-full"
+                    />
+                  </If>
+                </View>
+                <View class="min-w-0 flex-1 gap-0.5">
+                  <View class="flex-row items-center gap-1.5 min-w-0">
+                    <Text class="text-[12px] leading-[16px] text-muted-foreground shrink-0">
+                      御主服装
+                    </Text>
+                    <Text
+                      testID="formation-mystic-code-name"
+                      class="text-[13px] leading-[18px] font-semibold text-foreground"
+                      style={{ numberOfLines: 1 }}
+                    >
+                      {currentMysticCode()?.name ??
+                        (Number(currentFormation().mystic_code_id ?? 0) > 0
+                          ? `礼装 #${currentFormation().mystic_code_id}`
+                          : "不指定（沿用游戏当前）")}
+                    </Text>
+                    <If when={Boolean(currentMysticCode()?.order_change)}>
+                      <StatusBadge text="换人" tone="warn" class="px-1.5 py-0 shrink-0" />
+                    </If>
+                  </View>
+                  <Text
+                    class="text-[11px] leading-[15px] text-muted-foreground"
+                    style={{ numberOfLines: 1 }}
+                  >
+                    {currentPreset() && currentPresetMatches()
+                      ? `已自动关联「${currentPreset()!.name}」最优战斗节奏 · 开战前自动核对服装`
+                      : "智能战斗将根据当前阵容与实际穿戴服装自动选择最优节奏与换人时机"}
+                  </Text>
+                </View>
+              </View>
+              <ActionButton
+                testID="formation-mystic-code-btn"
+                label="更换服装"
+                size="xs"
+                variant="secondary"
+                disabled={busy() || loading()}
+                onPress={() => mcPickerOpen.set(true)}
+              />
+            </View>
+          </If>
+
+          <If when={Boolean(catalogError()) && !saving()}>
+            <View class="px-3 py-2 rounded-[8px] bg-[#FEF3C7]/85 dark:bg-[#3A2B12] border border-[#E8B34B]/35 flex-row items-center justify-between gap-2">
+              <Text class="flex-1 text-[12px] leading-[16px] text-[#9A5B13] dark:text-[#FCD34D]">
+                图鉴未完全加载：{catalogError()}
+              </Text>
+              <ActionButton
+                label="重试"
+                size="xs"
+                variant="secondary"
+                disabled={catalogLoading()}
+                onPress={() => void loadCatalogs()}
+              />
+            </View>
+          </If>
+        </Scroll>
+
+        {/* 底部轻量毛玻璃操作栏 */}
+        <View class="px-4 py-2.5 bg-white/45 dark:bg-white/[0.03] border-t border-black/[0.06] dark:border-white/[0.08] flex-row flex-wrap items-center justify-between gap-2 shrink-0">
+          <View tooltip={inventoryTooltip()} class="flex-1 min-w-[180px] gap-0.5">
+            <Text
+              testID="formation-inventory-status"
+              class="text-[12px] leading-[16px] font-normal text-foreground/85"
+              style={{ fontVariant: ["tabular-nums"] }}
+            >
+              {inventorySummary()}
             </Text>
             <If when={importing() && importStage().length > 0}>
-              <Text class="text-[10.5px] text-muted-foreground">
+              <Text class="text-[12px] leading-[16px] text-primary dark:text-[#93C5FD]">
                 {importStage()}
               </Text>
             </If>
-          </View>
-        </If>
-
-        <If when={selectedSlot() === SMART_SLOT}>
-          <View
-            testID="formation-smart-note"
-            class="px-3 py-2 rounded-[8px] bg-[#FEF3C7] dark:bg-[#3A2B12] border border-[#E8B34B]/40 gap-0.5"
-          >
-            <View class="flex-row items-center gap-1.5">
-              <Text class="text-[12px] font-medium text-[#7A4A0B] dark:text-[#FCD34D]">
-                智能编队（保留）
+            <If when={!importing() && !inventoryReady()}>
+              <Text
+                testID="formation-inventory-warning"
+                class="text-[12px] leading-[16px] font-normal text-[#B45309] dark:text-[#FCD34D]"
+              >
+                图鉴未就绪，请先同步后查看完整头像与名称
               </Text>
-              <StatusBadge text="只读" tone="warn" class="px-1 py-0" />
-            </View>
-            <Text class="text-[11px] font-normal text-[#9A5B13] dark:text-[#FDE68A]">
-              由攻略 / 自动编队运行时写入
-            </Text>
-          </View>
-        </If>
-
-        <View class="p-2.5 rounded-[10px] bg-[#E9F1FA]/80 dark:bg-white/[0.03] border border-[#C9D7E8] dark:border-white/10 gap-2">
-          <View class="flex-row items-center justify-between gap-2 flex-wrap">
-            <View class="flex-row items-center gap-2 flex-wrap">
-              <Text class="text-[11.5px] font-medium text-[#0B4C8C] dark:text-[#93C5FD]">
-                编队 {selectedSlot()}
-              </Text>
-              <Text class="text-[11px] font-normal text-muted-foreground">先发成员</Text>
-              <Text class="text-[10.5px] text-muted-foreground">第一 ~ 第三</Text>
-              <Text class="text-[11px] font-normal text-muted-foreground">支援成员</Text>
-              <Text class="text-[10.5px] text-muted-foreground">第四 ~ 第六</Text>
-            </View>
-            <Text class="text-[10.5px] text-muted-foreground">
-              {selectedSlot() === SMART_SLOT
-                ? "只读预览"
-                : "点击卡位编辑从者 / 礼装 / 助战位（草稿，保存后生效）"}
-            </Text>
+            </If>
           </View>
 
-          <View class="flex-row flex-wrap items-stretch justify-between gap-2">
-            <Each of={CARD_INDICES} key={(i) => String(i)}>
-              {(i) => (
-                <SlotCard
-                  index={i()}
-                  slot={() => currentFormation().slots[i()] ?? EMPTY_SLOT}
-                  canEdit={() => selectedSlot() !== SMART_SLOT && !busy()}
-                  onPress={() => openPicker(i())}
-                  baseUrl={() => backendBaseUrl()}
-                  servantOf={(id) => servantMap().get(id)}
-                  equipOf={(id) => equipMap().get(id)}
-                />
-              )}
-            </Each>
-          </View>
-        </View>
-
-        <If when={Boolean(catalogError()) && !saving()}>
-          <View class="px-3 py-2 rounded-[8px] bg-[#FEF3C7] dark:bg-[#3A2B12] border border-[#E8B34B]/40 flex-row items-center justify-between gap-2">
-            <Text class="flex-1 text-[11px] text-[#9A5B13] dark:text-[#FCD34D]">
-              图鉴目录未完全加载：{catalogError()}
-            </Text>
+          <View class="flex-row items-center gap-2 shrink-0">
             <ActionButton
-              label="重载目录"
-              size="xs"
-              variant="secondary"
-              disabled={catalogLoading()}
-              onPress={() => void loadCatalogs()}
+              testID="formation-save-btn"
+              label={saving() ? "保存中…" : "保存编队"}
+              size="sm"
+              variant="primary"
+              disabled={busy() || loading()}
+              onPress={() => void handleSave()}
             />
           </View>
-        </If>
-      </Scroll>
-
-      {/* 底部蓝色操作栏（游戏确认页按钮栏意象） */}
-      <View class="px-4 py-2.5 bg-[#0B4C8C] dark:bg-[#123A63] border-t border-white/15 flex-row flex-wrap items-center justify-between gap-2">
-        <View
-          tooltip={inventoryTooltip()}
-          class="flex-1 min-w-[190px] gap-0.5"
-        >
-          <Text
-            testID="formation-inventory-status"
-            class="text-[11px] font-medium text-white/95"
-            style={{ fontVariant: ["tabular-nums"] }}
-          >
-            {inventorySummary()}
-          </Text>
-          <If when={!inventoryReady()}>
-            <Text
-              testID="formation-inventory-warning"
-              class="text-[10.5px] font-normal text-[#FFE08A]"
-            >
-              库存未就绪，请先运行构建从者礼装库
-            </Text>
-          </If>
-          <Text class="text-[10px] font-normal text-white/65">
-            COST 以游戏为准
-          </Text>
         </View>
-
-        <View class="flex-row items-center gap-1.5 flex-wrap">
-          <Button
-            testID="formation-import-btn"
-            accessibilityLabel="从游戏读取"
-            disabled={busy() || loading()}
-            onPress={() => void importFromGame()}
-            class={`h-[30px] px-3 rounded-[6px] border border-white/30 bg-white/95 hover:bg-white active:scale-[0.97] flex-row items-center justify-center transition-all duration-150 ease-out disabled:opacity-45 ${
-              importing() ? "bg-white/70" : ""
-            }`}
-          >
-            <Text class="text-[12px] font-medium text-[#0B4C8C]">
-              {importing() ? "读取中…" : "从游戏读取"}
-            </Text>
-          </Button>
-          <Button
-            testID="formation-save-btn"
-            accessibilityLabel="保存编队"
-            disabled={busy() || loading()}
-            onPress={() => void handleSave()}
-            class="h-[30px] px-4 rounded-[6px] bg-[#E8B34B] hover:bg-[#F0BF5C] active:scale-[0.97] flex-row items-center justify-center transition-all duration-150 ease-out disabled:opacity-45"
-          >
-            <Text class="text-[12px] font-medium text-[#332208]">
-              {saving() ? "保存中…" : "保存编队"}
-            </Text>
-          </Button>
-        </View>
-      </View>
-
       </View>
 
       <FormationPicker
-        index={() => pickerIndex()}
+        target={() => pickerTarget()}
         formationTitle={() => selectedFormationTitle()}
         slot={() => {
-          const idx = pickerIndex();
-          return idx === null
+          const t = pickerTarget();
+          return !t
             ? EMPTY_SLOT
-            : currentFormation().slots[idx] ?? EMPTY_SLOT;
+            : currentFormation().slots[t.index] ?? EMPTY_SLOT;
         }}
         slots={() => currentFormation().slots}
         canEdit={() => selectedSlot() !== SMART_SLOT && !busy()}
@@ -590,15 +881,45 @@ export function FormationPage() {
         equips={() => equipCatalog()}
         catalogError={() => catalogError()}
         catalogLoading={() => catalogLoading()}
+        onChangeMode={(m) => {
+          const t = pickerTarget();
+          if (t) pickerTarget.set({ index: t.index, mode: m });
+        }}
         onReloadCatalog={() => void loadCatalogs()}
         onPickServant={pickServant}
         onPickEquip={pickEquip}
         onClearEquip={clearEquip}
         onSetSupport={setSupportSlot}
         onClearSlot={clearSlot}
-        onClose={() => pickerIndex.set(null)}
+        onClose={() => pickerTarget.set(null)}
+      />
+
+      <FormationPresetModal
+        open={() => presetModalOpen()}
+        defaultSlot={() => selectedSlot()}
+        formations={() => formations()}
+        presets={() => presets()}
+        presetsLoading={() => presetsLoading()}
+        presetsError={() => presetsError()}
+        inventoryReady={() => inventoryReady()}
+        baseUrl={() => backendBaseUrl()}
+        servantMap={() => servantMap()}
+        equipMap={() => equipMap()}
+        mysticCodeMap={() => mysticCodeMap()}
+        busy={() => busy()}
+        onReload={() => void loadPresets()}
+        onApply={applyPreset}
+        onClose={() => presetModalOpen.set(false)}
+      />
+
+      <MysticCodePicker
+        open={() => mcPickerOpen()}
+        selectedId={() => Number(currentFormation().mystic_code_id ?? 0)}
+        baseUrl={() => backendBaseUrl()}
+        items={() => mysticCodeCatalog()}
+        onSelect={setMysticCode}
+        onClose={() => mcPickerOpen.set(false)}
       />
     </View>
   );
 }
-

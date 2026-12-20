@@ -146,20 +146,30 @@ function verifyCell(ctx: FlowContext, id: string, cx: number, cy: number): boole
   return r.found === true && r.matched === true;
 }
 
-/** 静止门控单次扫描：先用廉价 diffRatio 确认列表静止，再只跑 1 次 page-scan（较双扫省一半 CPU/抓帧）。 */
+/** 静止门控：用廉价 diffRatio 确认列表像素不再变化后再取帧识别。 */
 function waitRegionSettled(ctx: FlowContext, region: Rect, maxTries = 4): boolean {
   for (let i = 0; i < maxTries; i++) {
     const snap = ctx.snapshot(region);
-    ctx.sleep(160);
+    ctx.sleep(200);
     if (!refreshOk(ctx)) return false;
     if (ctx.diffRatio(snap, region) < 0.015) return true;
   }
-  return true;
+  return false;
 }
 
 function settledScan(ctx: FlowContext, kind: string, region: Rect, layout?: string): { found: boolean; hits: PageHitInfo[]; origins: number[] } {
   waitRegionSettled(ctx, region);
-  const res = callPageScan(ctx, kind, layout, true);
+  let res = callPageScan(ctx, kind, layout, true);
+  // 翻页后列表可能已停在目标位置，但新进入视口的卡面图标尚未加载完成（空白/半加载帧会整页
+  // 0 命中）。此时绝不能直接翻下一页，否则既漏计实例又污染跨帧滚动量估计；保持原位重试到
+  // 卡面可识别（或重试耗尽后按识别结果继续由外层 fail-closed 收口）。
+  for (let attempt = 0; attempt < 2 && res && res.found && (res.hits?.length ?? 0) <= 2; attempt++) {
+    ctx.sleep(240);
+    if (!refreshOk(ctx)) break;
+    waitRegionSettled(ctx, region, 2);
+    res = callPageScan(ctx, kind, layout, true);
+    ctx.log("debug", "scan " + kind + " 低命中重试 " + (attempt + 1) + ": hits=" + (res?.hits?.length ?? 0));
+  }
   if (!res || !res.found) return { found: false, hits: [], origins: [] };
   ctx.log(
     "debug",
@@ -233,6 +243,7 @@ function scanListPages(ctx: FlowContext, opts: ListScanOptions): ListScanResult 
   let stillStreak = 0;
   let nullStreak = 0;
   let zeroAddedStreak = 0;
+  let positiveZeroStreak = 0;
   while (pages < opts.maxPages && !ctx.cancelled()) {
     if (!refreshOk(ctx)) return { complete: false, pages, firstPageHits, failed: true };
     if (!opts.guard()) {
@@ -277,6 +288,9 @@ function scanListPages(ctx: FlowContext, opts: ListScanOptions): ListScanResult 
     const added = opts.counter.addFrame([...hits, ...pseudoHits], scan.origins);
     if (added === 0) zeroAddedStreak++;
     else zeroAddedStreak = 0;
+    // 画面静止且本页有命中但零新增：触底回弹时滚动条/像素仍可能抖动，连续 3 页即可确认到底。
+    if (added === 0 && hits.length + pseudoHits.length > 0) positiveZeroStreak++;
+    else if (added > 0 || hits.length + pseudoHits.length === 0) positiveZeroStreak = 0;
     if (pages === 0) {
       firstPageHits = hits.length + pseudoHits.length;
       if (firstPageHits === 0 && !opts.firstPageZeroOk) {
@@ -295,8 +309,12 @@ function scanListPages(ctx: FlowContext, opts: ListScanOptions): ListScanResult 
     if (isRegionStill(ctx, before, opts.region, 0.012)) stillStreak++;
     else stillStreak = 0;
     const atBottom = isScrollbarAtBottom(ctx) || thumbNearBottom(ctx);
-    if (stillStreak >= 2 || (atBottom && zeroAddedStreak >= 2) || zeroAddedStreak >= 5) {
+    if (stillStreak >= 2 || positiveZeroStreak >= 3 || (atBottom && zeroAddedStreak >= 2)) {
       return { complete: true, pages, firstPageHits, failed: false };
+    }
+    if (zeroAddedStreak >= 4 && stillStreak === 0) {
+      ctx.log("warn", opts.label + " 连续 " + zeroAddedStreak + " 页零新增且画面仍在滚动（识别异常），该段不完整");
+      return { complete: false, pages, firstPageHits, failed: true };
     }
   }
   ctx.log("warn", opts.label + " 未在页数上限内确认到底，标记不完整");
@@ -357,7 +375,8 @@ function scanArchiveFouCount(ctx: FlowContext, maxPages: number, guard: () => bo
     if (isRegionStill(ctx, before, ARCHIVE_LIST_REGION, 0.012)) stillStreak++;
     else stillStreak = 0;
     if (stillStreak >= 2 || zeroAdded >= 3) {
-      return { total: fouCounter.total, exact: singleScreen, pages, complete: true };
+      // 多屏扫描已确认到底（连续页无新增）：累计占位数即精确值；单屏路径在首屏已提前返回。
+      return { total: fouCounter.total, exact: true, pages, complete: true };
     }
   }
   return { total: fouCounter.total, exact: false, pages, complete: false };
@@ -608,7 +627,10 @@ function runBagScan(ctx: FlowContext): void {
           const copiesOk = expectedServ === null || heldCounter.total === expectedServ;
           if (!copiesOk) {
             ctx.log("warn", "校验差异：所持从者实扫副本=" + heldCounter.total + " vs 持有从者=" + expectedServ + "（差 " + (expectedServ - heldCounter.total) + "）");
-            notes.push("所持从者副本校验差异：实扫 " + heldCounter.total + " vs 持有从者 " + expectedServ);
+            notes.push(
+              "所持从者副本校验差异：实扫 " + heldCounter.total + " vs 持有从者 " + expectedServ +
+                "（差异可能含图鉴缺头像模板的新从者，保持 fail-closed 不猜 ID）",
+            );
           }
           sections.held_servants = r.complete && copiesOk;
           if (opts.includeDetail) {
@@ -644,7 +666,13 @@ function runBagScan(ctx: FlowContext): void {
               label: "[盘点·所持礼装]",
             });
             sections.held_equips = er.complete;
-            ctx.log("info", "所持真礼装扫描完成: 页=" + er.pages + " 种类=" + heldEquipCounter.countsById().size + " 副本=" + heldEquipCounter.total + " 完整=" + er.complete);
+            ctx.log(
+              er.complete ? "info" : "warn",
+              "所持真礼装扫描完成: 页=" + er.pages + " 种类=" + heldEquipCounter.countsById().size + " 副本=" + heldEquipCounter.total + " 完整=" + er.complete,
+            );
+            if (!er.complete) {
+              notes.push("所持真礼装扫描不完整（EquipFaces 未覆盖的 3★ 等卡面或识别异常），实扫副本=" + heldEquipCounter.total);
+            }
           }
           // 快速检查「仅经验值礼装」是否为空（1 帧判空）。
           const exf = applyEquipKindFilter(ctx, "exp", "盘点·所持礼装经验卡");
@@ -668,7 +696,12 @@ function runBagScan(ctx: FlowContext): void {
                 label: "[盘点·所持礼装经验卡]",
               });
               ctx.log("info", "所持礼装经验卡扫描: 页=" + exr.pages + " 命中=" + heldEquipExpCounter.total);
+              if (heldEquipExpCounter.total === 0 && !heldEquipExpEmpty) {
+                notes.push("所持经验值礼装未命中任何模板（equip_exp 模板采自保管室卡面，未适配所持页卡面），经验卡数量未计入");
+              }
             }
+          } else if (!heldEquipExpEmpty) {
+            notes.push("所持经验值礼装筛选未成功，经验卡数量未计入");
           }
         } else {
           ctx.log("warn", "未能切到礼装页，所持礼装段跳过");
@@ -796,6 +829,9 @@ function runBagScan(ctx: FlowContext): void {
                 label: "[盘点·保管室礼装]",
               });
               sections.archive_equips = er.complete;
+              if (!er.complete) {
+                notes.push("保管室真礼装扫描不完整（EquipFaces 未覆盖卡面或识别异常），实扫副本=" + archiveEquipCounter.total + "，经验卡未推算");
+              }
             }
             if (archiveEquipsTab !== null && sections.archive_equips) {
               archiveEquipExpTotal = Math.max(0, archiveEquipsTab.count - archiveEquipCounter.total);

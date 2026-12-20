@@ -110,8 +110,24 @@ export class InstanceCounter {
   }
 
   /** 加入一帧（应为双帧稳定后的实例集）；返回本次新增实例数。origins 为 native 返回的行原点。 */
+  /** 相邻帧同 id+同列且纵向漂移 <=12px 视为同一屏（触底回弹/微小抖动，绝不能按相位回落估算整行位移）。 */
+  private isSamePage(prev: readonly PageHitInfo[], cur: readonly PageHitInfo[]): boolean {
+    if (cur.length === 0) return false;
+    let matches = 0;
+    for (const c of cur) {
+      for (const p of prev) {
+        if (p.id === c.id && p.col === c.col && Math.abs(p.cy - c.cy) <= 12) {
+          matches++;
+          break;
+        }
+      }
+    }
+    return matches >= 0.8 * cur.length;
+  }
+
   addFrame(hits: readonly PageHitInfo[], origins: readonly number[] = []): number {
     if (this.prev !== null && this.prev.length > 0 && hits.length > 0) {
+      if (this.isSamePage(this.prev, hits)) return 0;
       const dy = this.estimateShift(this.prev, hits, this.prevOrigins, origins);
       this.cumScroll += -dy;
     }

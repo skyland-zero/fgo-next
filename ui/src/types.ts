@@ -106,7 +106,74 @@ export interface FormationSlot {
 export interface Formation {
   slot: number;
   name: string;
+  preset_id?: string;
+  mystic_code_id?: number;
   slots: FormationSlot[];
+}
+
+/** GET /api/catalog/mystic_codes 中的单技能元数据。 */
+export interface MysticCodeSkillMeta {
+  tags: number;
+  charge_np: number;
+  cd: number;
+  target_kind: number;
+}
+
+/** GET /api/catalog/mystic_codes 条目。 */
+export interface MysticCodeCatalogItem {
+  id: number;
+  name: string;
+  order_change: boolean;
+  has_icon: boolean;
+  skills: MysticCodeSkillMeta[];
+}
+
+/** 内置热门编队条目（GET /api/formations/presets）。 */
+export interface FormationPreset {
+  id: string;
+  name: string;
+  category: "farm" | "event" | "daily" | "challenge" | "f2p" | string;
+  color: "buster" | "arts" | "quick" | string;
+  source: string;
+  tags: string[];
+  summary: string;
+  requirements: string;
+  guide: string;
+  cost_hint: number;
+  swap_required: boolean;
+  no_support: boolean;
+  mystic_code_id: number;
+  slots: FormationSlot[];
+}
+
+/** GET /api/formations/presets 响应。 */
+export interface FormationPresetsResponse {
+  version: number;
+  presets: FormationPreset[];
+}
+
+/** GET /api/catalog/nav/wars 条目。 */
+export interface NavWarCatalogItem {
+  id: number;
+  parent_war_id: number;
+  has_free_quest: boolean;
+  is_event: boolean;
+  main_scenario: boolean;
+  blank_earth: boolean;
+  name: string;
+  long_name: string;
+}
+
+/** GET /api/catalog/nav/quests 条目。 */
+export interface NavQuestCatalogItem {
+  quest_id: number;
+  spot_id: number;
+  war_id: number;
+  consume: number;
+  recommend_lv: number;
+  type: string;
+  spot_name: string;
+  quest_name: string;
 }
 
 /** 个人从者/礼装库存状态。 */

@@ -1085,7 +1085,9 @@ function readEnhanceStock(ctx) {
 }
 function exitEnhanceToMain(ctx) {
   try {
-    for (let step = 0;step < 7; step++) {
+    for (let step = 0;step < 9; step++) {
+      if (ctx.cancelled())
+        return false;
       if (!refreshOk3(ctx))
         return false;
       if (isMainInterface(ctx))
@@ -1093,15 +1095,32 @@ function exitEnhanceToMain(ctx) {
       const closeHit = ctx.match("stock/select_close", 0.01, R4.closeBtn);
       if (closeHit) {
         ctx.tapHit(closeHit);
-        ctx.sleep(850);
+        ctx.sleep(800);
         continue;
       }
-      if (returnToMain(ctx, { maxSteps: 6, stepSleepMs: 800, refresh: refreshOk3 }))
+      let sawClose = false;
+      for (let i = 0;i < 20; i++) {
+        ctx.sleep(350);
+        if (ctx.cancelled())
+          return false;
+        if (!refreshOk3(ctx))
+          continue;
+        if (isMainInterface(ctx))
+          return true;
+        if (ctx.match("stock/select_close", 0.01, R4.closeBtn)) {
+          sawClose = true;
+          break;
+        }
+      }
+      if (sawClose)
+        continue;
+      if (returnToMain(ctx, { maxSteps: 4, stepSleepMs: 800, refresh: refreshOk3 }))
         return true;
       break;
     }
-    return isMainInterface(ctx);
+    return refreshOk3(ctx) && isMainInterface(ctx);
   } catch (e) {
+    ctx.log("warn", "[所持栏位] 退出强化页异常: " + String(e));
     return false;
   }
 }
@@ -1179,8 +1198,24 @@ class InstanceCounter {
     }
     return -this.pitchPx * 2;
   }
+  isSamePage(prev, cur) {
+    if (cur.length === 0)
+      return false;
+    let matches = 0;
+    for (const c of cur) {
+      for (const p of prev) {
+        if (p.id === c.id && p.col === c.col && Math.abs(p.cy - c.cy) <= 12) {
+          matches++;
+          break;
+        }
+      }
+    }
+    return matches >= 0.8 * cur.length;
+  }
   addFrame(hits, origins = []) {
     if (this.prev !== null && this.prev.length > 0 && hits.length > 0) {
+      if (this.isSamePage(this.prev, hits))
+        return 0;
       const dy = this.estimateShift(this.prev, hits, this.prevOrigins, origins);
       this.cumScroll += -dy;
     }
@@ -1770,17 +1805,25 @@ function verifyCell(ctx, id, cx, cy) {
 function waitRegionSettled(ctx, region, maxTries = 4) {
   for (let i = 0;i < maxTries; i++) {
     const snap = ctx.snapshot(region);
-    ctx.sleep(160);
+    ctx.sleep(200);
     if (!refreshOk5(ctx))
       return false;
     if (ctx.diffRatio(snap, region) < 0.015)
       return true;
   }
-  return true;
+  return false;
 }
 function settledScan(ctx, kind, region, layout) {
   waitRegionSettled(ctx, region);
-  const res = callPageScan(ctx, kind, layout, true);
+  let res = callPageScan(ctx, kind, layout, true);
+  for (let attempt = 0;attempt < 2 && res && res.found && (res.hits?.length ?? 0) <= 2; attempt++) {
+    ctx.sleep(240);
+    if (!refreshOk5(ctx))
+      break;
+    waitRegionSettled(ctx, region, 2);
+    res = callPageScan(ctx, kind, layout, true);
+    ctx.log("debug", "scan " + kind + " 低命中重试 " + (attempt + 1) + ": hits=" + (res?.hits?.length ?? 0));
+  }
   if (!res || !res.found)
     return { found: false, hits: [], origins: [] };
   ctx.log("debug", "scan " + kind + (layout ? "(" + layout + ")" : "") + ": hits=" + (res.hits?.length ?? 0) + " origins=" + (res.origins ?? []).slice(0, 4).join(","));
@@ -1828,6 +1871,7 @@ function scanListPages(ctx, opts) {
   let stillStreak = 0;
   let nullStreak = 0;
   let zeroAddedStreak = 0;
+  let positiveZeroStreak = 0;
   while (pages < opts.maxPages && !ctx.cancelled()) {
     if (!refreshOk5(ctx))
       return { complete: false, pages, firstPageHits, failed: true };
@@ -1875,6 +1919,10 @@ function scanListPages(ctx, opts) {
       zeroAddedStreak++;
     else
       zeroAddedStreak = 0;
+    if (added === 0 && hits.length + pseudoHits.length > 0)
+      positiveZeroStreak++;
+    else if (added > 0 || hits.length + pseudoHits.length === 0)
+      positiveZeroStreak = 0;
     if (pages === 0) {
       firstPageHits = hits.length + pseudoHits.length;
       if (firstPageHits === 0 && !opts.firstPageZeroOk) {
@@ -1896,8 +1944,12 @@ function scanListPages(ctx, opts) {
     else
       stillStreak = 0;
     const atBottom = isScrollbarAtBottom(ctx) || thumbNearBottom(ctx);
-    if (stillStreak >= 2 || atBottom && zeroAddedStreak >= 2 || zeroAddedStreak >= 5) {
+    if (stillStreak >= 2 || positiveZeroStreak >= 3 || atBottom && zeroAddedStreak >= 2) {
       return { complete: true, pages, firstPageHits, failed: false };
+    }
+    if (zeroAddedStreak >= 4 && stillStreak === 0) {
+      ctx.log("warn", opts.label + " 连续 " + zeroAddedStreak + " 页零新增且画面仍在滚动（识别异常），该段不完整");
+      return { complete: false, pages, firstPageHits, failed: true };
     }
   }
   ctx.log("warn", opts.label + " 未在页数上限内确认到底，标记不完整");
@@ -1963,7 +2015,7 @@ function scanArchiveFouCount(ctx, maxPages, guard) {
     else
       stillStreak = 0;
     if (stillStreak >= 2 || zeroAdded >= 3) {
-      return { total: fouCounter.total, exact: singleScreen, pages, complete: true };
+      return { total: fouCounter.total, exact: true, pages, complete: true };
     }
   }
   return { total: fouCounter.total, exact: false, pages, complete: false };
@@ -2185,7 +2237,7 @@ function runBagScan(ctx) {
           const copiesOk = expectedServ === null || heldCounter.total === expectedServ;
           if (!copiesOk) {
             ctx.log("warn", "校验差异：所持从者实扫副本=" + heldCounter.total + " vs 持有从者=" + expectedServ + "（差 " + (expectedServ - heldCounter.total) + "）");
-            notes.push("所持从者副本校验差异：实扫 " + heldCounter.total + " vs 持有从者 " + expectedServ);
+            notes.push("所持从者副本校验差异：实扫 " + heldCounter.total + " vs 持有从者 " + expectedServ + "（差异可能含图鉴缺头像模板的新从者，保持 fail-closed 不猜 ID）");
           }
           sections.held_servants = r.complete && copiesOk;
           if (opts.includeDetail) {
@@ -2220,7 +2272,10 @@ function runBagScan(ctx) {
               label: "[盘点·所持礼装]"
             });
             sections.held_equips = er.complete;
-            ctx.log("info", "所持真礼装扫描完成: 页=" + er.pages + " 种类=" + heldEquipCounter.countsById().size + " 副本=" + heldEquipCounter.total + " 完整=" + er.complete);
+            ctx.log(er.complete ? "info" : "warn", "所持真礼装扫描完成: 页=" + er.pages + " 种类=" + heldEquipCounter.countsById().size + " 副本=" + heldEquipCounter.total + " 完整=" + er.complete);
+            if (!er.complete) {
+              notes.push("所持真礼装扫描不完整（EquipFaces 未覆盖的 3★ 等卡面或识别异常），实扫副本=" + heldEquipCounter.total);
+            }
           }
           const exf = applyEquipKindFilter(ctx, "exp", "盘点·所持礼装经验卡");
           if (exf.ok) {
@@ -2243,7 +2298,12 @@ function runBagScan(ctx) {
                 label: "[盘点·所持礼装经验卡]"
               });
               ctx.log("info", "所持礼装经验卡扫描: 页=" + exr.pages + " 命中=" + heldEquipExpCounter.total);
+              if (heldEquipExpCounter.total === 0 && !heldEquipExpEmpty) {
+                notes.push("所持经验值礼装未命中任何模板（equip_exp 模板采自保管室卡面，未适配所持页卡面），经验卡数量未计入");
+              }
             }
+          } else if (!heldEquipExpEmpty) {
+            notes.push("所持经验值礼装筛选未成功，经验卡数量未计入");
           }
         } else {
           ctx.log("warn", "未能切到礼装页，所持礼装段跳过");
@@ -2358,6 +2418,9 @@ function runBagScan(ctx) {
                 label: "[盘点·保管室礼装]"
               });
               sections.archive_equips = er.complete;
+              if (!er.complete) {
+                notes.push("保管室真礼装扫描不完整（EquipFaces 未覆盖卡面或识别异常），实扫副本=" + archiveEquipCounter.total + "，经验卡未推算");
+              }
             }
             if (archiveEquipsTab !== null && sections.archive_equips) {
               archiveEquipExpTotal = Math.max(0, archiveEquipsTab.count - archiveEquipCounter.total);

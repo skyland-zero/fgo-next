@@ -787,3 +787,90 @@ pub fn queryJson(
 
     return error.UnknownOp;
 }
+
+/// HTTP 只读目录：列出已国服实装章节（无 QuickJS 60KB 截断限制）。
+/// free_only=true 时仅返回含自由关卡的章节。
+pub fn catalogWarsJson(
+    alloc: std.mem.Allocator,
+    io: std.Io,
+    templates_dir: []const u8,
+    free_only: bool,
+    out: *std.ArrayList(u8),
+) !void {
+    cache_mutex.lockUncancelable(io);
+    defer cache_mutex.unlock(io);
+
+    const db = ensureLoaded(io, templates_dir) catch {
+        try out.appendSlice(alloc, "[]\n");
+        return;
+    };
+    try out.append(alloc, '[');
+    var emitted: usize = 0;
+    for (db.wars) |w| {
+        if ((w.flags & wf_unreleased_cn) != 0) continue;
+        if (free_only and (w.flags & wf_has_free_quest) == 0) continue;
+        if (emitted > 0) try out.append(alloc, ',');
+        try out.print(alloc, "{{\"id\":{d},\"parent_war_id\":{d},\"has_free_quest\":{},\"is_event\":{},\"main_scenario\":{},\"blank_earth\":{},\"name\":", .{
+            w.id,
+            w.parent_war_id,
+            (w.flags & wf_has_free_quest) != 0,
+            (w.flags & wf_is_event) != 0,
+            (w.flags & wf_main_scenario) != 0,
+            (w.flags & wf_blank_earth) != 0,
+        });
+        try appendJsonStr(out, alloc, db.str(w.name_sid));
+        try out.appendSlice(alloc, ",\"long_name\":");
+        try appendJsonStr(out, alloc, db.str(w.long_name_sid));
+        try out.append(alloc, '}');
+        emitted += 1;
+    }
+    try out.appendSlice(alloc, "]\n");
+}
+
+/// HTTP 只读目录：列出指定章节内的地点与关卡（free_only=true 时仅返回自由关卡）。
+pub fn catalogQuestsJson(
+    alloc: std.mem.Allocator,
+    io: std.Io,
+    templates_dir: []const u8,
+    war_id: u32,
+    free_only: bool,
+    out: *std.ArrayList(u8),
+) !void {
+    cache_mutex.lockUncancelable(io);
+    defer cache_mutex.unlock(io);
+
+    const db = ensureLoaded(io, templates_dir) catch {
+        try out.appendSlice(alloc, "[]\n");
+        return;
+    };
+    const wi = db.findWarIdx(war_id) orelse {
+        try out.appendSlice(alloc, "[]\n");
+        return;
+    };
+    const w = db.wars[wi];
+    const send = @min(w.first_spot + w.spot_count, db.spots.len);
+    try out.append(alloc, '[');
+    var emitted: usize = 0;
+    for (db.spots[w.first_spot..send]) |s| {
+        const qend = @min(s.first_quest + s.quest_count, db.quests.len);
+        const sname = db.str(s.name_sid);
+        for (db.quests[s.first_quest..qend]) |q| {
+            if (free_only and q.qtype != 1) continue;
+            if (emitted > 0) try out.append(alloc, ',');
+            try out.print(alloc, "{{\"quest_id\":{d},\"spot_id\":{d},\"war_id\":{d},\"consume\":{d},\"recommend_lv\":{d},\"type\":\"{s}\",\"spot_name\":", .{
+                q.id,
+                s.id,
+                w.id,
+                q.consume,
+                q.recommend_lv,
+                qtypeName(q.qtype),
+            });
+            try appendJsonStr(out, alloc, sname);
+            try out.appendSlice(alloc, ",\"quest_name\":");
+            try appendJsonStr(out, alloc, db.str(q.name_sid));
+            try out.append(alloc, '}');
+            emitted += 1;
+        }
+    }
+    try out.appendSlice(alloc, "]\n");
+}

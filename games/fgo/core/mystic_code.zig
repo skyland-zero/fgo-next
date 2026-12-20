@@ -387,7 +387,7 @@ fn buildEquipCacheLocked(ctx: *context.Context, rows: []const battlemeta.MysticC
                 if (size.w > @as(u32, @intCast(team_roi.w)) or size.h > @as(u32, @intCast(team_roi.h))) continue;
                 var small = ctx.resizeImage(&src, size.w, size.h) catch continue;
                 defer small.deinit(ctx.deps.allocator);
-                var tmpl = makeErodedEquipTemplate(cache_alloc, &small) catch
+                var tmpl = makeErodedEquipTemplate(cache_alloc, &small, 0) catch
                     vision.makeTemplate(cache_alloc, &small, "") catch continue;
                 prepareWithCacheAlloc(ctx, &tmpl);
                 const icon_dup = cache_alloc.dupe(u8, icon_name) catch {
@@ -408,9 +408,224 @@ fn buildEquipCacheLocked(ctx: *context.Context, rows: []const battlemeta.MysticC
     }
 }
 
+/// 编队页「变更配置」按钮 ROI（确认页锚点）、御主礼装选择页「技能 1」标记、选中大图、横向列表与返回键。
+pub const confirm_btn_roi = Rect{ .x = 160, .y = 640, .w = 125, .h = 75 };
+pub const select_anchor_roi = Rect{ .x = 620, .y = 345, .w = 150, .h = 70 };
+pub const selected_roi = Rect{ .x = 594, .y = 160, .w = 154, .h = 154 };
+pub const list_roi = Rect{ .x = 552, .y = 611, .w = 662, .h = 80 };
+const back_roi = Rect{ .x = 0, .y = 0, .w = 300, .h = 140 };
+const selected_scales = [_]f64{ 0.99, 1.00, 1.01 };
+const list_scales = [_]f64{ 0.495, 0.500, 0.505 };
+const select_anchor_threshold: f64 = 0.14;
+const switch_max_pages: usize = 10;
+const switch_icon_max_sqdiff: f64 = 0.14;
+
+/// 判断当前是否在编队确认页（通过「变更配置」按钮锚点）。
+fn onConfirmPage(ctx: *context.Context) bool {
+    return ctx.match("bond_fill/config_change", confirm_btn_roi, 0.08).found;
+}
+
+/// 判断当前是否在御主礼装选择页（通过「技能 1」标签模板）。
+pub fn onSelectPage(ctx: *context.Context) bool {
+    return ctx.match("mystic_codes/选择界面", select_anchor_roi, select_anchor_threshold).found;
+}
+
+const IconHit = struct {
+    found: bool = false,
+    score: f64 = std.math.inf(f64),
+    x: i32 = 0,
+    y: i32 = 0,
+};
+
+/// 临时构建单件御主礼装多缩放模板（选中大图或底部轮播列表）并在指定 ROI 匹配。
+fn matchTargetIcons(
+    ctx: *context.Context,
+    row: *const battlemeta.MysticCodeMeta,
+    roi: Rect,
+    scales: []const f64,
+    mask_bottom_px: u32,
+) IconHit {
+    var best = IconHit{};
+    const icons = [_][]const u8{ row.male_icon, row.female_icon };
+    for (icons) |icon_raw| {
+        if (icon_raw.len == 0) continue;
+        const icon_name = stripPngSuffix(icon_raw);
+        var src = ctx.templateImage(icon_name) catch continue;
+        defer src.deinit(ctx.deps.allocator);
+        for (scales) |factor| {
+            const w: u32 = @intFromFloat(@max(@round(@as(f64, @floatFromInt(src.width)) * factor), 1.0));
+            const h: u32 = @intFromFloat(@max(@round(@as(f64, @floatFromInt(src.height)) * factor), 1.0));
+            if (w > @as(u32, @intCast(roi.w)) or h > @as(u32, @intCast(roi.h))) continue;
+            var small = ctx.resizeImage(&src, w, h) catch continue;
+            defer small.deinit(ctx.deps.allocator);
+            var tmpl = makeErodedEquipTemplate(ctx.deps.allocator, &small, mask_bottom_px) catch continue;
+            defer vision.deinitTemplate(ctx.deps.allocator, &tmpl);
+            const info = ctx.matchInfoTemplate(&tmpl, roi, switch_icon_max_sqdiff);
+            if (!std.math.isFinite(info.score)) continue;
+            if (info.score < best.score) {
+                best = .{
+                    .found = info.score <= switch_icon_max_sqdiff,
+                    .score = info.score,
+                    .x = info.hit.x,
+                    .y = info.hit.y,
+                };
+            }
+        }
+    }
+    return best;
+}
+
+fn stableTargetMatch(
+    ctx: *context.Context,
+    row: *const battlemeta.MysticCodeMeta,
+    roi: Rect,
+    scales: []const f64,
+    mask_bottom_px: u32,
+    max_checks: usize,
+) IconHit {
+    var last: ?IconHit = null;
+    for (0..max_checks) |_| {
+        if (ctx.isCancelled()) return .{};
+        _ = ctx.refresh() catch return .{};
+        const cur = matchTargetIcons(ctx, row, roi, scales, mask_bottom_px);
+        if (cur.found) {
+            if (last) |prev| {
+                if (@abs(cur.x - prev.x) <= 6 and @abs(cur.y - prev.y) <= 6) return cur;
+            }
+            last = cur;
+        } else {
+            last = null;
+        }
+        _ = ctx.sleepMs(240);
+    }
+    return .{};
+}
+
+fn returnFromSelectPage(ctx: *context.Context) bool {
+    for (0..4) |_| {
+        if (ctx.isCancelled()) return false;
+        _ = ctx.refresh() catch return false;
+        if (onConfirmPage(ctx)) return true;
+        if (onSelectPage(ctx)) {
+            const bh = ctx.match("summon/back", back_roi, 0.08);
+            if (bh.found) {
+                const n = vision.toNormalized(bh.x, bh.y);
+                ctx.tap(n.x, n.y) catch {};
+            } else {
+                ctx.key(111) catch {};
+            }
+            _ = ctx.sleepMs(900);
+            continue;
+        }
+        _ = ctx.sleepMs(400);
+    }
+    _ = ctx.refresh() catch return false;
+    return onConfirmPage(ctx);
+}
+
+/// 在编队确认页将御主服装切换为 target_id（0 表示不指定，直接返回 true）。
+/// 所有点击均基于已识别的 ROI/模板命中中心；任何步骤失败都会尽力返回编队确认页并返回 false（fail-safe）。
+pub fn ensureEquipped(ctx: *context.Context, detect: *detect_mod.Detect, target_id: i32) bool {
+    if (target_id <= 0) return true;
+    const row = battlemeta.lookupMysticCode(target_id) orelse {
+        ctx.logf("warn", "御主服装自动切换跳过：礼装表中不存在 ID {d}", .{target_id});
+        return false;
+    };
+    _ = ctx.refresh() catch return false;
+    if (!onConfirmPage(ctx)) {
+        ctx.logf("warn", "御主服装自动切换跳过：当前不在编队确认页（目标「{s}」）", .{row.name});
+        return false;
+    }
+    if (detectEquipped(ctx, detect)) |cur| {
+        if (cur.id == target_id) {
+            ctx.techLogf("info", "御主服装已匹配：「{s}」({d})", .{ row.name, target_id });
+            return true;
+        }
+        ctx.logf("info", "御主服装不一致（当前 {d} -> 目标「{s}」{d}），尝试自动切换", .{ cur.id, row.name, target_id });
+    } else {
+        ctx.logf("info", "未识别当前御主服装，尝试切换为「{s}」({d})", .{ row.name, target_id });
+    }
+
+    // 确认页已通过 config_change 锚点验证，点击左下角御主礼装槽中心打开选择界面。
+    const entry_c = team_roi.center();
+    const entry_n = vision.toNormalized(entry_c.x, entry_c.y);
+    ctx.tap(entry_n.x, entry_n.y) catch return false;
+    _ = ctx.sleepMs(900);
+
+    var opened = false;
+    for (0..4) |_| {
+        if (ctx.isCancelled()) return false;
+        _ = ctx.refresh() catch return false;
+        if (onSelectPage(ctx)) {
+            opened = true;
+            break;
+        }
+        _ = ctx.sleepMs(350);
+    }
+    if (!opened) {
+        ctx.logf("warn", "未能确认打开御主礼装选择界面（目标「{s}」），保留现场", .{row.name});
+        return false;
+    }
+
+    // 先检查上方当前选中大图是否已是目标（防止误判）。
+    var chosen = stableTargetMatch(ctx, row, selected_roi, &selected_scales, 0, 2).found;
+    if (!chosen) {
+        for (0..switch_max_pages) |page| {
+            if (ctx.isCancelled()) {
+                _ = returnFromSelectPage(ctx);
+                return false;
+            }
+            const hit = stableTargetMatch(ctx, row, list_roi, &list_scales, 16, 2);
+            if (hit.found) {
+                const n = vision.toNormalized(hit.x, hit.y);
+                ctx.tap(n.x, n.y) catch break;
+                _ = ctx.sleepMs(650);
+                if (stableTargetMatch(ctx, row, selected_roi, &selected_scales, 0, 6).found) {
+                    chosen = true;
+                    break;
+                }
+                ctx.logf("warn", "御主礼装点击后选中大图复核未通过：「{s}」", .{row.name});
+                break;
+            }
+            if (page + 1 < switch_max_pages) {
+                // 仅在确认页标记仍存在时于轮播栏内左滑。
+                if (!onSelectPage(ctx)) break;
+                const s = vision.toNormalized(1135, 651);
+                const e = vision.toNormalized(690, 651);
+                ctx.swipeHold(s.x, s.y, e.x, e.y, 480, 100) catch break;
+                _ = ctx.sleepMs(600);
+            }
+        }
+    }
+
+    const back_ok = returnFromSelectPage(ctx);
+    if (!chosen) {
+        ctx.logf("warn", "未在列表中找到或确认御主礼装「{s}」({d})，请确认账号已持有", .{ row.name, target_id });
+        return false;
+    }
+    if (!back_ok) {
+        ctx.logf("warn", "御主礼装「{s}」更换后未确认返回编队确认页", .{row.name});
+        return false;
+    }
+    for (0..5) |_| {
+        if (ctx.isCancelled()) return false;
+        _ = ctx.refresh() catch return false;
+        if (detectEquipped(ctx, detect)) |final_eq| {
+            if (final_eq.id == target_id) {
+                ctx.logf("info", "御主服装已自动切换并复核：「{s}」({d})", .{ row.name, target_id });
+                return true;
+            }
+        }
+        _ = ctx.sleepMs(300);
+    }
+    ctx.logf("warn", "御主服装返回编队确认页后最终复核未通过：「{s}」({d})", .{ row.name, target_id });
+    return false;
+}
+
 /// 构建编队确认页御主礼装模板：将 alpha 通道向内腐蚀 1px（仅保留自身与 4 邻域均 alpha>220 的内部像素），
 /// 去除亮白圆环背景与深色衣袖边缘的抗锯齿混色对 SQDIFF_NORMED 的严重干扰（实测极地用制服 0.253 → 0.064）。
-fn makeErodedEquipTemplate(alloc: std.mem.Allocator, img: *const vision.RgbaImage) !vision.Template {
+/// mask_bottom_px > 0 时额外屏蔽底部区域（用于列表页排除 Lv 等级数字叠层）。
+fn makeErodedEquipTemplate(alloc: std.mem.Allocator, img: *const vision.RgbaImage, mask_bottom_px: u32) !vision.Template {
     if (img.width == 0 or img.height == 0) return error.EmptyMask;
     const w: usize = img.width;
     const h: usize = img.height;
@@ -420,6 +635,7 @@ fn makeErodedEquipTemplate(alloc: std.mem.Allocator, img: *const vision.RgbaImag
     const mask = try alloc.alloc(u8, n);
     errdefer alloc.free(mask);
 
+    const active_h: usize = if (mask_bottom_px < h) h - mask_bottom_px else 0;
     var opaque_n: usize = 0;
     const a_th: u8 = 220;
     for (0..h) |y| {
@@ -429,7 +645,7 @@ fn makeErodedEquipTemplate(alloc: std.mem.Allocator, img: *const vision.RgbaImag
             rgb[i * 3] = p[0];
             rgb[i * 3 + 1] = p[1];
             rgb[i * 3 + 2] = p[2];
-            const inside = x > 0 and y > 0 and x + 1 < w and y + 1 < h and
+            const inside = y < active_h and x > 0 and y > 0 and x + 1 < w and y + 1 < h and
                 p[3] > a_th and
                 img.pix[(i - 1) * 4 + 3] > a_th and
                 img.pix[(i + 1) * 4 + 3] > a_th and

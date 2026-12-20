@@ -216,7 +216,7 @@ export function NotifySettings() {
   return (
     <SectionBlock class="pt-2 border-t border-border">
       <View class="flex-row items-center justify-between">
-        <Text class="text-[11.5px] font-normal text-muted-foreground">
+        <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
           飞书通知（可插拔渠道 · 多类型全部推送）
         </Text>
         <View class="flex-row items-center gap-1.5">
@@ -231,7 +231,7 @@ export function NotifySettings() {
       {/* 扫码一键创建 */}
       <CardPanel class="p-3 gap-2">
         <View class="flex-row items-center justify-between">
-          <Text class="text-[12.5px] font-medium text-foreground">扫码创建机器人</Text>
+          <Text class="text-[14px] leading-[20px] font-semibold text-foreground">扫码创建机器人</Text>
           <View class="flex-row gap-1">
             <ActionButton label="生成二维码" size="xs" variant="primary" disabled={busy()} onPress={() => void startScan()} />
             <If when={reg() !== null}>
@@ -246,9 +246,9 @@ export function NotifySettings() {
               style={{ width: 168, height: 168 }}
             />
             <View class="flex-1 gap-1">
-              <Text class="text-[11.5px] text-muted-foreground">手机飞书扫一扫，确认创建应用</Text>
-              <Text class="text-[12px] font-mono text-foreground">授权码：{reg()?.user_code}</Text>
-              <Text class="text-[11px] text-muted-foreground">
+              <Text class="text-[12px] leading-[16px] text-muted-foreground">手机飞书扫一扫，确认创建应用</Text>
+              <Text class="text-[12px] leading-[16px] font-mono text-foreground">授权码：{reg()?.user_code}</Text>
+              <Text class="text-[12px] leading-[16px] text-muted-foreground">
                 二维码 10 分钟有效且只能用一次；创建后自动回填 App ID/Secret 并把你加入白名单。
               </Text>
             </View>
@@ -261,7 +261,7 @@ export function NotifySettings() {
         {(channel, index) => (
           <CardPanel class="p-3 gap-2">
             <View class="flex-row items-center justify-between">
-              <Text class="text-[12.5px] font-medium text-foreground">
+              <Text class="text-[14px] leading-[20px] font-semibold text-foreground">
                 渠道 {index() + 1} · {channel().kind}
               </Text>
               <View class="flex-row gap-1">
@@ -287,15 +287,15 @@ export function NotifySettings() {
 
             <If when={channel().mode === "app"}>
               <View class="gap-1">
-                <Text class="text-[11.5px] text-muted-foreground">App ID</Text>
+                <Text class="text-[12px] leading-[16px] text-muted-foreground">App ID</Text>
                 <FieldInput value={channel().app_id} monospace placeholder="cli_xxx" onChange={(v) => update(index(), { app_id: v })} />
-                <Text class="text-[11.5px] text-muted-foreground">
+                <Text class="text-[12px] leading-[16px] text-muted-foreground">
                   App Secret {channel().has_app_secret ? "（已保存，留空不修改）" : ""}
                 </Text>
                 <FieldInput value={channel().app_secret} monospace masked placeholder="留空=沿用已保存值" onChange={(v) => update(index(), { app_secret: v })} />
                 <View class="flex-row gap-2">
                   <View class="flex-1 gap-1">
-                    <Text class="text-[11.5px] text-muted-foreground">版本</Text>
+                    <Text class="text-[12px] leading-[16px] text-muted-foreground">版本</Text>
                     <SelectBox
                       items={[
                         { value: "feishu", title: "飞书（国内）" },
@@ -306,7 +306,7 @@ export function NotifySettings() {
                     />
                   </View>
                   <View class="flex-1 gap-1">
-                    <Text class="text-[11.5px] text-muted-foreground">接收者类型</Text>
+                    <Text class="text-[12px] leading-[16px] text-muted-foreground">接收者类型</Text>
                     <SelectBox
                       items={[
                         { value: "open_id", title: "open_id（私聊）" },
@@ -317,9 +317,9 @@ export function NotifySettings() {
                     />
                   </View>
                 </View>
-                <Text class="text-[11.5px] text-muted-foreground">接收者 ID（扫码后自动写入；群里 @机器人 /bind 可改）</Text>
+                <Text class="text-[12px] leading-[16px] text-muted-foreground">接收者 ID（扫码后自动写入；群里 @机器人 /bind 可改）</Text>
                 <FieldInput value={channel().receive_id} monospace placeholder="ou_xxx 或 oc_xxx" onChange={(v) => update(index(), { receive_id: v })} />
-                <Text class="text-[11.5px] text-muted-foreground">允许的用户 open_id（逗号分隔；留空=拒绝所有命令）</Text>
+                <Text class="text-[12px] leading-[16px] text-muted-foreground">允许的用户 open_id（逗号分隔；留空=拒绝所有命令）</Text>
                 <FieldInput
                   value={channel().allowed_users.join(", ")}
                   monospace
@@ -332,9 +332,9 @@ export function NotifySettings() {
 
             <If when={channel().mode === "webhook"}>
               <View class="gap-1">
-                <Text class="text-[11.5px] text-muted-foreground">群自定义机器人 Webhook</Text>
+                <Text class="text-[12px] leading-[16px] text-muted-foreground">群自定义机器人 Webhook</Text>
                 <FieldInput value={channel().webhook_url} monospace placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..." onChange={(v) => update(index(), { webhook_url: v })} />
-                <Text class="text-[11.5px] text-muted-foreground">
+                <Text class="text-[12px] leading-[16px] text-muted-foreground">
                   签名密钥 {channel().has_webhook_secret ? "（已保存，留空不修改）" : "（可选）"}
                 </Text>
                 <FieldInput value={channel().webhook_secret} monospace masked placeholder="留空=沿用已保存值" onChange={(v) => update(index(), { webhook_secret: v })} />
@@ -342,7 +342,7 @@ export function NotifySettings() {
             </If>
 
             <View class="gap-1">
-              <Text class="text-[11.5px] text-muted-foreground">推送事件</Text>
+              <Text class="text-[12px] leading-[16px] text-muted-foreground">推送事件</Text>
               <View class="flex-row flex-wrap gap-1">
                 <Each of={notifyEventOptions()} key={(o) => o.value}>
                   {(o) => (
@@ -355,13 +355,13 @@ export function NotifySettings() {
                   )}
                 </Each>
               </View>
-              <Text class="text-[11.5px] text-muted-foreground">进度合并冷却（秒）</Text>
+              <Text class="text-[12px] leading-[16px] text-muted-foreground">进度合并冷却（秒）</Text>
               <FieldInput
                 value={String(channel().progress_cooldown_s)}
                 numeric
                 onChange={(v) => update(index(), { progress_cooldown_s: Number(v) || 60 })}
               />
-              <Text class="text-[11.5px] text-muted-foreground">
+              <Text class="text-[12px] leading-[16px] text-muted-foreground">
                 自动日志推送间隔（秒，0=关闭）；每任务一张卡片，有新日志时原地刷新
               </Text>
               <FieldInput
@@ -369,7 +369,7 @@ export function NotifySettings() {
                 numeric
                 onChange={(v) => update(index(), { log_push_interval_s: Number(v) || 0 })}
               />
-              <Text class="text-[11.5px] text-muted-foreground">每次最多推送最新日志条数（1-50）</Text>
+              <Text class="text-[12px] leading-[16px] text-muted-foreground">每次最多推送最新日志条数（1-50）</Text>
               <FieldInput
                 value={String(channel().log_push_max)}
                 numeric
@@ -388,10 +388,10 @@ export function NotifySettings() {
         </View>
       </View>
       <If when={notifyMessage().length > 0}>
-        <Text class="text-[11.5px] text-muted-foreground">{notifyMessage()}</Text>
+        <Text class="text-[12px] leading-[16px] text-muted-foreground">{notifyMessage()}</Text>
       </If>
       <If when={notifyStatus().last_error.length > 0}>
-        <Text class="text-[11.5px] text-[#B91C1C]">最近错误：{notifyStatus().last_error}</Text>
+        <Text class="text-[12px] leading-[16px] text-[#B91C1C]">最近错误：{notifyStatus().last_error}</Text>
       </If>
     </SectionBlock>
   );
