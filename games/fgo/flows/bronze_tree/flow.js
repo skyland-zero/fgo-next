@@ -289,6 +289,25 @@ var TREE_TH = {
   ui: 0.06,
   confirm: 0.06
 };
+function closePanelAndReturnMain(ctx, stage) {
+  for (let i = 0;i < 3 && !ctx.cancelled(); i++) {
+    ctx.refresh();
+    if (isMainInterface(ctx))
+      return true;
+    const closeHit = ctx.match(TREE_TMPL.panelClose, TREE_TH.ui, TREE_ROI.panelClose);
+    if (!closeHit)
+      break;
+    ctx.tapHit(closeHit);
+    ctx.sleep(800);
+  }
+  ctx.refresh();
+  if (isMainInterface(ctx))
+    return true;
+  if (returnToMain(ctx, { maxSteps: 3 }))
+    return true;
+  ctx.log("warn", `bronze_tree: ${stage}后未能关闭体力面板回到主界面`);
+  return false;
+}
 function runBronzeTree(ctx, dryRun = false) {
   ctx.log("info", `bronze_tree: 开始种树存体力 (dry_run=${dryRun})`);
   ctx.refresh();
@@ -320,9 +339,7 @@ function runBronzeTree(ctx, dryRun = false) {
   const titleHit = ctx.match(TREE_TMPL.exchangeTitle, TREE_TH.confirm, TREE_ROI.exchangeTitle);
   if (!titleHit) {
     ctx.log("info", "bronze_tree: 未打开「青铜果实」兑换弹窗（可能当前无可兑换青铜果实），安全关闭");
-    const closeHit = ctx.match(TREE_TMPL.panelClose, TREE_TH.ui, TREE_ROI.panelClose);
-    if (closeHit)
-      ctx.tapHit(closeHit);
+    closePanelAndReturnMain(ctx, "无可兑换青铜果实");
     return { ok: true, outcome: "none_available" };
   }
   if (dryRun) {
@@ -368,7 +385,9 @@ function runBronzeTree(ctx, dryRun = false) {
   }
   ctx.tapHit(confirmHit);
   ctx.sleep(1000);
+  ctx.refresh();
   dismissSafePopups(ctx, { maxSteps: 4, allowConfirmYes: false });
+  closePanelAndReturnMain(ctx, "青铜果实兑换完成");
   ctx.log("info", "bronze_tree: 青铜果实兑换完成");
   return { ok: true, outcome: "exchanged" };
 }
