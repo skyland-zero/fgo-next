@@ -74,8 +74,13 @@ OpenCode（`opencode.json`）：
 | `list_tasks` | — | 任务注册表（id/名称/选项） |
 | `get_formations` | — | 读取后端编队配置（`%LOCALAPPDATA%\automation\formations.json`，同 `GET /api/formations`；只读，不连设备） |
 | `set_formation` | `slot`（1-9），`slots`（按第 1/2/4/5/6 号位顺序最多 5 个 `{servant_id, equip_id}`），可选 `name` | 修改本地保存编队 1-9（第 3 号位自动固定为助战空位；**10 保留给智能/自动编队，不允许修改**）；只写 `formations.json`，不动游戏内编队；指定编队战斗时任务会按它应用到游戏 |
-| `start_task` | `task_id`，可选 `interval_ms`/`times`/`quest`/`chapter`/`preset`/`steps`/`config`/`paid_story`/`battle_times`/`timeout_ms`/`output`/`pkg`/`formation_mode`/`formation_id`/`formation_fallback_auto`/`formation_fallback_builtin`（编队默认 smart + 回退编队 1 + 关闭自动/内置回退），幕间另可传 `max_challenges`/`skip_story`/`auto_handle_restrictions`，礼物盒另可传 `mode`/`max_stack`/`max_select`/`star3`/`star4`/`star5`/`scrolls_per_batch`/`max_batches`，搓丸子另可传 `max_taps`，无限池另可传 `max_rounds`，从者库另可传 `max_pages`/`scope`/`equip_filter`（`output` 指定输出 JSON），强化类另可传 `servant_id`/`target_level`/`max_upgrades`/`unlock_skills`，羁绊补齐另可传 `replace_existing`/`max_fills`（`output` 指定本地库存 JSON） | 启动任务，语义同 `POST /api/tasks/start`；立即返回 `run_id` 与本次运行产物路径 |
+| `start_task` | `task_id`，可选 `interval_ms`/`times`/`quest`/`chapter`/`preset`/`steps`/`config`/`paid_story`/`battle_times`/`timeout_ms`/`output`/`pkg`/`formation_mode`/`formation_id`/`formation_fallback_auto`/`formation_fallback_builtin`（编队默认 smart + 回退编队 1 + 关闭自动/内置回退），幕间另可传 `max_challenges`/`skip_story`/`auto_handle_restrictions`，礼物盒另可传 `mode`/`max_stack`/`max_select`/`star3`/`star4`/`star5`/`scrolls_per_batch`/`max_batches`，`flow:lottery` 另可传 `mode`/`max_taps`/`max_rounds`（仅活动奖池；搓丸子见 `flow:craft_essence` 骨架），从者库另可传 `max_pages`/`scope`/`equip_filter`（`output` 指定输出 JSON），强化类另可传 `servant_id`/`target_level`/`max_upgrades`/`unlock_skills`，羁绊补齐另可传 `replace_existing`/`max_fills`（`output` 指定本地库存 JSON） | 启动任务，语义同 `POST /api/tasks/start`；立即返回 `run_id` 与本次运行产物路径 |
 | `stop_task` | 可选 `run_id` | 带 `run_id` 时异步请求取消并立即返回 `stopping`（用 `run_status` 等终态）；不带则同步停止当前任务 |
+| `scheduler_list` | — | 列出引擎级定时排程（`%LOCALAPPDATA%\\automation\\scheduler.json`，同 `GET /api/scheduler`） |
+| `scheduler_upsert` | `task_id`，可选 `id`/`name`/`opts`/`opts_json`/`enabled`/`kind`(`interval`/`daily`)/`every_minutes`/`times`(`HH:MM,HH:MM`)/`utc_offset_minutes`(默认 480) | 新增/更新定时计划任务；`kind=daily` 的 `times` 非法会报错 |
+| `scheduler_delete` | `id` | 删除计划任务 |
+| `scheduler_set_enabled` | `id`、`enabled` | 启用/停用；重新启用从当前时间重算下次执行时刻 |
+| `scheduler_run_now` | `id` | 请求立即执行一次；在 `automation-server` 中由排程线程下次 tick 且设备空闲时启动，未启线程的 MCP 进程会立刻尝试一次（设备未连接/已有任务时保持排队） |
 | `screenshot` | 可选 `filename`、`inline` | **实时现抓**一帧（不走任务缓存，所见即当前屏幕）并落盘；任务运行中写入该 run 的 `screenshots/`，空闲写 `observations/`；返回 `path/bytes/seq/width/height/captured_at/cached=false`，`inline=true` 同时返回元数据文本与 base64 image |
 | `frame_info` | — | 当前帧尺寸（1280×720）与序号 |
 | `template_names` | 可选 `prefix` | 列模板名，`prefix=summon` 筛子目录 |
@@ -94,6 +99,8 @@ OpenCode（`opencode.json`）：
 | `identify_servant` | `x/y/w/h` ROI（传**单个完整头像格**：最密 4x4 档约 113×116、密集 3x3 档 128×128 或大图 158×158），可选 `method`(feature/sqdiff)、`prefix`(默认 `servant_face_cn/`)、`class`/`rarity`/`id` 过滤、`threshold`、`margin` | 只读识别 ROI 内的从者：feature 走 `servant_engine.identifyByFeature`（全局 16x12 粗特征库粗筛 top40 + 48x38 彩色眼带余弦 + 窄带/上带子区域救助；阈值 0.88 / margin 0.12），返回 id/名称/分数/区域/次名/中心；或缩放模板 SQDIFF。**调试观察/校准用** |
 | `locate_servant` | `servant_id`（图鉴 ID），可选 `layout`(`enhance` 7 列 / `formation` 8 列)、`threshold`、`margin`、`require_margin`、`x0`/`pitch_x`/`cell_w`/`cell_h` 覆盖 | 只读整页定位：最密 4x4 从者选择列表自动检测行相位/列位置 + 多区域特征 + 局部对齐 + 空背景梯度门控；返回 `found/score/base_score/second/region/rect/center_x/center_y/rows_detected/candidates`。不点击、不消耗材料，用于校准与回归 |
 | `publish_log` | `message`，可选 `level` | 向事件环打一条标记日志 |
+
+定时排程说明：排程工作线程只在 `automation-server` 内启动（1 秒 tick，仅任务空闲且设备连接就绪时启动任务），`automation-mcp` 仅提供同一 `scheduler.json` 的查询/编辑工具，不会自行长期运行排程或抢占设备；使用 `scheduler_*` 前避免与 `automation-server` 同时写排程配置。新增流程参数：`flow:farm` 支持 `teapot`/`bond_stop`/`record_stats`/`drop_stop_rules`；`flow:event_quest` 支持 `event_preset=raid`/`claim_reward_board`/`claim_event_shop`（默认关闭）/白名单选项；新流程 `flow:prism_shop`、`flow:free_clear`、`flow:bond_cycle` 的选项见 `list_flows`，均为 fail-closed 骨架（模板待实机采集）。
 
 ### 任务运行记录与产物
 

@@ -1,0 +1,77 @@
+{
+  "title": "梦火续杯 / 羁绊轮换（TS 骨架）",
+  "description": "TS 骨架：满羁绊结算时按显式配置自动使用梦火续上限（dreamfire）或轮换候选从者（rotate）。复用 bond_stop 结算观察、_shared/quest_prep.ts → Zig fgo.battle-once、_shared/settle.ts；账本 bond_cycle_ledger.json 记录梦火消耗与轮换。任意资格不明/模板缺失/复核失败即 fail-closed；bond_cycle/ 与 bond_stop/ 模板及页面适配层待实机采集。",
+  "group": "战斗相关",
+  "options": [
+    { "key": "bond_action", "label": "满羁绊动作", "type": "select", "default": "dreamfire", "choices": ["dreamfire", "rotate"] },
+    { "key": "bond_servants", "label": "允许使用梦火的从者ID(逗号分隔)", "type": "text", "default": "", "help": "必须显式白名单；未登记从者绝不消耗梦火" },
+    { "key": "bond_rotate_candidates", "label": "轮换候选从者ID(按顺序)", "type": "text", "default": "" },
+    { "key": "dreamfire_max", "label": "每名从者最多使用梦火数", "type": "number", "default": "1" },
+    { "key": "dreamfire_reserve", "label": "至少保留梦火库存", "type": "number", "default": "0" },
+    { "key": "stop_on_bond_ce", "label": "羁绊礼装未领取时停止", "type": "bool", "default": "true" },
+    { "key": "max_battles", "label": "最多战斗场数(0=直到动作完成/取消)", "type": "number", "default": "1" },
+    { "key": "quest_title", "label": "关卡标题(策略匹配)", "type": "text", "default": "" },
+    { "key": "max_turn", "label": "单场回合上限", "type": "number", "default": "40" },
+    { "key": "settle_ms", "label": "结算等待(ms)", "type": "number", "default": "60000" },
+    { "key": "strategy", "label": "回合策略", "type": "select", "default": "auto", "choices": ["auto", "smart", "classic", "cards"] },
+    { "key": "battle_profile", "label": "战斗风格", "type": "select", "default": "fast", "choices": ["fast", "safe"] },
+    { "key": "config", "label": "策略包目录(空=默认)", "type": "text", "default": "" },
+    { "key": "plan", "label": "操作序列 plan 文件", "type": "text", "default": "" },
+    { "key": "battle_preset", "label": "打法预设", "type": "text", "default": "" },
+    { "key": "support_template", "label": "助战定向模板名", "type": "text", "default": "" },
+    { "key": "skills", "label": "技能配置 JSON", "type": "textarea", "default": "" },
+    { "key": "formation_mode", "label": "编队方式", "type": "select", "default": "smart", "choices": ["", "specified", "smart", "auto", "builtin"] },
+    { "key": "formation_id", "label": "指定/回退编队", "type": "text", "default": "1" },
+    { "key": "formation_fallback_auto", "label": "回退自动编队", "type": "bool", "default": "false" },
+    { "key": "formation_fallback_builtin", "label": "回退游戏内置自动编队", "type": "bool", "default": "false" }
+  ],
+  "capabilities": {
+    "templates": [
+      "bond_cycle/",
+      "bond_stop/",
+      "support/",
+      "bond_fill/",
+      "formation/",
+      "battle/slot_select_text",
+      "teamindex",
+      "inventory/",
+      "scrollbar/",
+      "summon/back",
+      "battlebegin",
+      "attack",
+      "apempty",
+      "nofriend",
+      "settle/",
+      "popup/",
+      "enhance/",
+      "battle/是",
+      "cross",
+      "lottery/draw100_help_close_cn",
+      "menu",
+      "menu_cn",
+      "后退按钮",
+      "networkerror"
+    ],
+    "native_tasks": [
+      "fgo.support-locate",
+      "fgo.formation-read-slots",
+      "fgo.servant-locate",
+      "fgo.equip-locate",
+      "fgo.formation-cache",
+      "fgo.battle-once"
+    ],
+    "ocr": true,
+    "data": [
+      "bond_cycle_ledger.json",
+      "formations.json",
+      "servant_inventory.json",
+      "servant_inventory_equips.json"
+    ],
+    "limits": {
+      "memory_mb": 32,
+      "stack_kb": 256,
+      "max_run_ms": 3600000,
+      "checkpoint_bytes": 16384
+    }
+  }
+}

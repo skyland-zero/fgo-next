@@ -101,7 +101,7 @@ export default {
 | `sleep(ms)` | 可取消等待；取消抛异常 |
 | `cancelled()` | 当前任务是否请求取消 |
 | `fail(message)` | 抛出错误终止流程 |
-| `runNative(taskId, argsJson?)` | 调用 native 任务/操作（需白名单）；当前已注册 `fgo.login`（可选 argsJson `{pkg,timeout_ms}`）、`fgo.daily-fp`、`fgo.battle-once`（从当前战斗界面打完一场；argsJson 可选 `{strategy,max_turns,profile,skip_story}`）、`fgo.quest-battle`（从当前画面完成 AP/苹果、助战、编队、开战并自动战斗，到达结算画面立即返回；argsJson 兼容 farm/interlude 选项，可带 `quest_title`） |
+| `runNative(taskId, argsJson?)` | 调用 native 任务/操作（需白名单）；当前已注册 `fgo.launch-app`（启动包名）、`fgo.battle-once`（从当前战斗界面打完一场；argsJson 可选 `{strategy,max_turns,profile,skip_story,quest_title,config,plan,preset,skills,forced_npc}`）。`fgo.quest-battle` 已移除，战前准备由 `_shared/quest_prep.ts` 在 TS 编排（AP/苹果、`fgo.support-locate`、编队），战后由 `_shared/settle.ts` 推进 |
 | `callNative(taskId, argsJson?)` | 只读 native 查询（需白名单），返回解析后的 JSON；当前已注册 `fgo.servant-locate`（`{servant_id,banned?,layout?}` → `{found,score,second,margin,stem,region,center,rect,rows_detected,hitId?}`）、`fgo.servant-verify`（`{servant_id}` → `{ok,level,level_ok,plus_present,stats_ok,expected_hp?,expected_atk?}`）、`fgo.servant-info`（`{servant_id}` → `{id,name,class,rarity}`）；查询期间 native 可把识别中心注册为帧绑定 Hit token（`hitId`） |
 | `readData(name)` / `writeData(name, content)` | 读写 `capabilities.data` 白名单内的流程数据文件（`%LOCALAPPDATA%\automation\<name>`，原子写）；`readData` 文件不存在返回 null |
 | `checkpoint(state)` | JSON 序列化保存状态（上限 `checkpoint_bytes`）；若无新版本继续，若已有新版本则中止旧脚本并迁移 |
@@ -186,15 +186,15 @@ FGO 同样可用 `automation-mcp -game games/fgo ...`（`games/fgo/game.json` �
 
 ## 强化任务（挑战强化本）TS 流程
 
-`games/fgo/flows/rankup_quest/` 是首个在 TS 中完成「导航 → 列表扫描/选关 → 接管判断 → 战后结算 → 回列表 → 循环计次」全链路的流程，Zig 只负责进本准备（AP/苹果、助战、编队/受限编队、开战）与自动战斗。
+`games/fgo/flows/rankup_quest/` 是首个在 TS 中完成「导航 → 列表扫描/选关 → 接管判断 → 战后结算 → 回列表 → 循环计次」全链路的流程：战前准备由 `_shared/quest_prep.ts` 在 TS 编排（AP/苹果、`fgo.support-locate`、编队、开战），Zig 只负责纯战斗热循环 `fgo.battle-once`（到达结算画面立即返回）。
 
-- **native op `fgo.quest-battle`**：`games/fgo/core/task_interlude.zig` 的 `runBattleOnly` 复用幕间 Runner，到达胜利结算画面立即返回（`stop_before_settle`），败北/超时/超回合作 fail-closed 停机；不处理结算/回列表。
-- **启动接管**：启动帧若识别为已选关卡的助战/编队/战斗画面，直接调用 `fgo.quest-battle` 接管本场；若在结算/奖励界面则直接进入 TS 结算；主界面/迦勒底之门会自动导航到强化任务列表（自采 `rankup/` 模板识别）。
+- **native `fgo.battle-once`**：从当前战斗界面打完一场，每回合调用 `hooks.onTurn`；败北/超时/超回合作 fail-closed 停机；不处理结算/回列表（由 `_shared/settle.ts` 在 TS 推进）。
+- **启动接管**：启动帧若识别为已选关卡的助战/编队/战斗画面，`quest_prep.ts` 直接接管战前并调用 `fgo.battle-once`；若在结算/奖励界面则直接进入 TS 结算；主界面/迦勒底之门会自动导航到强化任务列表（自采 `rankup/` 模板识别）。
 - **列表识别**：`matchAll("rankup/row_anchor")` 找所有可挑战卡片「强化关卡」标签，经行几何派生整卡信息区 ROI（排除立绘与奖励图标），`imageStats` 按整卡亮度直接拒绝整片发灰的不可进入卡片（不论标题文字）；再按行几何取「任务进行度」最右侧箭头 ROI，`imageStats.medianSat` 区分蓝色已打进度（~101）与灰色未打进度（~43），跳过最右箭头已变蓝（3 格进度打满）的行，只对仍有灰色进度的行选关；两帧稳定后才点击。关卡名称这类动态文本用 `ctx.ocr` 读取（非阻塞，仅日志/策略匹配），`flow.json` 显式开启 `capabilities.ocr`。
 - **滚动/回顶**：列表卡片存在闪光/图标加载动画，整帧像素哈希（`imageFingerprint`）在静止帧也会变化，故改用滚动签名：`matchAll("rankup/row_anchor")`（可挑战行）+ `matchAll("rankup/locked_anchor")`（整卡置灰的锁定行标题「达到灵基再临第4阶段 开放」，只用于定位滚动、绝不选入）的命中纵坐标集合；连续两次滑动后签名不变视为到顶/到底。翻页长短滑动端点均由列表区内接矩形派生。
 - **战后结算**：复用 `settle/`、`popup/` 等既有模板推进战斗结果/战利品/牵绊提升/连续出击/好友申请弹窗，识别回到强化任务列表后计次；未知界面或非结算页出现立即 fail-closed 保留现场。
 - **结算卡点修复（2026-12-19 实机复测）**：强化任务通关后可能出现「技能 获得强化 / SKILL POWER UP」全屏插页；`settle/skill_power_up_title` 字芯模板（thr 0.02，正样本 0.0004 / 负样本 ≥0.087）先确认插页再按底部提示推进，绕开 `settle/dialog_close` 在该插页 ROI 内实测 0.1546（紧贴 0.15 阈值）误命中点在技能面板吞掉推进的问题。另修两处实测卡点：①「任务完成/获得报酬」圣晶石动画实测 >14s，旧「连续 32 轮无证据」会在动画中误报停滞，现放宽到 160 轮，且已识别为结算页时只等可点提示、不累计空转，外层 90s 截止兜底；②暗/白过场帧跳过必须放在所有识别分支之后，且仅当既无结算标题也无底部提示时生效——战利品页半透明黑遮罩整体 meanLuma<60，若提前按亮度跳过就永远点不到「下一步」（深蓝转场帧 meanLuma~34 仍在此跳过）。过场不能用 `battle/loading_text` 判加载：实测它在「获得的战利品」页会把「下一步」按钮误判为加载页（0.019），导致无限跳过卡死。2026-12-19 用 `max_challenges=0` 从头刷完 12 个小关，`run_status=succeeded`，最终列表只剩锁定关卡，AP 123/140。
-- **参数**：`flow.json` 的 `options` 与 `farm/interlude` 对齐（`max_challenges`、`skip_story`、`auto_handle_restrictions`、`strategy`、`battle_profile`、`settle_ms`、`timeout_ms`、`apples`、`apple_kind`、`preset`、`config`、`plan`、`support`、`support_template`、`skills`、`formation_mode`、`formation_id`、`formation_fallback_auto`、`formation_fallback_builtin`），启动时由 `ctx.options` 合并默认值并原样传给 `fgo.quest-battle`。
+- **参数**：`flow.json` 的 `options` 与 `farm/interlude` 对齐（`max_challenges`、`skip_story`、`auto_handle_restrictions`、`strategy`、`battle_profile`、`settle_ms`、`timeout_ms`、`apples`、`apple_kind`、`preset`、`config`、`plan`、`support`、`support_template`、`skills`、`formation_mode`、`formation_id`、`formation_fallback_auto`、`formation_fallback_builtin`），启动时由 `ctx.options` 合并默认值并交给 `_shared/quest_prep.ts`（战斗参数透传 Zig `fgo.battle-once`）。
 - **回顶优化（2026-12-19 已验证并抽为 FGO 共享模块）**：`ensureTop()` 统一复用 FGO 专属 [scrollbar.ts](../games/fgo/flows/_shared/scrollbar.ts)（对应 Zig 侧 [scrollbar.zig](../games/fgo/core/scrollbar.zig)，**禁止放进 `framework/`**）与公共上下尖端模板 `games/fgo/templates/scrollbar/thumb_{top,bottom}.png`（25×20 `bright-rim` mask，兼容不同长度滑块，thr 0.02）：顶部窄 ROI `{x:1235,y:84,w:44,h:34}` 命中即零滑动返回；未在顶部则拖动滑块至轨道顶沿 `y=84`（`ms=500, holdMs=120`）并复核（最多 4 次）；未识别或未到位再回退内容滑动 + `sameLayout`。后续所有 FGO 列表回顶/到底均复用此模块，使用方 `flow.json` 的 `capabilities.templates` 需包含 `"scrollbar/"`。MuMu 实测：顶部 **0 滑动**同秒进入扫描，`y=493` 底部回顶 **2 次拖动 / ~2s**（原 31 次 / 89s）。
 - **识别纪律**：静态 UI（页面标题、迦门入口、行锚点）全部为本项目 MuMu 国服实机截图自采 alpha mask 模板（`games/fgo/templates/rankup/`），不复制参考项目图片；动态关卡名称才允许 OCR。
 

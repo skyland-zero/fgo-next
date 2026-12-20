@@ -49,6 +49,8 @@ export interface QuestBattleOptions {
   readonly recommendedServants?: readonly string[];
   readonly recommendedEquips?: readonly string[];
   readonly formationSkip?: boolean;
+  /** 可选：编队确认页、点击「开始战斗」前的一次性钩子（如茶壶检查）；返回 false 则停机保留现场。 */
+  readonly beforeBattleStart?: (ctx: FlowContext) => boolean;
 }
 
 export interface QuestBattleResult {
@@ -212,6 +214,7 @@ export function runQuestBattleTS(ctx: FlowContext, opts: QuestBattleOptions): Qu
   let refreshes = 0;
   let forcedNpc = opts.forceNpc === true;
   let formationApplied = false;
+  let beforeBattleDone = false;
   let beginTaps = 0;
   const deadline = Date.now() + timeoutMs;
 
@@ -271,6 +274,16 @@ export function runQuestBattleTS(ctx: FlowContext, opts: QuestBattleOptions): Qu
         }
         formationApplied = true;
         ctx.refresh();
+      }
+      if (!beforeBattleDone) {
+        if (opts.beforeBattleStart) {
+          if (!opts.beforeBattleStart(ctx)) {
+            ctx.log("error", "quest_prep: 战前钩子失败，停机保留现场");
+            return { outcome: "failed", applesLeft, forcedNpc };
+          }
+          ctx.refresh();
+        }
+        beforeBattleDone = true;
       }
       const begin = ctx.match("battlebegin", 0.05, START_RECT);
       if (begin) {

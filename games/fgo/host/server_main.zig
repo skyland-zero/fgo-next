@@ -247,6 +247,8 @@ pub fn main(init: std.process.Init) !void {
     eng.setTemplatesFallback(templates_fallback);
     var game_host = fgo.GameHost.init(&eng);
     fgo_game.install(&game_host);
+    // 引擎级定时排程工作线程（只在 automation-server 进程内运行，避免与 MCP 调试实例并发抢设备）。
+    eng.startScheduler();
 
     // 通知中枢：可插拔渠道（飞书为第一个实现），配置多类型时全部推送。
     var hub = notify_mod.Hub.init(page, io, &eng);

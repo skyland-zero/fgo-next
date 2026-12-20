@@ -71,8 +71,16 @@ function asBool(v, def) {
   }
   return def;
 }
+function asStr(v, def) {
+  return typeof v === "string" ? v : def;
+}
 function asNonEmptyStr(v, def) {
   return typeof v === "string" && v !== "" ? v : def;
+}
+function asEnum(v, allowed, def) {
+  if (typeof v === "string" && allowed.indexOf(v) >= 0)
+    return v;
+  return def;
 }
 
 // games/fgo/flows/_shared/list_nav.ts
@@ -1623,6 +1631,135 @@ function parseFirstIntLoose(text) {
     return null;
   const v = parseInt(m[0], 10);
   return Number.isFinite(v) ? v : null;
+}
+
+// games/fgo/flows/_shared/ember_refill_plan.ts
+function planEmberRefill(input) {
+  const cost = Math.max(1, Math.trunc(input.battleApCost));
+  const maxRuns = Math.max(0, Math.trunc(input.maxRuns));
+  if (maxRuns <= 0)
+    return { ok: true, runs: 0, spendApples: 0, reason: "max_runs_zero" };
+  if (input.ap === null || !Number.isFinite(input.ap) || input.ap < 0) {
+    return { ok: false, runs: 0, spendApples: 0, reason: "ap_unknown" };
+  }
+  const ap = Math.trunc(input.ap);
+  const budget = input.maxApBudget !== undefined && input.maxApBudget > 0 ? Math.trunc(input.maxApBudget) : 0;
+  let allowedRuns = maxRuns;
+  if (budget > 0)
+    allowedRuns = Math.min(allowedRuns, Math.floor(budget / cost));
+  if (allowedRuns <= 0)
+    return { ok: true, runs: 0, spendApples: 0, reason: "ap_budget_exhausted" };
+  let runs = Math.min(allowedRuns, Math.floor(ap / cost));
+  let spendApples = 0;
+  if (runs < allowedRuns) {
+    const allowApples = input.allowApples === true;
+    const applesLeft = Math.max(0, Math.trunc(input.applesLeft));
+    if (allowApples && applesLeft > 0) {
+      const extra = Math.min(allowedRuns - runs, applesLeft);
+      runs += extra;
+      spendApples = extra;
+    }
+  }
+  if (runs <= 0) {
+    return { ok: true, runs: 0, spendApples: 0, reason: "ap_or_apple_empty" };
+  }
+  return { ok: true, runs, spendApples, reason: spendApples > 0 ? "planned_with_apples" : "planned" };
+}
+
+// games/fgo/flows/_shared/ember_farm.ts
+var EMBER_DIFFICULTIES = ["extreme", "super", "senior", "intermediate", "beginner"];
+function parseEmberFarmOptions(raw) {
+  return {
+    difficulty: asEnum(raw.ember_difficulty, EMBER_DIFFICULTIES, "extreme"),
+    runsPerRefill: Math.max(1, asInt(raw.ember_runs_per_refill, 1)),
+    allowApples: asBool(raw.ember_allow_apples, false),
+    apples: Math.max(0, asInt(raw.ember_apples, 0)),
+    appleKind: asInt(raw.ember_apple_kind, 0),
+    maxApBudget: Math.max(0, asInt(raw.ember_max_ap_budget, 0)),
+    maxTurn: Math.max(1, asInt(raw.max_turn, 40)),
+    settleMs: Math.max(1e4, asInt(raw.settle_ms, 60000)),
+    strategy: asStr(raw.strategy, "auto"),
+    battleProfile: asStr(raw.battle_profile, "fast"),
+    config: asStr(raw.config, ""),
+    plan: asStr(raw.plan, ""),
+    battlePreset: asStr(raw.battle_preset, ""),
+    formationMode: asStr(raw.formation_mode, "smart"),
+    formationId: asStr(raw.formation_id, "1"),
+    formationFallbackAuto: asBool(raw.formation_fallback_auto, false),
+    formationFallbackBuiltin: asBool(raw.formation_fallback_builtin, false)
+  };
+}
+var EMBER_FARM_TMPL = {
+  gateTab: "chaldea_gate/主界面页签-迦勒底之门",
+  gateTitle: "chaldea_gate/标题-迦勒底之门",
+  emberCategory: "ember_loop/ember_category",
+  difficultyRow: "ember_loop/difficulty_row",
+  startButton: "ember_loop/start_btn",
+  apRecovery: "tree/sapling_btn"
+};
+var EMBER_FARM_ROI = {
+  full: { x: 0, y: 0, w: 1280, h: 720 }
+};
+var EMBER_FARM_TH = {
+  ui: 0.08
+};
+function probeEmberFarmTemplates(ctx) {
+  try {
+    ctx.refresh();
+    ctx.match(EMBER_FARM_TMPL.gateTab, EMBER_FARM_TH.ui, EMBER_FARM_ROI.full);
+    ctx.match(EMBER_FARM_TMPL.emberCategory, EMBER_FARM_TH.ui, EMBER_FARM_ROI.full);
+    ctx.match(EMBER_FARM_TMPL.difficultyRow, EMBER_FARM_TH.ui, EMBER_FARM_ROI.full);
+    return null;
+  } catch (e) {
+    return String(e);
+  }
+}
+function runEmberFarm(ctx, opts, apNow = null) {
+  const missing = probeEmberFarmTemplates(ctx);
+  if (missing) {
+    return { ok: false, outcome: "pending_templates", runsDone: 0, applesLeft: opts.apples, reason: missing };
+  }
+  if (apNow === null) {
+    ctx.log("warn", "ember_farm: AP 读取适配层尚未实机校准，无法执行种火补给规划（fail-closed，不点击）");
+    return {
+      ok: false,
+      outcome: "pending_calibration",
+      runsDone: 0,
+      applesLeft: opts.apples,
+      reason: "ember_loop AP 读取适配层待实机校准"
+    };
+  }
+  const plan = planEmberRefill({
+    ap: apNow,
+    battleApCost: 40,
+    applesLeft: opts.apples,
+    maxRuns: opts.runsPerRefill,
+    maxApBudget: opts.maxApBudget,
+    allowApples: opts.allowApples
+  });
+  if (!plan.ok) {
+    ctx.log("warn", `ember_farm: ${plan.reason}，无法规划种火补给（fail-closed）`);
+    return { ok: false, outcome: "failed", runsDone: 0, applesLeft: opts.apples, reason: plan.reason };
+  }
+  ctx.log("warn", `ember_farm: ember_loop/ 模板预检通过，但导航/难度选择/AP 读取适配层尚未实机校准，骨架阶段不点击（planned_runs=${plan.runs}）`);
+  return {
+    ok: false,
+    outcome: "pending_calibration",
+    runsDone: 0,
+    applesLeft: opts.apples,
+    reason: "ember_loop 导航与种火本适配层待实机校准"
+  };
+}
+function runFpSummonRefill(ctx, opts) {
+  if (opts?.confirmed !== true) {
+    return { ok: true, outcome: "skipped", draws: 0, reason: "fp_paid_not_confirmed" };
+  }
+  return {
+    ok: false,
+    outcome: "pending_calibration",
+    draws: 0,
+    reason: "友情池导航/付费友情按钮适配层待实机校准（ember_loop/ 模板）"
+  };
 }
 
 // games/fgo/flows/servant_enhance/flow.ts
@@ -3347,6 +3484,9 @@ function upgradeOnce(ctx) {
 var flow_default = {
   run(ctx) {
     const opts = readOpts(ctx);
+    const emberFarmOpts = parseEmberFarmOptions(ctx.options);
+    const fpRefillConfirmed = asBool(ctx.options.confirm_paid_fp, false);
+    const fpRefillTimes = Math.max(1, asInt(ctx.options.refill_fp_times, 1));
     ctx.log("info", "强化从者流程启动 stop_after=" + opts.stopAfter);
     const nav = navigateToSynth(ctx);
     if (nav === "synth") {
@@ -3449,7 +3589,16 @@ var flow_default = {
           } else if (src === "fp") {
             if (!opts.refillFpSummon)
               continue;
-            ctx.log("warn", "芙芙补给源[友情召唤]：当前版本尚未接入，跳过");
+            ctx.log("info", "芙芙补给源[友情召唤]：尝试友情池抽卡");
+            const fr = runFpSummonRefill(ctx, { confirmed: fpRefillConfirmed, times: fpRefillTimes });
+            if (fr.ok && fr.outcome === "drawn" && fr.draws > 0) {
+              ctx.log("info", `芙芙补给源[友情召唤]：抽卡完成 draws=${fr.draws}`);
+              supplied = true;
+            } else if (fr.outcome === "skipped") {
+              ctx.log("warn", `芙芙补给源[友情召唤]：${fr.reason ?? "skipped"}`);
+            } else {
+              ctx.fail(`芙芙补给源[友情召唤]未完成（${fr.outcome}）: ${fr.reason ?? "unknown"}`);
+            }
           } else if (src === "farm") {
             if (!opts.refillFarm)
               continue;
@@ -3726,11 +3875,29 @@ var flow_default = {
           } else if (src === "fp") {
             if (!opts.refillFpSummon)
               continue;
-            ctx.log("warn", "补给源[友情召唤]：当前版本尚未接入，跳过");
+            ctx.log("info", "补给源[友情召唤]：尝试友情池抽卡");
+            const fr = runFpSummonRefill(ctx, { confirmed: fpRefillConfirmed, times: fpRefillTimes });
+            if (fr.ok && fr.outcome === "drawn" && fr.draws > 0) {
+              ctx.log("info", `补给源[友情召唤]：抽卡完成 draws=${fr.draws}`);
+              supplied = true;
+            } else if (fr.outcome === "skipped") {
+              ctx.log("warn", `补给源[友情召唤]：${fr.reason ?? "skipped"}`);
+            } else {
+              ctx.fail(`补给源[友情召唤]未完成（${fr.outcome}）: ${fr.reason ?? "unknown"}`);
+            }
           } else if (src === "farm") {
             if (!opts.refillFarm)
               continue;
-            ctx.log("warn", "补给源[种火本]：当前版本尚未接入，跳过");
+            ctx.log("info", `补给源[种火本]：尝试刷种火本（难度=${emberFarmOpts.difficulty} 场数=${emberFarmOpts.runsPerRefill}）`);
+            const er = runEmberFarm(ctx, emberFarmOpts);
+            if (er.ok && er.outcome === "farmed" && er.runsDone > 0) {
+              ctx.log("info", `补给源[种火本]：完成 ${er.runsDone} 场`);
+              supplied = true;
+            } else if (er.outcome === "ap_empty" || er.outcome === "skipped") {
+              ctx.log("warn", `补给源[种火本]：${er.reason ?? er.outcome}`);
+            } else {
+              ctx.fail(`补给源[种火本]未完成（${er.outcome}）: ${er.reason ?? "unknown"}`);
+            }
           } else {
             ctx.log("warn", "未知补给源: " + src + "，跳过");
           }

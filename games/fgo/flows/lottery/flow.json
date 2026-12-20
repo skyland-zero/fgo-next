@@ -1,6 +1,6 @@
 {
-  "title": "搓丸子 / 无限池（TS）",
-  "description": "TS 驱动的活动奖池连抽流程（替代 native lottery / infinity-pool）：mode=single_pool 为手动进池后单箱连抽，mode=infinity_pool 为自动进池 + 抽空重置 + 多箱循环。亮像素门控直接走通用 ctx.countPixels；满盒安全停机（不自动领/卖）。",
+  "title": "无限池 / 活动奖池（TS）",
+  "description": "TS 驱动的活动奖池连抽流程（替代 native lottery / infinity-pool）：mode=single_pool 为手动进池后单箱连抽，mode=infinity_pool 为自动进池 + 抽空重置 + 多箱循环。仅活动池抽奖，不含概念礼装强化（搓丸子见 flow:craft_essence 骨架）。亮像素门控直接走通用 ctx.countPixels；满盒安全停机（不自动领/卖）。",
   "group": "日常行为",
   "options": [
     {

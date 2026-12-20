@@ -16,6 +16,8 @@ import type {
   NotifyRegisterBegin,
   NotifyRegisterPoll,
   NotifyStatus,
+  SchedulerJobUpsert,
+  SchedulerState,
   ServantCatalogItem,
   Status,
   TaskDef,
@@ -203,6 +205,50 @@ export function reloadTemplates(
     { templates: true },
     token,
   );
+}
+
+// ---------------------------------------------------------------- 定时排程
+
+/** 读取引擎级定时排程列表（scheduler.json）。 */
+export function fetchScheduler(
+  baseUrl: string = DEFAULT_BASE_URL,
+  token?: string,
+): Promise<SchedulerState> {
+  return getJson<SchedulerState>(baseUrl, "/api/scheduler", token);
+}
+
+/** 新增/更新计划任务；返回最新状态。 */
+export function upsertSchedulerJob(
+  job: SchedulerJobUpsert,
+  baseUrl: string = DEFAULT_BASE_URL,
+  token?: string,
+): Promise<SchedulerState> {
+  return postJson<SchedulerState>(baseUrl, "/api/scheduler/job", job, token);
+}
+
+export function deleteSchedulerJob(
+  id: string,
+  baseUrl: string = DEFAULT_BASE_URL,
+  token?: string,
+): Promise<{ ok: boolean }> {
+  return postJson<{ ok: boolean }>(baseUrl, "/api/scheduler/delete", { id }, token);
+}
+
+export function setSchedulerEnabled(
+  id: string,
+  enabled: boolean,
+  baseUrl: string = DEFAULT_BASE_URL,
+  token?: string,
+): Promise<{ ok: boolean }> {
+  return postJson<{ ok: boolean }>(baseUrl, "/api/scheduler/enable", { id, enabled }, token);
+}
+
+export function runSchedulerNow(
+  id: string,
+  baseUrl: string = DEFAULT_BASE_URL,
+  token?: string,
+): Promise<{ ok: boolean }> {
+  return postJson<{ ok: boolean }>(baseUrl, "/api/scheduler/run", { id }, token);
 }
 
 // ---------------------------------------------------------------- 编队 / 目录

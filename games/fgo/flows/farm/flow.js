@@ -46,6 +46,383 @@ __export(exports_flow, {
 });
 module.exports = __toCommonJS(exports_flow);
 
+// games/fgo/flows/_shared/bond_stop.ts
+function parseBondStopMode(v) {
+  if (v === "all" || v === "slots" || v === "off")
+    return v;
+  return "off";
+}
+function parseBondStopSlots(v) {
+  const out = [];
+  const push = (n) => {
+    const x = Math.trunc(n);
+    if (Number.isFinite(x) && x >= 1 && x <= 6 && out.indexOf(x) < 0)
+      out.push(x);
+  };
+  if (typeof v === "number") {
+    push(v);
+  } else if (typeof v === "string") {
+    for (const part of v.split(/[^0-9]+/)) {
+      if (part.length > 0)
+        push(Number(part));
+    }
+  } else if (Array.isArray(v)) {
+    for (const item of v) {
+      if (typeof item === "number" || typeof item === "string")
+        push(Number(item));
+    }
+  }
+  out.sort((a, b) => a - b);
+  return out;
+}
+function decideBondObservation(obs) {
+  if (obs.targetColumns !== "all" && obs.targetColumns.length === 0) {
+    return { action: "error", pendingRecheck: obs.pendingRecheck, reason: "no_target_columns" };
+  }
+  const isTarget = (col) => obs.targetColumns === "all" || obs.targetColumns.indexOf(col) >= 0;
+  if (obs.page === "normal") {
+    const hit = obs.maxColumns.filter(isTarget);
+    if (hit.length > 0) {
+      return { action: "stop_max", pendingRecheck: false, reason: `max_columns:${hit.join(",")}` };
+    }
+    return {
+      action: obs.pendingRecheck ? "resolved_no_max" : "continue",
+      pendingRecheck: false,
+      reason: "bond_page_no_target_max"
+    };
+  }
+  if (obs.page === "level_up") {
+    if (obs.hasMoreBattles) {
+      return { action: "defer_recheck", pendingRecheck: true, reason: "level_up_occluded_defer" };
+    }
+    return { action: "final_skip", pendingRecheck: false, reason: "level_up_final_battle" };
+  }
+  return { action: "continue", pendingRecheck: obs.pendingRecheck, reason: "not_bond_result_page" };
+}
+var BOND_STOP_TMPL = {
+  pageTitle: "bond_stop/page_title",
+  levelUpTitle: "bond_stop/level_up_title",
+  maxBadge: "bond_stop/max_badge"
+};
+var BOND_STOP_ROI = {
+  pageTitle: { x: 0, y: 0, w: 640, h: 140 },
+  levelUpTitle: { x: 640, y: 0, w: 640, h: 220 },
+  maxBadgeRow: { x: 80, y: 540, w: 1120, h: 160 }
+};
+var BOND_STOP_TH = {
+  ui: 0.08,
+  maxBadge: 0.08
+};
+function probeBondStopTemplates(ctx) {
+  try {
+    ctx.refresh();
+    ctx.match(BOND_STOP_TMPL.pageTitle, BOND_STOP_TH.ui, BOND_STOP_ROI.pageTitle);
+    ctx.match(BOND_STOP_TMPL.levelUpTitle, BOND_STOP_TH.ui, BOND_STOP_ROI.levelUpTitle);
+    ctx.match(BOND_STOP_TMPL.maxBadge, BOND_STOP_TH.maxBadge, BOND_STOP_ROI.maxBadgeRow);
+    return null;
+  } catch (e) {
+    return String(e);
+  }
+}
+function createBondStopGuard(opts) {
+  if (opts.mode === "off")
+    return;
+  if (opts.mode === "slots" && (!opts.targetSettlementColumns || opts.targetSettlementColumns.length === 0)) {
+    return (_ctx) => {
+      throw new Error("bond_stop: 指定号位模式尚缺编队槽位映射/结算栏位定位（骨架待实机校准），fail-closed");
+    };
+  }
+  const target = opts.mode === "all" ? "all" : opts.targetSettlementColumns ?? [];
+  const windowMs = Math.max(0, opts.observationWindowMs ?? 4000);
+  let probed = false;
+  let pendingRecheck = false;
+  let observedKey = -1;
+  let maxReportedKey = -1;
+  return (ctx) => {
+    if (!probed) {
+      const missing = probeBondStopTemplates(ctx);
+      if (missing) {
+        throw new Error("bond_stop: 羁绊结算模板缺失/未校准（bond_stop/*），fail-closed: " + missing);
+      }
+      probed = true;
+    }
+    const isNormal = () => ctx.match(BOND_STOP_TMPL.pageTitle, BOND_STOP_TH.ui, BOND_STOP_ROI.pageTitle) !== null;
+    const isLevelUp = () => ctx.match(BOND_STOP_TMPL.levelUpTitle, BOND_STOP_TH.ui, BOND_STOP_ROI.levelUpTitle) !== null;
+    const readMaxColumns = () => {
+      const hits = ctx.matchAll(BOND_STOP_TMPL.maxBadge, BOND_STOP_TH.maxBadge, BOND_STOP_ROI.maxBadgeRow, 8);
+      if (hits.length === 0)
+        return [];
+      if (target === "all")
+        return hits.map((_h, i) => i + 1);
+      throw new Error("bond_stop: 指定号位的结算栏位几何尚未实机校准，fail-closed");
+    };
+    const key = opts.battleKey();
+    let page = isNormal() ? "normal" : isLevelUp() ? "level_up" : "other";
+    if (page === "other")
+      return "continue";
+    const handleMax = (columns, reason) => {
+      if (opts.onTargetMax) {
+        if (maxReportedKey === key)
+          return "continue";
+        maxReportedKey = key;
+        const cont = opts.onTargetMax(ctx, { columns, reason, battleKey: key });
+        if (cont) {
+          ctx.log("info", `bond_stop: 命中目标满羁绊（${reason}），已记录事件并交外层处理`);
+          return "continue";
+        }
+      }
+      ctx.log("info", `bond_stop: 命中目标满羁绊（${reason}），停止任务并保留现场`);
+      return "stop";
+    };
+    if (page === "normal") {
+      if (observedKey === key) {
+        const cols = readMaxColumns();
+        const dec = decideBondObservation({
+          page: "normal",
+          maxColumns: cols,
+          targetColumns: target,
+          hasMoreBattles: opts.hasMoreBattles(),
+          pendingRecheck
+        });
+        pendingRecheck = dec.pendingRecheck;
+        return dec.action === "stop_max" ? handleMax(cols, dec.reason) : "continue";
+      }
+      const start = Date.now();
+      let sawUpgrade = false;
+      for (;; ) {
+        if (isNormal()) {
+          const cols = readMaxColumns();
+          const dec = decideBondObservation({
+            page: "normal",
+            maxColumns: cols,
+            targetColumns: target,
+            hasMoreBattles: opts.hasMoreBattles(),
+            pendingRecheck
+          });
+          if (dec.action === "stop_max") {
+            observedKey = key;
+            pendingRecheck = false;
+            return handleMax(cols, dec.reason);
+          }
+        } else if (isLevelUp()) {
+          sawUpgrade = true;
+        } else {
+          break;
+        }
+        if (Date.now() - start >= windowMs)
+          break;
+        if (ctx.cancelled())
+          return "continue";
+        ctx.sleep(280);
+        ctx.refresh();
+      }
+      observedKey = key;
+      const dec = decideBondObservation({
+        page: sawUpgrade ? "level_up" : "normal",
+        maxColumns: [],
+        targetColumns: target,
+        hasMoreBattles: opts.hasMoreBattles(),
+        pendingRecheck
+      });
+      pendingRecheck = dec.pendingRecheck;
+      if (dec.action === "defer_recheck") {
+        ctx.log("info", "bond_stop: 羁绊升级提示遮挡目标栏位，本场放行并在下一场结算复核");
+      } else if (dec.action === "final_skip") {
+        ctx.log("info", "bond_stop: 末场羁绊升级提示遮挡，不额外加场，正常完成结算");
+      }
+      return "continue";
+    }
+    const dec = decideBondObservation({
+      page: "level_up",
+      maxColumns: [],
+      targetColumns: target,
+      hasMoreBattles: opts.hasMoreBattles(),
+      pendingRecheck
+    });
+    pendingRecheck = dec.pendingRecheck;
+    ctx.log("info", `bond_stop: ${dec.reason} pendingRecheck=${pendingRecheck}`);
+    return "continue";
+  };
+}
+
+// games/fgo/flows/_shared/settlement_report.ts
+function createEmptySettlementStats() {
+  return { version: 1, battles: 0, totals: {} };
+}
+function normalizeName(raw) {
+  return raw.replace(/[×xX*]\s*\d+\s*$/g, "").replace(/\s+/g, " ").trim();
+}
+function parseDropLines(lines) {
+  const out = [];
+  const byName = {};
+  for (const raw of lines) {
+    const s = raw.replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 65296 + 48)).trim();
+    if (!s)
+      continue;
+    if (/合计|总计|报酬|获得|战利品|经验|羁绊|QP/i.test(s))
+      continue;
+    let m = s.match(/^(.+?)\s*[×xX*]\s*(\d{1,5})$/);
+    if (!m)
+      m = s.match(/^(.+?)\s+(\d{1,5})$/);
+    if (!m)
+      continue;
+    let name = m[1].replace(/\s+/g, " ").trim();
+    name = normalizeName(name);
+    const count = Number.parseInt(m[2], 10);
+    if (!name || name.length > 24 || !Number.isFinite(count) || count <= 0 || count > 9999)
+      continue;
+    if (byName[name] === undefined) {
+      byName[name] = 0;
+      out.push({ name, count: 0 });
+    }
+    byName[name] += count;
+  }
+  return out.map((e) => ({ name: e.name, count: byName[e.name] }));
+}
+function parseDropStopRules(text) {
+  const rules = [];
+  const errors = [];
+  const parts = text.split(/[\n,，;；]+/).map((s) => s.trim()).filter((s) => s.length > 0);
+  for (const part of parts) {
+    const m = part.match(/^(.+?)\s*(?:>=|≥|:)\s*(\d{1,5})$/);
+    if (!m) {
+      errors.push(`非法掉落规则: ${part}`);
+      continue;
+    }
+    const name = m[1].trim();
+    const minCount = Number.parseInt(m[2], 10);
+    if (!name || !Number.isFinite(minCount) || minCount <= 0) {
+      errors.push(`掉落规则数量必须为正整数: ${part}`);
+      continue;
+    }
+    if (rules.some((r) => r.name === name)) {
+      errors.push(`掉落规则重复: ${name}`);
+      continue;
+    }
+    rules.push({ name, minCount });
+  }
+  return { rules, errors };
+}
+function evaluateDropStop(totals, rules) {
+  const matched = [];
+  for (const rule of rules) {
+    const cur = totals[rule.name] ?? 0;
+    if (cur >= rule.minCount)
+      matched.push(`${rule.name}>=${rule.minCount}(当前${cur})`);
+  }
+  return { stop: matched.length > 0, matched };
+}
+function normalizeSettlementStats(raw) {
+  if (!raw || typeof raw !== "object")
+    return createEmptySettlementStats();
+  const o = raw;
+  const battles = typeof o.battles === "number" && Number.isFinite(o.battles) && o.battles > 0 ? Math.trunc(o.battles) : 0;
+  const totals = {};
+  if (o.totals && typeof o.totals === "object") {
+    for (const k of Object.keys(o.totals)) {
+      const v = o.totals[k];
+      if (typeof v === "number" && Number.isFinite(v) && v > 0)
+        totals[k] = Math.trunc(v);
+    }
+  }
+  return {
+    version: 1,
+    battles,
+    totals,
+    updatedAt: typeof o.updatedAt === "string" ? o.updatedAt : undefined
+  };
+}
+function mergeSettlementReport(stats, items, updatedAt) {
+  const totals = { ...stats.totals };
+  for (const item of items) {
+    if (item.count <= 0)
+      continue;
+    totals[item.name] = (totals[item.name] ?? 0) + item.count;
+  }
+  return { version: 1, battles: stats.battles + 1, totals, updatedAt };
+}
+
+// games/fgo/flows/_shared/drop_tracker.ts
+var SETTLEMENT_STATS_FILE = "settlement_stats.json";
+var DROP_TRACKER_TMPL = {
+  lootTitle: "settle/loot_title",
+  gridAnchor: "drop_tracker/grid_anchor"
+};
+var DROP_TRACKER_ROI = {
+  lootTitle: { x: 0, y: 20, w: 900, h: 100 },
+  lootGrid: { x: 80, y: 120, w: 1120, h: 470 },
+  full: { x: 0, y: 0, w: 1280, h: 720 }
+};
+var DROP_TRACKER_TH = {
+  ui: 0.15,
+  anchor: 0.08
+};
+function probeDropTrackerTemplates(ctx) {
+  try {
+    ctx.refresh();
+    ctx.match(DROP_TRACKER_TMPL.lootTitle, DROP_TRACKER_TH.ui, DROP_TRACKER_ROI.lootTitle);
+    ctx.match(DROP_TRACKER_TMPL.gridAnchor, DROP_TRACKER_TH.anchor, DROP_TRACKER_ROI.full);
+    return null;
+  } catch (e) {
+    return String(e);
+  }
+}
+function loadStats(ctx, file) {
+  const raw = ctx.readData(file);
+  if (!raw)
+    return createEmptySettlementStats();
+  try {
+    return normalizeSettlementStats(JSON.parse(raw));
+  } catch (_e) {
+    return createEmptySettlementStats();
+  }
+}
+function createDropTrackerGuard(opts) {
+  const enabled = opts.recordStats || opts.rules.length > 0;
+  const statsFile = opts.statsFile ?? SETTLEMENT_STATS_FILE;
+  let lastRecordedKey = -1;
+  let stopReason = null;
+  let lastItems = [];
+  let lastStats = null;
+  let localTotals = {};
+  const getState = () => ({ stopReason, lastItems, lastStats });
+  if (!enabled) {
+    return { guard: undefined, getState };
+  }
+  const guard = (ctx) => {
+    if (stopReason)
+      return "stop";
+    if (ctx.match(DROP_TRACKER_TMPL.lootTitle, DROP_TRACKER_TH.ui, DROP_TRACKER_ROI.lootTitle) === null) {
+      return "continue";
+    }
+    const key = opts.battleKey();
+    if (lastRecordedKey === key)
+      return "continue";
+    ctx.match(DROP_TRACKER_TMPL.gridAnchor, DROP_TRACKER_TH.anchor, DROP_TRACKER_ROI.full);
+    const rawLines = ctx.ocrLines(DROP_TRACKER_ROI.lootGrid).map((l) => l.text);
+    const items = parseDropLines(rawLines);
+    lastItems = items;
+    lastRecordedKey = key;
+    let stats = loadStats(ctx, statsFile);
+    if (opts.recordStats) {
+      stats = mergeSettlementReport(stats, items, new Date().toISOString());
+      ctx.writeData(statsFile, JSON.stringify(stats));
+      lastStats = stats;
+    }
+    for (const it of items) {
+      localTotals[it.name] = (localTotals[it.name] ?? 0) + it.count;
+    }
+    const ev = evaluateDropStop(localTotals, opts.rules);
+    if (ev.stop) {
+      stopReason = ev.matched.join(", ");
+      ctx.log("info", `drop_tracker: 达到掉落停止规则: ${stopReason}（本场 ${items.length} 条掉落，保留现场）`);
+      return "stop";
+    }
+    return "continue";
+  };
+  return { guard, getState };
+}
+
 // games/fgo/flows/_shared/opts.ts
 function asInt(v, def) {
   if (typeof v === "number" && isFinite(v))
@@ -73,6 +450,11 @@ function asBool(v, def) {
 }
 function asStr(v, def) {
   return typeof v === "string" ? v : def;
+}
+function asEnum(v, allowed, def) {
+  if (typeof v === "string" && allowed.indexOf(v) >= 0)
+    return v;
+  return def;
 }
 
 // games/fgo/flows/_shared/list_scale.ts
@@ -752,13 +1134,17 @@ function advanceSettlement(ctx, opts) {
     ctx.refresh();
     if (opts.isDonePage(ctx)) {
       ctx.log("info", "结算完成，已确认回到" + doneLabel);
-      return;
+      return "done";
     }
     if (opts.detectUnexpectedScreen) {
       const unexpected = opts.detectUnexpectedScreen(ctx);
       if (unexpected) {
         throw new Error("战后结算过程中出现非结算界面: " + unexpected + "（fail-closed 保留现场）");
       }
+    }
+    if (opts.beforeAdvance && opts.beforeAdvance(ctx) === "stop") {
+      ctx.log("info", "结算推进被流程守卫停止（保留现场，不继续点击）");
+      return "stopped";
     }
     const rewardBanner = ctx.match("settle/skill_power_up_title", SETTLE_TH.skillPowerTitle, SETTLE_ROI.skillPowerTitle);
     if (rewardBanner) {
@@ -991,6 +1377,7 @@ function runQuestBattleTS(ctx, opts) {
   let refreshes = 0;
   let forcedNpc = opts.forceNpc === true;
   let formationApplied = false;
+  let beforeBattleDone = false;
   let beginTaps = 0;
   const deadline = Date.now() + timeoutMs;
   const isNonSettle = (c) => isSupportPage(c) || onFormationConfirmPage(c) || isBattlePage(c);
@@ -1049,6 +1436,16 @@ function runQuestBattleTS(ctx, opts) {
         }
         formationApplied = true;
         ctx.refresh();
+      }
+      if (!beforeBattleDone) {
+        if (opts.beforeBattleStart) {
+          if (!opts.beforeBattleStart(ctx)) {
+            ctx.log("error", "quest_prep: 战前钩子失败，停机保留现场");
+            return { outcome: "failed", applesLeft, forcedNpc };
+          }
+          ctx.refresh();
+        }
+        beforeBattleDone = true;
       }
       const begin = ctx.match("battlebegin", 0.05, START_RECT);
       if (begin) {
@@ -1122,6 +1519,150 @@ function isMainInterface(ctx) {
   return true;
 }
 
+// games/fgo/flows/_shared/teapot.ts
+var TEAPOT_MODES = ["skip", "use", "avoid"];
+function parseTeapotMode(v) {
+  return asEnum(v, TEAPOT_MODES, "skip");
+}
+var TEAPOT_TMPL = {
+  barOn: "teapot/bar_toggle_on",
+  barOff: "teapot/bar_toggle_off",
+  emptyBar: "teapot/empty_auto_items",
+  popupTitle: "teapot/popup_title",
+  switchOn: "teapot/switch_on",
+  switchOff: "teapot/switch_off",
+  popupClose: "teapot/popup_close"
+};
+var TEAPOT_ROI = {
+  autoItems: { x: 750, y: 640, w: 185, h: 77 },
+  full: { x: 0, y: 0, w: 1280, h: 720 }
+};
+var TEAPOT_TH = {
+  ui: 0.08
+};
+var confirmedTarget = null;
+function tryMatch(ctx, name, th, roi) {
+  try {
+    return { ok: true, hit: ctx.match(name, th, roi) };
+  } catch (_e) {
+    return { ok: false, hit: null };
+  }
+}
+function probeTemplates(ctx) {
+  const checks = [
+    { name: TEAPOT_TMPL.barOn, roi: TEAPOT_ROI.autoItems },
+    { name: TEAPOT_TMPL.barOff, roi: TEAPOT_ROI.autoItems },
+    { name: TEAPOT_TMPL.emptyBar, roi: TEAPOT_ROI.autoItems },
+    { name: TEAPOT_TMPL.popupTitle, roi: TEAPOT_ROI.full },
+    { name: TEAPOT_TMPL.switchOn, roi: TEAPOT_ROI.full },
+    { name: TEAPOT_TMPL.switchOff, roi: TEAPOT_ROI.full },
+    { name: TEAPOT_TMPL.popupClose, roi: TEAPOT_ROI.full }
+  ];
+  for (const c of checks) {
+    const p = tryMatch(ctx, c.name, TEAPOT_TH.ui, c.roi);
+    if (!p.ok)
+      return `templates_pending: ${c.name}`;
+  }
+  return null;
+}
+function closePopup(ctx) {
+  const close = tryMatch(ctx, TEAPOT_TMPL.popupClose, TEAPOT_TH.ui, TEAPOT_ROI.full);
+  if (!close.ok || !close.hit)
+    return false;
+  ctx.tapHit(close.hit);
+  ctx.sleep(350);
+  return true;
+}
+function ensureTeapotForBattle(ctx, mode) {
+  if (mode === "skip")
+    return { ok: true, outcome: "skipped" };
+  if (confirmedTarget === mode)
+    return { ok: true, outcome: "already" };
+  try {
+    ctx.refresh();
+  } catch (e) {
+    return { ok: false, outcome: "failed", reason: `refresh_failed: ${String(e)}` };
+  }
+  const missing = probeTemplates(ctx);
+  if (missing) {
+    return { ok: false, outcome: "failed", reason: missing };
+  }
+  const barOn = ctx.match(TEAPOT_TMPL.barOn, TEAPOT_TH.ui, TEAPOT_ROI.autoItems);
+  const barOff = ctx.match(TEAPOT_TMPL.barOff, TEAPOT_TH.ui, TEAPOT_ROI.autoItems);
+  if (!barOn && !barOff) {
+    if (ctx.match(TEAPOT_TMPL.emptyBar, TEAPOT_TH.ui, TEAPOT_ROI.autoItems)) {
+      ctx.log("info", "teapot: 当前关卡无自动道具栏，跳过茶壶设置");
+      return { ok: true, outcome: "empty_bar" };
+    }
+    return { ok: false, outcome: "failed", reason: "unknown_auto_item_bar" };
+  }
+  if (barOn && barOff) {
+    return { ok: false, outcome: "failed", reason: "conflict_bar_on_off" };
+  }
+  const wantOn = mode === "use";
+  const firstOn = barOn !== null;
+  if (firstOn === wantOn) {
+    confirmedTarget = mode;
+    return { ok: true, outcome: "already" };
+  }
+  const barHit = firstOn ? barOn : barOff;
+  if (!barHit)
+    return { ok: false, outcome: "failed", reason: "bar_hit_missing" };
+  ctx.tapHit(barHit);
+  ctx.sleep(450);
+  ctx.refresh();
+  const popupTitle = ctx.match(TEAPOT_TMPL.popupTitle, TEAPOT_TH.ui, TEAPOT_ROI.full);
+  if (popupTitle) {
+    const swOn = tryMatch(ctx, TEAPOT_TMPL.switchOn, TEAPOT_TH.ui, TEAPOT_ROI.full);
+    const swOff = tryMatch(ctx, TEAPOT_TMPL.switchOff, TEAPOT_TH.ui, TEAPOT_ROI.full);
+    if (!swOn.ok || !swOff.ok) {
+      closePopup(ctx);
+      return { ok: false, outcome: "failed", reason: "templates_pending: teapot/switch_*" };
+    }
+    if (swOn.hit && swOff.hit) {
+      closePopup(ctx);
+      return { ok: false, outcome: "failed", reason: "conflict_switch_on_off" };
+    }
+    if (!swOn.hit && !swOff.hit) {
+      closePopup(ctx);
+      return { ok: false, outcome: "failed", reason: "teapot_switch_missing" };
+    }
+    const swIsOn = swOn.hit !== null;
+    if (swIsOn !== wantOn) {
+      const swHit = swIsOn ? swOn.hit : swOff.hit;
+      if (!swHit) {
+        closePopup(ctx);
+        return { ok: false, outcome: "failed", reason: "switch_hit_missing" };
+      }
+      ctx.tapHit(swHit);
+      ctx.sleep(450);
+      ctx.refresh();
+      const reOn = ctx.match(TEAPOT_TMPL.switchOn, TEAPOT_TH.ui, TEAPOT_ROI.full);
+      const reOff = ctx.match(TEAPOT_TMPL.switchOff, TEAPOT_TH.ui, TEAPOT_ROI.full);
+      if (reOn !== null === (reOff !== null) || reOn !== null !== wantOn) {
+        closePopup(ctx);
+        return { ok: false, outcome: "failed", reason: "switch_verify_failed" };
+      }
+    }
+    if (!closePopup(ctx)) {
+      return { ok: false, outcome: "failed", reason: "popup_close_missing" };
+    }
+    ctx.sleep(350);
+    ctx.refresh();
+  }
+  const verifyOn = ctx.match(TEAPOT_TMPL.barOn, TEAPOT_TH.ui, TEAPOT_ROI.autoItems);
+  const verifyOff = ctx.match(TEAPOT_TMPL.barOff, TEAPOT_TH.ui, TEAPOT_ROI.autoItems);
+  if (verifyOn !== null === (verifyOff !== null)) {
+    return { ok: false, outcome: "failed", reason: "bar_verify_conflict" };
+  }
+  const finalOn = verifyOn !== null;
+  if (finalOn !== wantOn) {
+    return { ok: false, outcome: "failed", reason: "bar_verify_failed" };
+  }
+  confirmedTarget = mode;
+  return { ok: true, outcome: "changed" };
+}
+
 // games/fgo/flows/farm/flow.ts
 var SUPPORT_HEADER_ROI2 = { x: 900, y: 0, w: 380, h: 95 };
 var ATTACK_ROI2 = { x: 1155, y: 635, w: 55, h: 47 };
@@ -1145,8 +1686,57 @@ var flow = {
     const formationId = asStr(ctx.options.formation_id, "1");
     const formationFallbackAuto = asBool(ctx.options.formation_fallback_auto, false);
     const formationFallbackBuiltin = asBool(ctx.options.formation_fallback_builtin, false);
+    const teapotMode = parseTeapotMode(ctx.options.teapot);
+    const bondStopMode = parseBondStopMode(ctx.options.bond_stop);
+    const bondStopSlots = parseBondStopSlots(ctx.options.bond_stop_slots);
+    const recordStats = asBool(ctx.options.record_stats, false);
+    const dropRuleText = asStr(ctx.options.drop_stop_rules, "");
+    const dropRuleParsed = parseDropStopRules(dropRuleText);
+    if (dropRuleParsed.errors.length > 0) {
+      ctx.fail(`flow:farm drop_stop_rules 配置错误: ${dropRuleParsed.errors.join("; ")}`);
+    }
+    const dropRules = dropRuleParsed.rules;
+    const dropTrackingEnabled = recordStats || dropRules.length > 0;
+    if (bondStopMode === "slots") {
+      ctx.log("warn", `flow:farm bond_stop=slots 请求号位 [${bondStopSlots.join(",")}]，编队槽位采集/结算栏位几何待实机校准`);
+      ctx.fail("flow:farm bond_stop=slots 骨架尚未接入编队槽位映射与结算栏位定位；当前请使用 bond_stop=all 或 off");
+    }
+    if (bondStopMode !== "off") {
+      const missing = probeBondStopTemplates(ctx);
+      if (missing) {
+        ctx.fail(`flow:farm bond_stop=${bondStopMode} 模板未就绪（bond_stop/* 待实机采集，fail-closed）: ${missing}`);
+      }
+    }
+    if (dropTrackingEnabled) {
+      const missingDrop = probeDropTrackerTemplates(ctx);
+      if (missingDrop) {
+        ctx.fail(`flow:farm 结算统计/掉落停模板未就绪（drop_tracker/* 待实机采集，fail-closed）: ${missingDrop}`);
+      }
+    }
     let done = 0;
-    ctx.log("info", `flow:farm 启动 times=${times} strategy=${strategy} profile=${battleProfile} apples=${applesLeft}`);
+    const beforeBattleStart = teapotMode === "skip" ? undefined : (c) => {
+      const tp = ensureTeapotForBattle(c, teapotMode);
+      if (!tp.ok) {
+        c.log("error", `flow:farm 茶壶检查失败 outcome=${tp.outcome} reason=${tp.reason ?? "unknown"}，停机保留现场`);
+        return false;
+      }
+      c.log("info", `flow:farm 茶壶检查通过 outcome=${tp.outcome}`);
+      return true;
+    };
+    const bondGuard = createBondStopGuard({
+      mode: bondStopMode,
+      targetSettlementColumns: bondStopSlots.length > 0 ? bondStopSlots : undefined,
+      hasMoreBattles: () => times === 0 || done < times,
+      battleKey: () => done
+    });
+    const tracker = createDropTrackerGuard({
+      recordStats,
+      rules: dropRules,
+      battleKey: () => done
+    });
+    const dropGuard = tracker.guard;
+    const settleGuard = bondGuard && dropGuard ? (c) => bondGuard(c) === "stop" ? "stop" : dropGuard(c) : bondGuard ?? dropGuard;
+    ctx.log("info", `flow:farm 启动 times=${times} strategy=${strategy} profile=${battleProfile} apples=${applesLeft} teapot=${teapotMode} bond_stop=${bondStopMode} record_stats=${recordStats} drop_rules=${dropRules.map((r) => `${r.name}>=${r.minCount}`).join(",") || "(none)"}`);
     while (!ctx.cancelled() && (times === 0 || done < times)) {
       const br = runQuestBattleTS(ctx, {
         questTitle,
@@ -1163,7 +1753,8 @@ var flow = {
         formationMode,
         formationId,
         formationFallbackAuto,
-        formationFallbackBuiltin
+        formationFallbackBuiltin,
+        beforeBattleStart
       });
       applesLeft = br.applesLeft;
       if (br.outcome === "ap_empty") {
@@ -1176,12 +1767,22 @@ var flow = {
         ctx.fail(`flow:farm 第 ${done + 1} 场战前准备/战斗未完成: ${br.outcome}`);
       }
       done++;
-      advanceSettlement(ctx, {
+      const settleRes = advanceSettlement(ctx, {
         timeoutMs: settleMs,
         doneLabel: "主界面/关卡界面/助战界面",
         isDonePage: (c) => isMainInterface(c) || c.match("map/quest_enter", 0.04, QUEST_ENTER_ROI) !== null || c.match("support/header_select", 0.08, SUPPORT_HEADER_ROI2) !== null,
-        isNonSettlePage: (c) => isMainInterface(c) || c.match("support/header_select", 0.08, SUPPORT_HEADER_ROI2) !== null || c.match("attack", 0.05, ATTACK_ROI2) !== null
+        isNonSettlePage: (c) => isMainInterface(c) || c.match("support/header_select", 0.08, SUPPORT_HEADER_ROI2) !== null || c.match("attack", 0.05, ATTACK_ROI2) !== null,
+        beforeAdvance: settleGuard
       });
+      if (settleRes === "stopped") {
+        const dropStop = tracker.getState().stopReason;
+        if (dropStop) {
+          ctx.log("info", `flow:farm 掉落计数停触发（${dropStop}），已完成 ${done} 场后停止并保留现场`);
+        } else {
+          ctx.log("info", `flow:farm 满羁绊停触发，已完成 ${done} 场后停止并保留现场`);
+        }
+        break;
+      }
       ctx.log("info", `flow:farm 已完成 ${done}${times > 0 ? `/${times}` : ""} 场`);
     }
   }

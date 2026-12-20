@@ -1,4 +1,4 @@
-import { Text, View } from "nsh";
+import { Scroll, Text, View } from "nsh";
 import {
   applyColorScheme,
   backendBaseUrl,
@@ -13,6 +13,7 @@ import {
   type ColorSchemePref,
 } from "../store";
 import { NotifySettings } from "./NotifySettings";
+import { SchedulerSettings } from "./SchedulerSettings";
 import {
   ActionButton,
   CardPanel,
@@ -55,7 +56,7 @@ export function SettingsDialog() {
         />
       </View>
 
-      <View class="p-3.5 gap-3">
+      <Scroll scrollbar={false} class="max-h-[520px]" contentClass="p-3.5 gap-3">
         {/* 外观与散光护眼设置 */}
         <View class="gap-2">
           <Text class="text-[11.5px] font-normal text-muted-foreground">
@@ -137,6 +138,9 @@ export function SettingsDialog() {
         {/* 飞书通知（可插拔渠道） */}
         <NotifySettings />
 
+        {/* 引擎级定时排程 */}
+        <SchedulerSettings />
+
         {/* 本地缓存管理 */}
         <View class="flex-row items-center justify-between pt-2 border-t border-border">
           <Text class="text-[12.5px] text-muted-foreground">
@@ -150,7 +154,7 @@ export function SettingsDialog() {
             onPress={() => resetAllCache()}
           />
         </View>
-      </View>
+      </Scroll>
     </CenteredDialog>
   );
 }

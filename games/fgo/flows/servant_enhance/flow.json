@@ -100,15 +100,64 @@
     },
     {
       "key": "refill_fp_summon",
-      "label": "狗粮不足时去友情召唤",
+      "label": "狗粮不足时去友情召唤(需 confirm_paid_fp)",
       "type": "bool",
       "default": "false"
     },
     {
-      "key": "refill_farm",
-      "label": "狗粮不足时去刷种火本",
+      "key": "confirm_paid_fp",
+      "label": "允许消耗友情点抽卡(友情召唤补给)",
       "type": "bool",
       "default": "false"
+    },
+    {
+      "key": "refill_fp_times",
+      "label": "单次友情召唤补给抽卡次数",
+      "type": "number",
+      "default": "1"
+    },
+    {
+      "key": "refill_farm",
+      "label": "狗粮不足时去刷种火本(ember_loop 模板待采集)",
+      "type": "bool",
+      "default": "false"
+    },
+    {
+      "key": "ember_difficulty",
+      "label": "种火本难度",
+      "type": "select",
+      "default": "extreme",
+      "choices": ["extreme", "super", "senior", "intermediate", "beginner"]
+    },
+    {
+      "key": "ember_runs_per_refill",
+      "label": "单次补给刷种火本场数",
+      "type": "number",
+      "default": "1"
+    },
+    {
+      "key": "ember_allow_apples",
+      "label": "种火补给是否允许吃苹果",
+      "type": "bool",
+      "default": "false"
+    },
+    {
+      "key": "ember_apples",
+      "label": "种火补给可用苹果数",
+      "type": "number",
+      "default": "0"
+    },
+    {
+      "key": "ember_apple_kind",
+      "label": "种火补给苹果种类(0金 1银 2铜 3蓝 4彩)",
+      "type": "number",
+      "default": "0"
+    },
+    {
+      "key": "ember_max_ap_budget",
+      "label": "单次种火补给最多等效 AP(0=不限)",
+      "type": "number",
+      "default": "0"
     },
     {
       "key": "refill_order",
@@ -230,7 +279,9 @@
       "后退按钮",
       "settle/",
       "summon/",
-      "archive/"
+      "archive/",
+      "chaldea_gate/",
+      "ember_loop/"
     ],
     "native_tasks": [
       "fgo.servant-locate",

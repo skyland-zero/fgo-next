@@ -1,0 +1,73 @@
+{
+  "title": "0 AP 自由本多章连清（TS 骨架）",
+  "description": "TS 骨架：按章节顺序连清 0 AP 自由本（离线表来自 mission_data FREE_QUESTS），维护 first_clear_ledger.json 首通台账；进本前强制 0 AP 硬门控，非 0 跳过、连续 3 次非 0 暂停；战斗走 _shared/quest_prep.ts 调用 Zig fgo.battle-once，战后 _shared/settle.ts。缺 free_clear/ 模板或地图/0 AP 适配未校准时 fail-closed；dry_run=true 可只校验队列/台账不点击。",
+  "group": "战斗相关",
+  "options": [
+    { "key": "chapters", "label": "章节筛选(all 或逗号分隔键如 2-0,2-1)", "type": "text", "default": "all" },
+    { "key": "max_battles", "label": "最多完成关卡数(0=不限)", "type": "number", "default": "10" },
+    { "key": "max_consecutive_nonzero_ap", "label": "连续非0AP暂停阈值", "type": "number", "default": "3" },
+    { "key": "dry_run", "label": "仅规划不导航/不战斗", "type": "bool", "default": "false" },
+    { "key": "max_turn", "label": "单场回合上限", "type": "number", "default": "40" },
+    { "key": "settle_ms", "label": "结算等待(ms)", "type": "number", "default": "60000" },
+    { "key": "strategy", "label": "回合策略", "type": "select", "default": "auto", "choices": ["auto", "smart", "classic", "cards"] },
+    { "key": "battle_profile", "label": "战斗风格", "type": "select", "default": "fast", "choices": ["fast", "safe"] },
+    { "key": "config", "label": "策略包目录(空=默认)", "type": "text", "default": "" },
+    { "key": "plan", "label": "操作序列 plan 文件", "type": "text", "default": "" },
+    { "key": "battle_preset", "label": "打法预设", "type": "text", "default": "" },
+    { "key": "formation_mode", "label": "编队方式", "type": "select", "default": "smart", "choices": ["", "specified", "smart", "auto", "builtin"] },
+    { "key": "formation_id", "label": "指定/回退编队", "type": "text", "default": "1" },
+    { "key": "formation_fallback_auto", "label": "回退自动编队", "type": "bool", "default": "false" },
+    { "key": "formation_fallback_builtin", "label": "回退游戏内置自动编队", "type": "bool", "default": "false" }
+  ],
+  "capabilities": {
+    "templates": [
+      "free_clear/",
+      "map/",
+      "scrollbar/",
+      "support/",
+      "bond_fill/",
+      "formation/",
+      "battle/slot_select_text",
+      "teamindex",
+      "inventory/",
+      "summon/back",
+      "battlebegin",
+      "attack",
+      "apempty",
+      "nofriend",
+      "settle/",
+      "popup/",
+      "enhance/",
+      "battle/是",
+      "cross",
+      "lottery/draw100_help_close_cn",
+      "menu",
+      "menu_cn",
+      "后退按钮",
+      "networkerror"
+    ],
+    "native_tasks": [
+      "fgo.atlas-locate",
+      "fgo.nav-query",
+      "fgo.support-locate",
+      "fgo.formation-read-slots",
+      "fgo.servant-locate",
+      "fgo.equip-locate",
+      "fgo.formation-cache",
+      "fgo.battle-once"
+    ],
+    "ocr": true,
+    "data": [
+      "first_clear_ledger.json",
+      "formations.json",
+      "servant_inventory.json",
+      "servant_inventory_equips.json"
+    ],
+    "limits": {
+      "memory_mb": 32,
+      "stack_kb": 256,
+      "max_run_ms": 3600000,
+      "checkpoint_bytes": 32768
+    }
+  }
+}

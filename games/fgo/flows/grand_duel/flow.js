@@ -416,13 +416,17 @@ function advanceSettlement(ctx, opts) {
     ctx.refresh();
     if (opts.isDonePage(ctx)) {
       ctx.log("info", "结算完成，已确认回到" + doneLabel);
-      return;
+      return "done";
     }
     if (opts.detectUnexpectedScreen) {
       const unexpected = opts.detectUnexpectedScreen(ctx);
       if (unexpected) {
         throw new Error("战后结算过程中出现非结算界面: " + unexpected + "（fail-closed 保留现场）");
       }
+    }
+    if (opts.beforeAdvance && opts.beforeAdvance(ctx) === "stop") {
+      ctx.log("info", "结算推进被流程守卫停止（保留现场，不继续点击）");
+      return "stopped";
     }
     const rewardBanner = ctx.match("settle/skill_power_up_title", SETTLE_TH.skillPowerTitle, SETTLE_ROI.skillPowerTitle);
     if (rewardBanner) {
@@ -1099,6 +1103,7 @@ function runQuestBattleTS(ctx, opts) {
   let refreshes = 0;
   let forcedNpc = opts.forceNpc === true;
   let formationApplied = false;
+  let beforeBattleDone = false;
   let beginTaps = 0;
   const deadline = Date.now() + timeoutMs;
   const isNonSettle = (c) => isSupportPage(c) || onFormationConfirmPage(c) || isBattlePage(c);
@@ -1157,6 +1162,16 @@ function runQuestBattleTS(ctx, opts) {
         }
         formationApplied = true;
         ctx.refresh();
+      }
+      if (!beforeBattleDone) {
+        if (opts.beforeBattleStart) {
+          if (!opts.beforeBattleStart(ctx)) {
+            ctx.log("error", "quest_prep: 战前钩子失败，停机保留现场");
+            return { outcome: "failed", applesLeft, forcedNpc };
+          }
+          ctx.refresh();
+        }
+        beforeBattleDone = true;
       }
       const begin = ctx.match("battlebegin", 0.05, START_RECT);
       if (begin) {

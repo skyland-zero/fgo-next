@@ -69,6 +69,10 @@ export function isSettleLike(ctx: FlowContext, isNonSettlePage: (c: FlowContext)
   return hasSettleTitle(ctx);
 }
 
+/** 结算推进结果：done = 正常回到目标页；stopped = 被 beforeAdvance 守卫主动停止（保留现场）。 */
+export type SettlementAdvanceResult = "done" | "stopped";
+export type SettlementGuard = (ctx: FlowContext) => "continue" | "stop";
+
 export interface AdvanceSettlementOptions {
   /** 返回 true 表示已回到目标页面（例如任务列表），立即结束结算推进。 */
   isDonePage: (ctx: FlowContext) => boolean;
@@ -76,6 +80,8 @@ export interface AdvanceSettlementOptions {
   isNonSettlePage: (ctx: FlowContext) => boolean;
   /** 可选：返回异常界面名（如 "support" / "battle"），命中时 fail-closed 抛错保留现场。 */
   detectUnexpectedScreen?: (ctx: FlowContext) => string | null;
+  /** 可选：每轮通用推进前调用；返回 "stop" 立即停止（不点击任何按钮），用于满羁绊停等守卫。 */
+  beforeAdvance?: SettlementGuard;
   timeoutMs?: number;
   maxIdleTicks?: number;
   doneLabel?: string;
@@ -86,7 +92,7 @@ export interface AdvanceSettlementOptions {
  * 优先级：强化插页标题 -> 连续出击关闭 -> 好友申请结束 -> 奖励弹窗关闭 ->
  * 底部点击提示 -> 战利品下一步 -> 牵绊/等级提升 -> 结算/报酬标题 -> 通用关闭/确认 -> 暗/白过场等待。
  */
-export function advanceSettlement(ctx: FlowContext, opts: AdvanceSettlementOptions): void {
+export function advanceSettlement(ctx: FlowContext, opts: AdvanceSettlementOptions): SettlementAdvanceResult {
   const timeoutMs = opts.timeoutMs ?? 90000;
   const maxIdleTicks = opts.maxIdleTicks ?? 160;
   const doneLabel = opts.doneLabel ?? "目标列表";
@@ -100,13 +106,17 @@ export function advanceSettlement(ctx: FlowContext, opts: AdvanceSettlementOptio
 
     if (opts.isDonePage(ctx)) {
       ctx.log("info", "结算完成，已确认回到" + doneLabel);
-      return;
+      return "done";
     }
     if (opts.detectUnexpectedScreen) {
       const unexpected = opts.detectUnexpectedScreen(ctx);
       if (unexpected) {
         throw new Error("战后结算过程中出现非结算界面: " + unexpected + "（fail-closed 保留现场）");
       }
+    }
+    if (opts.beforeAdvance && opts.beforeAdvance(ctx) === "stop") {
+      ctx.log("info", "结算推进被流程守卫停止（保留现场，不继续点击）");
+      return "stopped";
     }
 
     // 0) 技能强化奖励插页优先推进：避开 dialog_close 在该插页边缘阈值误命中。

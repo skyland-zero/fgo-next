@@ -19,6 +19,8 @@ const opencv_shim = @import("../vision/opencv_shim.zig");
 const context_mod = @import("context.zig");
 const perf_monitor_mod = @import("perf_monitor.zig");
 const perf_store_mod = @import("perf_store.zig");
+const scheduler_mod = @import("scheduler.zig");
+const app_paths = @import("../app_paths.zig");
 const task_registry = @import("task_registry.zig");
 const notify_mod = @import("../notify/notify.zig");
 const flow_runner = @import("../flow/runner.zig");
@@ -207,6 +209,11 @@ pub const Engine = struct {
     /// 监控历史落盘（采样线程独占 I/O；任务线程不碰磁盘）。
     perf_store: perf_store_mod.Store,
 
+    /// 引擎级定时排程器（scheduler.json 持久化；工作线程按到期时间启动任务）。
+    scheduler: scheduler_mod.Scheduler,
+    scheduler_thread: ?std.Thread = null,
+    scheduler_shutdown: std.atomic.Value(bool) = .init(false),
+
     /// 通知中枢（由 host 注入；通知与命令层共享 Engine，但通知线程不跑任务）。
     notify_hub: ?*notify_mod.Hub = null,
 
@@ -224,6 +231,9 @@ pub const Engine = struct {
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io, adb_path: []const u8, templates_dir: []const u8) Engine {
         const templates = templates_mod.TemplateStore.init(allocator, io, templates_dir);
+        const scheduler_path = app_paths.localDataPath(allocator, "scheduler.json") catch null;
+        const scheduler = scheduler_mod.Scheduler.init(allocator, io, scheduler_path);
+        if (scheduler_path) |p| allocator.free(p);
         var eng: Engine = .{
             .allocator = allocator,
             .io = io,
@@ -231,6 +241,7 @@ pub const Engine = struct {
             .templates = templates,
             .perf_monitor = perf_monitor_mod.Monitor.init(allocator, io),
             .perf_store = perf_store_mod.Store.init(allocator, io, perf_store_mod.default_dir),
+            .scheduler = scheduler,
             .native_tasks = native_registry_mod.NativeRegistry.init(allocator),
             .capabilities = ext_registry.CapabilityRegistry.init(allocator),
             .event_kinds = ext_registry.EventRegistry.init(allocator),
@@ -431,7 +442,9 @@ pub const Engine = struct {
     /// 释放引擎持有的设备与字符串（进程级单例可不调，测试须调）。
     pub fn deinit(self: *Engine) void {
         _ = self.shutting_down.store(true, .release);
+        self.stopScheduler();
         self.stopTask();
+        self.scheduler.deinit();
         self.perf_monitor.deinit();
         self.perf_store.deinit();
         self.shutdownPreview();
@@ -494,6 +507,87 @@ pub const Engine = struct {
 
     pub fn isShuttingDown(self: *Engine) bool {
         return self.shutting_down.load(.acquire);
+    }
+
+    fn schedulerNowMs(io: std.Io) i64 {
+        return @intCast(@divTrunc(std.Io.Timestamp.now(io, .real).toNanoseconds(), std.time.ns_per_ms));
+    }
+
+    fn schedulerDeviceReady(self: *Engine) bool {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return self.connected and self.device_obj != null;
+    }
+
+    fn schedulerTick(self: *Engine) void {
+        if (self.isTaskRunning() or !self.schedulerDeviceReady()) return;
+        const now_ms = schedulerNowMs(self.io);
+        const due = self.scheduler.takeDueJob(self.allocator, now_ms) catch return;
+        const job = due orelse return;
+        defer job.free(self.allocator);
+        if (self.isShuttingDown()) return;
+        self.startTaskJson(job.task_id, 800, job.opts_json) catch |err| {
+            const err_msg = self.lastErrorDup(self.allocator) catch self.allocator.dupe(u8, @errorName(err)) catch &.{};
+            defer if (err_msg.len > 0) self.allocator.free(err_msg);
+            const text: []const u8 = if (err_msg.len > 0) err_msg else @errorName(err);
+            self.scheduler.markFailed(job.id, now_ms, text);
+            if (std.fmt.allocPrint(self.allocator, "scheduler: 启动任务 {s} 失败: {s}", .{ job.task_id, text })) |m| {
+                defer self.allocator.free(m);
+                self.publishLog("warn", m);
+            } else |_| {}
+            return;
+        };
+        const run_id = self.currentTaskRunId();
+        self.scheduler.markStarted(job.id, now_ms, run_id);
+        if (std.fmt.allocPrint(self.allocator, "scheduler: 已启动定时任务 {s} (job={s} run_id={d})", .{ job.task_id, job.id, run_id })) |m| {
+            defer self.allocator.free(m);
+            self.publishLog("info", m);
+        } else |_| {}
+    }
+
+    fn schedulerLoop(self: *Engine) void {
+        while (!self.scheduler_shutdown.load(.acquire) and !self.isShuttingDown()) {
+            self.schedulerTick();
+            self.io.sleep(.fromMilliseconds(1000), .awake) catch break;
+        }
+    }
+
+    /// 启动引擎级排程工作线程（由 host 入口在任务/游戏包注册完成后调用）。
+    pub fn startScheduler(self: *Engine) void {
+        if (self.scheduler_thread != null) return;
+        self.scheduler_shutdown.store(false, .release);
+        const th = std.Thread.spawn(.{ .stack_size = 1024 * 1024 }, schedulerLoop, .{self}) catch return;
+        self.scheduler_thread = th;
+    }
+
+    pub fn stopScheduler(self: *Engine) void {
+        self.scheduler_shutdown.store(true, .release);
+        const th = self.scheduler_thread;
+        self.scheduler_thread = null;
+        if (th) |t| t.join();
+    }
+
+    pub fn schedulerJson(self: *Engine, alloc: std.mem.Allocator) ![]u8 {
+        return self.scheduler.stateJson(alloc, self.isTaskRunning());
+    }
+
+    pub fn schedulerUpsert(self: *Engine, body: []const u8) !void {
+        try self.scheduler.upsertJson(body, schedulerNowMs(self.io));
+    }
+
+    pub fn schedulerDelete(self: *Engine, id: []const u8) bool {
+        return self.scheduler.deleteById(id);
+    }
+
+    pub fn schedulerSetEnabled(self: *Engine, id: []const u8, enabled: bool) bool {
+        return self.scheduler.setEnabled(id, enabled, schedulerNowMs(self.io));
+    }
+
+    pub fn schedulerRunNow(self: *Engine, id: []const u8) bool {
+        if (!self.scheduler.requestRunNow(id)) return false;
+        // automation-mcp 等未启动排程线程的进程：立刻尝试一次（设备未连接/已有任务时保持排队）。
+        if (self.scheduler_thread == null) self.schedulerTick();
+        return true;
     }
 
     /// 尝试启动一个游戏后台 worker（如 HUD 探测）。成功返回 true，调用方退出时必须 endBackground()。

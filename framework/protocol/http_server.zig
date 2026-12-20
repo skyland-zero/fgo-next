@@ -255,6 +255,31 @@ fn extractStringField(alloc: std.mem.Allocator, body: []const u8, field: []const
     return aw.toOwnedSlice();
 }
 
+/// 通用布尔字段提取：支持 JSON 原生 true/false、字符串 "true"/"false" 与 1/0。
+fn extractBoolField(alloc: std.mem.Allocator, body: []const u8, field: []const u8, fallback: bool) bool {
+    var key_buf: [96]u8 = undefined;
+    const key = std.fmt.bufPrint(&key_buf, "\"{s}\"", .{field}) catch return fallback;
+    const ki = std.mem.indexOf(u8, body, key) orelse return fallback;
+    var i: usize = ki + key.len;
+    while (i < body.len and (body[i] == ' ' or body[i] == '\t' or body[i] == '\n' or body[i] == '\r')) i += 1;
+    if (i >= body.len or body[i] != ':') return fallback;
+    i += 1;
+    while (i < body.len and (body[i] == ' ' or body[i] == '\t' or body[i] == '\n' or body[i] == '\r')) i += 1;
+    if (i >= body.len) return fallback;
+    if (std.mem.startsWith(u8, body[i..], "true")) return true;
+    if (std.mem.startsWith(u8, body[i..], "false")) return false;
+    if (body[i] == '"') {
+        const s = extractStringField(alloc, body, field) catch return fallback;
+        defer alloc.free(s);
+        if (std.mem.eql(u8, s, "true") or std.mem.eql(u8, s, "1") or std.mem.eql(u8, s, "yes")) return true;
+        if (std.mem.eql(u8, s, "false") or std.mem.eql(u8, s, "0") or std.mem.eql(u8, s, "no")) return false;
+        return fallback;
+    }
+    if (body[i] == '1') return true;
+    if (body[i] == '0') return false;
+    return fallback;
+}
+
 fn tokenOk(req: *std.http.Server.Request, token: []const u8) bool {
     if (token.len == 0) return true;
     var it = req.iterateHeaders();
@@ -587,6 +612,90 @@ fn handleRequest(
         }) catch return false;
         sse.handle(ctx.cfg.engine, &body_writer, last_event_id, sse_frames) catch {};
         return false;
+    } else if (method == .GET and std.mem.eql(u8, path, api.scheduler_route)) {
+        const body = ctx.cfg.engine.schedulerJson(alloc) catch {
+            respondError(req, alloc, .internal_server_error, "排程状态读取失败", keep_alive);
+            return keep_alive;
+        };
+        defer alloc.free(body);
+        jsonResponse(req, .ok, body, keep_alive);
+    } else if (method == .POST and std.mem.eql(u8, path, api.scheduler_job_route)) {
+        const body = readRequestBody(req, alloc) catch |err| {
+            const st: std.http.Status = if (err == error.PayloadTooLarge) .payload_too_large else .bad_request;
+            respondError(req, alloc, st, if (err == error.PayloadTooLarge) "请求体过大" else "请求体读取失败", false);
+            return false;
+        };
+        defer alloc.free(body);
+        ctx.cfg.engine.schedulerUpsert(body) catch |err| {
+            const msg = switch (err) {
+                error.InvalidTaskId => "task_id 不能为空",
+                error.InvalidJobId => "job id 非法（仅允许字母数字下划线连字符，最长 64）",
+                error.InvalidDailyTimes => "daily 模式 times 非法（格式 HH:MM,HH:MM）",
+                error.InvalidOptsJson => "opts_json 必须是 JSON 对象",
+                error.TooManyJobs => "计划任务数量已达上限",
+                else => "排程配置无效",
+            };
+            respondError(req, alloc, .bad_request, msg, keep_alive);
+            return keep_alive;
+        };
+        const state = ctx.cfg.engine.schedulerJson(alloc) catch {
+            jsonResponse(req, .ok, "{\"ok\":true}\n", keep_alive);
+            return keep_alive;
+        };
+        defer alloc.free(state);
+        jsonResponse(req, .ok, state, keep_alive);
+    } else if (method == .POST and std.mem.eql(u8, path, api.scheduler_delete_route)) {
+        const body = readRequestBody(req, alloc) catch |err| {
+            const st: std.http.Status = if (err == error.PayloadTooLarge) .payload_too_large else .bad_request;
+            respondError(req, alloc, st, if (err == error.PayloadTooLarge) "请求体过大" else "请求体读取失败", false);
+            return false;
+        };
+        defer alloc.free(body);
+        const id = extractStringField(alloc, body, "id") catch {
+            respondError(req, alloc, .internal_server_error, "内部错误", keep_alive);
+            return keep_alive;
+        };
+        defer alloc.free(id);
+        if (!ctx.cfg.engine.schedulerDelete(id)) {
+            respondError(req, alloc, .not_found, "未找到计划任务", keep_alive);
+            return keep_alive;
+        }
+        jsonResponse(req, .ok, "{\"ok\":true}\n", keep_alive);
+    } else if (method == .POST and std.mem.eql(u8, path, api.scheduler_enable_route)) {
+        const body = readRequestBody(req, alloc) catch |err| {
+            const st: std.http.Status = if (err == error.PayloadTooLarge) .payload_too_large else .bad_request;
+            respondError(req, alloc, st, if (err == error.PayloadTooLarge) "请求体过大" else "请求体读取失败", false);
+            return false;
+        };
+        defer alloc.free(body);
+        const id = extractStringField(alloc, body, "id") catch {
+            respondError(req, alloc, .internal_server_error, "内部错误", keep_alive);
+            return keep_alive;
+        };
+        defer alloc.free(id);
+        const enabled = extractBoolField(alloc, body, "enabled", true);
+        if (!ctx.cfg.engine.schedulerSetEnabled(id, enabled)) {
+            respondError(req, alloc, .not_found, "未找到计划任务", keep_alive);
+            return keep_alive;
+        }
+        jsonResponse(req, .ok, "{\"ok\":true}\n", keep_alive);
+    } else if (method == .POST and std.mem.eql(u8, path, api.scheduler_run_route)) {
+        const body = readRequestBody(req, alloc) catch |err| {
+            const st: std.http.Status = if (err == error.PayloadTooLarge) .payload_too_large else .bad_request;
+            respondError(req, alloc, st, if (err == error.PayloadTooLarge) "请求体过大" else "请求体读取失败", false);
+            return false;
+        };
+        defer alloc.free(body);
+        const id = extractStringField(alloc, body, "id") catch {
+            respondError(req, alloc, .internal_server_error, "内部错误", keep_alive);
+            return keep_alive;
+        };
+        defer alloc.free(id);
+        if (!ctx.cfg.engine.schedulerRunNow(id)) {
+            respondError(req, alloc, .not_found, "未找到计划任务", keep_alive);
+            return keep_alive;
+        }
+        jsonResponse(req, .ok, "{\"ok\":true}\n", keep_alive);
     } else if (method == .POST and std.mem.eql(u8, path, api.task_stop_route)) {
         ctx.cfg.engine.stopTask();
         jsonResponse(req, .ok, "{\"ok\":true}\n", keep_alive);
@@ -800,6 +909,11 @@ fn isKnownCoreRoute(path: []const u8) bool {
         std.mem.eql(u8, path, api.connect_route) or
         std.mem.eql(u8, path, api.task_start_route) or
         std.mem.eql(u8, path, api.task_stop_route) or
+        std.mem.eql(u8, path, api.scheduler_route) or
+        std.mem.eql(u8, path, api.scheduler_job_route) or
+        std.mem.eql(u8, path, api.scheduler_delete_route) or
+        std.mem.eql(u8, path, api.scheduler_enable_route) or
+        std.mem.eql(u8, path, api.scheduler_run_route) or
         std.mem.eql(u8, path, api.reload_route);
 }
 
@@ -859,6 +973,8 @@ test "isKnownCoreRoute 与 isKnownNotifyRoute 覆盖核心与通知路由" {
     try std.testing.expect(isKnownCoreRoute(api.status_route));
     try std.testing.expect(isKnownCoreRoute(api.task_start_route));
     try std.testing.expect(isKnownCoreRoute(api.reload_route));
+    try std.testing.expect(isKnownCoreRoute(api.scheduler_route));
+    try std.testing.expect(isKnownCoreRoute(api.scheduler_job_route));
     try std.testing.expect(isKnownNotifyRoute(api.notify_config_route));
     try std.testing.expect(isKnownNotifyRoute(api.notify_register_poll_route));
     try std.testing.expect(!isKnownCoreRoute("/api/does-not-exist"));

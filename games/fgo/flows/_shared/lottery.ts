@@ -1,7 +1,7 @@
 import type { FlowContext, Rect } from "../../types/fgo";
 import { isMainInterface } from "./screen";
 
-// 搓丸子 / 无限池连抽（TS 移植自 games/fgo/core/task_lottery.zig + task_infinity_pool.zig）。
+// 无限池 / 活动奖池连抽（TS 移植自 games/fgo/core/task_lottery.zig + task_infinity_pool.zig）；概念礼装强化（搓丸子）见 craft_essence.ts。
 // 亮像素门控直接调用通用标量原语 ctx.countPixels（无 JSON 往返）；其余识别与状态机全部在 TS。
 // 阈值/ROI 逐字平移；原有静态文案 OCR 以 TODO(template) 标明，待维护/活动期补实拍 mask 模板替换。
 

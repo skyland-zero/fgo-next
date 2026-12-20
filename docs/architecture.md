@@ -29,6 +29,7 @@ Host（games/fgo/host/automation-server / automation-mcp）
   - `Lifecycle`（on_connected/on_task_finished/on_shutdown）、`LogObserver`、`ContextInit`：通用生命周期/日志/上下文扩展回调。
 - `framework/extension/host.zig`：`GameHost` 薄门面，游戏包在 `install(host)` 中注册任务/能力/事件/状态/上下文/生命周期/日志观察者/预载模板。
 - `framework/engine/engine.zig`：只保存通用核心状态 + 扩展注册表；`statusJson` 输出核心字段 + `game:{id,state}`；`gameJson` 输出能力与事件目录；不再含 AP/体力/编队画像/预载模板/区域/日志嗅探逻辑。
+- `framework/engine/scheduler.zig` + Engine 集成（引擎级定时排程）：`%LOCALAPPDATA%\\automation\\scheduler.json` 持久化（最多 64 条），支持 `interval`（每 N 分钟）与 `daily`（本地 `HH:MM,HH:MM`，按 `utc_offset_minutes` 换算，默认 UTC+8）；`automation-server` 启动 1 秒 tick、1MB 栈工作线程（`Engine.startScheduler()`，仅此进程启动，MCP 调试实例不启线程避免抢设备）；仅当 `!isTaskRunning()` 且设备已连接就绪时取到期任务调用 `startTaskJson`，启动失败记录 `last_error` 并 30 秒后重试，同一时刻只运行一个任务；任务运行中/设备未就绪时保持到期排队。
 - `framework/engine/context.zig`：仅通用 Context/CancelToken；通过 `user_data` + `user_data_deinit_fn` 挂载游戏任务扩展（FGO 的 `TaskState` 保存编队画像与上报 hooks）。
 - `framework/engine/game_pack.zig`：解析 `game.json`（id/displayName/apiVersion/templates/flows/ocr/tables/region/preloadTemplates/legacyDataDirs/flowTypes）。
 - `framework/host.zig`：通用 host 辅助（`shrinkStdIoStack`、`resolveGame` 解析 game pack、`applyGamePack` 应用身份/区域/预载/旧配置迁移）。
@@ -38,6 +39,7 @@ Host（games/fgo/host/automation-server / automation-mcp）
 
 - 协议版本：`protocol_version = 3`；`GET /api/version` 返回 protocol=3（`PerfSample`/`PerfStats` 已泛化为通用 `cycle` 周期/阶段数组）。
 - 鉴权：请求头 `X-Api-Token`（含 CORS allow-headers）；REST/SSE/WS 同一令牌。
+- 定时排程 REST：`GET /api/scheduler` 返回 `SchedulerState`（`version/running/jobs`，DTO 与 `ui/src/types.ts` 镜像）；`POST /api/scheduler/job`（新增/更新，`opts` 对象优先或 `opts_json` 对象串）、`/api/scheduler/delete`、`/api/scheduler/enable`、`/api/scheduler/run`（请求立即执行一次，设备空闲时下次 tick 启动）。MCP 对应 `scheduler_list/upsert/delete/set_enabled/run_now`；UI 设置弹窗内 `SchedulerSettings` 面板提供列表/编辑/启停/立即运行/删除。
 - `GET /api/game`：返回 `{id, displayName, capabilities:[...], events:[...]}`，供 UI/MCP 发现。
 - `Status` JSON：通用核心字段 + `game:{id,state}`（FGO 状态由 `games/fgo/native/runtime.zig` 的 status provider 提供）。
 - UI WS：`hello.protocol=2`、`server="automation"`；命令面保留核心命令，新增通用 `invoke`（`args:{capability,args}`），游戏命令（如 `probe_ap`）由能力注册表分派。

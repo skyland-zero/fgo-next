@@ -7,6 +7,7 @@ import { ensureDenseList, ensureFinestList } from "../_shared/list_scale";
 import { runGiftbox } from "../_shared/giftbox";
 import { runArchiveEmbers } from "../_shared/archive_embers";
 import { estimateEmberNeed, parseFirstIntLoose } from "../_shared/ember_plan";
+import { parseEmberFarmOptions, runEmberFarm, runFpSummonRefill } from "../_shared/ember_farm";
 
 // 强化从者（TS 编排）。Zig 只保留只读识别查询：
 //   fgo.servant-locate / fgo.servant-verify / fgo.servant-info
@@ -1841,6 +1842,9 @@ function upgradeOnce(ctx: FlowContext): StopReason {
 export default {
   run(ctx: FlowContext): void {
     const opts = readOpts(ctx);
+    const emberFarmOpts = parseEmberFarmOptions(ctx.options);
+    const fpRefillConfirmed = asBool(ctx.options.confirm_paid_fp, false);
+    const fpRefillTimes = Math.max(1, asInt(ctx.options.refill_fp_times, 1));
     ctx.log("info", "强化从者流程启动 stop_after=" + opts.stopAfter);
 
     const nav = navigateToSynth(ctx);
@@ -1942,7 +1946,16 @@ export default {
             }
           } else if (src === "fp") {
             if (!opts.refillFpSummon) continue;
-            ctx.log("warn", "芙芙补给源[友情召唤]：当前版本尚未接入，跳过");
+            ctx.log("info", "芙芙补给源[友情召唤]：尝试友情池抽卡");
+            const fr = runFpSummonRefill(ctx, { confirmed: fpRefillConfirmed, times: fpRefillTimes });
+            if (fr.ok && fr.outcome === "drawn" && fr.draws > 0) {
+              ctx.log("info", `芙芙补给源[友情召唤]：抽卡完成 draws=${fr.draws}`);
+              supplied = true;
+            } else if (fr.outcome === "skipped") {
+              ctx.log("warn", `芙芙补给源[友情召唤]：${fr.reason ?? "skipped"}`);
+            } else {
+              ctx.fail(`芙芙补给源[友情召唤]未完成（${fr.outcome}）: ${fr.reason ?? "unknown"}`);
+            }
           } else if (src === "farm") {
             if (!opts.refillFarm) continue;
             ctx.log("info", "芙芙补给源[种火本]不产出芙芙，跳过");
@@ -2197,10 +2210,28 @@ export default {
             }
           } else if (src === "fp") {
             if (!opts.refillFpSummon) continue;
-            ctx.log("warn", "补给源[友情召唤]：当前版本尚未接入，跳过");
+            ctx.log("info", "补给源[友情召唤]：尝试友情池抽卡");
+            const fr = runFpSummonRefill(ctx, { confirmed: fpRefillConfirmed, times: fpRefillTimes });
+            if (fr.ok && fr.outcome === "drawn" && fr.draws > 0) {
+              ctx.log("info", `补给源[友情召唤]：抽卡完成 draws=${fr.draws}`);
+              supplied = true;
+            } else if (fr.outcome === "skipped") {
+              ctx.log("warn", `补给源[友情召唤]：${fr.reason ?? "skipped"}`);
+            } else {
+              ctx.fail(`补给源[友情召唤]未完成（${fr.outcome}）: ${fr.reason ?? "unknown"}`);
+            }
           } else if (src === "farm") {
             if (!opts.refillFarm) continue;
-            ctx.log("warn", "补给源[种火本]：当前版本尚未接入，跳过");
+            ctx.log("info", `补给源[种火本]：尝试刷种火本（难度=${emberFarmOpts.difficulty} 场数=${emberFarmOpts.runsPerRefill}）`);
+            const er = runEmberFarm(ctx, emberFarmOpts);
+            if (er.ok && er.outcome === "farmed" && er.runsDone > 0) {
+              ctx.log("info", `补给源[种火本]：完成 ${er.runsDone} 场`);
+              supplied = true;
+            } else if (er.outcome === "ap_empty" || er.outcome === "skipped") {
+              ctx.log("warn", `补给源[种火本]：${er.reason ?? er.outcome}`);
+            } else {
+              ctx.fail(`补给源[种火本]未完成（${er.outcome}）: ${er.reason ?? "unknown"}`);
+            }
           } else {
             ctx.log("warn", "未知补给源: " + src + "，跳过");
           }

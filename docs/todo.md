@@ -1,4 +1,4 @@
-# 项目测试状态与 TODO（2026-12-19）
+# 项目测试状态与 TODO（2026-12-20）
 
 > 本文为跨模块 TODO 与实机测试状态的精简总览，方便快速定位当前已完成与待办项。
 > 历史变更记录见 [PLAN.md](../PLAN.md) 第 4 节「进度记录」；全量任务矩阵见 [feature-matrix.md](feature-matrix.md)。
@@ -10,7 +10,7 @@
 | 模块 / 任务 | 入口 | 验证摘要 | 遗留备注 |
 |---|---|---|---|
 | 自动幕间副本 | `interlude`（`games/fgo/core/task_interlude.zig` + `detect_interlude.zig`） | 多轮 0 AP 幕间连刷、智能/受限编队、战败自动撤退跳关、剧情跳过、结算推进均已实机跑通（用户 2026-12-19 确认已测试） | 少量机制关/崩溃观察/静态 OCR 替换见下方 P1/P2 与 [interlude-known-issues.md](interlude-known-issues.md) |
-| 强化任务关卡（TS 流程） | `flow:rankup_quest`（`games/fgo/flows/rankup_quest/` + native `fgo.quest-battle`） | 2026-12-19 `max_challenges=0` 实机从头刷完 12 个小关（`run_id=2`，`succeeded`）；同日已完成回顶滚动条尖端模板优化并在 MuMu 实机验证 | — |
+| 强化任务关卡（TS 流程） | `flow:rankup_quest`（`games/fgo/flows/rankup_quest/` + `_shared/quest_prep.ts` → Zig `fgo.battle-once`） | 2026-12-19 `max_challenges=0` 实机从头刷完 12 个小关（`run_id=2`，`succeeded`）；同日已完成回顶滚动条尖端模板优化并在 MuMu 实机验证 | — |
 
 > 其余已有部分实机跑通证据但未做全量回归验收的能力：`login` / `daily-fp` / `daily-permanent`（一键日常 3/3 步）、`inventory-scan`（139 从者 + 166 礼装）、`roster-scan`（83 名 4/5★ 详情全量）、`skill-up`（摩根 704000 强化 16 次至素材不足停机）、`farm` 战斗核心（随幕间/强化任务大量验证）、`mumu:0` / ADB 基础通道、飞书扫码创建与 WS 连接。
 
@@ -35,17 +35,28 @@
     - [ ] 无论列表能否覆盖全部字段，后续接入「列表直读 `等级`（及可切出的角标）+ 差异触发详情」（仅新增从者/数值变化或显式 `force_detail: true` 才点详情）。
   - [ ] **仓库安全整理（`flow:bag_tidy`）**：已实现严格白名单规划器与 `dry_run` 流程（见 [cleanup-policy.md](cleanup-policy.md)，默认全空白名单零触碰、硬锁代码化，支持 `np_upgrade_allow_ids` 低星/0★自动升满宝与 `keep_counts`/`keep_lv1_ids` 精确留底）；待维护结束后实拍标定「从者宝具强化」与「灵基变还」页（锁态/编队角标/二次确认弹窗）再开放 `execute`。
   - [ ] **TS/Zig 架构大重构（2026-12-20，重构前备份 tag：`pre-ts-refactor-20261220`）**：删除死辅助 `daily.zig`/`nav_guard.zig`/`nav_route.zig`/`places.zig` 与 `task_login.zig`，清理 `FarmOptions` 废字段；新增 `fgo.launch-app`、`fgo.support-locate`、`fgo.formation-cache` 并升级 `fgo.battle-once`（支持 `quest_title`/`config`/`plan`/`preset`/`skills`/`forced_npc`）；移除胖黑盒 `fgo.quest-battle` 与 `task_defs.zig` 的 `login`；新增 `_shared/{login,formation,quest_prep}.ts` 与 `flows/{login,farm}/`，将 `rankup_quest`/`grand_duel`/`weekly_missions`/`story_push`/`daily_routine` 全部切到 `quest_prep.ts + fgo.battle-once`。`task_defs.zig` 现仅剩 5 条：`preview`/`close-game`/`screenshot`/`farm`/`interlude`（`interlude` 外层保留至 16:00 开服验证完新链路后再迁）。
-- [ ] **UI 既有测试断言修复**：`nsh test` 中设置弹窗居中布局 1 项基线失败待排查。
+- [x] **UI 既有测试断言修复（2026-12-20）**：设置弹窗内容加 `Scroll` 限高滚动后居中布局测试通过，Mock 任务总数断言同步为 23；`nsh test` 5/5 通过。
 
 ## 3. P2：待实机验证 / 校准
 
+- [ ] **2026-12-20 新增自动化骨架（TS，已打包，待维护后截图/实机校准）**
+  - [ ] `flow:craft_essence`（搓丸子/概念礼装强化，P0）：纯规划器 `fast`/`qp_efficient`、安全白名单与 `dry_run` 已实现（`_shared/craft_essence.ts`）；待采集 `craft_essence/` 模板（强化菜单入口、概念礼装强化标题、目标行、1★/未强化筛选、排序、锁定角标、选择/推荐强化/确认/结果关闭），再补页面适配层并实机验证 1★ 满破底卡锁定、8 个 50 级丸子与素材耗尽停机。
+  - [ ] `flow:ordeal_call`（白纸化地球日常 + 风暴罐预算，P1）：`_shared/storm_pod.ts` 纯预算已实现，`flow` 战斗循环已接 `_shared/quest_prep.ts` → Zig `fgo.battle-once` → `_shared/settle.ts`；待维护后实拍 `ordeal_call/`、`storm_pod/` 模板，登记 `ORDEAL_SPOT_OVERRIDES`（白纸化地球地标落点），替换 `ordeal_call/flow.ts` 中 `probePod` 探针适配器，并验证 dry_run → 单场 → 连续场次/防溢出。
+  - [ ] `flow:event_quest`（通用活动骨架，P1）：选项/预检/战斗循环骨架与 `runEventQuestBattleLoop`（quest_prep + `fgo.battle-once` + settle + 可选满羁绊守卫）已就绪；`event_preset` 支持 generic/hell_trial/raid，新增 `claim_reward_board` 钩子与可选活动白名单商店（`claim_event_shop` 默认关闭、`shop_dry_run=true`，复用 `shop_plan.ts`，不盲换活动货币）；待按当期活动采集 `event_quest/` 模板（活动入口横幅、活动页锚点、活动任务入口/领取按钮、锁定关卡标识），补齐选关/领任务/点数阶梯领取适配器；活动商店适配器`runEventShop` 需按当期商品登记后接入。`hell_trial` / `raid` 为预设位。
+  - [ ] `flow:farm` 新增 `teapot` / `bond_stop` / `record_stats` / `drop_stop_rules` 选项（默认 `skip` / `off` / `false` / 空，不影响现有路径）：待采集 `teapot/`（外层自动道具栏 ON/OFF、无道具栏、弹窗标题、茶壶行开关 ON/OFF、弹窗关闭）、`bond_stop/`（普通羁绊页标题、升级说明横幅、单栏 MAX 徽标）与 `drop_tracker/grid_anchor` 模板，校准 ROI/阈值（掉落网格 OCR ROI 初值占位）；`bond_stop=slots` 的编队槽位采集与结算栏位几何待实机动工/校准；掉落计数停按本次任务累计，达阈值保留战利品页现场，累计统计写 `settlement_stats.json`。另：`storm_pod` 的 HUD 模板/ROI 与 `grand_duel` 的预算收敛留待实机确认。
+  - [ ] `flow:prism_shop`（魔力棱镜商店白名单，P1）：`_shared/shop_plan.ts`（白名单购买规划 + 自然月账本 `prism_shop_ledger.json` + 月限/预算/保留余额）与 `_shared/prism_shop.ts` 已完成，默认 `dry_run=true`；待采集 `prism_shop/` 9 张模板（入口、页标题、商品卡片/售罄角标、数量确认弹窗、确认/取消、成功关闭、余额标签），校准余额/库存/价格读区后实现 `readPrismShopQuote` 与购买执行/成功复核；未校准前非 dry_run 预检 fail-closed。
+  - [ ] 种火补给闭环（`flow:servant_enhance` 的 `refill_ember=farm/fp`、`refill_fou=fp`，P1）：`_shared/ember_refill_plan.ts`（AP 解析与补货规划）与 `_shared/ember_farm.ts`（迦勒底之门 → 种火本/友情池骨架）已接入；待采集 `chaldea_gate/` 与 `ember_loop/`（ember_category、difficulty_row、start_btn 等）模板，实现 AP 读取/难度选择/导航/结算返回强化页与友情池补给适配（`confirm_paid_fp=true` 才允许付费友情点）；缺模板或 AP 不明 fail-closed。
+  - [ ] `flow:free_clear`（0 AP 自由本多章连清，P1）：`_shared/free_clear_plan.ts` 已实现离线 22 章/261 关队列（`data/mission_data.ts` 的 `FREE_QUESTS`）、章节筛选、首通台账 `first_clear_ledger.json` 幂等去重、0 AP 硬门控（AP 必须为 0）与连续非 0 熔断；`_shared/free_clear.ts` 已接 `map_nav` → `quest_prep`（严禁苹果）→ `settle` 循环并支持 `dry_run` 离线校验；待采集 `free_clear/`（关卡详情锚点、0 AP 标识、已通关标识、领取按钮）模板并实现 AP 读取/0 AP 标识复核/首通奖励确认适配。
+  - [ ] `flow:bond_cycle`（梦火续杯 / 羁绊轮换，P1）：`_shared/bond_cycle.ts` 已实现 `dreamfire` / `rotate` 选择、显式从者白名单、每从者梦火上限、梦火库存保留、羁绊礼装未领停止、轮换候选顺序与账本 `bond_cycle_ledger.json`；复用 `bond_stop` 的 `onTargetMax`（每场只回调一次，结算后执行动作）；待采集 `bond_cycle/`（羁绊上限解放/梦火使用/确认/上限提升复核、编队编辑/选人/确认）与 `bond_stop/` 模板并实现从者 ID 解析、库存读取、梦火使用与轮换适配；任何资格不明 fail-closed。
+  - [ ] 引擎级定时排程（已实现，待 UI/实机冒烟）：`framework/engine/scheduler.zig`（`%LOCALAPPDATA%\\automation\\scheduler.json` 持久化，interval/daily(HH:MM) 触发，1 秒 tick，1MB 栈工作线程，仅任务空闲且设备就绪时启动）；REST `GET /api/scheduler`、`POST /api/scheduler/{job,delete,enable,run}`，MCP `scheduler_list/upsert/delete/set_enabled/run_now`，设置页 `SchedulerSettings`；仅 `automation-server` 调 `Engine.startScheduler()`，MCP 调试实例不启线程避免抢设备。待实机验证每日时刻/跨时区、设备未连接时保持排队、任务运行中跳过、重启后从 `scheduler.json` 恢复、删除/停用/立即运行与 UI 联调。
+  - [x] 离线验证记录（2026-12-20）：`bun dev/build_flows.ts` 已生成 26 个 flow.js（含 `prism_shop` / `free_clear` / `bond_cycle`）；`bun x tsc --noEmit -p games/fgo/flows/tsconfig.json` 对新增/修改模块无新增错误（仓库既有 `collection_count.ts`/`lottery.ts`/`stock_sidebar.ts`/`bag_scan`/`servant_enhance` touchUp/touchDown/touchMove 类型错误待另行修复）；纯规划/账本/停规则函数与 `bond_stop` 单次回调、`drop_tracker` 守卫已跑临时桩检查；`dev/devbuild.ps1 -Target server` / `-Target mcp` ReleaseFast 均编译通过；临时目录启动 server 验证 `/api/scheduler` 列表/新增/停用/立即运行/删除/非法 times 拒绝与 `scheduler.json` 持久化通过；`nsh check` / `nsh build App.tsx` / `nsh test`（5/5）通过。
 - [ ] **强化类三任务完整校准**（`enhance` / `skill-up` / `append-skill`）
   - [ ] `enhance`：密排网格几何、EXP 加成字样、手动选材格位/名字 OCR、link 模式星级/职介筛选点击、礼物盒补领后回强化页导航。
   - [ ] `skill-up`：补充素材后验证 9→10 满级收口。
   - [ ] `append-skill`：5 槽等级读取、解放分支与硬币不足停机实机验证。
 - [ ] **日常与收纳任务校准**
   - [ ] `mail`（整理礼物盒）：密排后 OCR 列位、阈值与翻页落点。
-  - [ ] `lottery`（搓丸子） / `infinity-pool`（无限池）：进池识别、亮字门控、横幅阈值、重置确认与满盒停机。
+  - [ ] `flow:lottery`（活动单箱/无限池，**不含搓丸子**）：进池识别、亮字门控、横幅阈值、重置确认与满盒停机。
   - [ ] `bond-fill`（自动补齐礼装）：空槽判定、COST OCR、头像/礼装阈值与提交落点。
   - [ ] `formation-import`（读取游戏编队）：10 栏全量只读导入实机验证。
   - [ ] `daily-story`（每日 1 石）：显式有偿石门控与实抽流程（默认关闭）。

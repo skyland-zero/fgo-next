@@ -204,6 +204,44 @@ export interface NotifyRegisterPoll {
   message: string;
 }
 
+/** 定时排程任务（与 framework/protocol/api.zig SchedulerJob 镜像）。 */
+export interface SchedulerJob {
+  id: string;
+  name: string;
+  task_id: string;
+  opts_json: string;
+  enabled: boolean;
+  kind: "interval" | "daily" | string;
+  every_minutes: number;
+  times: string;
+  utc_offset_minutes: number;
+  next_due_ms: number;
+  last_run_ms: number;
+  last_run_id: number;
+  last_error: string;
+}
+
+/** GET /api/scheduler 响应。 */
+export interface SchedulerState {
+  version: number;
+  running: boolean;
+  jobs: SchedulerJob[];
+}
+
+/** POST /api/scheduler/job 请求体（opts 对象优先；opts_json 兼容直接传字符串）。 */
+export interface SchedulerJobUpsert {
+  id?: string;
+  name?: string;
+  task_id: string;
+  opts?: Record<string, unknown>;
+  opts_json?: string;
+  enabled?: boolean;
+  kind?: "interval" | "daily";
+  every_minutes?: number;
+  times?: string;
+  utc_offset_minutes?: number;
+}
+
 export interface ServerEvent {
   kind: "log" | "status" | "frame" | "error" | string;
   time?: string;

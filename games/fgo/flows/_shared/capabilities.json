@@ -406,5 +406,114 @@
       "fgo.battle-once"
     ],
     "ocr": true
+  },
+  "teapot": {
+    "templates": [
+      "teapot/"
+    ],
+    "native_tasks": [],
+    "ocr": false
+  },
+  "bond_stop": {
+    "templates": [
+      "bond_stop/"
+    ],
+    "native_tasks": [],
+    "ocr": false
+  },
+  "storm_pod": {
+    "templates": [
+      "storm_pod/"
+    ],
+    "native_tasks": [],
+    "ocr": true
+  },
+  "craft_essence": {
+    "templates": [
+      "craft_essence/"
+    ],
+    "native_tasks": [],
+    "ocr": true
+  },
+  "event_quest": {
+    "templates": [
+      "event_quest/",
+      "attack"
+    ],
+    "native_tasks": [],
+    "ocr": false
+  },
+  "ordeal_call": {
+    "templates": [
+      "ordeal_call/",
+      "storm_pod/",
+      "map/",
+      "attack"
+    ],
+    "native_tasks": [],
+    "ocr": false
+  },
+  "shop_plan": {
+    "templates": [],
+    "native_tasks": [],
+    "ocr": false
+  },
+  "prism_shop": {
+    "templates": [
+      "prism_shop/"
+    ],
+    "native_tasks": [],
+    "ocr": true
+  },
+  "ember_refill_plan": {
+    "templates": [],
+    "native_tasks": [],
+    "ocr": false
+  },
+  "ember_farm": {
+    "templates": [
+      "chaldea_gate/",
+      "ember_loop/"
+    ],
+    "native_tasks": [],
+    "ocr": false
+  },
+  "free_clear_plan": {
+    "templates": [],
+    "native_tasks": [],
+    "ocr": false
+  },
+  "free_clear": {
+    "templates": [
+      "free_clear/",
+      "attack"
+    ],
+    "native_tasks": [
+      "fgo.atlas-locate",
+      "fgo.nav-query"
+    ],
+    "ocr": false
+  },
+  "bond_cycle": {
+    "templates": [
+      "bond_cycle/",
+      "support/",
+      "attack"
+    ],
+    "native_tasks": [],
+    "ocr": false
+  },
+  "settlement_report": {
+    "templates": [],
+    "native_tasks": [],
+    "ocr": false
+  },
+  "drop_tracker": {
+    "templates": [
+      "settle/",
+      "drop_tracker/"
+    ],
+    "native_tasks": [],
+    "ocr": true
   }
 }

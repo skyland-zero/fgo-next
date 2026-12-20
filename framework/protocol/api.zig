@@ -41,6 +41,13 @@ pub const notify_register_begin_route = "/api/notify/register/begin";
 pub const notify_register_poll_route = "/api/notify/register/poll";
 pub const notify_register_cancel_route = "/api/notify/register/cancel";
 
+// 引擎级定时排程（automation-server 内工作线程按到期时间启动任务）。
+pub const scheduler_route = "/api/scheduler";
+pub const scheduler_job_route = "/api/scheduler/job";
+pub const scheduler_delete_route = "/api/scheduler/delete";
+pub const scheduler_enable_route = "/api/scheduler/enable";
+pub const scheduler_run_route = "/api/scheduler/run";
+
 pub const Status = struct {
     connected: bool = false,
     device: []const u8 = "",
@@ -140,6 +147,32 @@ pub const NotifyRegisterPoll = struct {
     app_secret: []const u8 = "",
     open_id: []const u8 = "",
     message: []const u8 = "",
+};
+
+/// 定时排程任务（GET /api/scheduler 与 MCP scheduler_list 返回）。
+/// kind: "interval"（每 every_minutes 分钟）| "daily"（本地时间 times="HH:MM,HH:MM"）。
+pub const SchedulerJob = struct {
+    id: []const u8 = "",
+    name: []const u8 = "",
+    task_id: []const u8 = "",
+    /// 传给任务的原始选项 JSON 字符串（对象），例如 {"times":1}。
+    opts_json: []const u8 = "{}",
+    enabled: bool = true,
+    kind: []const u8 = "interval",
+    every_minutes: i64 = 60,
+    times: []const u8 = "",
+    /// daily 时区的 UTC 偏移（分钟，默认 480 = UTC+8）。
+    utc_offset_minutes: i32 = 480,
+    next_due_ms: i64 = 0,
+    last_run_ms: i64 = 0,
+    last_run_id: u64 = 0,
+    last_error: []const u8 = "",
+};
+
+pub const SchedulerState = struct {
+    version: u32 = 1,
+    running: bool = false,
+    jobs: []const SchedulerJob = &.{},
 };
 
 pub const Event = struct {

@@ -19,7 +19,12 @@
     { "key": "formation_mode", "label": "编队方式", "type": "select", "default": "smart", "choices": ["", "specified", "smart", "auto", "builtin"] },
     { "key": "formation_id", "label": "指定/回退编队", "type": "text", "default": "1" },
     { "key": "formation_fallback_auto", "label": "回退自动编队", "type": "bool", "default": "false" },
-    { "key": "formation_fallback_builtin", "label": "回退游戏内置自动编队", "type": "bool", "default": "false" }
+    { "key": "formation_fallback_builtin", "label": "回退游戏内置自动编队", "type": "bool", "default": "false" },
+    { "key": "teapot", "label": "茶壶开关(骨架待模板)", "type": "select", "default": "skip", "choices": ["skip", "use", "avoid"], "help": "skip=不检测维持现状；use=开启茶壶；avoid=关闭茶壶。启用需 teapot/ 模板，缺模板 fail-closed" },
+    { "key": "bond_stop", "label": "满羁绊停(骨架待模板)", "type": "select", "default": "off", "choices": ["off", "all", "slots"], "help": "off=关闭；all=任意 NON-助战从者结算 MAX 即停止；slots=指定号位（骨架待接入编队槽位映射）。启用需 bond_stop/ 模板，缺模板 fail-closed" },
+    { "key": "bond_stop_slots", "label": "满羁绊检查号位(slots 用)", "type": "text", "default": "", "help": "编队 1~6 号位，逗号分隔（如 1,2,3）；slots 模式骨架待实机校准" },
+    { "key": "record_stats", "label": "记录战后掉落统计(骨架待模板)", "type": "bool", "default": "false", "help": "写入 settlement_stats.json；需 drop_tracker/ 模板，缺模板开战前 fail-closed" },
+    { "key": "drop_stop_rules", "label": "掉落计数停规则(如 凶骨>=20,龙之牙>=10)", "type": "text", "default": "", "help": "任一规则达标即停止并保留战利品页现场；需 drop_tracker/ 模板" }
   ],
   "capabilities": {
     "templates": [
@@ -43,7 +48,10 @@
       "enhance/",
       "battle/是",
       "cross",
-      "lottery/draw100_help_close_cn"
+      "lottery/draw100_help_close_cn",
+      "teapot/",
+      "bond_stop/",
+      "drop_tracker/"
     ],
     "native_tasks": [
       "fgo.support-locate",
@@ -57,7 +65,8 @@
     "data": [
       "formations.json",
       "servant_inventory.json",
-      "servant_inventory_equips.json"
+      "servant_inventory_equips.json",
+      "settlement_stats.json"
     ],
     "limits": {
       "memory_mb": 32,

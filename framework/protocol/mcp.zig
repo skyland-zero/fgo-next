@@ -139,6 +139,11 @@ const tool_defs = [_]ToolDef{
         .schema = "{\"type\":\"object\",\"properties\":{\"task_id\":{\"type\":\"string\",\"description\":\"任务 id，见 list_tasks\"},\"interval_ms\":{\"type\":\"integer\",\"default\":800}},\"required\":[\"task_id\"],\"additionalProperties\":true}",
     },
     .{ .name = "stop_task", .description = "停止任务；带 run_id 时异步请求取消并立即返回 stopping（用 run_status 等终态），不带则同步停止当前任务", .schema = "{\"type\":\"object\",\"properties\":{\"run_id\":{\"type\":\"integer\",\"description\":\"可选：要取消的 run_id\"}}}" },
+    .{ .name = "scheduler_list", .description = "列出引擎级定时排程（scheduler.json，与 GET /api/scheduler 等价）；automation-server 内工作线程按到期时间启动任务", .schema = "{\"type\":\"object\",\"properties\":{}}" },
+    .{ .name = "scheduler_upsert", .description = "新增/更新定时计划任务（id 可省略自动生成）；kind=interval 用 every_minutes，kind=daily 用 times=\"HH:MM,HH:MM\"（配合 utc_offset_minutes，默认 480）", .schema = "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"task_id\":{\"type\":\"string\"},\"opts\":{\"type\":\"object\"},\"opts_json\":{\"type\":\"string\"},\"enabled\":{\"type\":\"boolean\",\"default\":true},\"kind\":{\"type\":\"string\",\"enum\":[\"interval\",\"daily\"],\"default\":\"interval\"},\"every_minutes\":{\"type\":\"integer\",\"default\":60},\"times\":{\"type\":\"string\"},\"utc_offset_minutes\":{\"type\":\"integer\",\"default\":480}},\"required\":[\"task_id\"]}" },
+    .{ .name = "scheduler_delete", .description = "删除定时计划任务", .schema = "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"}},\"required\":[\"id\"]}" },
+    .{ .name = "scheduler_set_enabled", .description = "启用/停用定时计划任务；重新启用会从当前时间重算下次执行时刻", .schema = "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"enabled\":{\"type\":\"boolean\"}},\"required\":[\"id\",\"enabled\"]}" },
+    .{ .name = "scheduler_run_now", .description = "请求立即执行一次计划任务（下次 1 秒 tick 且设备空闲时启动；未启动排程线程的进程会立即尝试一次）", .schema = "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"}},\"required\":[\"id\"]}" },
     .{ .name = "notify_status", .description = "通知渠道状态：已配置渠道、连接状态与最近错误", .schema = "{\"type\":\"object\",\"properties\":{}}" },
     .{ .name = "notify_test", .description = "向所有已启用通知渠道发一条测试消息", .schema = "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}}}" },
     .{
@@ -812,6 +817,40 @@ const Server = struct {
             self.runs_mutex.unlock(self.io);
             self.eng.stopTask();
             return self.ok(a, "{\"stopped\":true}");
+        }
+        if (std.mem.eql(u8, name, "scheduler_list")) {
+            const data = self.eng.schedulerJson(self.alloc) catch return self.failEngine(a, "排程状态读取失败");
+            defer self.alloc.free(data);
+            return self.ok(a, data);
+        }
+        if (std.mem.eql(u8, name, "scheduler_upsert")) {
+            const body = std.json.Stringify.valueAlloc(a, args, .{}) catch return self.failText(a, "排程参数序列化失败");
+            defer a.free(body);
+            self.eng.schedulerUpsert(body) catch |err| {
+                const msg = try std.fmt.allocPrint(a, "排程配置无效: {s}", .{@errorName(err)});
+                return self.failText(a, msg);
+            };
+            const data = self.eng.schedulerJson(self.alloc) catch return self.failEngine(a, "排程状态读取失败");
+            defer self.alloc.free(data);
+            return self.ok(a, data);
+        }
+        if (std.mem.eql(u8, name, "scheduler_delete")) {
+            const id = getStr(args, "id") orelse return self.missing(a, "id");
+            if (!self.eng.schedulerDelete(id)) return self.failText(a, "未找到计划任务");
+            return self.ok(a, "{\"deleted\":true}");
+        }
+        if (std.mem.eql(u8, name, "scheduler_set_enabled")) {
+            const id = getStr(args, "id") orelse return self.missing(a, "id");
+            const enabled = getBool(args, "enabled", true);
+            if (!self.eng.schedulerSetEnabled(id, enabled)) return self.failText(a, "未找到计划任务");
+            const data = self.eng.schedulerJson(self.alloc) catch return self.failEngine(a, "排程状态读取失败");
+            defer self.alloc.free(data);
+            return self.ok(a, data);
+        }
+        if (std.mem.eql(u8, name, "scheduler_run_now")) {
+            const id = getStr(args, "id") orelse return self.missing(a, "id");
+            if (!self.eng.schedulerRunNow(id)) return self.failText(a, "未找到计划任务");
+            return self.ok(a, "{\"queued\":true}");
         }
         if (std.mem.eql(u8, name, "reload_templates")) {
             const n = self.eng.reloadTemplates() catch return self.failText(a, "模板重载失败");
