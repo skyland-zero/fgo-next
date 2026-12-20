@@ -16,7 +16,7 @@ extern "kernel32" fn GetProcAddress(hModule: HANDLE, lpProcName: [*:0]const u8) 
 extern "kernel32" fn GetModuleFileNameW(hModule: ?HANDLE, lpFilename: [*]u16, nSize: u32) u32;
 
 const LOAD_WITH_ALTERED_SEARCH_PATH: u32 = 0x0000_0008;
-pub const expected_abi_version: u32 = 8;
+pub const expected_abi_version: u32 = 9;
 
 pub const FlowVm = opaque {};
 pub const FlowValidator = opaque {};
@@ -50,12 +50,15 @@ pub const Host = extern struct {
     read_data_fn: ?*const fn (?*anyopaque, [*c]const u8, usize, [*]u8, usize, *usize) callconv(.c) c_int,
     write_data_fn: ?*const fn (?*anyopaque, [*c]const u8, usize, [*c]const u8, usize) callconv(.c) c_int,
     ocr_lines_fn: ?*const fn (?*anyopaque, i32, i32, i32, i32, [*]u8, usize, *usize) callconv(.c) c_int,
+    count_pixels_fn: ?*const fn (?*anyopaque, i32, i32, i32, i32, i32, i32, i32, *u64) callconv(.c) c_int,
 };
 
 pub const FnAbiVersion = *const fn () callconv(.c) u32;
 pub const FnVmNew = *const fn (*const Host, u64, usize, usize, u64, usize, [*]const u8, usize) callconv(.c) ?*FlowVm;
 pub const FnVmFree = *const fn (?*FlowVm) callconv(.c) void;
+pub const FnVmResetDeadline = *const fn (*FlowVm) callconv(.c) void;
 pub const FnVmEval = *const fn (*FlowVm, [*]const u8, usize, [*:0]const u8) callconv(.c) c_int;
+pub const FnVmEvalBytecode = *const fn (*FlowVm, [*]const u8, usize) callconv(.c) c_int;
 pub const FnVmCallRun = *const fn (*FlowVm) callconv(.c) c_int;
 pub const FnVmCallResume = *const fn (*FlowVm, [*]const u8, usize) callconv(.c) c_int;
 pub const FnVmInterrupted = *const fn (*FlowVm) callconv(.c) c_int;
@@ -64,13 +67,17 @@ pub const FnValidateScript = *const fn ([*]const u8, usize, [*:0]const u8, [*]u8
 pub const FnVmCallHook = *const fn (*FlowVm, [*]const u8, usize, [*]const u8, usize, [*]u8, usize) callconv(.c) c_int;
 pub const FnValidatorNew = *const fn () callconv(.c) ?*FlowValidator;
 pub const FnValidatorCheck = *const fn (*FlowValidator, [*]const u8, usize, [*:0]const u8, [*]u8, usize) callconv(.c) c_int;
+pub const FnValidatorCompile = *const fn (*FlowValidator, [*]const u8, usize, [*:0]const u8, *?[*]u8, *usize, [*]u8, usize) callconv(.c) c_int;
+pub const FnBytesFree = *const fn (?[*]u8) callconv(.c) void;
 pub const FnValidatorFree = *const fn (?*FlowValidator) callconv(.c) void;
 
 pub const Api = struct {
     abi_version: FnAbiVersion,
     vm_new: FnVmNew,
     vm_free: FnVmFree,
+    vm_reset_deadline: FnVmResetDeadline,
     vm_eval: FnVmEval,
+    vm_eval_bytecode: FnVmEvalBytecode,
     vm_call_run: FnVmCallRun,
     vm_call_resume: FnVmCallResume,
     vm_interrupted: FnVmInterrupted,
@@ -79,6 +86,8 @@ pub const Api = struct {
     vm_call_hook: FnVmCallHook,
     validator_new: FnValidatorNew,
     validator_check: FnValidatorCheck,
+    validator_compile: FnValidatorCompile,
+    bytes_free: FnBytesFree,
     validator_free: FnValidatorFree,
 };
 
@@ -98,7 +107,9 @@ fn tryLoad(allocator: std.mem.Allocator, lib_path: []const u8) ?Api {
     const p_abi = GetProcAddress(lib, "flow_bridge_abi_version");
     const p_new = GetProcAddress(lib, "flow_bridge_vm_new");
     const p_free = GetProcAddress(lib, "flow_bridge_vm_free");
+    const p_reset = GetProcAddress(lib, "flow_bridge_vm_reset_deadline");
     const p_eval = GetProcAddress(lib, "flow_bridge_vm_eval");
+    const p_eval_bc = GetProcAddress(lib, "flow_bridge_vm_eval_bytecode");
     const p_run = GetProcAddress(lib, "flow_bridge_vm_call_run");
     const p_resume = GetProcAddress(lib, "flow_bridge_vm_call_resume");
     const p_int = GetProcAddress(lib, "flow_bridge_vm_interrupted");
@@ -107,15 +118,20 @@ fn tryLoad(allocator: std.mem.Allocator, lib_path: []const u8) ?Api {
     const p_hook = GetProcAddress(lib, "flow_bridge_vm_call_hook");
     const p_vnew = GetProcAddress(lib, "flow_bridge_validator_new");
     const p_vcheck = GetProcAddress(lib, "flow_bridge_validator_check");
+    const p_vcompile = GetProcAddress(lib, "flow_bridge_validator_compile");
+    const p_bfree = GetProcAddress(lib, "flow_bridge_bytes_free");
     const p_vfree = GetProcAddress(lib, "flow_bridge_validator_free");
-    if (p_abi == 0 or p_new == 0 or p_free == 0 or p_eval == 0 or
-        p_run == 0 or p_resume == 0 or p_int == 0 or p_err == 0 or
-        p_validate == 0 or p_hook == 0 or p_vnew == 0 or p_vcheck == 0 or p_vfree == 0) return null;
+    if (p_abi == 0 or p_new == 0 or p_free == 0 or p_reset == 0 or p_eval == 0 or
+        p_eval_bc == 0 or p_run == 0 or p_resume == 0 or p_int == 0 or p_err == 0 or
+        p_validate == 0 or p_hook == 0 or p_vnew == 0 or p_vcheck == 0 or
+        p_vcompile == 0 or p_bfree == 0 or p_vfree == 0) return null;
     const api = Api{
         .abi_version = bindFn(FnAbiVersion, p_abi),
         .vm_new = bindFn(FnVmNew, p_new),
         .vm_free = bindFn(FnVmFree, p_free),
+        .vm_reset_deadline = bindFn(FnVmResetDeadline, p_reset),
         .vm_eval = bindFn(FnVmEval, p_eval),
+        .vm_eval_bytecode = bindFn(FnVmEvalBytecode, p_eval_bc),
         .vm_call_run = bindFn(FnVmCallRun, p_run),
         .vm_call_resume = bindFn(FnVmCallResume, p_resume),
         .vm_interrupted = bindFn(FnVmInterrupted, p_int),
@@ -124,6 +140,8 @@ fn tryLoad(allocator: std.mem.Allocator, lib_path: []const u8) ?Api {
         .vm_call_hook = bindFn(FnVmCallHook, p_hook),
         .validator_new = bindFn(FnValidatorNew, p_vnew),
         .validator_check = bindFn(FnValidatorCheck, p_vcheck),
+        .validator_compile = bindFn(FnValidatorCompile, p_vcompile),
+        .bytes_free = bindFn(FnBytesFree, p_bfree),
         .validator_free = bindFn(FnValidatorFree, p_vfree),
     };
     if (api.abi_version() != expected_abi_version) return null;

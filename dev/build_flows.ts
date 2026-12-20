@@ -1,22 +1,29 @@
 // 开发期 TS -> JS 打包器（仅开发/agent 编辑时使用，运行时不需要 Bun）。
-// 用法：bun dev/build_flows.ts [flowsRootDir]
-// 默认处理 games/fgo/flows/<id>/flow.ts，输出同目录 flow.js（单文件、无外部依赖）。
+// 用法：bun dev/build_flows.ts [flowsRootDir] [--skip a,b] [--no-typecheck] [--require-typecheck]
+// 默认处理 games/fgo/flows/<id>/flow.ts，输出同目录 flow.js（单文件、纯文本、无外部依赖，保持热重载）。
 // 流程约定：export default { run(ctx) { ... } }。
 
 import { readdirSync, statSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve, dirname, basename, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { wrapFlowBundle } from "./flow_runtime_wrapper";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "..");
 const rawArgs = process.argv.slice(2);
 const skipSet = new Set<string>();
 const positional: string[] = [];
+let noTypecheck = false;
+let requireTypecheck = false;
 for (let i = 0; i < rawArgs.length; i++) {
   if (rawArgs[i] === "--skip" && i + 1 < rawArgs.length) {
     for (const s of rawArgs[++i].split(",")) {
       if (s.trim()) skipSet.add(s.trim());
     }
+  } else if (rawArgs[i] === "--no-typecheck") {
+    noTypecheck = true;
+  } else if (rawArgs[i] === "--require-typecheck") {
+    requireTypecheck = true;
   } else {
     positional.push(rawArgs[i]);
   }
@@ -25,6 +32,50 @@ const flowsRoot = resolve(repoRoot, positional[0] ?? "games/fgo/flows");
 
 if (!existsSync(flowsRoot)) {
   console.error("flows root not found:", flowsRoot);
+  process.exit(1);
+}
+
+function findLocalTsc(): string | null {
+  const names = process.platform === "win32" ? ["tsc.cmd", "tsc.exe", "tsc"] : ["tsc"];
+  const dirs = [
+    join(flowsRoot, "node_modules", ".bin"),
+    join(repoRoot, "node_modules", ".bin"),
+    join(repoRoot, "ui", "node_modules", ".bin"),
+  ];
+  for (const dir of dirs) {
+    for (const name of names) {
+      const candidate = join(dir, name);
+      if (existsSync(candidate)) return candidate;
+    }
+  }
+  return Bun.which("tsc") ?? null;
+}
+
+function runTypecheck(): boolean {
+  const tsconfigPath = join(flowsRoot, "tsconfig.json");
+  if (noTypecheck || !existsSync(tsconfigPath)) return true;
+  const tscBin = findLocalTsc();
+  if (!tscBin) {
+    if (requireTypecheck) {
+      console.error("[error] tsc not found locally (--require-typecheck)");
+      return false;
+    }
+    console.log("[info] tsc not found locally; skipping TypeScript typecheck");
+    return true;
+  }
+  const cmd =
+    process.platform === "win32" && tscBin.toLowerCase().endsWith(".cmd")
+      ? ["cmd.exe", "/c", tscBin, "--noEmit", "-p", tsconfigPath]
+      : [tscBin, "--noEmit", "-p", tsconfigPath];
+  const proc = Bun.spawnSync(cmd, { stdio: ["inherit", "inherit", "inherit"] });
+  if (proc.exitCode !== 0) {
+    console.error(`[error] tsc --noEmit failed (exit ${proc.exitCode})`);
+    return false;
+  }
+  return true;
+}
+
+if (!runTypecheck()) {
   process.exit(1);
 }
 
@@ -166,63 +217,7 @@ for (const name of readdirSync(flowsRoot)) {
       failed++;
       continue;
     }
-    const wrapped =
-      `// Generated from flow.ts by dev/build_flows.ts. DO NOT EDIT.\n` +
-      `(function () {\n` +
-      `  var module = { exports: {} };\n` +
-      cjs +
-      `\n  var __flow = module.exports && (module.exports.default || module.exports);\n` +
-      `  if (!__flow || typeof __flow.run !== "function") throw new Error("flow.ts must export default { run(ctx) }");\n` +
-      `  function __wrap(ctx) {\n` +
-      `    var wrapped = Object.create(ctx);\n` +
-      `    wrapped.fail = function (msg) { throw new Error(String(msg)); };\n` +
-      `    wrapped.matchAny = function (names, threshold, roi) {\n` +
-      `      for (var i = 0; i < names.length; i++) { var h = ctx.match(names[i], threshold, roi); if (h) return h; }\n` +
-      `      return null;\n` +
-      `    };\n` +
-      `    wrapped.waitFor = function (names, opts) {\n` +
-      `      opts = opts || {};\n` +
-      `      var timeout = (opts.timeout === undefined || opts.timeout === null) ? 10000 : opts.timeout;\n` +
-      `      var interval = opts.interval === undefined ? 200 : opts.interval;\n` +
-      `      var deadline = Date.now() + timeout;\n` +
-      `      for (;;) {\n` +
-      `        ctx.refresh();\n` +
-      `        var hit = wrapped.matchAny(names, opts.threshold, opts.roi);\n` +
-      `        if (hit) return hit;\n` +
-      `        if (ctx.cancelled()) throw new Error("flow cancelled");\n` +
-      `        if (Date.now() >= deadline) return null;\n` +
-      `        ctx.sleep(interval);\n` +
-      `      }\n` +
-      `    };\n` +
-      `    return wrapped;\n` +
-      `  }\n` +
-      `  globalThis.run = function (ctx) { return __flow.run(__wrap(ctx)); };\n` +
-      `  globalThis.resume = function (ctx, state) {\n` +
-      `    if (typeof __flow.resume !== "function") throw new Error("flow has no resume(ctx, state) for checkpoint migration");\n` +
-      `    return __flow.resume(__wrap(ctx), state);\n` +
-      `  };\n` +
-      `  // 原生 Zig 循环反向调用的 hooks：export const hooks 或命名导出函数（如 onTurn）。\n` +
-      `  var __hookFns = {};\n` +
-      `  function __collectHooks(src, skip) {\n` +
-      `    if (!src) return;\n` +
-      `    var keys = Object.keys(src);\n` +
-      `    for (var i = 0; i < keys.length; i++) {\n` +
-      `      var key = keys[i];\n` +
-      `      if (skip && skip.indexOf(key) >= 0) continue;\n` +
-      `      if (typeof src[key] === "function") __hookFns[key] = src[key];\n` +
-      `    }\n` +
-      `  }\n` +
-      `  __collectHooks(__flow.hooks);\n` +
-      `  __collectHooks(__flow, ["run", "resume", "hooks"]);\n` +
-      `  if (module.exports && module.exports !== __flow) __collectHooks(module.exports, ["default", "run", "resume", "hooks"]);\n` +
-      `  globalThis.__flowHooks = {};\n` +
-      `  Object.keys(__hookFns).forEach(function (name) {\n` +
-      `    var fn = __hookFns[name];\n` +
-      `    globalThis.__flowHooks[name] = function (ctx, state) {\n` +
-      `      return fn.call(__flow.hooks || __flow, __wrap(ctx), state);\n` +
-      `    };\n` +
-      `  });\n` +
-      `})();\n`;
+    const wrapped = wrapFlowBundle(cjs);
     writeFileSync(join(dir, "flow.js"), wrapped, "utf8");
     built++;
     wrappers.push(name);

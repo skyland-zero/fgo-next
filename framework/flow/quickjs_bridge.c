@@ -16,7 +16,7 @@
 #define FLOW_BRIDGE_EXPORT __attribute__((visibility("default")))
 #endif
 
-FLOW_BRIDGE_EXPORT uint32_t flow_bridge_abi_version(void) { return 8; }
+FLOW_BRIDGE_EXPORT uint32_t flow_bridge_abi_version(void) { return 9; }
 
 typedef struct FlowBridgeHost {
     void *opaque;
@@ -68,6 +68,8 @@ typedef struct FlowBridgeHost {
                          const char *content, size_t content_len);
     int (*ocr_lines_fn)(void *opaque, int32_t rx, int32_t ry, int32_t rw, int32_t rh,
                         char *out_buf, size_t out_cap, size_t *out_len);
+    int (*count_pixels_fn)(void *opaque, int32_t rx, int32_t ry, int32_t rw, int32_t rh,
+                           int32_t min_r, int32_t min_g, int32_t min_b, uint64_t *out_count);
 } FlowBridgeHost;
 
 typedef struct FlowBridgeVm {
@@ -87,9 +89,46 @@ typedef struct FlowBridgeVm {
     int has_unhandled_rejection;
     char *options_json;
     size_t options_len;
+    char *io_buf;
+    size_t io_buf_cap;
+    int io_buf_busy;
     JSValue cached_ctx;
     char err[2048];
 } FlowBridgeVm;
+
+static char *acquire_io_buf(FlowBridgeVm *vm, size_t need, bool *owned) {
+    *owned = false;
+    if (!vm->io_buf_busy) {
+        if (need > vm->io_buf_cap) {
+            char *nb = (char *)realloc(vm->io_buf, need);
+            if (!nb) return NULL;
+            vm->io_buf = nb;
+            vm->io_buf_cap = need;
+        }
+        vm->io_buf_busy = 1;
+        return vm->io_buf;
+    }
+    char *nb = (char *)malloc(need);
+    if (nb) *owned = true;
+    return nb;
+}
+
+static void release_io_buf(FlowBridgeVm *vm, char *buf, bool owned) {
+    if (owned) {
+        free(buf);
+    } else {
+        vm->io_buf_busy = 0;
+    }
+}
+
+static void reset_deadline(FlowBridgeVm *vm) {
+    if (!vm) return;
+    if (vm->host.now_ms_fn) vm->start_ms = vm->host.now_ms_fn(vm->host.opaque);
+    vm->interrupt_reason = 0;
+    vm->reload_requested = 0;
+    vm->hook_checkpoint_denied = 0;
+    vm->has_unhandled_rejection = 0;
+}
 
 static void set_err(FlowBridgeVm *vm, const char *msg, size_t len) {
     if (!vm) return;
@@ -540,15 +579,16 @@ static JSValue js_ocr_lines(JSContext *ctx, JSValueConst this_val, int argc,
     int pr = parse_roi(ctx, argv[0], &rx, &ry, &rw, &rh);
     if (pr == -2) return JS_EXCEPTION;
     if (pr != 0 || rw <= 0 || rh <= 0) return throw_text(ctx, "ctx.ocrLines roi must be {x, y, w, h}");
-    const size_t cap = 65536;
-    char *buf = (char *)malloc(cap);
+    const size_t cap = 131072;
+    bool buf_owned = false;
+    char *buf = acquire_io_buf(vm, cap, &buf_owned);
     if (!buf) return throw_text(ctx, "out of memory");
     size_t out_len = 0;
     int rc = vm->host.ocr_lines_fn
                  ? vm->host.ocr_lines_fn(vm->host.opaque, rx, ry, rw, rh, buf, cap, &out_len)
                  : -3;
     if (rc != 0) {
-        free(buf);
+        release_io_buf(vm, buf, buf_owned);
         switch (rc) {
         case -1: return throw_text(ctx, "invalid roi for current frame");
         case -2: return throw_text(ctx, "no frame available (refresh first)");
@@ -561,7 +601,7 @@ static JSValue js_ocr_lines(JSContext *ctx, JSValueConst this_val, int argc,
     if (out_len >= cap) out_len = cap - 1;
     buf[out_len] = '\0';
     JSValue parsed = JS_ParseJSON(ctx, buf, out_len, "<ocr-lines>");
-    free(buf);
+    release_io_buf(vm, buf, buf_owned);
     return parsed;
 }
 
@@ -747,8 +787,9 @@ static JSValue js_call_native(JSContext *ctx, JSValueConst this_val, int argc,
         }
         args = allocated_args;
     }
-    const size_t cap = 65536;
-    char *buf = (char *)malloc(cap);
+    const size_t cap = 262144;
+    bool buf_owned = false;
+    char *buf = acquire_io_buf(vm, cap, &buf_owned);
     if (!buf) {
         JS_FreeCString(ctx, task_id);
         if (allocated_args) JS_FreeCString(ctx, allocated_args);
@@ -762,7 +803,7 @@ static JSValue js_call_native(JSContext *ctx, JSValueConst this_val, int argc,
     JS_FreeCString(ctx, task_id);
     if (allocated_args) JS_FreeCString(ctx, allocated_args);
     if (rc != 0) {
-        free(buf);
+        release_io_buf(vm, buf, buf_owned);
         switch (rc) {
         case -1: return throw_text(ctx, "native task/op not allowed by flow capabilities");
         case -2: return throw_text(ctx, "native query unavailable");
@@ -773,7 +814,7 @@ static JSValue js_call_native(JSContext *ctx, JSValueConst this_val, int argc,
     if (out_len >= cap) out_len = cap - 1;
     buf[out_len] = '\0';
     JSValue parsed = JS_ParseJSON(ctx, buf, out_len, "<native-result>");
-    free(buf);
+    release_io_buf(vm, buf, buf_owned);
     return parsed;
 }
 
@@ -824,6 +865,47 @@ static JSValue js_avg_color(JSContext *ctx, JSValueConst this_val, int argc,
         return JS_EXCEPTION;
     }
     return obj;
+}
+
+static JSValue js_count_pixels(JSContext *ctx, JSValueConst this_val, int argc,
+                               JSValueConst *argv, int magic) {
+    (void)this_val;
+    (void)magic;
+    FlowBridgeVm *vm = JS_GetContextOpaque(ctx);
+    if (!vm) return throw_text(ctx, "flow vm is not attached");
+    if (argc < 1 || !argv) {
+        return throw_text(ctx, "ctx.countPixels(roi, minR?, minG?, minB?) needs roi {x,y,w,h}");
+    }
+    int32_t rx = 0, ry = 0, rw = 0, rh = 0;
+    int pr = parse_roi(ctx, argv[0], &rx, &ry, &rw, &rh);
+    if (pr == -2) return JS_EXCEPTION;
+    if (pr != 0 || rw <= 0 || rh <= 0) {
+        return throw_text(ctx, "ctx.countPixels roi must be {x, y, w, h}");
+    }
+    int32_t mins[3] = {0, 0, 0};
+    for (int i = 0; i < 3; i++) {
+        if (argc > i + 1 && !JS_IsUndefined(argv[i + 1]) && !JS_IsNull(argv[i + 1])) {
+            double d = 0;
+            if (JS_ToFloat64(ctx, &d, argv[i + 1]) != 0) return JS_EXCEPTION;
+            if (!isfinite(d) || d < 0.0 || d > 255.0) {
+                return throw_text(ctx, "ctx.countPixels thresholds must be in 0..255");
+            }
+            mins[i] = (int32_t)llround(d);
+        }
+    }
+    uint64_t count = 0;
+    int rc = vm->host.count_pixels_fn
+                 ? vm->host.count_pixels_fn(vm->host.opaque, rx, ry, rw, rh,
+                                            mins[0], mins[1], mins[2], &count)
+                 : -2;
+    switch (rc) {
+    case 0: break;
+    case -1: return throw_text(ctx, "invalid roi for current frame");
+    case -2: return throw_text(ctx, "no frame available (refresh first)");
+    case -3: return throw_text(ctx, "invalid color threshold (0..255)");
+    default: return throw_text(ctx, "countPixels failed");
+    }
+    return JS_NewNumber(ctx, (double)count);
 }
 
 static JSValue js_snapshot(JSContext *ctx, JSValueConst this_val, int argc,
@@ -888,8 +970,9 @@ static JSValue js_read_data(JSContext *ctx, JSValueConst this_val, int argc,
     size_t nlen = 0;
     const char *name = JS_ToCStringLen2(ctx, &nlen, argv[0], false);
     if (!name) return JS_EXCEPTION;
-    const size_t cap = 262144;
-    char *buf = (char *)malloc(cap);
+    const size_t cap = 1048576;
+    bool buf_owned = false;
+    char *buf = acquire_io_buf(vm, cap, &buf_owned);
     if (!buf) {
         JS_FreeCString(ctx, name);
         return throw_text(ctx, "out of memory");
@@ -900,11 +983,11 @@ static JSValue js_read_data(JSContext *ctx, JSValueConst this_val, int argc,
                  : -2;
     JS_FreeCString(ctx, name);
     if (rc == 1) {
-        free(buf);
+        release_io_buf(vm, buf, buf_owned);
         return JS_NULL;
     }
     if (rc != 0) {
-        free(buf);
+        release_io_buf(vm, buf, buf_owned);
         switch (rc) {
         case -1: return throw_text(ctx, "data file not allowed by flow capabilities");
         case -3: return throw_text(ctx, "data file too large");
@@ -913,7 +996,7 @@ static JSValue js_read_data(JSContext *ctx, JSValueConst this_val, int argc,
     }
     if (out_len > cap) out_len = cap;
     JSValue s = JS_NewStringLen(ctx, buf, out_len);
-    free(buf);
+    release_io_buf(vm, buf, buf_owned);
     return s;
 }
 
@@ -1155,6 +1238,7 @@ static JSValue create_ctx_object(FlowBridgeVm *vm) {
     ADD_METHOD("readData", js_read_data, 1, 19);
     ADD_METHOD("writeData", js_write_data,2, 20);
     ADD_METHOD("ocrLines", js_ocr_lines, 1, 21);
+    ADD_METHOD("countPixels", js_count_pixels, 4, 22);
 #undef ADD_METHOD
     if (!ok) {
         JS_FreeValue(ctx, obj);
@@ -1227,6 +1311,7 @@ FLOW_BRIDGE_EXPORT void flow_bridge_vm_free(FlowBridgeVm *vm) {
         JS_FreeContext(vm->js);
     }
     if (vm->rt) JS_FreeRuntime(vm->rt);
+    if (vm->io_buf) free(vm->io_buf);
     if (vm->options_json) free(vm->options_json);
     free(vm);
 }
@@ -1239,6 +1324,10 @@ static JSValue get_or_create_ctx(FlowBridgeVm *vm) {
     return JS_DupValue(vm->js, obj);
 }
 
+FLOW_BRIDGE_EXPORT void flow_bridge_vm_reset_deadline(FlowBridgeVm *vm) {
+    reset_deadline(vm);
+}
+
 FLOW_BRIDGE_EXPORT int flow_bridge_vm_eval(FlowBridgeVm *vm, const char *source, size_t len, const char *filename) {
     if (!vm || !source) return -1;
     char *buf = (char *)malloc(len + 1);
@@ -1248,13 +1337,29 @@ FLOW_BRIDGE_EXPORT int flow_bridge_vm_eval(FlowBridgeVm *vm, const char *source,
     }
     memcpy(buf, source, len);
     buf[len] = '\0';
-    if (vm->host.now_ms_fn) vm->start_ms = vm->host.now_ms_fn(vm->host.opaque);
-    vm->interrupt_reason = 0;
-    vm->reload_requested = 0;
-    vm->hook_checkpoint_denied = 0;
-    vm->has_unhandled_rejection = 0;
+    reset_deadline(vm);
     JSValue v = JS_Eval(vm->js, buf, len, filename ? filename : "<flow>", JS_EVAL_TYPE_GLOBAL);
     free(buf);
+    if (JS_IsException(v)) {
+        capture_exception(vm);
+        return -1;
+    }
+    JS_FreeValue(vm->js, v);
+    return 0;
+}
+
+FLOW_BRIDGE_EXPORT int flow_bridge_vm_eval_bytecode(FlowBridgeVm *vm, const uint8_t *buf, size_t len) {
+    if (!vm || !buf || len == 0) {
+        if (vm) set_err(vm, "empty bytecode buffer", 21);
+        return -1;
+    }
+    reset_deadline(vm);
+    JSValue obj = JS_ReadObject(vm->js, buf, len, JS_READ_OBJ_BYTECODE);
+    if (JS_IsException(obj)) {
+        capture_exception(vm);
+        return -1;
+    }
+    JSValue v = JS_EvalFunction(vm->js, obj);
     if (JS_IsException(v)) {
         capture_exception(vm);
         return -1;
@@ -1442,6 +1547,77 @@ FLOW_BRIDGE_EXPORT int flow_bridge_validator_check(FlowBridgeValidator *val, con
     return validator_eval_compile(val->js, source, len, filename, val->buf, err_out, err_cap);
 }
 
+static void write_err_msg(char *err_out, size_t err_cap, const char *msg) {
+    if (!err_out || err_cap == 0 || !msg) return;
+    size_t n = strlen(msg);
+    if (n >= err_cap) n = err_cap - 1;
+    memcpy(err_out, msg, n);
+    err_out[n] = '\0';
+}
+
+FLOW_BRIDGE_EXPORT int flow_bridge_validator_compile(FlowBridgeValidator *val, const char *source, size_t len,
+                                                     const char *filename, uint8_t **out_buf, size_t *out_len,
+                                                     char *err_out, size_t err_cap) {
+    if (out_buf) *out_buf = NULL;
+    if (out_len) *out_len = 0;
+    if (err_out && err_cap > 0) err_out[0] = '\0';
+    if (!val || !val->js || !source || !out_buf || !out_len) {
+        write_err_msg(err_out, err_cap, "invalid validator_compile arguments");
+        return -1;
+    }
+    if (len + 1 > val->buf_cap) {
+        char *nb = (char *)realloc(val->buf, len + 1);
+        if (!nb) {
+            write_err_msg(err_out, err_cap, "out of memory");
+            return -1;
+        }
+        val->buf = nb;
+        val->buf_cap = len + 1;
+    }
+    memcpy(val->buf, source, len);
+    val->buf[len] = '\0';
+    JSValue v = JS_Eval(val->js, val->buf, len, filename ? filename : "<flow>",
+                        JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
+    if (JS_IsException(v)) {
+        JSValue exc = JS_GetException(val->js);
+        if (err_out && err_cap > 0) {
+            size_t elen = 0;
+            const char *s = JS_ToCStringLen2(val->js, &elen, exc, false);
+            if (s) {
+                size_t n = elen < err_cap - 1 ? elen : err_cap - 1;
+                memcpy(err_out, s, n);
+                err_out[n] = '\0';
+                JS_FreeCString(val->js, s);
+            }
+        }
+        JS_FreeValue(val->js, exc);
+        return -1;
+    }
+    size_t sz = 0;
+    uint8_t *raw = JS_WriteObject(val->js, &sz, v, JS_WRITE_OBJ_BYTECODE);
+    JS_FreeValue(val->js, v);
+    if (!raw || sz == 0) {
+        if (raw) js_free(val->js, raw);
+        write_err_msg(err_out, err_cap, "bytecode serialization failed");
+        return -1;
+    }
+    uint8_t *copy = (uint8_t *)malloc(sz);
+    if (!copy) {
+        js_free(val->js, raw);
+        write_err_msg(err_out, err_cap, "out of memory");
+        return -1;
+    }
+    memcpy(copy, raw, sz);
+    js_free(val->js, raw);
+    *out_buf = copy;
+    *out_len = sz;
+    return 0;
+}
+
+FLOW_BRIDGE_EXPORT void flow_bridge_bytes_free(uint8_t *ptr) {
+    if (ptr) free(ptr);
+}
+
 FLOW_BRIDGE_EXPORT void flow_bridge_validator_free(FlowBridgeValidator *val) {
     if (!val) return;
     if (val->js) JS_FreeContext(val->js);
@@ -1470,11 +1646,7 @@ FLOW_BRIDGE_EXPORT int flow_bridge_vm_call_hook(FlowBridgeVm *vm, const char *na
         set_err(vm, msg, strlen(msg));
         return -1;
     }
-    if (vm->host.now_ms_fn) vm->start_ms = vm->host.now_ms_fn(vm->host.opaque);
-    vm->interrupt_reason = 0;
-    vm->reload_requested = 0;
-    vm->hook_checkpoint_denied = 0;
-    vm->has_unhandled_rejection = 0;
+    reset_deadline(vm);
     char name_z[128];
     memcpy(name_z, name, name_len);
     name_z[name_len] = '\0';

@@ -2020,6 +2020,7 @@ pub const Engine = struct {
                 run_id,
                 label,
                 snap.source,
+                snap.bytecode,
                 snap.path,
                 limits,
                 snap.manifest.templates,

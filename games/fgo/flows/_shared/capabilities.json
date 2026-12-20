@@ -339,9 +339,7 @@
       "enhance/",
       "networkerror"
     ],
-    "native_tasks": [
-      "fgo.bright-count"
-    ],
+    "native_tasks": [],
     "ocr": true
   },
   "story_phase": {

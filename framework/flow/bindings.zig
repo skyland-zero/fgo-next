@@ -40,6 +40,7 @@ pub fn hostVtable(vm: *Vm) vm_mod.Host {
         .read_data_fn = cbReadData,
         .write_data_fn = cbWriteData,
         .ocr_lines_fn = cbOcrLines,
+        .count_pixels_fn = cbCountPixels,
     };
 }
 
@@ -365,5 +366,16 @@ fn cbOcrLines(ptr: ?*anyopaque, rx: i32, ry: i32, rw: i32, rh: i32, out_buf: [*]
         else => -3,
     };
     out_len.* = n;
+    return 0;
+}
+
+fn cbCountPixels(ptr: ?*anyopaque, rx: i32, ry: i32, rw: i32, rh: i32, min_r: i32, min_g: i32, min_b: i32, out_count: *u64) callconv(.c) c_int {
+    const vm = asVm(ptr) orelse return -2;
+    const count = vm.hostCountPixels(rx, ry, rw, rh, min_r, min_g, min_b) catch |err| return switch (err) {
+        error.InvalidRoi => -1,
+        error.NoFrame => -2,
+        error.InvalidColorThreshold => -3,
+    };
+    out_count.* = count;
     return 0;
 }

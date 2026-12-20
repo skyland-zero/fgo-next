@@ -4,7 +4,7 @@
 //! - 不新增 C ABI：经 vm_eval 加载"调度 prelude + 类别 bundle"，再经 vm_call_hook("__strategy", ...)
 //!   调用 globalThis.__flowHooks.__strategy(ctx, request)，返回值 JSON 写入 out_buf。
 //! - host 回调全部为拒绝/空实现，不暴露设备/点击/原生任务能力；策略只接收 JSON 请求、返回 JSON patch。
-//! - 每次 callJson 前先 vm_eval 空脚本重置桥接层的调用计时起点，保证单次调用超时独立生效。
+//! - 每次 callJson 前显式调用 vm_reset_deadline 重置桥接层的调用计时起点与中断标志，保证单次调用超时独立生效。
 
 const std = @import("std");
 const lib = @import("quickjs_lib.zig");
@@ -88,6 +88,7 @@ pub const Vm = struct {
             .read_data_fn = null,
             .write_data_fn = null,
             .ocr_lines_fn = null,
+            .count_pixels_fn = null,
         };
         const opts = "{}";
         const h = api.vm_new(&host, 1, limits.memory_bytes, limits.stack_bytes, limits.timeout_ms, 0, opts.ptr, opts.len) orelse return error.QuickJsInitFailed;
@@ -114,7 +115,7 @@ pub const Vm = struct {
     /// 调用 globalThis.__flowHooks.__strategy(ctx, JSON.parse(request_json))，返回值序列化为 JSON 写入 out_buf。
     pub fn callJson(self: *Vm, request_json: []const u8, out_buf: []u8) !void {
         if (out_buf.len == 0) return error.ResultTooLarge;
-        // 桥接层 flow_bridge_vm_call_hook 已自动重置 start_ms/interrupt_reason，无需空 vm_eval。
+        self.api.vm_reset_deadline(self.handle);
         const rc = self.api.vm_call_hook(
             self.handle,
             "__strategy",

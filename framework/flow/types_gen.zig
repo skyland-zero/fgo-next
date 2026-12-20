@@ -98,6 +98,8 @@ pub fn generate(allocator: std.mem.Allocator, tasks: []const native_registry.Tas
         \\  /** Detect + recognize text lines inside roi, returning 1280x720 bboxes. */
         \\  ocrLines(roi: Rect): OcrLine[];
         \\  avgColor(roi: Rect): AvgColor;
+        \\  /** Count pixels inside roi whose RGB channels are all >= minR/minG/minB (0..255). */
+        \\  countPixels(roi: Rect, minR?: number, minG?: number, minB?: number): number;
         \\  imageStats(roi: Rect): ImageStats;
         \\  imageFingerprint(roi: Rect): string;
         \\  /** Capture a region snapshot token for diffRatio. */

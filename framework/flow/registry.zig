@@ -15,11 +15,13 @@ const max_manifest_bytes: usize = 256 * 1024;
 pub const Entry = struct {
     manifest: Manifest,
     source: []u8,
+    bytecode: ?[]u8 = null,
     path: []u8,
 
     fn deinit(self: *Entry, allocator: std.mem.Allocator) void {
         self.manifest.deinit(allocator);
         allocator.free(self.source);
+        if (self.bytecode) |bc| allocator.free(bc);
         allocator.free(self.path);
     }
 };
@@ -29,11 +31,13 @@ pub const Snapshot = struct {
     generation: u64 = 0,
     manifest: Manifest,
     source: []u8,
+    bytecode: ?[]u8 = null,
     path: []u8,
 
     pub fn deinit(self: *Snapshot, allocator: std.mem.Allocator) void {
         self.manifest.deinit(allocator);
         allocator.free(self.source);
+        if (self.bytecode) |bc| allocator.free(bc);
         allocator.free(self.path);
     }
 };
@@ -112,6 +116,15 @@ pub const Registry = struct {
         };
         defer dir.close(self.io);
 
+        // 单次 reload 复用同一个 validator 实例完成全部 flow.js 的语法校验与内存字节码预编译。
+        var active_qlib: ?*const quickjs_lib.Api = null;
+        var validator: ?*quickjs_lib.FlowValidator = null;
+        defer {
+            if (validator) |v| {
+                if (active_qlib) |q| q.validator_free(v);
+            }
+        }
+
         var it = dir.iterate();
         while (it.next(self.io) catch null) |dent| {
             // 跳过非目录（Windows Entry.kind 不可靠，尝试打开子目录判定）。
@@ -150,22 +163,42 @@ pub const Registry = struct {
                 self.setError("流程 {s}: flow.js 为空", .{dent.name});
                 return error.InvalidFlowPack;
             }
-            // 校验阶段只做语法编译（不执行顶层代码），坏脚本在 reload 时就被拒绝。
-            const qlib = quickjs_lib.get(self.allocator) orelse {
-                self.setError("流程 {s}: flow_quickjs.dll 不可用，无法校验 flow.js", .{dent.name});
-                return error.InvalidFlowPack;
+            // 校验阶段只做语法编译并生成内存字节码缓存（磁盘保持纯文本 flow.js），坏脚本在 reload 时就被拒绝。
+            const qlib = active_qlib orelse blk: {
+                const loaded = quickjs_lib.get(self.allocator) orelse {
+                    self.setError("流程 {s}: flow_quickjs.dll 不可用，无法校验 flow.js", .{dent.name});
+                    return error.InvalidFlowPack;
+                };
+                active_qlib = loaded;
+                break :blk loaded;
+            };
+            const val = validator orelse blk: {
+                const created = qlib.validator_new() orelse {
+                    self.setError("流程 {s}: 创建 QuickJS validator 失败", .{dent.name});
+                    return error.InvalidFlowPack;
+                };
+                validator = created;
+                break :blk created;
             };
             const fname_z = self.allocator.allocSentinel(u8, script_path.len, 0) catch return error.OutOfMemory;
             defer self.allocator.free(fname_z);
             @memcpy(fname_z[0..script_path.len], script_path);
             var verr: [512]u8 = @splat(0);
-            if (qlib.validate_script(source.ptr, source.len, fname_z.ptr, &verr, verr.len) != 0) {
+            var bc_ptr: ?[*]u8 = null;
+            var bc_len: usize = 0;
+            if (qlib.validator_compile(val, source.ptr, source.len, fname_z.ptr, &bc_ptr, &bc_len, &verr, verr.len) != 0) {
                 self.setError("流程 {s}: flow.js 语法错误: {s}", .{ dent.name, std.mem.sliceTo(&verr, 0) });
                 return error.InvalidFlowPack;
             }
+            defer if (bc_ptr != null) qlib.bytes_free(bc_ptr);
+            const bytecode: ?[]u8 = if (bc_ptr != null and bc_len > 0)
+                (self.allocator.dupe(u8, bc_ptr.?[0..bc_len]) catch return error.OutOfMemory)
+            else
+                null;
+            errdefer if (bytecode) |bc| self.allocator.free(bc);
 
             const entry = self.allocator.create(Entry) catch return error.OutOfMemory;
-            entry.* = .{ .manifest = manifest, .source = source, .path = script_path };
+            entry.* = .{ .manifest = manifest, .source = source, .bytecode = bytecode, .path = script_path };
             const key = self.allocator.dupe(u8, dent.name) catch {
                 self.allocator.destroy(entry);
                 return error.OutOfMemory;
@@ -225,8 +258,13 @@ pub const Registry = struct {
         errdefer manifest.deinit(allocator);
         const source = allocator.dupe(u8, e.source) catch return error.OutOfMemory;
         errdefer allocator.free(source);
+        const bytecode: ?[]u8 = if (e.bytecode) |bc|
+            (allocator.dupe(u8, bc) catch return error.OutOfMemory)
+        else
+            null;
+        errdefer if (bytecode) |bc| allocator.free(bc);
         const path = allocator.dupe(u8, e.path) catch return error.OutOfMemory;
-        return .{ .generation = self.gen, .manifest = manifest, .source = source, .path = path };
+        return .{ .generation = self.gen, .manifest = manifest, .source = source, .bytecode = bytecode, .path = path };
     }
 
     /// 列出已注册流程（JSON 数组）。

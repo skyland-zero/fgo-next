@@ -144,8 +144,7 @@ function ocrHasAny(ctx, roi, needles) {
   return false;
 }
 function brightCount(ctx, roi, level = LOTTERY_TH.brightLevel) {
-  const res = ctx.callNative("fgo.bright-count", JSON.stringify({ roi, min_r: level, min_g: level, min_b: level, reuse_frame: true }));
-  return res && res.ok && typeof res.count === "number" ? res.count : 0;
+  return ctx.countPixels(roi, level, level, level);
 }
 function inPool(ctx) {
   const detail = ctx.match("lottery/lottery_details_cn", LOTTERY_TH.template, LOTTERY_ROI.detail) !== null || ocrHasAny(ctx, LOTTERY_ROI.detail, ["抽奖详情", "抽選詳細"]);

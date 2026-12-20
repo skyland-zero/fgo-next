@@ -166,6 +166,14 @@ pub const Vm = struct {
         }
     }
 
+    /// 执行 reload 阶段预编译的内存字节码（与 eval 等价，跳过重复语法解析）。
+    pub fn evalBytecode(self: *Vm, bytecode: []const u8) !void {
+        if (bytecode.len == 0) return error.ScriptException;
+        if (self.api.vm_eval_bytecode(self.handle, bytecode.ptr, bytecode.len) != 0) {
+            return error.ScriptException;
+        }
+    }
+
     /// 调用脚本导出的 run(ctx)。
     pub fn callRun(self: *Vm) !void {
         return switch (self.api.vm_call_run(self.handle)) {
@@ -496,6 +504,32 @@ pub const Vm = struct {
             .g = @floatFromInt(sum[1] / count),
             .b = @floatFromInt(sum[2] / count),
         };
+    }
+
+    pub fn hostCountPixels(self: *Vm, rx: i32, ry: i32, rw: i32, rh: i32, min_r: i32, min_g: i32, min_b: i32) !u64 {
+        if (min_r < 0 or min_r > 255 or min_g < 0 or min_g > 255 or min_b < 0 or min_b > 255) {
+            return error.InvalidColorThreshold;
+        }
+        const region = resolveRegion(rx, ry, rw, rh, false) catch return error.InvalidRoi;
+        const img = self.ctx.frame() orelse return error.NoFrame;
+        const mr: u8 = @intCast(min_r);
+        const mg: u8 = @intCast(min_g);
+        const mb: u8 = @intCast(min_b);
+        const x0 = @max(0, region.x);
+        const y0 = @max(0, region.y);
+        const x1 = @min(@as(i32, @intCast(img.width)), region.x + region.w);
+        const y1 = @min(@as(i32, @intCast(img.height)), region.y + region.h);
+        var count: u64 = 0;
+        var y: i32 = y0;
+        while (y < y1) : (y += 1) {
+            const row = @as(usize, @intCast(y)) * @as(usize, img.width);
+            var x: i32 = x0;
+            while (x < x1) : (x += 1) {
+                const i = (row + @as(usize, @intCast(x))) * 4;
+                if (img.pix[i] >= mr and img.pix[i + 1] >= mg and img.pix[i + 2] >= mb) count += 1;
+            }
+        }
+        return count;
     }
 
     pub fn hostSnapshot(self: *Vm, rx: i32, ry: i32, rw: i32, rh: i32) !u64 {

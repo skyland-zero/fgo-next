@@ -47,6 +47,7 @@ pub fn runScript(
     run_id: u64,
     flow_label: []const u8,
     source: []const u8,
+    bytecode: ?[]const u8,
     source_path: []const u8,
     limits: vm_mod.Limits,
     allowed_templates: []const []const u8,
@@ -88,8 +89,8 @@ pub fn runScript(
     }
 
     if (resume_state) |state| {
-        // 新版本仍必须先编译自身脚本（顶层函数/辅助定义），再由 resume 恢复状态。
-        vm.eval(source, source_path) catch {
+        // 新版本仍必须先加载自身脚本（顶层函数/辅助定义），再由 resume 恢复状态。
+        evalSnapshot(&vm, bytecode, source, source_path) catch {
             logEvalFailure(&vm, ctx, limits.run_timeout_ms);
             return .{ .status = .failed };
         };
@@ -113,7 +114,7 @@ pub fn runScript(
             return .{ .status = .failed };
         };
     } else {
-        vm.eval(source, source_path) catch {
+        evalSnapshot(&vm, bytecode, source, source_path) catch {
             logEvalFailure(&vm, ctx, limits.run_timeout_ms);
             return .{ .status = .failed };
         };
@@ -141,6 +142,11 @@ pub fn runScript(
         ctx.log("info", m);
     } else |_| {}
     return .{ .status = .done };
+}
+
+fn evalSnapshot(vm: *vm_mod.Vm, bytecode: ?[]const u8, source: []const u8, source_path: []const u8) !void {
+    if (bytecode) |bc| return vm.evalBytecode(bc);
+    return vm.eval(source, source_path);
 }
 
 fn logEvalFailure(vm: *const vm_mod.Vm, ctx: *core.Context, max_run_ms: u64) void {

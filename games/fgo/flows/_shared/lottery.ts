@@ -2,7 +2,7 @@ import type { FlowContext, Rect } from "../../types/fgo";
 import { isMainInterface } from "./screen";
 
 // 搓丸子 / 无限池连抽（TS 移植自 games/fgo/core/task_lottery.zig + task_infinity_pool.zig）。
-// 亮像素门控调用只读 native 查询 fgo.bright-count；其余识别与状态机全部在 TS。
+// 亮像素门控直接调用通用标量原语 ctx.countPixels（无 JSON 往返）；其余识别与状态机全部在 TS。
 // 阈值/ROI 逐字平移；原有静态文案 OCR 以 TODO(template) 标明，待维护/活动期补实拍 mask 模板替换。
 
 export const LOTTERY_ROI = {
@@ -88,11 +88,7 @@ function ocrHasAny(ctx: FlowContext, roi: Rect, needles: readonly string[]): boo
 }
 
 function brightCount(ctx: FlowContext, roi: Rect, level = LOTTERY_TH.brightLevel): number {
-  const res = ctx.callNative(
-    "fgo.bright-count",
-    JSON.stringify({ roi, min_r: level, min_g: level, min_b: level, reuse_frame: true }),
-  ) as { ok?: boolean; count?: number } | null;
-  return res && res.ok && typeof res.count === "number" ? res.count : 0;
+  return ctx.countPixels(roi, level, level, level);
 }
 
 function inPool(ctx: FlowContext): boolean {
