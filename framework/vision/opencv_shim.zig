@@ -51,6 +51,7 @@ const FnMatchTmpl = *const fn (*anyopaque, *anyopaque, i32, i32, i32, i32, *f64,
 const FnCountComponents = *const fn (*anyopaque, *anyopaque, i32, i32, i32, i32, f64, *i32) callconv(.c) i32;
 const FnMatchAll = *const fn (*anyopaque, *anyopaque, i32, i32, i32, i32, f64, i32, [*]f64, [*]i32, [*]i32, *i32) callconv(.c) i32;
 const FnSetThreads = *const fn (i32) callconv(.c) i32;
+const FnTrimThreadScratch = *const fn () callconv(.c) void;
 
 pub const Api = struct {
     create: FnCreate,
@@ -72,6 +73,8 @@ pub const Api = struct {
     match_all: ?FnMatchAll = null,
     /// ABI v6 新增；旧 DLL 为空，保持旧行为。
     set_threads: ?FnSetThreads = null,
+    /// 可选：释放当前线程的 thread_local 匹配/泛洪/NMS 临时缓冲。
+    trim_thread_scratch: ?FnTrimThreadScratch = null,
 };
 
 // DLL 句柄进程内只加载一次（库永不卸载，与 device_mumu.zig 的 nemu 加载一致）。
@@ -101,6 +104,7 @@ fn tryLoad(allocator: std.mem.Allocator, lib_path: []const u8) ?Api {
     const count_components_addr = GetProcAddress(hexec, "ocv_count_components");
     const match_all_addr = GetProcAddress(hexec, "ocv_match_all");
     const set_threads_addr = GetProcAddress(hexec, "ocv_set_threads");
+    const trim_scratch_addr = GetProcAddress(hexec, "ocv_trim_thread_scratch");
     var api: Api = .{
         .create = bindFn(FnCreate, GetProcAddress(hexec, "ocv_create")),
         .match = bindFn(FnMatch, GetProcAddress(hexec, "ocv_match")),
@@ -114,6 +118,7 @@ fn tryLoad(allocator: std.mem.Allocator, lib_path: []const u8) ?Api {
         .match_tmpl = if (match_tmpl_addr != 0) bindFn(FnMatchTmpl, match_tmpl_addr) else null,
         .count_components = if (count_components_addr != 0) bindFn(FnCountComponents, count_components_addr) else null,
         .match_all = if (match_all_addr != 0) bindFn(FnMatchAll, match_all_addr) else null,
+        .trim_thread_scratch = if (trim_scratch_addr != 0) bindFn(FnTrimThreadScratch, trim_scratch_addr) else null,
     };
     if (set_threads_addr != 0) {
         api.set_threads = bindFn(FnSetThreads, set_threads_addr);
@@ -142,6 +147,13 @@ fn exeDirAlloc(allocator: std.mem.Allocator) ?[]u8 {
 }
 
 var cached_api_ready = std.atomic.Value(bool).init(false);
+
+/// 释放当前线程的 OpenCV shim thread_local 临时缓冲（任务结束/空闲时调用）。
+pub fn trimThreadScratch() void {
+    if (!cached_api_ready.load(.acquire)) return;
+    const api: *const Api = if (cached_api) |*a| a else return;
+    if (api.trim_thread_scratch) |f| f();
+}
 
 /// 给 `vision.resize` 注入的 OpenCV 实现（运行时无纯 Zig 回退）。
 fn resizeCached(allocator: std.mem.Allocator, src: *const vision.RgbaImage, w: u32, h: u32) anyerror!vision.RgbaImage {

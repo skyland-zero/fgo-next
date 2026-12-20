@@ -52,6 +52,7 @@ pub fn writeCallback(ctx: ?*anyopaque, data: ?*anyopaque, size: c_int) callconv(
 
 var spin_lock: std.atomic.Value(u8) = .init(0);
 var cached_api: ?Api = null;
+var cached_api_ready: std.atomic.Value(bool) = .init(false);
 
 fn bindFn(T: type, addr: usize) T {
     const p: *const anyopaque = @ptrFromInt(addr);
@@ -89,6 +90,7 @@ fn exeDirAlloc(allocator: std.mem.Allocator) ?[]u8 {
 /// 查找顺序：AUTOMATION_STB_DLL -> exe 同目录 -> zig-out/bin/automation_stb.dll -> 系统搜索路径。
 pub fn get(allocator: std.mem.Allocator) ?*const Api {
     if (!supported) return null;
+    if (cached_api_ready.load(.acquire)) return &cached_api.?;
     while (spin_lock.cmpxchgWeak(0, 1, .acquire, .monotonic) != null) {
         std.atomic.spinLoopHint();
     }
@@ -100,6 +102,7 @@ pub fn get(allocator: std.mem.Allocator) ?*const Api {
         defer allocator.free(p);
         if (tryLoad(allocator, p)) |api| {
             cached_api = api;
+            cached_api_ready.store(true, .release);
             return &cached_api.?;
         }
     }
@@ -109,16 +112,19 @@ pub fn get(allocator: std.mem.Allocator) ?*const Api {
             defer allocator.free(joined);
             if (tryLoad(allocator, joined)) |api| {
                 cached_api = api;
+                cached_api_ready.store(true, .release);
                 return &cached_api.?;
             }
         } else |_| {}
     }
     if (tryLoad(allocator, "zig-out/bin/automation_stb.dll")) |api| {
         cached_api = api;
+        cached_api_ready.store(true, .release);
         return &cached_api.?;
     }
     if (tryLoad(allocator, "automation_stb.dll")) |api| {
         cached_api = api;
+        cached_api_ready.store(true, .release);
         return &cached_api.?;
     }
     return null;

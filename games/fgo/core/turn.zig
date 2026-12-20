@@ -855,8 +855,8 @@ pub const ClassicTurn = struct {
         if (any_np or self.stage_turn == 1) {
             var target: usize = 0;
             var best_hp: i64 = std.math.minInt(i64);
-            for (0..6) |i| {
-                const hp = self.detect.getEnemyHp(i);
+            const hps = self.detect.getEnemyHpAll();
+            for (hps, 0..) |hp, i| {
                 if (hp > best_hp) {
                     best_hp = hp;
                     target = i;
@@ -1114,8 +1114,8 @@ pub const PlanTurn = struct {
                 const tgt: usize = if (tp.target >= 6 and tp.target <= 8) @intCast(tp.target - 6) else blk: {
                     var best: usize = 0;
                     var hp: i64 = -1;
-                    for (0..6) |i| {
-                        const v = self.detect.getEnemyHp(i);
+                    const hps = self.detect.getEnemyHpAll();
+                    for (hps, 0..) |v, i| {
                         if (v > hp) {
                             hp = v;
                             best = i;

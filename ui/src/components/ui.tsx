@@ -258,6 +258,7 @@ export function SelectBox(props: {
   testID?: string;
   accessibilityLabel?: string;
   triggerClass?: string;
+  popupClass?: string;
   onChange?: (val: string) => void;
 }) {
   const currentTitle = () =>
@@ -275,7 +276,7 @@ export function SelectBox(props: {
       onChange={(e) => {
         if (e.value !== null) props.onChange?.(e.value);
       }}
-      popupClass="bg-popover border border-border rounded-[8px] shadow-lg p-1 max-h-[260px] origin-top transition-all duration-150 ease-out"
+      popupClass={`bg-popover border border-border rounded-[8px] shadow-lg p-1 max-h-[260px] origin-top transition-all duration-150 ease-out ${props.popupClass ?? ""}`}
       popupStartingClass="opacity-0 scale-95 -translate-y-1"
       popupEndingClass="opacity-0 scale-95 -translate-y-1 transition-all duration-100"
       listClass="gap-0.5"

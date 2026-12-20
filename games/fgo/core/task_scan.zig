@@ -19,6 +19,7 @@ const context = @import("fgo_next").context;
 const detect_mod = @import("detect.zig");
 const vision = @import("fgo_next").vision;
 const tables = @import("tables.zig");
+const templates_mod = @import("fgo_next").templates;
 const ocr_mod = @import("fgo_next").ocr;
 const task_farm = @import("task_farm.zig");
 const servant_detail = @import("servant_detail.zig");
@@ -127,48 +128,104 @@ fn hasAnyText(ctx: *context.Context, r: Rect, needles: []const []const u8) bool 
 }
 
 // ---------------------------------------------------------------- 特征向量
-/// MaaFgo `_normalized_vector`：resize 到 size 后按 3 通道展开，减均值、L2 归一。
-fn normalizedVector(ctx: *context.Context, img: *const vision.RgbaImage, w: u32, h: u32, gray: bool) ![]f32 {
-    const alloc = ctx.deps.allocator;
+const ChunkArena = struct {
+    chunk_size: usize,
+    chunks: std.ArrayList([]u8) = .empty,
+    offset: usize = 0,
+
+    fn init(chunk_size: usize) ChunkArena {
+        return .{ .chunk_size = chunk_size };
+    }
+
+    fn deinit(self: *ChunkArena) void {
+        const pa = std.heap.page_allocator;
+        for (self.chunks.items) |ch| pa.free(ch);
+        self.chunks.deinit(pa);
+        self.* = undefined;
+    }
+
+    fn allocBytes(self: *ChunkArena, len: usize, alignment: usize) ![]u8 {
+        const pa = std.heap.page_allocator;
+        if (self.chunks.items.len > 0) {
+            const cur = self.chunks.items[self.chunks.items.len - 1];
+            const aligned = std.mem.alignForward(usize, self.offset, alignment);
+            if (aligned + len <= cur.len) {
+                self.offset = aligned + len;
+                return cur[aligned..self.offset];
+            }
+        }
+        const sz = @max(self.chunk_size, len + alignment);
+        const buf = try pa.alloc(u8, sz);
+        errdefer pa.free(buf);
+        try self.chunks.append(pa, buf);
+        self.offset = len;
+        return buf[0..len];
+    }
+
+    fn allocSlice(self: *ChunkArena, comptime T: type, count: usize) ![]T {
+        const raw = try self.allocBytes(count * @sizeOf(T), @alignOf(T));
+        const ptr: [*]T = @ptrCast(@alignCast(raw.ptr));
+        return ptr[0..count];
+    }
+
+    fn dupe(self: *ChunkArena, comptime T: type, src: []const T) ![]T {
+        const dst = try self.allocSlice(T, src.len);
+        @memcpy(dst, src);
+        return dst;
+    }
+};
+
+fn normalizedVectorInto(ctx: *context.Context, work_alloc: std.mem.Allocator, img: *const vision.RgbaImage, w: u32, h: u32, gray: bool, out: []f32) !void {
     const channels: usize = if (gray) 1 else 3;
     const n: usize = @as(usize, w) * h * channels;
-    var scaled = try ctx.resizeImage(img, w, h);
-    defer scaled.deinit(alloc);
-    const v = try alloc.alloc(f32, n);
-    errdefer alloc.free(v);
+    std.debug.assert(out.len == n);
+    var scaled = try ctx.resizeImageAlloc(work_alloc, img, w, h);
+    defer scaled.deinit(work_alloc);
     var sum: f64 = 0;
     for (0..@as(usize, w) * h) |i| {
         if (gray) {
             const p = scaled.pix[i * 4 ..][0..3];
             const g: f64 = (@as(f64, @floatFromInt(p[0])) + @as(f64, @floatFromInt(p[1])) + @as(f64, @floatFromInt(p[2]))) / 3.0;
-            v[i] = @floatCast(g);
+            out[i] = @floatCast(g);
             sum += g;
         } else {
             const p = scaled.pix[i * 4 ..][0..3];
             for (0..3) |c| {
                 const x: f64 = @floatFromInt(p[c]);
-                v[i * 3 + c] = @floatCast(x);
+                out[i * 3 + c] = @floatCast(x);
                 sum += x;
             }
         }
     }
     const mean = sum / @as(f64, @floatFromInt(n));
     var norm_sq: f64 = 0;
-    for (v) |*x| {
+    for (out) |*x| {
         x.* -= @floatCast(mean);
         norm_sq += @as(f64, x.*) * x.*;
     }
     if (norm_sq <= 1e-12) return error.EmptyFeature;
     const norm = @sqrt(norm_sq);
-    for (v) |*x| x.* /= @floatCast(norm);
+    for (out) |*x| x.* /= @floatCast(norm);
+}
+
+fn normalizedVectorAlloc(ctx: *context.Context, work_alloc: std.mem.Allocator, img: *const vision.RgbaImage, w: u32, h: u32, gray: bool) ![]f32 {
+    const channels: usize = if (gray) 1 else 3;
+    const n: usize = @as(usize, w) * h * channels;
+    const v = try work_alloc.alloc(f32, n);
+    errdefer work_alloc.free(v);
+    try normalizedVectorInto(ctx, work_alloc, img, w, h, gray, v);
     return v;
 }
 
-fn normalizedVectorF16(ctx: *context.Context, img: *const vision.RgbaImage, w: u32, h: u32, gray: bool) ![]f16 {
-    const alloc = ctx.deps.allocator;
-    const f32_vec = try normalizedVector(ctx, img, w, h, gray);
-    defer alloc.free(f32_vec);
-    const out = try alloc.alloc(f16, f32_vec.len);
+/// MaaFgo `_normalized_vector`：resize 到 size 后按 3 通道展开，减均值、L2 归一。
+fn normalizedVector(ctx: *context.Context, img: *const vision.RgbaImage, w: u32, h: u32, gray: bool) ![]f32 {
+    return normalizedVectorAlloc(ctx, ctx.deps.allocator, img, w, h, gray);
+}
+
+fn normalizedVectorF16(ctx: *context.Context, work_alloc: std.mem.Allocator, out_arena: *ChunkArena, img: *const vision.RgbaImage, w: u32, h: u32, gray: bool) ![]f16 {
+    const f32_vec = try normalizedVectorAlloc(ctx, work_alloc, img, w, h, gray);
+    defer work_alloc.free(f32_vec);
+    const out = try out_arena.allocSlice(f16, f32_vec.len);
     for (f32_vec, 0..) |x, i| out[i] = @floatCast(x);
     return out;
 }
@@ -191,82 +248,126 @@ fn dotF16(a: []const f32, b: []const f16) f64 {
     return @as(f64, sum);
 }
 
+const coarse_dim: usize = @as(usize, coarse_w) * coarse_h;
+const equip_coarse_dim: usize = @as(usize, equip_coarse_w) * equip_coarse_h;
+
 const Variant = struct {
     id: []const u8,
     template: []const u8,
     region: usize,
     fine: []f16,
-    coarse: []f16,
+};
+
+const RegionCoarse = struct {
+    /// 连续紧凑排列的粗筛向量（144×f16=288B/个，全库仅 ~547KiB，可常驻 L2 缓存顺序扫）。
+    vecs: []f16 = &.{},
+    variant_idx: []u32 = &.{},
+    id_group: []u32 = &.{},
 };
 
 const Db = struct {
-    alloc: std.mem.Allocator,
+    /// 定长页块 Arena（4 MiB/块）：消除 ArenaAllocator 1.5x 倍增尾浪（~19MB）与 smp_allocator 分桶浪费，任务结束后整段归还 OS。
+    arena: ChunkArena,
     variants: []Variant,
+    coarse_regions: [2]RegionCoarse,
     covered: usize,
     missing: usize,
 
     fn deinit(self: *Db) void {
-        for (self.variants) |v| {
-            self.alloc.free(v.fine);
-            self.alloc.free(v.coarse);
-        }
-        self.alloc.free(self.variants);
+        self.arena.deinit();
         self.* = undefined;
     }
 };
 
 fn initDb(ctx: *context.Context, catalog: []const tables.ServantListRow) !Db {
-    const alloc = ctx.deps.allocator;
+    const store = ctx.deps.templates orelse return error.ServantTemplatesUnavailable;
+    var loader = templates_mod.TemplateStore.BatchLoader.init(store);
+    defer loader.deinit();
+    const pa = std.heap.page_allocator;
+    // 临时解码/缩放/归一化全部走可复用 page_allocator scratch，避免在高频跨分桶循环中触发 Zig 0.17 SmpAllocator slab 漂移泄漏。
+    var scratch = std.heap.ArenaAllocator.init(pa);
+    defer scratch.deinit();
+    var arena = ChunkArena.init(4 << 20);
+    errdefer arena.deinit();
     var list: std.ArrayList(Variant) = .empty;
-    errdefer {
-        for (list.items) |v| {
-            alloc.free(v.fine);
-            alloc.free(v.coarse);
+    defer list.deinit(pa);
+    var r_coarse: [2]std.ArrayList(f16) = .{ .empty, .empty };
+    var r_vidx: [2]std.ArrayList(u32) = .{ .empty, .empty };
+    var r_gid: [2]std.ArrayList(u32) = .{ .empty, .empty };
+    defer {
+        for (0..2) |ri| {
+            r_coarse[ri].deinit(pa);
+            r_vidx[ri].deinit(pa);
+            r_gid[ri].deinit(pa);
         }
-        list.deinit(alloc);
     }
     var covered: usize = 0;
     var missing: usize = 0;
-    for (catalog) |row| {
+    var name_buf: [128]u8 = undefined;
+    for (catalog, 0..) |row, gid_usize| {
+        const gid: u32 = @intCast(gid_usize);
         var found = false;
         var images = std.mem.splitScalar(u8, row.images_raw, ',');
         while (images.next()) |stem| {
             if (stem.len == 0) continue;
-            const name = try std.fmt.allocPrint(alloc, "servant_face_cn/{s}", .{stem});
-            defer alloc.free(name);
-            var face = ctx.templateImage(name) catch continue;
-            defer face.deinit(alloc);
+            defer _ = scratch.reset(.retain_capacity);
+            const work = scratch.allocator();
+            const name = std.fmt.bufPrint(&name_buf, "servant_face_cn/{s}", .{stem}) catch continue;
+            var face = loader.loadImageAlloc(work, name) catch continue;
+            defer face.deinit(work);
             // 模板统一到 118x118（MaaFgo SERVANT_FACE_SIZE）。
-            var square = try ctx.resizeImage(&face, 118, 118);
-            defer square.deinit(alloc);
+            var square = try ctx.resizeImageAlloc(work, &face, 118, 118);
+            defer square.deinit(work);
+            // region 1 是 region 0 的顶部子矩形，直接复用裁剪减少一次 crop。
+            const r0 = feature_regions[0];
+            var crop0 = try ctx.cropImageAlloc(work, &square, .{
+                .x = r0.x1,
+                .y = r0.y1,
+                .w = r0.x2 - r0.x1,
+                .h = r0.y2 - r0.y1,
+            });
+            defer crop0.deinit(work);
             for (feature_regions, 0..) |reg, ri| {
-                var crop = try ctx.cropImage(&square, .{
-                    .x = reg.x1,
-                    .y = reg.y1,
-                    .w = reg.x2 - reg.x1,
-                    .h = reg.y2 - reg.y1,
-                });
-                defer crop.deinit(alloc);
-                const fine = normalizedVectorF16(ctx, &crop, feature_w, feature_h, false) catch continue;
-                const coarse = normalizedVectorF16(ctx, &crop, coarse_w, coarse_h, true) catch {
-                    alloc.free(fine);
-                    continue;
-                };
-                try list.append(alloc, .{
+                const sub_h: u32 = @intCast(reg.y2 - reg.y1);
+                const crop_img = if (ri == 0)
+                    crop0
+                else
+                    vision.RgbaImage{
+                        .width = crop0.width,
+                        .height = sub_h,
+                        .pix = crop0.pix[0 .. @as(usize, crop0.width) * sub_h * 4],
+                    };
+                const fine = normalizedVectorF16(ctx, work, &arena, &crop_img, feature_w, feature_h, false) catch continue;
+                const coarse_f32 = normalizedVectorAlloc(ctx, work, &crop_img, coarse_w, coarse_h, true) catch continue;
+                const vi: u32 = @intCast(list.items.len);
+                try list.append(pa, .{
                     .id = row.id,
                     .template = stem,
                     .region = ri,
                     .fine = fine,
-                    .coarse = coarse,
                 });
+                const start_len = r_coarse[ri].items.len;
+                try r_coarse[ri].resize(pa, start_len + coarse_dim);
+                for (coarse_f32, 0..) |x, k| r_coarse[ri].items[start_len + k] = @floatCast(x);
+                try r_vidx[ri].append(pa, vi);
+                try r_gid[ri].append(pa, gid);
                 found = true;
             }
         }
         if (found) covered += 1 else missing += 1;
     }
     if (list.items.len == 0) return error.ServantTemplatesUnavailable;
-    ctx.techLogf("info", "头像特征库就绪：{d} 个变体，图鉴覆盖 {d}，缺图 {d}", .{ list.items.len, covered, missing });
-    return .{ .alloc = alloc, .variants = try list.toOwnedSlice(alloc), .covered = covered, .missing = missing };
+    const variants = try arena.dupe(Variant, list.items);
+    var coarse_regions: [2]RegionCoarse = .{ .{}, .{} };
+    for (0..2) |ri| {
+        coarse_regions[ri] = .{
+            .vecs = try arena.dupe(f16, r_coarse[ri].items),
+            .variant_idx = try arena.dupe(u32, r_vidx[ri].items),
+            .id_group = try arena.dupe(u32, r_gid[ri].items),
+        };
+    }
+    ctx.techLogf("info", "头像特征库就绪：{d} 个变体，图鉴覆盖 {d}，缺图 {d}", .{ variants.len, covered, missing });
+    return .{ .arena = arena, .variants = variants, .coarse_regions = coarse_regions, .covered = covered, .missing = missing };
 }
 
 // ---------------------------------------------------------------- 星级锚 / 行相位
@@ -314,31 +415,36 @@ const EquipVariant = struct {
     /// template 的独立副本（names 列表在每行结束后释放）。
     owned_name: []u8,
     fine: []f16,
-    coarse: []f16,
 };
 
 const EquipDb = struct {
-    alloc: std.mem.Allocator,
+    /// 定长页块 Arena（2 MiB/块）：紧密打包无倍增尾浪，任务结束后整段归还操作系统。
+    arena: ChunkArena,
     variants: []EquipVariant,
+    coarse_vecs: []f16,
+    id_group: []u32,
     covered: usize,
     missing: usize,
 
     fn deinit(self: *EquipDb) void {
-        for (self.variants) |*v| {
-            self.alloc.free(v.fine);
-            self.alloc.free(v.coarse);
-            self.alloc.free(v.owned_name);
-        }
-        self.alloc.free(self.variants);
+        self.arena.deinit();
         self.* = undefined;
     }
 };
 
+const EquipFullEntry = struct {
+    name: []const u8 = "",
+    w: u32 = 0,
+    h: u32 = 0,
+    rgb: []u8 = &.{},
+    sum_t: [3]f64 = .{ 0, 0, 0 },
+    t_sq: f64 = 0,
+};
+
 const EquipFullCache = struct {
-    const cap: usize = 24;
+    const cap: usize = 48;
     alloc: std.mem.Allocator,
-    names: [cap][]const u8 = @splat(""),
-    imgs: [cap]vision.RgbaImage = undefined,
+    entries: [cap]EquipFullEntry = @splat(.{}),
     len: usize = 0,
     next: usize = 0,
 
@@ -348,133 +454,160 @@ const EquipFullCache = struct {
 
     fn deinit(self: *EquipFullCache) void {
         for (0..self.len) |i| {
-            self.imgs[i].deinit(self.alloc);
+            if (self.entries[i].rgb.len > 0) self.alloc.free(self.entries[i].rgb);
         }
         self.len = 0;
     }
 
-    fn get(self: *EquipFullCache, ctx: *context.Context, stem: []const u8) ?*const vision.RgbaImage {
+    fn get(self: *EquipFullCache, ctx: *context.Context, stem: []const u8) ?*const EquipFullEntry {
         for (0..self.len) |i| {
-            if (std.mem.eql(u8, self.names[i], stem)) return &self.imgs[i];
+            if (std.mem.eql(u8, self.entries[i].name, stem)) return &self.entries[i];
         }
         var name_buf: [96]u8 = undefined;
         // 列表页横带模板源（EquipFaces/list 147x56）；equipfaces_cn 是编队槽整面图（150x68），口径不符。
         const name = std.fmt.bufPrint(&name_buf, "EquipFaces/list/{s}", .{stem}) catch return null;
         var raw = ctx.templateImage(name) catch return null;
         defer raw.deinit(self.alloc);
-        const scaled = ctx.resizeImage(&raw, @intCast(equip_template_size.w), @intCast(equip_template_size.h)) catch return null;
+        var scaled = ctx.resizeImage(&raw, @intCast(equip_template_size.w), @intCast(equip_template_size.h)) catch return null;
+        defer scaled.deinit(self.alloc);
+        const n: usize = @as(usize, scaled.width) * scaled.height;
+        const rgb = self.alloc.alloc(u8, n * 3) catch return null;
+        var sum_t = [3]f64{ 0, 0, 0 };
+        var sum_t2 = [3]f64{ 0, 0, 0 };
+        for (0..n) |i| {
+            inline for (0..3) |c| {
+                const v = scaled.pix[i * 4 + c];
+                rgb[i * 3 + c] = v;
+                const fv: f64 = @floatFromInt(v);
+                sum_t[c] += fv;
+                sum_t2[c] += fv * fv;
+            }
+        }
+        const nf: f64 = @floatFromInt(n);
+        var t_sq: f64 = 0;
+        inline for (0..3) |c| {
+            const mt = sum_t[c] / nf;
+            t_sq += sum_t2[c] - nf * mt * mt;
+        }
+        const entry = EquipFullEntry{
+            .name = stem,
+            .w = scaled.width,
+            .h = scaled.height,
+            .rgb = rgb,
+            .sum_t = sum_t,
+            .t_sq = t_sq,
+        };
         if (self.len < cap) {
             const idx = self.len;
-            self.names[idx] = stem;
-            self.imgs[idx] = scaled;
+            self.entries[idx] = entry;
             self.len += 1;
-            return &self.imgs[idx];
+            return &self.entries[idx];
         }
         const idx = self.next;
         self.next = (self.next + 1) % cap;
-        self.imgs[idx].deinit(self.alloc);
-        self.names[idx] = stem;
-        self.imgs[idx] = scaled;
-        return &self.imgs[idx];
+        if (self.entries[idx].rgb.len > 0) self.alloc.free(self.entries[idx].rgb);
+        self.entries[idx] = entry;
+        return &self.entries[idx];
     }
 };
 
 fn initEquipDb(ctx: *context.Context, catalog: []const tables.EquipListRow) !EquipDb {
-    const alloc = ctx.deps.allocator;
+    const store = ctx.deps.templates orelse return error.EquipTemplatesUnavailable;
+    var loader = templates_mod.TemplateStore.BatchLoader.init(store);
+    defer loader.deinit();
+    const pa = std.heap.page_allocator;
+    var scratch = std.heap.ArenaAllocator.init(pa);
+    defer scratch.deinit();
+    var arena = ChunkArena.init(2 << 20);
+    errdefer arena.deinit();
     var list: std.ArrayList(EquipVariant) = .empty;
-    errdefer {
-        for (list.items) |*v| {
-            alloc.free(v.fine);
-            alloc.free(v.coarse);
-            alloc.free(v.owned_name);
-        }
-        list.deinit(alloc);
-    }
+    defer list.deinit(pa);
+    var coarse_list: std.ArrayList(f16) = .empty;
+    defer coarse_list.deinit(pa);
+    var gid_list: std.ArrayList(u32) = .empty;
+    defer gid_list.deinit(pa);
     var covered: usize = 0;
     var missing: usize = 0;
-    for (catalog) |row| {
+    var name_buf: [128]u8 = undefined;
+    var fb_buf: [64]u8 = undefined;
+    for (catalog, 0..) |row, gid_usize| {
+        const gid: u32 = @intCast(gid_usize);
+        defer _ = scratch.reset(.retain_capacity);
+        const work = scratch.allocator();
         var found = false;
-        var names: std.ArrayList([]u8) = .empty;
-        defer {
-            for (names.items) |n| alloc.free(n);
-            names.deinit(alloc);
-        }
+        var names: std.ArrayList([]const u8) = .empty;
         var images = std.mem.splitScalar(u8, row.images_raw, ',');
         while (images.next()) |stem| {
-            if (stem.len > 0) try names.append(alloc, try alloc.dupe(u8, stem));
+            if (stem.len > 0) try names.append(work, stem);
         }
-        // MaaFgo 兜底：目录缺 images 时按 f_{id}0 规则补一次。
-        const fallback = try std.fmt.allocPrint(alloc, "f_{s}0", .{row.id});
-        defer alloc.free(fallback);
-        var has_fallback = false;
-        for (names.items) |n| {
-            if (std.mem.eql(u8, n, fallback)) has_fallback = true;
+        // MaaFgo 兜底：仅在目录缺 images 时按 f_{id}0 规则补一次。
+        if (names.items.len == 0) {
+            if (std.fmt.bufPrint(&fb_buf, "f_{s}0", .{row.id})) |fb| {
+                try names.append(work, fb);
+            } else |_| {}
         }
-        if (!has_fallback) try names.append(alloc, try alloc.dupe(u8, fallback));
 
         for (names.items) |stem| {
-            const name = try std.fmt.allocPrint(alloc, "EquipFaces/list/{s}", .{stem});
-            defer alloc.free(name);
-            var img = ctx.templateImage(name) catch continue;
-            defer img.deinit(alloc);
-            var full = try ctx.resizeImage(&img, equip_template_size.w, equip_template_size.h);
-            defer full.deinit(alloc);
-            var cut = try ctx.cropImage(&full, .{
+            const name = std.fmt.bufPrint(&name_buf, "EquipFaces/list/{s}", .{stem}) catch continue;
+            var img = loader.loadImageAlloc(work, name) catch continue;
+            defer img.deinit(work);
+            var full = try ctx.resizeImageAlloc(work, &img, equip_template_size.w, equip_template_size.h);
+            defer full.deinit(work);
+            var cut = try ctx.cropImageAlloc(work, &full, .{
                 .x = 0,
                 .y = equip_cut_top,
                 .w = equip_template_size.w,
                 .h = equip_template_size.h - equip_cut_top,
             });
-            defer cut.deinit(alloc);
-            const fine = normalizedVectorF16(ctx, &cut, equip_feature_w, equip_feature_h, false) catch continue;
-            const coarse = normalizedVectorF16(ctx, &cut, equip_coarse_w, equip_coarse_h, true) catch {
-                alloc.free(fine);
-                continue;
-            };
-            var variant = EquipVariant{
+            defer cut.deinit(work);
+            const fine = normalizedVectorF16(ctx, work, &arena, &cut, equip_feature_w, equip_feature_h, false) catch continue;
+            const coarse_f32 = normalizedVectorAlloc(ctx, work, &cut, equip_coarse_w, equip_coarse_h, true) catch continue;
+            const owned_name = try arena.dupe(u8, stem);
+            try list.append(pa, .{
                 .id = row.id,
-                .template = stem,
-                .owned_name = try alloc.dupe(u8, stem),
+                .template = owned_name,
+                .owned_name = owned_name,
                 .fine = fine,
-                .coarse = coarse,
-            };
-            variant.template = variant.owned_name;
-            try list.append(alloc, variant);
+            });
+            const start_len = coarse_list.items.len;
+            try coarse_list.resize(pa, start_len + equip_coarse_dim);
+            for (coarse_f32, 0..) |x, k| coarse_list.items[start_len + k] = @floatCast(x);
+            try gid_list.append(pa, gid);
             found = true;
         }
         if (found) covered += 1 else missing += 1;
     }
     if (list.items.len == 0) return error.EquipTemplatesUnavailable;
-    ctx.techLogf("info", "礼装特征库就绪：{d} 个变体，图鉴覆盖 {d}，缺图 {d}", .{ list.items.len, covered, missing });
-    return .{ .alloc = alloc, .variants = try list.toOwnedSlice(alloc), .covered = covered, .missing = missing };
+    const variants = try arena.dupe(EquipVariant, list.items);
+    const coarse_vecs = try arena.dupe(f16, coarse_list.items);
+    const id_group = try arena.dupe(u32, gid_list.items);
+    ctx.techLogf("info", "礼装特征库就绪：{d} 个变体，图鉴覆盖 {d}，缺图 {d}", .{ variants.len, covered, missing });
+    return .{ .arena = arena, .variants = variants, .coarse_vecs = coarse_vecs, .id_group = id_group, .covered = covered, .missing = missing };
 }
 
-/// OpenCV TM_CCOEFF_NORMED（逐通道去均值）的单趟实现，按行展开避免逐像素取模除法。
-fn ccoeffScore(t: *const vision.RgbaImage, frame: *const vision.RgbaImage, ox: i32, oy: i32) f64 {
-    if (ox < 0 or oy < 0 or ox + @as(i32, @intCast(t.width)) > @as(i32, @intCast(frame.width)) or
-        oy + @as(i32, @intCast(t.height)) > @as(i32, @intCast(frame.height))) return -1;
-    const tw: usize = t.width;
-    const th: usize = t.height;
+/// OpenCV TM_CCOEFF_NORMED（逐通道去均值）的单趟实现，复用模板预计算的 sum_t/t_sq 并按行展开。
+fn ccoeffScore(t: *const EquipFullEntry, frame: *const vision.RgbaImage, ox: i32, oy: i32) f64 {
+    if (ox < 0 or oy < 0 or ox + @as(i32, @intCast(t.w)) > @as(i32, @intCast(frame.width)) or
+        oy + @as(i32, @intCast(t.h)) > @as(i32, @intCast(frame.height))) return -1;
+    const tw: usize = t.w;
+    const th: usize = t.h;
     const n: usize = tw * th;
-    if (n == 0) return -1;
+    if (n == 0 or t.t_sq <= 0) return -1;
     const fx0: usize = @intCast(ox);
     const fy0: usize = @intCast(oy);
-    var sum_t = [3]f64{ 0, 0, 0 };
     var sum_i = [3]f64{ 0, 0, 0 };
-    var sum_t2 = [3]f64{ 0, 0, 0 };
     var sum_i2 = [3]f64{ 0, 0, 0 };
     var sum_ti = [3]f64{ 0, 0, 0 };
     for (0..th) |ty| {
-        const trow = t.pix[ty * tw * 4 ..];
+        const trow = t.rgb[ty * tw * 3 ..];
         const frow = frame.pix[((fy0 + ty) * frame.width + fx0) * 4 ..];
         for (0..tw) |tx| {
-            const p = tx * 4;
+            const tp = tx * 3;
+            const fp = tx * 4;
             inline for (0..3) |c| {
-                const tv: f64 = @floatFromInt(trow[p + c]);
-                const iv: f64 = @floatFromInt(frow[p + c]);
-                sum_t[c] += tv;
+                const tv: f64 = @floatFromInt(trow[tp + c]);
+                const iv: f64 = @floatFromInt(frow[fp + c]);
                 sum_i[c] += iv;
-                sum_t2[c] += tv * tv;
                 sum_i2[c] += iv * iv;
                 sum_ti[c] += tv * iv;
             }
@@ -482,67 +615,83 @@ fn ccoeffScore(t: *const vision.RgbaImage, frame: *const vision.RgbaImage, ox: i
     }
     const nf: f64 = @floatFromInt(n);
     var cross: f64 = 0;
-    var t_sq: f64 = 0;
     var i_sq: f64 = 0;
     inline for (0..3) |c| {
-        const mt = sum_t[c] / nf;
+        const mt = t.sum_t[c] / nf;
         const mi = sum_i[c] / nf;
         cross += sum_ti[c] - nf * mt * mi;
-        t_sq += sum_t2[c] - nf * mt * mt;
         i_sq += sum_i2[c] - nf * mi * mi;
     }
-    if (t_sq <= 0 or i_sq <= 0) return -1;
-    return cross / @sqrt(t_sq * i_sq);
+    if (i_sq <= 0) return -1;
+    return cross / @sqrt(t.t_sq * i_sq);
+}
+
+inline fn insertTopHit(top_hits: *[coarse_candidates]CoarseHit, top_len: *usize, id: []const u8, variant: usize, score: f64) void {
+    if (top_len.* < coarse_candidates) {
+        top_hits[top_len.*] = .{ .id = id, .variant = variant, .score = score };
+        top_len.* += 1;
+        return;
+    }
+    var worst: usize = 0;
+    for (top_hits[1..coarse_candidates], 1..) |h, i| {
+        if (h.score < top_hits[worst].score) worst = i;
+    }
+    if (score > top_hits[worst].score) {
+        top_hits[worst] = .{ .id = id, .variant = variant, .score = score };
+    }
 }
 
 /// 礼装页整页匹配（粗筛 + 按需加载完整模板复核），按 id 去重。
 fn equipPageHits(ctx: *context.Context, db: *const EquipDb, full_cache: *EquipFullCache, origins: []const i32, xs: []const i32, out: *std.StringHashMap(EquipObserved), instances: ?*std.ArrayList(EquipPageHit)) !void {
     const alloc = ctx.deps.allocator;
     const frame = ctx.frame() orelse return;
+    var scratch = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer scratch.deinit();
+    var coarse_buf: [equip_coarse_dim]f32 = undefined;
+    var fine_buf: [@as(usize, equip_feature_w) * equip_feature_h * 3]f32 = undefined;
     for (origins, 0..) |oy, row_idx| {
         for (xs, 0..) |x, col_idx| {
+            _ = scratch.reset(.retain_capacity);
+            const work = scratch.allocator();
             const face_x = x + equip_x_offset;
             const feature_y = oy + equip_template_top_offset + equip_cut_top;
             if (feature_y < rarity_search_top or feature_y + 27 > rarity_search_bottom) continue;
-            var crop = ctx.cropImage(frame, .{ .x = face_x, .y = feature_y, .w = 110, .h = 27 }) catch continue;
-            defer crop.deinit(alloc);
-            const coarse = normalizedVector(ctx, &crop, equip_coarse_w, equip_coarse_h, true) catch continue;
-            defer alloc.free(coarse);
-            const fine = normalizedVector(ctx, &crop, equip_feature_w, equip_feature_h, false) catch continue;
-            defer alloc.free(fine);
+            var crop = ctx.cropImageAlloc(work, frame, .{ .x = face_x, .y = feature_y, .w = 110, .h = 27 }) catch continue;
+            defer crop.deinit(work);
+            normalizedVectorInto(ctx, work, &crop, equip_coarse_w, equip_coarse_h, true, &coarse_buf) catch continue;
+            normalizedVectorInto(ctx, work, &crop, equip_feature_w, equip_feature_h, false, &fine_buf) catch continue;
 
             var top_hits: [coarse_candidates]CoarseHit = undefined;
             var top_len: usize = 0;
-            for (db.variants, 0..) |v, vi| {
-                const s = dotF16(coarse, v.coarse);
-                var exists = false;
-                for (top_hits[0..top_len]) |*h| {
-                    if (std.mem.eql(u8, h.id, v.id)) {
-                        exists = true;
-                        if (s > h.score) {
-                            h.score = s;
-                            h.variant = vi;
-                        }
-                        break;
+            const vn = db.variants.len;
+            var cur_gid: u32 = std.math.maxInt(u32);
+            var cur_best_s: f64 = -std.math.inf(f64);
+            var cur_best_vi: usize = 0;
+            for (0..vn) |vi| {
+                const s = dotF16(&coarse_buf, db.coarse_vecs[vi * equip_coarse_dim ..][0..equip_coarse_dim]);
+                const gid = db.id_group[vi];
+                if (gid == cur_gid) {
+                    if (s > cur_best_s) {
+                        cur_best_s = s;
+                        cur_best_vi = vi;
                     }
-                }
-                if (exists) continue;
-                if (top_len < coarse_candidates) {
-                    top_hits[top_len] = .{ .id = v.id, .variant = vi, .score = s };
-                    top_len += 1;
                 } else {
-                    var worst: usize = 0;
-                    for (top_hits[1..top_len], 1..) |h, i| {
-                        if (h.score < top_hits[worst].score) worst = i;
+                    if (cur_gid != std.math.maxInt(u32)) {
+                        insertTopHit(&top_hits, &top_len, db.variants[cur_best_vi].id, cur_best_vi, cur_best_s);
                     }
-                    if (s > top_hits[worst].score) top_hits[worst] = .{ .id = v.id, .variant = vi, .score = s };
+                    cur_gid = gid;
+                    cur_best_s = s;
+                    cur_best_vi = vi;
                 }
+            }
+            if (cur_gid != std.math.maxInt(u32)) {
+                insertTopHit(&top_hits, &top_len, db.variants[cur_best_vi].id, cur_best_vi, cur_best_s);
             }
             var best: ?struct { score: f64, v: EquipVariant } = null;
             var second: f64 = -1;
             for (top_hits[0..top_len]) |h| {
                 const v = db.variants[h.variant];
-                const s = dotF16(fine, v.fine);
+                const s = dotF16(&fine_buf, v.fine);
                 if (best == null or s > best.?.score) {
                     if (best) |old| second = old.score;
                     best = .{ .score = s, .v = v };
@@ -570,7 +719,7 @@ fn equipPageHits(ctx: *context.Context, db: *const EquipDb, full_cache: *EquipFu
                 }
             }
             if (direct_best < equip_direct_threshold) continue;
-            const row = tables.findEquipListById(equip_catalog, b.v.id) orelse continue;
+            const row = tables.lookupEquipListById(b.v.id) orelse tables.findEquipListById(equip_catalog, b.v.id) orelse continue;
             const hit = EquipObserved{
                 .id = b.v.id,
                 .name = row.name,
@@ -656,23 +805,23 @@ fn hsvOrangeRatio(ctx: *context.Context, roi: Rect) f64 {
     return @as(f64, @floatFromInt(count)) / @as(f64, @floatFromInt(total));
 }
 
-const AnchorPt = struct {
-    dx: u16,
-    dy: u16,
-    r: f32,
-    g: f32,
-    b: f32,
-};
-
 const Anchor = struct {
     w: usize,
     h: usize,
-    /// 仅保存非绿幕有效像素，消除 anchorScore 内层 mask 分支与逐像素越界检查。
-    pts: []AnchorPt,
+    /// SoA 紧凑存储非绿幕有效像素，配合纯整数内层循环消除 float 转换与 mask 分支。
+    dx: []u16,
+    dy: []u16,
+    r: []u8,
+    g: []u8,
+    b: []u8,
     norm: f64,
 
     fn deinit(self: *Anchor, alloc: std.mem.Allocator) void {
-        alloc.free(self.pts);
+        alloc.free(self.dx);
+        alloc.free(self.dy);
+        alloc.free(self.r);
+        alloc.free(self.g);
+        alloc.free(self.b);
         self.* = undefined;
     }
 };
@@ -681,32 +830,49 @@ fn loadAnchor(ctx: *context.Context) !Anchor {
     const alloc = ctx.deps.allocator;
     var img = try ctx.templateImage("inventory/rarity1_0");
     defer img.deinit(alloc);
-    var pts: std.ArrayList(AnchorPt) = .empty;
-    errdefer pts.deinit(alloc);
-    var norm_sq: f64 = 0;
+    var dx_l: std.ArrayList(u16) = .empty;
+    var dy_l: std.ArrayList(u16) = .empty;
+    var r_l: std.ArrayList(u8) = .empty;
+    var g_l: std.ArrayList(u8) = .empty;
+    var b_l: std.ArrayList(u8) = .empty;
+    errdefer {
+        dx_l.deinit(alloc);
+        dy_l.deinit(alloc);
+        r_l.deinit(alloc);
+        g_l.deinit(alloc);
+        b_l.deinit(alloc);
+    }
+    var norm_sq: u64 = 0;
     for (0..img.height) |yy| {
         for (0..img.width) |xx| {
             const p = img.pix[(yy * img.width + xx) * 4 ..][0..3];
             const green = p[1] >= 250 and p[0] <= 5 and p[2] <= 5;
             if (green) continue;
-            const rf: f32 = @floatFromInt(p[0]);
-            const gf: f32 = @floatFromInt(p[1]);
-            const bf: f32 = @floatFromInt(p[2]);
-            norm_sq += @as(f64, rf) * rf + @as(f64, gf) * gf + @as(f64, bf) * bf;
-            try pts.append(alloc, .{
-                .dx = @intCast(xx),
-                .dy = @intCast(yy),
-                .r = rf,
-                .g = gf,
-                .b = bf,
-            });
+            const ru: u64 = p[0];
+            const gu: u64 = p[1];
+            const bu: u64 = p[2];
+            norm_sq += ru * ru + gu * gu + bu * bu;
+            try dx_l.append(alloc, @intCast(xx));
+            try dy_l.append(alloc, @intCast(yy));
+            try r_l.append(alloc, p[0]);
+            try g_l.append(alloc, p[1]);
+            try b_l.append(alloc, p[2]);
         }
     }
-    if (norm_sq <= 0) return error.EmptyMask;
-    return .{ .w = img.width, .h = img.height, .pts = try pts.toOwnedSlice(alloc), .norm = @sqrt(norm_sq) };
+    if (norm_sq == 0) return error.EmptyMask;
+    return .{
+        .w = img.width,
+        .h = img.height,
+        .dx = try dx_l.toOwnedSlice(alloc),
+        .dy = try dy_l.toOwnedSlice(alloc),
+        .r = try r_l.toOwnedSlice(alloc),
+        .g = try g_l.toOwnedSlice(alloc),
+        .b = try b_l.toOwnedSlice(alloc),
+        .norm = @sqrt(@as(f64, @floatFromInt(norm_sq))),
+    };
 }
 
-/// MaaFgo TM_CCORR_NORMED（带绿幕 mask）的单点分数。
+/// MaaFgo TM_CCORR_NORMED（带绿幕 mask）的单点分数（SoA 纯整数累加）。
 fn anchorScore(a: *const Anchor, frame: *const vision.RgbaImage, ox: i32, oy: i32) f64 {
     if (ox < 0 or oy < 0) return 0;
     const ux: usize = @intCast(ox);
@@ -714,18 +880,18 @@ fn anchorScore(a: *const Anchor, frame: *const vision.RgbaImage, ox: i32, oy: i3
     if (ux + a.w > frame.width or uy + a.h > frame.height) return 0;
     const row_bytes: usize = @as(usize, frame.width) * 4;
     const base = frame.pix[uy * row_bytes + ux * 4 ..];
-    var num: f64 = 0;
-    var den: f64 = 0;
-    for (a.pts) |pt| {
-        const off = @as(usize, pt.dy) * row_bytes + @as(usize, pt.dx) * 4;
-        const ir: f64 = @floatFromInt(base[off + 0]);
-        const ig: f64 = @floatFromInt(base[off + 1]);
-        const ib: f64 = @floatFromInt(base[off + 2]);
-        num += @as(f64, pt.r) * ir + @as(f64, pt.g) * ig + @as(f64, pt.b) * ib;
+    var num: u64 = 0;
+    var den: u64 = 0;
+    for (a.dx, a.dy, a.r, a.g, a.b) |dx, dy, ar, ag, ab| {
+        const off = @as(usize, dy) * row_bytes + @as(usize, dx) * 4;
+        const ir: u32 = base[off + 0];
+        const ig: u32 = base[off + 1];
+        const ib: u32 = base[off + 2];
+        num += @as(u32, ar) * ir + @as(u32, ag) * ig + @as(u32, ab) * ib;
         den += ir * ir + ig * ig + ib * ib;
     }
-    if (den <= 0) return 0;
-    return num / (a.norm * @sqrt(den));
+    if (den == 0) return 0;
+    return @as(f64, @floatFromInt(num)) / (a.norm * @sqrt(@as(f64, @floatFromInt(den))));
 }
 
 const RowCandidate = struct {
@@ -757,21 +923,50 @@ fn rowCandidates(ctx: *context.Context, alloc: std.mem.Allocator, a: *const Anch
     const img = ctx.frame() orelse return out;
     const len: usize = @intCast(rarity_search_bottom - rarity_search_top - @as(i32, @intCast(a.h)) + 1);
     if (len == 0) return out;
-    var curves = try alloc.alloc([]f32, xs.len);
-    defer {
-        for (curves) |c| alloc.free(c);
-        alloc.free(curves);
+    var curves_stack: [8][600]f32 = undefined;
+    var curves_heap: [][]f32 = &.{};
+    const use_stack = xs.len <= curves_stack.len and len <= curves_stack[0].len;
+    if (!use_stack) {
+        curves_heap = try alloc.alloc([]f32, xs.len);
+        for (curves_heap) |*c| c.* = &.{};
     }
+    defer if (!use_stack) {
+        for (curves_heap) |c| {
+            if (c.len > 0) alloc.free(c);
+        }
+        alloc.free(curves_heap);
+    };
+    const max_dx: i32 = card_w - @as(i32, @intCast(a.w));
     for (xs, 0..) |x, ci| {
-        curves[ci] = try alloc.alloc(f32, len);
-        for (curves[ci], 0..) |*slot, yi| {
+        const curve: []f32 = if (use_stack)
+            curves_stack[ci][0..len]
+        else blk: {
+            curves_heap[ci] = try alloc.alloc(f32, len);
+            break :blk curves_heap[ci];
+        };
+        for (curve, 0..) |*slot, yi| {
             const y = rarity_search_top + @as(i32, @intCast(yi));
+            // 步长 2 粗扫 + 最优位置 ±1 精修，减少一半 anchorScore 调用。
             var best: f64 = 0;
+            var best_dx: i32 = 0;
             var dx: i32 = 0;
-            while (dx <= card_w - @as(i32, @intCast(a.w))) : (dx += 1) {
+            while (dx <= max_dx) : (dx += 2) {
                 const s = anchorScore(a, img, x + dx, y);
-                if (s > best) best = s;
+                if (s > best) {
+                    best = s;
+                    best_dx = dx;
+                }
                 if (best >= 0.99) break;
+            }
+            if (best < 0.99) {
+                if (best_dx > 0) {
+                    const s = anchorScore(a, img, x + best_dx - 1, y);
+                    if (s > best) best = s;
+                }
+                if (best_dx < max_dx) {
+                    const s = anchorScore(a, img, x + best_dx + 1, y);
+                    if (s > best) best = s;
+                }
             }
             slot.* = @floatCast(best);
         }
@@ -790,8 +985,8 @@ fn rowCandidates(ctx: *context.Context, alloc: std.mem.Allocator, a: *const Anch
             const index: usize = @intCast(star_y - rarity_search_top);
             var support: usize = 0;
             var mean_score: f64 = 0;
-            for (curves) |curve| {
-                const s: f64 = curve[index];
+            for (0..xs.len) |ci| {
+                const s: f64 = if (use_stack) curves_stack[ci][index] else curves_heap[ci][index];
                 mean_score += s;
                 if (s >= rarity_threshold) support += 1;
             }
@@ -855,8 +1050,23 @@ fn rowOrigins(ctx: *context.Context, alloc: std.mem.Allocator, a: *const Anchor,
 // ---------------------------------------------------------------- 页面身份匹配
 const CoarseHit = struct { id: []const u8, variant: usize, score: f64 };
 
-fn finerHitOffset(ctx: *context.Context, db: *const Db, frame: *const vision.RgbaImage, origin_y: i32, x: i32, reg: FeatureRegion) ?Observed {
-    const alloc = ctx.deps.allocator;
+const ServantCellScratch = struct {
+    arena: std.heap.ArenaAllocator,
+    coarse: [coarse_dim]f32 = undefined,
+    fine: [@as(usize, feature_w) * feature_h * 3]f32 = undefined,
+
+    fn init() ServantCellScratch {
+        return .{ .arena = std.heap.ArenaAllocator.init(std.heap.page_allocator) };
+    }
+
+    fn deinit(self: *ServantCellScratch) void {
+        self.arena.deinit();
+    }
+};
+
+fn finerHitOffset(ctx: *context.Context, db: *const Db, scratch: *ServantCellScratch, frame: *const vision.RgbaImage, origin_y: i32, x: i32, reg: FeatureRegion) ?Observed {
+    _ = scratch.arena.reset(.retain_capacity);
+    const work = scratch.arena.allocator();
     const scaled_x = @as(i32, @intFromFloat(@as(f64, @floatFromInt(reg.x1)) * servant_overview_scale));
     const scaled_y = @as(i32, @intFromFloat(@as(f64, @floatFromInt(reg.y1)) * servant_overview_scale));
     const scaled_x2 = @as(i32, @intFromFloat(@as(f64, @floatFromInt(reg.x2)) * servant_overview_scale));
@@ -867,8 +1077,8 @@ fn finerHitOffset(ctx: *context.Context, db: *const Db, frame: *const vision.Rgb
     const right = x + scaled_x2; // +3 抖动在真机校准时再补，先按主区域/短区域两档
     if (top < rarity_search_top or bottom > rarity_search_bottom or left < 0 or right > 1280) return null;
 
-    var crop = ctx.cropImage(frame, .{ .x = left, .y = top, .w = right - left, .h = bottom - top }) catch return null;
-    defer crop.deinit(alloc);
+    var crop = ctx.cropImageAlloc(work, frame, .{ .x = left, .y = top, .w = right - left, .h = bottom - top }) catch return null;
+    defer crop.deinit(work);
     // 空槽位/背景拒绝：底部部分可见行的空列只是平滑渐变，L2 归一化后会与任意头像产生
     // 偶然高余弦（实测空列亮度 sd≈11~25，真实卡片 sd≥39）；低于阈值直接判无卡片。
     {
@@ -887,39 +1097,37 @@ fn finerHitOffset(ctx: *context.Context, db: *const Db, frame: *const vision.Rgb
         const lum_var = @max(0.0, lum_sq / nf - lum_mean * lum_mean);
         if (@sqrt(lum_var) < 30.0) return null;
     }
-    const coarse = normalizedVector(ctx, &crop, coarse_w, coarse_h, true) catch return null;
-    defer alloc.free(coarse);
-    const fine = normalizedVector(ctx, &crop, feature_w, feature_h, false) catch return null;
-    defer alloc.free(fine);
+    normalizedVectorInto(ctx, work, &crop, coarse_w, coarse_h, true, &scratch.coarse) catch return null;
+    normalizedVectorInto(ctx, work, &crop, feature_w, feature_h, false, &scratch.fine) catch return null;
 
-    // 第一级：12x12 灰度粗筛，每个图鉴号只留一个最优变体。
+    // 第一级：按 region 连续排列的 12x12 灰度粗筛（常驻 L2 顺序扫，同 id 连续去重零 strcmp）。
+    const ri: usize = if (reg.y2 == 76) 0 else 1;
+    const cr = &db.coarse_regions[ri];
     var top_hits: [coarse_candidates]CoarseHit = undefined;
     var top_len: usize = 0;
-    for (db.variants, 0..) |v, vi| {
-        if (v.region != (if (reg.y2 == 76) @as(usize, 0) else 1)) continue;
-        const s = dotF16(coarse, v.coarse);
-        var exists = false;
-        for (top_hits[0..top_len]) |*h| {
-            if (std.mem.eql(u8, h.id, v.id)) {
-                exists = true;
-                if (s > h.score) {
-                    h.score = s;
-                    h.variant = vi;
-                }
-                break;
+    var cur_gid: u32 = std.math.maxInt(u32);
+    var cur_best_s: f64 = -std.math.inf(f64);
+    var cur_best_vi: usize = 0;
+    for (0..cr.variant_idx.len) |ci| {
+        const s = dotF16(&scratch.coarse, cr.vecs[ci * coarse_dim ..][0..coarse_dim]);
+        const gid = cr.id_group[ci];
+        const vi: usize = cr.variant_idx[ci];
+        if (gid == cur_gid) {
+            if (s > cur_best_s) {
+                cur_best_s = s;
+                cur_best_vi = vi;
             }
-        }
-        if (exists) continue;
-        if (top_len < coarse_candidates) {
-            top_hits[top_len] = .{ .id = v.id, .variant = vi, .score = s };
-            top_len += 1;
         } else {
-            var worst: usize = 0;
-            for (top_hits[1..top_len], 1..) |h, i| {
-                if (h.score < top_hits[worst].score) worst = i;
+            if (cur_gid != std.math.maxInt(u32)) {
+                insertTopHit(&top_hits, &top_len, db.variants[cur_best_vi].id, cur_best_vi, cur_best_s);
             }
-            if (s > top_hits[worst].score) top_hits[worst] = .{ .id = v.id, .variant = vi, .score = s };
+            cur_gid = gid;
+            cur_best_s = s;
+            cur_best_vi = vi;
         }
+    }
+    if (cur_gid != std.math.maxInt(u32)) {
+        insertTopHit(&top_hits, &top_len, db.variants[cur_best_vi].id, cur_best_vi, cur_best_s);
     }
 
     // 第二级：对粗筛候选做完整 48x38x3 特征点积，要求唯一性（次优分差）。
@@ -927,7 +1135,7 @@ fn finerHitOffset(ctx: *context.Context, db: *const Db, frame: *const vision.Rgb
     var second: f64 = -1;
     for (top_hits[0..top_len]) |h| {
         const v = db.variants[h.variant];
-        const s = dotF16(fine, v.fine);
+        const s = dotF16(&scratch.fine, v.fine);
         if (best == null or s > best.?.score) {
             if (best) |old| second = old.score;
             best = .{ .score = s, .v = v };
@@ -943,7 +1151,7 @@ fn finerHitOffset(ctx: *context.Context, db: *const Db, frame: *const vision.Rgb
         });
     }
     if (b.score < servant_threshold or b.score - second < servant_margin) return null;
-    const row = tables.findServantListById(ctx_catalog, b.v.id) orelse return null;
+    const row = tables.lookupServantListById(b.v.id) orelse tables.findServantListById(ctx_catalog, b.v.id) orelse return null;
     return .{
         .id = b.v.id,
         .name = row.name,
@@ -959,8 +1167,8 @@ fn finerHitOffset(ctx: *context.Context, db: *const Db, frame: *const vision.Rgb
 
 /// 与 MaaFgo 同源的纵向 ±3px 抖动兜底：主相位命中直接用；主相位被阈值/边距拒绝时，
 /// 再试 -3/+3 两个偏移，取通过校验的最高分身份。命中中心仍按未偏移的卡片行坐标输出。
-fn finerHit(ctx: *context.Context, db: *const Db, frame: *const vision.RgbaImage, origin_y: i32, x: i32, reg: FeatureRegion) ?Observed {
-    if (finerHitOffset(ctx, db, frame, origin_y, x, reg)) |hit| {
+fn finerHit(ctx: *context.Context, db: *const Db, scratch: *ServantCellScratch, frame: *const vision.RgbaImage, origin_y: i32, x: i32, reg: FeatureRegion) ?Observed {
+    if (finerHitOffset(ctx, db, scratch, frame, origin_y, x, reg)) |hit| {
         var h = hit;
         h.cy = origin_y + @as(i32, @intCast(card_w / 2));
         return h;
@@ -968,7 +1176,7 @@ fn finerHit(ctx: *context.Context, db: *const Db, frame: *const vision.RgbaImage
     var best: ?Observed = null;
     const offsets = [_]i32{ -3, 3 };
     for (offsets) |dy| {
-        if (finerHitOffset(ctx, db, frame, origin_y + dy, x, reg)) |hit| {
+        if (finerHitOffset(ctx, db, scratch, frame, origin_y + dy, x, reg)) |hit| {
             var h = hit;
             h.cy = origin_y + @as(i32, @intCast(card_w / 2));
             if (best == null or h.score > best.?.score) best = h;
@@ -983,13 +1191,15 @@ var ctx_catalog: []const tables.ServantListRow = &.{};
 fn pageHits(ctx: *context.Context, db: *const Db, origins: []const i32, xs: []const i32, out: *std.StringHashMap(Observed), instances: ?*std.ArrayList(ServantPageHit)) !void {
     const alloc = ctx.deps.allocator;
     const frame = ctx.frame() orelse return;
+    var scratch = ServantCellScratch.init();
+    defer scratch.deinit();
     for (origins, 0..) |oy, row_idx| {
         for (xs, 0..) |x, col_idx| {
             for (feature_regions, 0..) |reg, ri| {
                 // 短裁剪仅用于底部行（主区域超出搜索下界）。
                 const y2 = @as(i32, @intFromFloat(@as(f64, @floatFromInt(reg.y2)) * servant_overview_scale));
                 if (ri == 1 and oy + y2 <= rarity_search_bottom) continue;
-                if (finerHit(ctx, db, frame, oy, x, reg)) |hit| {
+                if (finerHit(ctx, db, &scratch, frame, oy, x, reg)) |hit| {
                     if (instances) |inst| {
                         try inst.append(alloc, .{ .obs = hit, .row = row_idx, .col = col_idx });
                     } else if (out.get(hit.id)) |old| {
@@ -1385,9 +1595,10 @@ fn prepareList(ctx: *context.Context) bool {
     }
     tapRect(ctx, filter_panel_top, "筛选面板回顶");
     _ = ctx.sleepMs(500);
-    if (!tapMatch(ctx, "inventory/filter_reset", full_screen_roi, "回到初始设定")) return false;
+    const filter_bar_roi = Rect{ .x = 0, .y = 590, .w = 1280, .h = 100 };
+    if (!tapMatch(ctx, "inventory/filter_reset", filter_bar_roi, "回到初始设定")) return false;
     _ = ctx.sleepMs(500);
-    if (!tapMatch(ctx, "inventory/filter_confirm", full_screen_roi, "筛选决定(重置)")) return false;
+    if (!tapMatch(ctx, "inventory/filter_confirm", filter_bar_roi, "筛选决定(重置)")) return false;
     _ = ctx.sleepMs(1000);
     if (!refreshOk(ctx)) return false;
     if (!smallIconsVisible(ctx)) {
@@ -1413,12 +1624,13 @@ fn prepareRosterList(ctx: *context.Context) bool {
     }
     tapRect(ctx, filter_panel_top, "筛选面板回顶");
     _ = ctx.sleepMs(500);
-    if (!tapMatch(ctx, "inventory/filter_reset", full_screen_roi, "回到初始设定")) return false;
+    const filter_bar_roi = Rect{ .x = 0, .y = 590, .w = 1280, .h = 100 };
+    if (!tapMatch(ctx, "inventory/filter_reset", filter_bar_roi, "回到初始设定")) return false;
     _ = ctx.sleepMs(500);
     if (!ensureFilterSelected(ctx, filter_rarity5_btn, "筛选★5", "5")) return false;
     if (!ensureFilterSelected(ctx, filter_rarity4_btn, "筛选★4", "4")) return false;
     if (!selectKindServantFilter(ctx)) return false;
-    if (!tapMatch(ctx, "inventory/filter_confirm", full_screen_roi, "筛选决定(★5+★4+从者)")) return false;
+    if (!tapMatch(ctx, "inventory/filter_confirm", filter_bar_roi, "筛选决定(★5+★4+从者)")) return false;
     _ = ctx.sleepMs(1000);
     if (!refreshOk(ctx)) return false;
     if (filterPanelVisible(ctx)) {
@@ -1477,9 +1689,10 @@ fn prepareEquipList(ctx: *context.Context, bond: bool) bool {
     }
     tapRect(ctx, filter_panel_top, "筛选面板回顶");
     _ = ctx.sleepMs(500);
-    if (!tapTemplateFull(ctx, "inventory/filter_reset", "礼装筛选重置")) return false;
+    const filter_bar_roi = Rect{ .x = 0, .y = 590, .w = 1280, .h = 100 };
+    if (!tapMatch(ctx, "inventory/filter_reset", filter_bar_roi, "礼装筛选重置")) return false;
     _ = ctx.sleepMs(500);
-    if (!tapTemplateFull(ctx, "inventory/filter_confirm", "筛选决定(重置)")) return false;
+    if (!tapMatch(ctx, "inventory/filter_confirm", filter_bar_roi, "筛选决定(重置)")) return false;
     _ = ctx.sleepMs(1000);
     if (!refreshOk(ctx) or !smallIconsVisible(ctx)) return false;
     tapRect(ctx, list_reset_btn, "礼装列表复位顶部");
@@ -2641,14 +2854,51 @@ fn scanRosterServants(ctx: *context.Context, db: *const Db, anchor: *const Ancho
 
 // ---------------------------------------------------------------- flow 只读页面扫描（fgo.collection-page-scan）
 // 供 TS bag_scan 流程逐页取景：对当前帧已经检测到的 8 列网格逐格反查并返回全部实例
-// （含同 id 重复副本，TS 侧负责跨帧计数）。本能力只读不点击；特征库进程内缓存一次，
-// 与 servant_engine 粗特征库同策略，随模板文件变更需重启进程才 freshness（数值向量为值拷贝）。
+// （含同 id 重复副本，TS 侧负责跨帧计数）。本能力只读不点击；特征库在任务内按需懒加载，
+// 任务结束后由 runtime.onTaskFinished 调用 releasePageScanCaches() 整段归还操作系统，避免空闲常驻 ~100MB。
+var page_scan_lock: std.atomic.Value(u8) = .init(0);
 var page_scan_db: ?Db = null;
 var page_scan_equip_db: ?EquipDb = null;
 var page_scan_equip_cache: ?EquipFullCache = null;
 var page_scan_anchor: ?Anchor = null;
+var page_scan_anchor_alloc: ?std.mem.Allocator = null;
+
+fn lockPageScan() void {
+    while (page_scan_lock.cmpxchgWeak(0, 1, .acquire, .monotonic) != null) {
+        std.atomic.spinLoopHint();
+    }
+}
+
+fn unlockPageScan() void {
+    page_scan_lock.store(0, .release);
+}
+
+/// 任务结束/空闲时释放盘点特征库（Db/EquipDb 使用独立 page_allocator arena，立即归还 OS）。
+pub fn releasePageScanCaches() void {
+    lockPageScan();
+    defer unlockPageScan();
+    if (page_scan_db) |*db| {
+        db.deinit();
+        page_scan_db = null;
+    }
+    if (page_scan_equip_db) |*edb| {
+        edb.deinit();
+        page_scan_equip_db = null;
+    }
+    if (page_scan_equip_cache) |*ec| {
+        ec.deinit();
+        page_scan_equip_cache = null;
+    }
+    if (page_scan_anchor) |*anc| {
+        if (page_scan_anchor_alloc) |a| anc.deinit(a);
+        page_scan_anchor = null;
+        page_scan_anchor_alloc = null;
+    }
+}
 
 fn ensurePageScanCaches(ctx: *context.Context, need_servants: bool, need_equips: bool) bool {
+    lockPageScan();
+    defer unlockPageScan();
     const alloc = ctx.deps.allocator;
     // 按 kind 懒加载特征库，避免只扫从者时白建 1248 模板的礼装库。
     if (need_servants) {
@@ -2683,6 +2933,7 @@ fn ensurePageScanCaches(ctx: *context.Context, need_servants: bool, need_equips:
             ctx.logf("error", "页面扫描: 星级锚点加载失败: {s}", .{@errorName(err)});
             return false;
         };
+        page_scan_anchor_alloc = alloc;
     }
     return true;
 }
@@ -2698,8 +2949,10 @@ pub fn verifyCellQuery(ctx: *context.Context, target_id: []const u8, cx: i32, cy
     const x = cx - half;
     const oy = cy - half;
     var matched_obs: ?Observed = null;
+    var cell_scratch = ServantCellScratch.init();
+    defer cell_scratch.deinit();
     for (feature_regions) |reg| {
-        if (finerHit(ctx, &page_scan_db.?, frame, oy, x, reg)) |hit| {
+        if (finerHit(ctx, &page_scan_db.?, &cell_scratch, frame, oy, x, reg)) |hit| {
             if (std.mem.eql(u8, hit.id, target_id) and @abs(hit.cx - cx) <= 6 and @abs(hit.cy - cy) <= 6) {
                 matched_obs = hit;
                 break;
@@ -3254,14 +3507,19 @@ test "inventory-scan 选项默认值" {
 
 test "anchorScore 仅统计非绿幕像素且越界返回 0" {
     const alloc = std.testing.allocator;
-    const pts = [_]AnchorPt{
-        .{ .dx = 0, .dy = 0, .r = 255, .g = 0, .b = 0 },
-        .{ .dx = 1, .dy = 1, .r = 0, .g = 0, .b = 255 },
-    };
+    const dx = [_]u16{ 0, 1 };
+    const dy = [_]u16{ 0, 1 };
+    const r = [_]u8{ 255, 0 };
+    const g = [_]u8{ 0, 0 };
+    const b = [_]u8{ 0, 255 };
     const a = Anchor{
         .w = 2,
         .h = 2,
-        .pts = @constCast(&pts),
+        .dx = @constCast(&dx),
+        .dy = @constCast(&dy),
+        .r = @constCast(&r),
+        .g = @constCast(&g),
+        .b = @constCast(&b),
         .norm = @sqrt(@as(f64, 255 * 255 + 255 * 255)),
     };
     const pix = try alloc.alloc(u8, 4 * 4 * 4);

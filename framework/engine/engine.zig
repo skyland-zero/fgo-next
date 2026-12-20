@@ -112,6 +112,9 @@ pub const Engine = struct {
     /// captureLocked 专用复用缓冲（仅在持有 capture_mutex 时访问）。
     capture_buf: vision_mod.RgbaImage = .{ .width = 0, .height = 0, .pix = &.{} },
     capture_fit_buf: vision_mod.RgbaImage = .{ .width = 0, .height = 0, .pix = &.{} },
+    capture_jpeg_enc: ?jpeg_mod.Encoder = null,
+    mumu_extras_cache_path: []u8 = &.{},
+    mumu_extras_cache_ok: bool = false,
     connected: bool = false,
     running: bool = false,
     device_obj: ?device.Device = null,
@@ -121,6 +124,8 @@ pub const Engine = struct {
     device: []const u8 = "",
     task_id: []const u8 = "",
     task_name: []const u8 = "",
+    last_finished_task_id: [64]u8 = @splat(0),
+    last_finished_task_id_len: u8 = 0,
     stage: []const u8 = "未连接",
     turn: i64 = 0,
     progress: []const u8 = "",
@@ -146,10 +151,13 @@ pub const Engine = struct {
     /// 预览编码线程：pending/spare 双缓冲 + 复用 Encoder，latest-wins 不排队。
     preview_mutex: std.Io.Mutex = .init,
     preview_cond: std.Io.Condition = .init,
+    preview_wait_mutex: std.Io.Mutex = .init,
+    preview_wait_cond: std.Io.Condition = .init,
     preview_thread: ?std.Thread = null,
     preview_shutdown: bool = false,
     preview_pending: ?vision_mod.RgbaImage = null,
     preview_spare: ?vision_mod.RgbaImage = null,
+    preview_has_last: bool = false,
     last_error: []const u8 = "",
 
     /// 任务线程（当前仅 preview）。
@@ -212,6 +220,8 @@ pub const Engine = struct {
     /// 引擎级定时排程器（scheduler.json 持久化；工作线程按到期时间启动任务）。
     scheduler: scheduler_mod.Scheduler,
     scheduler_thread: ?std.Thread = null,
+    scheduler_mutex: std.Io.Mutex = .init,
+    scheduler_cond: std.Io.Condition = .init,
     scheduler_shutdown: std.atomic.Value(bool) = .init(false),
 
     /// 通知中枢（由 host 注入；通知与命令层共享 Engine，但通知线程不跑任务）。
@@ -465,6 +475,12 @@ pub const Engine = struct {
         if (self.latest_jpeg.len > 0) self.allocator.free(self.latest_jpeg);
         self.capture_buf.deinit(self.allocator);
         self.capture_fit_buf.deinit(self.allocator);
+        if (self.capture_jpeg_enc) |*enc| {
+            enc.deinit();
+            self.capture_jpeg_enc = null;
+        }
+        if (self.mumu_extras_cache_path.len > 0) self.allocator.free(self.mumu_extras_cache_path);
+        self.mumu_extras_cache_path = &.{};
         if (self.last_error.len > 0) self.allocator.free(self.last_error);
         for (self.events.items[self.events_head..]) |e| {
             if (e.data.len > 0) self.allocator.free(e.data);
@@ -545,10 +561,37 @@ pub const Engine = struct {
         } else |_| {}
     }
 
+    fn wakeScheduler(self: *Engine) void {
+        self.scheduler_mutex.lockUncancelable(self.io);
+        self.scheduler_cond.signal(self.io);
+        self.scheduler_mutex.unlock(self.io);
+    }
+
+    fn wakePreviewLoop(self: *Engine) void {
+        self.preview_wait_mutex.lockUncancelable(self.io);
+        self.preview_wait_cond.broadcast(self.io);
+        self.preview_wait_mutex.unlock(self.io);
+    }
+
     fn schedulerLoop(self: *Engine) void {
         while (!self.scheduler_shutdown.load(.acquire) and !self.isShuttingDown()) {
             self.schedulerTick();
-            self.io.sleep(.fromMilliseconds(1000), .awake) catch break;
+            if (self.scheduler_shutdown.load(.acquire) or self.isShuttingDown()) break;
+            const now_ms = schedulerNowMs(self.io);
+            const wait_opt = self.scheduler.nextWaitMs(now_ms);
+            self.scheduler_mutex.lockUncancelable(self.io);
+            if (!self.scheduler_shutdown.load(.acquire) and !self.isShuttingDown()) {
+                if (wait_opt) |wait_ms| {
+                    // 任务运行中/设备未连时到期任务需周期重试，限上限 2000ms。
+                    const capped: u64 = if (wait_ms == 0) 1000 else @min(wait_ms, 60_000);
+                    const timeout: std.Io.Timeout = .{ .duration = .{ .raw = .fromMilliseconds(@intCast(capped)), .clock = .awake } };
+                    self.scheduler_cond.waitTimeout(self.io, &self.scheduler_mutex, timeout) catch {};
+                } else {
+                    // 无启用排程任务：彻底休眠（0 Hz），等待 upsert/enable/runNow/stop 唤醒。
+                    self.scheduler_cond.waitUncancelable(self.io, &self.scheduler_mutex);
+                }
+            }
+            self.scheduler_mutex.unlock(self.io);
         }
     }
 
@@ -562,6 +605,7 @@ pub const Engine = struct {
 
     pub fn stopScheduler(self: *Engine) void {
         self.scheduler_shutdown.store(true, .release);
+        self.wakeScheduler();
         const th = self.scheduler_thread;
         self.scheduler_thread = null;
         if (th) |t| t.join();
@@ -573,18 +617,24 @@ pub const Engine = struct {
 
     pub fn schedulerUpsert(self: *Engine, body: []const u8) !void {
         try self.scheduler.upsertJson(body, schedulerNowMs(self.io));
+        self.wakeScheduler();
     }
 
     pub fn schedulerDelete(self: *Engine, id: []const u8) !bool {
-        return self.scheduler.deleteById(id);
+        const ok = try self.scheduler.deleteById(id);
+        if (ok) self.wakeScheduler();
+        return ok;
     }
 
     pub fn schedulerSetEnabled(self: *Engine, id: []const u8, enabled: bool) !bool {
-        return self.scheduler.setEnabled(id, enabled, schedulerNowMs(self.io));
+        const ok = try self.scheduler.setEnabled(id, enabled, schedulerNowMs(self.io));
+        if (ok) self.wakeScheduler();
+        return ok;
     }
 
     pub fn schedulerRunNow(self: *Engine, id: []const u8) !bool {
         if (!(try self.scheduler.requestRunNow(id))) return false;
+        self.wakeScheduler();
         // automation-mcp 等未启动排程线程的进程：立刻尝试一次（设备未连接/已有任务时保持排队）。
         if (self.scheduler_thread == null) self.schedulerTick();
         return true;
@@ -784,12 +834,16 @@ pub const Engine = struct {
         self.enqueuePreviewFrame(img);
     }
 
-    fn previewBufferLocked(self: *Engine, need: usize) ?*vision_mod.RgbaImage {
+    fn previewBufferLocked(self: *Engine, need: usize) ?struct { dst: *vision_mod.RgbaImage, has_prev_bytes: bool } {
+        var from_prev = false;
         if (self.preview_pending == null) {
             if (self.preview_spare) |sp| {
                 self.preview_pending = sp;
                 self.preview_spare = null;
+                from_prev = self.preview_has_last;
             }
+        } else {
+            from_prev = self.preview_has_last;
         }
         var p: *vision_mod.RgbaImage = undefined;
         if (self.preview_pending) |*existing| {
@@ -798,13 +852,15 @@ pub const Engine = struct {
             const fresh = self.allocator.alloc(u8, need) catch return null;
             self.preview_pending = .{ .width = 0, .height = 0, .pix = fresh };
             p = &self.preview_pending.?;
+            from_prev = false;
         }
         if (p.pix.len != need) {
             const fresh = self.allocator.alloc(u8, need) catch return null;
             if (p.pix.len > 0) self.allocator.free(p.pix);
             p.pix = fresh;
+            from_prev = false;
         }
-        return p;
+        return .{ .dst = p, .has_prev_bytes = from_prev };
     }
 
     fn enqueuePreviewFrame(self: *Engine, img: *const vision_mod.RgbaImage) void {
@@ -827,13 +883,41 @@ pub const Engine = struct {
             self.commitPreviewFrame(jpg);
             return;
         }
-        const dst = self.previewBufferLocked(need) orelse {
+        const buf_info = self.previewBufferLocked(need) orelse {
             self.preview_mutex.unlock(self.io);
             return;
         };
+        const dst = buf_info.dst;
+        // 画面与上次已编码的帧完全一致且 latest_jpeg 非空：跳过 3.7MB 拷贝与 JPEG 重编。
+        if (buf_info.has_prev_bytes and dst.width == img.width and dst.height == img.height and dst.pix.len == need and std.mem.eql(u8, dst.pix[0..need], img.pix[0..need])) {
+            self.preview_mutex.unlock(self.io);
+            self.mutex.lockUncancelable(self.io);
+            const has_jpg = self.latest_jpeg.len > 0;
+            if (has_jpg) self.latest_frame_ms = self.previewNowMs();
+            self.mutex.unlock(self.io);
+            if (has_jpg) {
+                self.preview_mutex.lockUncancelable(self.io);
+                if (self.preview_spare == null and self.preview_pending != null) {
+                    self.preview_spare = self.preview_pending;
+                    self.preview_pending = null;
+                }
+                self.preview_mutex.unlock(self.io);
+                return;
+            }
+            // 若 latest_jpeg 已被清空，仍重新入队编码。
+            self.preview_mutex.lockUncancelable(self.io);
+            if (self.preview_shutdown or self.preview_pending == null) {
+                self.preview_mutex.unlock(self.io);
+                return;
+            }
+            self.preview_cond.broadcast(self.io);
+            self.preview_mutex.unlock(self.io);
+            return;
+        }
         dst.width = img.width;
         dst.height = img.height;
         @memcpy(dst.pix[0..need], img.pix[0..need]);
+        self.preview_has_last = true;
         self.preview_cond.broadcast(self.io);
         self.preview_mutex.unlock(self.io);
     }
@@ -859,10 +943,11 @@ pub const Engine = struct {
 
             self.preview_mutex.lockUncancelable(self.io);
             const active = !self.preview_shutdown and self.frame_consumers.load(.acquire) > 0;
-            if (self.preview_spare == null) {
+            if (active and self.preview_spare == null) {
                 self.preview_spare = job;
             } else if (job.pix.len > 0) {
                 self.allocator.free(job.pix);
+                if (!active) self.preview_has_last = false;
             }
             self.preview_mutex.unlock(self.io);
             if (jpg_opt) |jpg| {
@@ -875,9 +960,37 @@ pub const Engine = struct {
         }
     }
 
+    fn releaseIdlePreview(self: *Engine) void {
+        self.preview_mutex.lockUncancelable(self.io);
+        if (self.frame_consumers.load(.acquire) > 0) {
+            self.preview_mutex.unlock(self.io);
+            return;
+        }
+        self.preview_shutdown = true;
+        self.preview_has_last = false;
+        self.preview_cond.broadcast(self.io);
+        const th = self.preview_thread;
+        self.preview_thread = null;
+        self.preview_mutex.unlock(self.io);
+        if (th) |t| t.join();
+        self.preview_mutex.lockUncancelable(self.io);
+        if (self.preview_pending) |*p| {
+            if (p.pix.len > 0) self.allocator.free(p.pix);
+            self.preview_pending = null;
+        }
+        if (self.preview_spare) |*p| {
+            if (p.pix.len > 0) self.allocator.free(p.pix);
+            self.preview_spare = null;
+        }
+        // 允许后续重新订阅时按需再拉起 preview 线程。
+        if (!self.shutting_down.load(.acquire)) self.preview_shutdown = false;
+        self.preview_mutex.unlock(self.io);
+    }
+
     fn shutdownPreview(self: *Engine) void {
         self.preview_mutex.lockUncancelable(self.io);
         self.preview_shutdown = true;
+        self.preview_has_last = false;
         self.preview_cond.broadcast(self.io);
         const th = self.preview_thread;
         self.preview_thread = null;
@@ -921,7 +1034,10 @@ pub const Engine = struct {
     /// 实时画面观看者订阅/退订；0→1 时重置到期时间，让首帧尽快到达。
     pub fn addFrameConsumer(self: *Engine) void {
         const prev = self.frame_consumers.fetchAdd(1, .monotonic);
-        if (prev == 0) self.last_task_frame_ms.store(0, .monotonic);
+        if (prev == 0) {
+            self.last_task_frame_ms.store(0, .monotonic);
+            self.wakePreviewLoop();
+        }
     }
 
     pub fn removeFrameConsumer(self: *Engine) void {
@@ -929,7 +1045,10 @@ pub const Engine = struct {
         while (cur > 0) {
             if (self.frame_consumers.cmpxchgWeak(cur, cur - 1, .monotonic, .monotonic)) |actual| {
                 cur = actual;
-            } else return;
+            } else {
+                if (cur == 1) self.releaseIdlePreview();
+                return;
+            }
         }
     }
 
@@ -938,6 +1057,7 @@ pub const Engine = struct {
         const clamped = @min(@max(ms, 500), 60_000);
         _ = self.preview_interval_ms.swap(clamped, .monotonic);
         self.last_task_frame_ms.store(0, .monotonic);
+        self.wakePreviewLoop();
     }
 
     pub fn previewIntervalMs(self: *Engine) u64 {
@@ -1459,13 +1579,23 @@ pub const Engine = struct {
         self.notifyEvent(kind, text);
     }
 
-    fn eventAfterLocked(self: *Engine, cursor: u64, alloc: std.mem.Allocator) !?EventCopy {
+    fn eventMatchesFilter(ev: []const u8, want_frames: bool, want_logs: bool) bool {
+        if (!want_frames and std.mem.eql(u8, ev, "frame")) return false;
+        if (!want_logs and std.mem.eql(u8, ev, "log")) return false;
+        return true;
+    }
+
+    fn eventAfterFilteredLocked(self: *Engine, cursor: u64, alloc: std.mem.Allocator, want_frames: bool, want_logs: bool) !?EventCopy {
         for (self.events.items[self.events_head..]) |e| {
-            if (e.id > cursor) {
-                return .{ .id = e.id, .event = e.event, .data = try alloc.dupe(u8, e.data) };
-            }
+            if (e.id <= cursor) continue;
+            if (!eventMatchesFilter(e.event, want_frames, want_logs)) continue;
+            return .{ .id = e.id, .event = e.event, .data = try alloc.dupe(u8, e.data) };
         }
         return null;
+    }
+
+    fn eventAfterLocked(self: *Engine, cursor: u64, alloc: std.mem.Allocator) !?EventCopy {
+        return self.eventAfterFilteredLocked(cursor, alloc, true, true);
     }
 
     /// 取 id 大于 cursor 的最早一条事件副本；无则 null。
@@ -1478,16 +1608,35 @@ pub const Engine = struct {
     /// 等待 id 大于 cursor 的下一条事件；timeout_ms 内没有则返回 null。
     /// 事件到达会立即唤醒；供 SSE / WebSocket 实时推送使用。
     pub fn waitEventAfter(self: *Engine, cursor: u64, alloc: std.mem.Allocator, timeout_ms: u64) !?EventCopy {
+        return self.waitEventAfterFiltered(cursor, alloc, timeout_ms, true, true);
+    }
+
+    /// 同 waitEventAfter，但在持锁期间先按事件类型过滤再复制 data，避免无订阅者时白分配。
+    pub fn waitEventAfterFiltered(self: *Engine, cursor: u64, alloc: std.mem.Allocator, timeout_ms: u64, want_frames: bool, want_logs: bool) !?EventCopy {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        if (try self.eventAfterLocked(cursor, alloc)) |ev| return ev;
+        if (try self.eventAfterFilteredLocked(cursor, alloc, want_frames, want_logs)) |ev| return ev;
         if (timeout_ms == 0) return null;
-        const timeout: std.Io.Timeout = .{ .duration = .{ .raw = .fromMilliseconds(@intCast(timeout_ms)), .clock = .awake } };
-        self.event_cond.waitTimeout(self.io, &self.mutex, timeout) catch |err| switch (err) {
-            error.Timeout => {},
-            else => return err,
-        };
-        return self.eventAfterLocked(cursor, alloc);
+        const deadline_ns = std.Io.Timestamp.now(self.io, .awake).toNanoseconds() + @as(i96, @intCast(timeout_ms)) * std.time.ns_per_ms;
+        while (true) {
+            const now_ns = std.Io.Timestamp.now(self.io, .awake).toNanoseconds();
+            if (now_ns >= deadline_ns) break;
+            const rem_ns: i96 = deadline_ns - now_ns;
+            const timeout: std.Io.Timeout = .{ .duration = .{ .raw = .fromNanoseconds(rem_ns), .clock = .awake } };
+            self.event_cond.waitTimeout(self.io, &self.mutex, timeout) catch |err| switch (err) {
+                error.Timeout => break,
+                else => return err,
+            };
+            if (try self.eventAfterFilteredLocked(cursor, alloc, want_frames, want_logs)) |ev| return ev;
+        }
+        return self.eventAfterFilteredLocked(cursor, alloc, want_frames, want_logs);
+    }
+
+    /// 无分配读取当前最新 frame seq（WS 发送前去重）。
+    pub fn latestFrameSeq(self: *Engine) u64 {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return if (self.latest_jpeg.len == 0) 0 else self.frame_seq;
     }
 
     /// 复制最新 JPEG 帧（任务运行时为缓存帧）；返回内存归调用方，seq_out 为帧序号。
@@ -1606,7 +1755,24 @@ pub const Engine = struct {
             if (mumu_insts.len > 0) device_mumu.freeInstances(self.allocator, mumu_insts);
             if (mumu_paths) |*p| p.deinit(self.allocator);
         }
-        const extras_ok: bool = if (mumu_paths) |*p| device_mumu.managerSupportsExtrasInput(self.allocator, self.io, p.manager_exe) else false;
+        const extras_ok: bool = if (mumu_paths) |*p| blk: {
+            {
+                self.mutex.lockUncancelable(self.io);
+                defer self.mutex.unlock(self.io);
+                if (self.mumu_extras_cache_path.len > 0 and std.mem.eql(u8, self.mumu_extras_cache_path, p.manager_exe)) {
+                    break :blk self.mumu_extras_cache_ok;
+                }
+            }
+            const ok = device_mumu.managerSupportsExtrasInput(self.allocator, self.io, p.manager_exe);
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            if (self.allocator.dupe(u8, p.manager_exe)) |dup| {
+                if (self.mumu_extras_cache_path.len > 0) self.allocator.free(self.mumu_extras_cache_path);
+                self.mumu_extras_cache_path = dup;
+                self.mumu_extras_cache_ok = ok;
+            } else |_| {}
+            break :blk ok;
+        } else false;
 
         var has_running_mumu = false;
         for (mumu_insts) |inst| {
@@ -1789,7 +1955,10 @@ pub const Engine = struct {
             return err;
         };
 
-        const jpg = jpeg_mod.encodeJpeg(self.allocator, img, self.jpeg_quality) catch |err| {
+        if (self.capture_jpeg_enc == null) {
+            self.capture_jpeg_enc = jpeg_mod.Encoder.init(self.allocator);
+        }
+        const jpg = self.capture_jpeg_enc.?.encode(img, self.jpeg_quality) catch |err| {
             self.setLastErrorCopy("预览帧编码失败");
             return err;
         };
@@ -2032,6 +2201,7 @@ pub const Engine = struct {
     pub fn stopTask(self: *Engine) void {
         self.stop_requested.store(true, .release);
         self.task_token.cancel(self.io);
+        self.wakePreviewLoop();
         const th = blk: {
             self.mutex.lockUncancelable(self.io);
             defer self.mutex.unlock(self.io);
@@ -2040,6 +2210,13 @@ pub const Engine = struct {
             break :blk t;
         };
         if (th) |t| t.join();
+    }
+
+    /// 返回最近一次结束的任务 id（供 Lifecycle.on_task_finished 判断是否跳过无关后置探测）。
+    pub fn lastFinishedTaskId(self: *Engine) []const u8 {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return self.last_finished_task_id[0..self.last_finished_task_id_len];
     }
 
     /// 任务进度回调（供游戏任务 runner 报告 stage/count，推状态/SSE/通知里程碑）。
@@ -2166,15 +2343,28 @@ pub const Engine = struct {
         // 先停采样并保留结果；采样线程不持 engine.mutex，join 不会死锁。
         self.perf_monitor.end();
         self.mutex.lockUncancelable(self.io);
+        const fid_len: usize = @min(self.task_id.len, self.last_finished_task_id.len);
+        if (fid_len > 0) @memcpy(self.last_finished_task_id[0..fid_len], self.task_id[0..fid_len]);
+        self.last_finished_task_id_len = @intCast(fid_len);
         self.running = false;
         self.task_id = "";
         self.task_name = "";
         self.stage = "已停止";
         self.task_thread = null;
         const was_connected = self.connected;
+        const dev_opt = self.device_obj;
         const pending_reload = self.templates_reload_pending;
         self.templates_reload_pending = false;
         self.mutex.unlock(self.io);
+        // 任务结束后释放抓取复用缓冲、设备内部大缓冲与当前线程 OpenCV scratch。
+        self.capture_mutex.lockUncancelable(self.io);
+        self.capture_buf.deinit(self.allocator);
+        self.capture_buf = .{ .width = 0, .height = 0, .pix = &.{} };
+        self.capture_fit_buf.deinit(self.allocator);
+        self.capture_fit_buf = .{ .width = 0, .height = 0, .pix = &.{} };
+        if (dev_opt) |d| d.trimBuffers();
+        self.capture_mutex.unlock(self.io);
+        opencv_shim.trimThreadScratch();
         // 运行中排队的模板重载在任务边界生效（此时任务 Context 已释放）。
         if (pending_reload) {
             if (self.templates.reload()) |n| {
@@ -2185,14 +2375,16 @@ pub const Engine = struct {
                 self.publishLog("warn", "模板重载失败，保留旧缓存");
             }
         }
-        // 任务结束后释放 OCR 临时缓冲；下次首次 OCR 按需重建，不影响任务内速度。
+        // 任务结束后释放 OCR 临时缓冲/det 会话并收缩模板缓存；下次按需懒加载。
         self.trimOcrBuffers();
+        self.templates.trimIdle();
         if (std.fmt.allocPrint(self.allocator, "任务 {s} 结束", .{name})) |m| {
             defer self.allocator.free(m);
             self.publishLog("info", m);
             self.notifyEvent("stop", m);
         } else |_| {}
         self.publishStatus();
+        self.wakeScheduler();
         if (was_connected) {
             if (self.lifecycle) |lc| {
                 if (lc.on_task_finished) |f| f(lc.ptr);
@@ -2241,17 +2433,25 @@ pub const Engine = struct {
         defer cap.deinit(self.allocator);
         var fit = vision_mod.RgbaImage{ .width = 0, .height = 0, .pix = &.{} };
         defer fit.deinit(self.allocator);
-        const idle_ms: i64 = @max(@as(i64, 100), @min(interval_ms, 250));
         const err_ms: i64 = @max(@as(i64, 100), interval_ms);
         while (!self.stop_requested.load(.acquire)) {
-            // 独立 preview 任务也受实时画面订阅门控：无人观看时暂停抓屏，不耗设备/CPU。
+            // 独立 preview 任务也受实时画面订阅门控：无人观看时彻底休眠等待订阅/停止。
             if (self.frame_consumers.load(.acquire) == 0) {
-                self.io.sleep(.fromMilliseconds(idle_ms), .awake) catch break;
+                self.preview_wait_mutex.lockUncancelable(self.io);
+                if (!self.stop_requested.load(.acquire) and self.frame_consumers.load(.acquire) == 0) {
+                    self.preview_wait_cond.waitUncancelable(self.io, &self.preview_wait_mutex);
+                }
+                self.preview_wait_mutex.unlock(self.io);
                 continue;
             }
             const due = self.previewDueInMs();
             if (due > 0) {
-                self.io.sleep(.fromMilliseconds(@min(due, 250)), .awake) catch break;
+                self.preview_wait_mutex.lockUncancelable(self.io);
+                if (!self.stop_requested.load(.acquire)) {
+                    const timeout: std.Io.Timeout = .{ .duration = .{ .raw = .fromMilliseconds(@intCast(due)), .clock = .awake } };
+                    self.preview_wait_cond.waitTimeout(self.io, &self.preview_wait_mutex, timeout) catch {};
+                }
+                self.preview_wait_mutex.unlock(self.io);
                 continue;
             }
             const img = self.captureFrameInto(dev_obj, &cap, &fit) catch |err| {
@@ -2362,7 +2562,10 @@ pub const Engine = struct {
             return err;
         };
 
-        const jpg = jpeg_mod.encodeJpeg(self.allocator, img, self.jpeg_quality) catch |err| {
+        if (self.capture_jpeg_enc == null) {
+            self.capture_jpeg_enc = jpeg_mod.Encoder.init(self.allocator);
+        }
+        const jpg = self.capture_jpeg_enc.?.encode(img, self.jpeg_quality) catch |err| {
             self.setLastErrorCopy("预览帧编码失败");
             return err;
         };

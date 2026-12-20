@@ -117,6 +117,18 @@ const LocateStemCache = struct {
 
 var locate_cache: LocateStemCache = .{};
 
+/// 任务结束后释放定位缓存，降低空闲常驻内存。
+pub fn releaseLocateCache(alloc: std.mem.Allocator) void {
+    for (locate_cache.stem_names[0..locate_cache.stem_count]) |nm| alloc.free(nm);
+    locate_cache.stem_count = 0;
+    if (locate_cache.loaded) {
+        servant_engine.deinitTemplateStems(alloc, locate_cache.stems);
+        locate_cache.stems = &.{};
+    }
+    locate_cache.loaded = false;
+    locate_cache.id_len = 0;
+}
+
 fn ensureLocateCache(ctx: *context.Context, row: *const tables.ServantListRow) ?*LocateStemCache {
     if (locate_cache.loaded and std.mem.eql(u8, locate_cache.id_buf[0..locate_cache.id_len], row.id)) {
         return &locate_cache;
@@ -225,7 +237,7 @@ pub fn servantVerifyQuery(ctx: *context.Context, servant_id: []const u8, out: *s
     defer alloc.free(stats_rows);
     if (!refreshOk(ctx)) return false;
     const lvl_now = ocrLevel(ctx, level_number_roi) orelse 0;
-    const level_ok = lvl_now >= 1 or hit(ctx, "enhance/complete_mark", full);
+    const level_ok = lvl_now >= 1 or hit(ctx, "enhance/complete_mark", Rect{ .x = 0, .y = 0, .w = 480, .h = 720 });
     const plus_present = hit(ctx, "enhance/servant_select_plus", Rect{ .x = 0, .y = 80, .w = 430, .h = 630 });
     var stats_ok = false;
     var expected_hp: ?i64 = null;

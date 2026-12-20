@@ -20,7 +20,7 @@ pub const Entry = struct {
 
     fn deinit(self: *Entry, allocator: std.mem.Allocator) void {
         self.manifest.deinit(allocator);
-        allocator.free(self.source);
+        if (self.source.len > 0) allocator.free(self.source);
         if (self.bytecode) |bc| allocator.free(bc);
         allocator.free(self.path);
     }
@@ -36,7 +36,7 @@ pub const Snapshot = struct {
 
     pub fn deinit(self: *Snapshot, allocator: std.mem.Allocator) void {
         self.manifest.deinit(allocator);
-        allocator.free(self.source);
+        if (self.source.len > 0) allocator.free(self.source);
         if (self.bytecode) |bc| allocator.free(bc);
         allocator.free(self.path);
     }
@@ -196,9 +196,15 @@ pub const Registry = struct {
             else
                 null;
             errdefer if (bytecode) |bc| self.allocator.free(bc);
+            // 预编译字节码就绪后不再常驻文本源码（省 ~1.58MB 与每次启动克隆）。
+            var kept_source: []u8 = source;
+            if (bytecode != null) {
+                self.allocator.free(source);
+                kept_source = &.{};
+            }
 
             const entry = self.allocator.create(Entry) catch return error.OutOfMemory;
-            entry.* = .{ .manifest = manifest, .source = source, .bytecode = bytecode, .path = script_path };
+            entry.* = .{ .manifest = manifest, .source = kept_source, .bytecode = bytecode, .path = script_path };
             const key = self.allocator.dupe(u8, dent.name) catch {
                 self.allocator.destroy(entry);
                 return error.OutOfMemory;
@@ -256,8 +262,11 @@ pub const Registry = struct {
         const e = self.entries.get(id) orelse return error.FlowNotFound;
         var manifest = e.manifest.clone(allocator) catch return error.OutOfMemory;
         errdefer manifest.deinit(allocator);
-        const source = allocator.dupe(u8, e.source) catch return error.OutOfMemory;
-        errdefer allocator.free(source);
+        const source: []u8 = if (e.bytecode == null and e.source.len > 0)
+            (allocator.dupe(u8, e.source) catch return error.OutOfMemory)
+        else
+            &.{};
+        errdefer if (source.len > 0) allocator.free(source);
         const bytecode: ?[]u8 = if (e.bytecode) |bc|
             (allocator.dupe(u8, bc) catch return error.OutOfMemory)
         else

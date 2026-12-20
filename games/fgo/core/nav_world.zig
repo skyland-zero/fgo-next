@@ -205,11 +205,13 @@ fn resolvePath(templates_dir: []const u8, buf: *[512]u8, io: std.Io) ?[]const u8
 }
 
 fn loadDb(io: std.Io, path: []const u8, mtime_ns: i96, file_size: u64) !Db {
-    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
-    errdefer arena.deinit();
-    const alloc = arena.allocator();
+    // 临时 scratch arena 承载压缩字节、解压 payload、str_lens 与增长期 ArrayList，
+    // 载入完毕立刻整块归还 OS，避免永久 Db.arena 膨胀到 7MB+（原始 fnav 仅 ~622KB）。
+    var scratch = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer scratch.deinit();
+    const salloc = scratch.allocator();
 
-    const file_bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, alloc, .limited(max_file_bytes));
+    const file_bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, salloc, .limited(max_file_bytes));
     if (file_bytes.len < 12 or !std.mem.eql(u8, file_bytes[0..4], magic_bytes)) return error.BadMagic;
     const ver = std.mem.readInt(u16, file_bytes[4..6], .little);
     if (ver != expected_version) return error.BadVersion;
@@ -219,27 +221,18 @@ fn loadDb(io: std.Io, path: []const u8, mtime_ns: i96, file_size: u64) !Db {
     var freader = std.Io.Reader.fixed(file_bytes[12..]);
     var window: [flate.max_window_len]u8 = undefined;
     var decomp = flate.Decompress.init(&freader, .gzip, &window);
-    const payload = try decomp.reader.allocRemaining(alloc, .limited(max_raw_bytes));
+    const payload = try decomp.reader.allocRemaining(salloc, .limited(max_raw_bytes));
     if (payload.len != raw_len) return error.LengthMismatch;
 
     var r = Reader{ .buf = payload };
     const str_count = try r.readU();
     const str_data_len = try r.readU();
-    const str_lens = try alloc.alloc(u32, str_count);
+    const str_lens = try salloc.alloc(u32, str_count);
     for (str_lens) |*l| l.* = try r.readU();
-    const str_blob = try r.readSlice(str_data_len);
-
-    const strings = try alloc.alloc([]const u8, str_count + 1);
-    strings[0] = "";
-    var soff: usize = 0;
-    for (str_lens, 0..) |l, i| {
-        if (l > str_blob.len -| soff) return error.Truncated;
-        strings[i + 1] = str_blob[soff .. soff + l];
-        soff += l;
-    }
+    const str_blob_src = try r.readSlice(str_data_len);
 
     const war_count = try r.readU();
-    var wars = try std.ArrayList(WarRec).initCapacity(alloc, war_count);
+    var wars = try std.ArrayList(WarRec).initCapacity(salloc, war_count);
     var maps = std.ArrayList(MapRec).empty;
     var spots = std.ArrayList(SpotRec).empty;
     var aliases = std.ArrayList(u32).empty;
@@ -268,7 +261,7 @@ fn loadDb(io: std.Io, path: []const u8, mtime_ns: i96, file_size: u64) !Db {
             const mw = try r.readU();
             const mh = try r.readU();
             const mf = try r.readU();
-            try maps.append(alloc, .{
+            try maps.append(salloc, .{
                 .id = @bitCast(pmid),
                 .w = @intCast(@min(mw, 65535)),
                 .h = @intCast(@min(mh, 65535)),
@@ -294,7 +287,7 @@ fn loadDb(io: std.Io, path: []const u8, mtime_ns: i96, file_size: u64) !Db {
             const ac = try r.readU();
             var ai: u32 = 0;
             while (ai < ac) : (ai += 1) {
-                try aliases.append(alloc, try r.readU());
+                try aliases.append(salloc, try r.readU());
             }
 
             const spot_idx: u32 = @intCast(spots.items.len);
@@ -318,10 +311,10 @@ fn loadDb(io: std.Io, path: []const u8, mtime_ns: i96, file_size: u64) !Db {
                 var pi: u32 = 0;
                 while (pi < pc) : (pi += 1) {
                     pp +%= try r.readS();
-                    try pre_ids.append(alloc, @bitCast(pp));
+                    try pre_ids.append(salloc, @bitCast(pp));
                 }
                 const qidx: u32 = @intCast(quests.items.len);
-                try quests.append(alloc, .{
+                try quests.append(salloc, .{
                     .id = qid,
                     .spot_id = @bitCast(psid),
                     .consume = consume,
@@ -335,7 +328,7 @@ fn loadDb(io: std.Io, path: []const u8, mtime_ns: i96, file_size: u64) !Db {
                     .pre_off = pre_off,
                     .pre_count = @intCast(@min(pc, 65535)),
                 });
-                try quest_index.append(alloc, .{
+                try quest_index.append(salloc, .{
                     .quest_id = qid,
                     .war_idx = wi,
                     .spot_idx = spot_idx,
@@ -343,7 +336,7 @@ fn loadDb(io: std.Io, path: []const u8, mtime_ns: i96, file_size: u64) !Db {
                 });
             }
 
-            try spots.append(alloc, .{
+            try spots.append(salloc, .{
                 .id = @bitCast(psid),
                 .map_id = @bitCast(pmap),
                 .x_scaled = px,
@@ -367,14 +360,14 @@ fn loadDb(io: std.Io, path: []const u8, mtime_ns: i96, file_size: u64) !Db {
             rmid +%= try r.readS();
             rsrc +%= try r.readS();
             rdst +%= try r.readS();
-            try roads.append(alloc, .{
+            try roads.append(salloc, .{
                 .map_id = @bitCast(rmid),
                 .src_spot_id = @bitCast(rsrc),
                 .dst_spot_id = @bitCast(rdst),
             });
         }
 
-        try wars.append(alloc, .{
+        try wars.append(salloc, .{
             .id = wid,
             .parent_war_id = parent_wid,
             .flags = wflags,
@@ -398,28 +391,50 @@ fn loadDb(io: std.Io, path: []const u8, mtime_ns: i96, file_size: u64) !Db {
         }
     }.lessThan);
 
+    // 仅把精确尺寸的最终切片拷入永久 arena。
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    errdefer arena.deinit();
+    const alloc = arena.allocator();
+
+    const str_blob = try alloc.dupe(u8, str_blob_src);
+    const strings = try alloc.alloc([]const u8, str_count + 1);
+    strings[0] = "";
+    var soff: usize = 0;
+    for (str_lens, 0..) |l, i| {
+        if (l > str_blob.len -| soff) return error.Truncated;
+        strings[i + 1] = str_blob[soff .. soff + l];
+        soff += l;
+    }
+
     return .{
         .arena = arena,
         .path = try alloc.dupe(u8, path),
         .mtime_ns = mtime_ns,
         .file_size = file_size,
         .strings = strings,
-        .wars = wars.items,
-        .maps = maps.items,
-        .spots = spots.items,
-        .aliases = aliases.items,
-        .quests = quests.items,
-        .pre_ids = pre_ids.items,
-        .roads = roads.items,
-        .quest_index = quest_index.items,
+        .wars = try alloc.dupe(WarRec, wars.items),
+        .maps = try alloc.dupe(MapRec, maps.items),
+        .spots = try alloc.dupe(SpotRec, spots.items),
+        .aliases = try alloc.dupe(u32, aliases.items),
+        .quests = try alloc.dupe(QuestRec, quests.items),
+        .pre_ids = try alloc.dupe(u32, pre_ids.items),
+        .roads = try alloc.dupe(RoadRec, roads.items),
+        .quest_index = try alloc.dupe(QuestIndexEntry, quest_index.items),
     };
 }
 
+var last_stat_ms: i64 = 0;
+
 fn ensureLoaded(io: std.Io, templates_dir: []const u8) !*const Db {
+    const now_ms: i64 = @intCast(@divTrunc(std.Io.Timestamp.now(io, .awake).toNanoseconds(), std.time.ns_per_ms));
+    if (cached_db) |*db| {
+        if (last_stat_ms != 0 and now_ms - last_stat_ms < 5000) return db;
+    }
     var path_buf: [512]u8 = undefined;
     const path = resolvePath(templates_dir, &path_buf, io) orelse return error.NavFileMissing;
     const st = try std.Io.Dir.cwd().statFile(io, path, .{});
     const mtime_ns: i96 = st.mtime.toNanoseconds();
+    last_stat_ms = now_ms;
 
     if (cached_db) |*db| {
         if (db.mtime_ns == mtime_ns and db.file_size == st.size and std.mem.eql(u8, db.path, path)) {

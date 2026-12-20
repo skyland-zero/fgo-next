@@ -974,11 +974,14 @@ fn buildCePrecomp(store: *templates_mod.TemplateStore, out: *[support_ce_catalog
             out[i] = null;
             continue;
         };
+        const fine = computeCeTemplateStats(tmpl, 2);
+        // 助战礼装仅读取 .rgb 做条纹 NCC，释放 .mask 省 25% 原始字节。
+        store.dropMask(spec.tmpl);
         out[i] = .{
             .spec = spec,
             .tmpl = tmpl,
             .coarse = coarse,
-            .fine = computeCeTemplateStats(tmpl, 2),
+            .fine = fine,
         };
     }
 }
@@ -1222,11 +1225,13 @@ fn buildTargetCePrecomp(store: *templates_mod.TemplateStore, equip_id: []const u
     const tmpl_name = std.fmt.bufPrint(&path_buf, "equipfaces_cn/{s}", .{stem}) catch return null;
     const tmpl = store.loadPinned(tmpl_name) catch return null;
     const coarse = computeCeTemplateStats(tmpl, 4) orelse return null;
+    const fine = computeCeTemplateStats(tmpl, 2);
+    store.dropMask(tmpl_name);
     return .{
         .spec = .{ .tmpl = "", .name = row.name, .kind = .none },
         .tmpl = tmpl,
         .coarse = coarse,
-        .fine = computeCeTemplateStats(tmpl, 2),
+        .fine = fine,
     };
 }
 

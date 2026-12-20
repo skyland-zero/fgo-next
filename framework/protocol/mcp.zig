@@ -257,6 +257,11 @@ fn numberValue(comptime T: type, x: T) Value {
 // ---------------- MCP 服务端 ----------------
 
 const Server = struct {
+    const WorkerHandle = struct {
+        thread: std.Thread,
+        done: std.atomic.Value(bool) = .init(false),
+    };
+
     eng: *Engine,
     alloc: std.mem.Allocator,
     io: std.Io,
@@ -265,7 +270,7 @@ const Server = struct {
     extensions: []const mcp_ext.Extension = &.{},
     runs_mutex: std.Io.Mutex = .init,
     runs: std.ArrayList(*RunRecord) = .empty,
-    threads: std.ArrayList(std.Thread) = .empty,
+    threads: std.ArrayList(*WorkerHandle) = .empty,
     shutdown: std.atomic.Value(bool) = .init(false),
     next_cleanup_ms: i64 = 0,
 
@@ -349,16 +354,32 @@ const Server = struct {
 
     fn writeRunStatus(self: *Server, rec: *RunRecord) void {
         // 持 runs_mutex 完成「生成 JSON + 写临时文件 + 原子替换」，串行化主线程与 watcher 的写入。
+        // 使用局部 ArenaAllocator + 栈 tmp 路径，消除每秒 + 每条日志对 smp_allocator 的持续泄漏。
         self.runs_mutex.lockUncancelable(self.io);
         defer self.runs_mutex.unlock(self.io);
-        const text = self.runJsonStringLocked(self.alloc, rec) catch return;
-        defer self.alloc.free(text);
-        const tmp = std.fmt.allocPrint(self.alloc, "{s}.tmp", .{rec.status_path}) catch return;
-        defer self.alloc.free(tmp);
+        var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+        defer arena.deinit();
+        const text = self.runJsonStringLocked(arena.allocator(), rec) catch return;
+        var tmp_buf: [512]u8 = undefined;
+        const tmp = std.fmt.bufPrint(&tmp_buf, "{s}.tmp", .{rec.status_path}) catch return;
         var file = std.Io.Dir.cwd().createFile(self.io, tmp, .{}) catch return;
         defer file.close(self.io);
         file.writeStreamingAll(self.io, text) catch return;
         std.Io.Dir.cwd().rename(tmp, .cwd(), rec.status_path, self.io) catch {};
+    }
+
+    fn reapThreads(self: *Server) void {
+        var i: usize = 0;
+        while (i < self.threads.items.len) {
+            const h = self.threads.items[i];
+            if (h.done.load(.acquire)) {
+                h.thread.join();
+                self.alloc.destroy(h);
+                _ = self.threads.orderedRemove(i);
+                continue;
+            }
+            i += 1;
+        }
     }
 
     /// 清理超过 7 天的已完成 run 产物目录；只处理 runs/ 下纯数字且 status.json 有效的目录。
@@ -621,6 +642,7 @@ const Server = struct {
     }
 
     fn callTool(self: *Server, a: std.mem.Allocator, name: []const u8, args: Value) !Value {
+        self.reapThreads();
         self.maybeCleanupRuns(a);
         if (std.mem.eql(u8, name, "list_skills")) {
             return self.okValue(a, try self.skillsListResult(a));
@@ -655,8 +677,7 @@ const Server = struct {
             return self.failText(a, "暂无运行记录（先调用 start_task）");
         }
         if (std.mem.eql(u8, name, "list_devices")) {
-            const data = try self.eng.devicesJson(self.alloc);
-            defer self.alloc.free(data);
+            const data = try self.eng.devicesJson(a);
             return self.ok(a, data);
         }
         if (std.mem.eql(u8, name, "connect_device")) {
@@ -671,8 +692,7 @@ const Server = struct {
         }
         if (std.mem.eql(u8, name, "notify_status")) {
             const hub = self.notify orelse return self.textResult(a, "通知中枢未初始化", true);
-            const data = try hub.statusJson(self.alloc);
-            defer self.alloc.free(data);
+            const data = try hub.statusJson(a);
             return self.ok(a, data);
         }
         if (std.mem.eql(u8, name, "notify_test")) {
@@ -682,29 +702,25 @@ const Server = struct {
             return self.textResult(a, "测试消息已入队（用 notify_status 看最近错误）", false);
         }
         if (std.mem.eql(u8, name, "status")) {
-            const data = try self.eng.statusJson(self.alloc);
-            defer self.alloc.free(data);
+            const data = try self.eng.statusJson(a);
             return self.ok(a, data);
         }
         if (std.mem.eql(u8, name, "perf_monitor")) {
             const since: u64 = @intCast(@max(@as(i64, 0), getInt(args, "since", 0)));
             const run_id: u64 = @intCast(@max(@as(i64, 0), getInt(args, "run_id", 0)));
             const limit: usize = @intCast(@max(@as(i64, 0), @min(getInt(args, "limit", 0), 1800)));
-            const data = self.eng.perfSnapshotJson(self.alloc, since, run_id, limit) catch return self.failEngine(a, "性能监控快照读取失败");
-            defer self.alloc.free(data);
+            const data = self.eng.perfSnapshotJson(a, since, run_id, limit) catch return self.failEngine(a, "性能监控快照读取失败");
             return self.ok(a, data);
         }
         if (std.mem.eql(u8, name, "perf_runs")) {
-            const data = self.eng.perfRunsJson(self.alloc) catch return self.failEngine(a, "性能监控历史列表读取失败");
-            defer self.alloc.free(data);
+            const data = self.eng.perfRunsJson(a) catch return self.failEngine(a, "性能监控历史列表读取失败");
             return self.ok(a, data);
         }
         if (std.mem.eql(u8, name, "perf_history")) {
             const run_id: u64 = @intCast(@max(@as(i64, 0), getInt(args, "run_id", 0)));
             const since: u64 = @intCast(@max(@as(i64, 0), getInt(args, "since", 0)));
             const limit: usize = @intCast(@max(@as(i64, 0), @min(getInt(args, "limit", 0), 1800)));
-            const data = self.eng.perfHistoryJson(self.alloc, run_id, since, limit) catch return self.failEngine(a, "性能监控历史读取失败");
-            defer self.alloc.free(data);
+            const data = self.eng.perfHistoryJson(a, run_id, since, limit) catch return self.failEngine(a, "性能监控历史读取失败");
             return self.ok(a, data);
         }
         if (std.mem.eql(u8, name, "perf")) {
@@ -727,13 +743,11 @@ const Server = struct {
             return self.okValue(a, .{ .object = r });
         }
         if (std.mem.eql(u8, name, "list_tasks")) {
-            const data = try self.eng.tasksJson(self.alloc);
-            defer self.alloc.free(data);
+            const data = try self.eng.tasksJson(a);
             return self.ok(a, data);
         }
         if (std.mem.eql(u8, name, "list_flows")) {
-            const data = self.eng.flowsJson(self.alloc) catch return self.failEngine(a, "流程列表读取失败");
-            defer self.alloc.free(data);
+            const data = self.eng.flowsJson(a) catch return self.failEngine(a, "流程列表读取失败");
             const out = try std.fmt.allocPrint(a, "{{\"generation\":{d},\"flows\":{s}}}", .{ self.eng.flowGeneration(), data });
             return self.ok(a, out);
         }
@@ -766,8 +780,17 @@ const Server = struct {
             };
             self.runs_mutex.unlock(self.io);
             self.writeRunStatus(rec);
-            if (std.Thread.spawn(.{ .stack_size = 1024 * 1024 }, watchRun, .{ self, rec, start_cursor })) |th| {
-                self.threads.append(self.alloc, th) catch th.join();
+            if (self.alloc.create(WorkerHandle)) |wh| {
+                wh.* = .{ .thread = undefined };
+                if (std.Thread.spawn(.{ .stack_size = 1024 * 1024 }, watchRun, .{ self, rec, start_cursor, wh })) |th| {
+                    wh.thread = th;
+                    self.threads.append(self.alloc, wh) catch {
+                        th.join();
+                        self.alloc.destroy(wh);
+                    };
+                } else |_| {
+                    self.alloc.destroy(wh);
+                }
             } else |_| {}
             var r: Obj = .empty;
             try r.put(a, "started", .{ .bool = true });
@@ -798,8 +821,17 @@ const Server = struct {
                 self.fillRunJson(a, &r, rec) catch {};
                 self.runs_mutex.unlock(self.io);
                 if (spawn_stop) {
-                    if (std.Thread.spawn(.{ .stack_size = 1024 * 1024 }, stopRunWorker, .{self})) |th| {
-                        self.threads.append(self.alloc, th) catch th.join();
+                    if (self.alloc.create(WorkerHandle)) |wh| {
+                        wh.* = .{ .thread = undefined };
+                        if (std.Thread.spawn(.{ .stack_size = 1024 * 1024 }, stopRunWorker, .{ self, wh })) |th| {
+                            wh.thread = th;
+                            self.threads.append(self.alloc, wh) catch {
+                                th.join();
+                                self.alloc.destroy(wh);
+                            };
+                        } else |_| {
+                            self.alloc.destroy(wh);
+                        }
                     } else |_| {}
                     self.writeRunStatus(rec);
                 }
@@ -819,8 +851,7 @@ const Server = struct {
             return self.ok(a, "{\"stopped\":true}");
         }
         if (std.mem.eql(u8, name, "scheduler_list")) {
-            const data = self.eng.schedulerJson(self.alloc) catch return self.failEngine(a, "排程状态读取失败");
-            defer self.alloc.free(data);
+            const data = self.eng.schedulerJson(a) catch return self.failEngine(a, "排程状态读取失败");
             return self.ok(a, data);
         }
         if (std.mem.eql(u8, name, "scheduler_upsert")) {
@@ -831,8 +862,7 @@ const Server = struct {
                 const msg = try std.fmt.allocPrint(a, "排程配置无效: {s}", .{@errorName(err)});
                 return self.failText(a, msg);
             };
-            const data = self.eng.schedulerJson(self.alloc) catch return self.failEngine(a, "排程状态读取失败");
-            defer self.alloc.free(data);
+            const data = self.eng.schedulerJson(a) catch return self.failEngine(a, "排程状态读取失败");
             return self.ok(a, data);
         }
         if (std.mem.eql(u8, name, "scheduler_delete")) {
@@ -846,8 +876,7 @@ const Server = struct {
             const enabled = getBool(args, "enabled", true);
             const updated = self.eng.schedulerSetEnabled(id, enabled) catch return self.failText(a, "排程保存失败");
             if (!updated) return self.failText(a, "未找到计划任务");
-            const data = self.eng.schedulerJson(self.alloc) catch return self.failEngine(a, "排程状态读取失败");
-            defer self.alloc.free(data);
+            const data = self.eng.schedulerJson(a) catch return self.failEngine(a, "排程状态读取失败");
             return self.ok(a, data);
         }
         if (std.mem.eql(u8, name, "scheduler_run_now")) {
@@ -858,8 +887,7 @@ const Server = struct {
         }
         if (std.mem.eql(u8, name, "reload_templates")) {
             const n = self.eng.reloadTemplates() catch return self.failText(a, "模板重载失败");
-            const sr = self.eng.reloadStrategies(self.alloc, "") catch return self.failText(a, "关卡策略包校验失败");
-            defer if (sr.extra_json.len > 0) self.alloc.free(sr.extra_json);
+            const sr = self.eng.reloadStrategies(a, "") catch return self.failText(a, "关卡策略包校验失败");
             const game_val = parseGameExtra(a, sr.extra_json);
             var r: Obj = .empty;
             try putInt(&r, a, "count", @intCast(n));
@@ -1080,12 +1108,11 @@ const Server = struct {
             const threshold = getFloat(args, "threshold", 0.05);
             if (std.mem.eql(u8, name, "match_any")) {
                 var names: std.ArrayList([]const u8) = .empty;
-                defer names.deinit(self.alloc);
                 if (args == .object) {
                     if (args.object.get("names")) |v| {
                         if (v == .array) {
                             for (v.array.items) |item| {
-                                if (item == .string) try names.append(self.alloc, item.string);
+                                if (item == .string) try names.append(a, item.string);
                             }
                         }
                     }
@@ -1371,16 +1398,20 @@ const Server = struct {
     }
 };
 
-fn stopRunWorker(server: *Server) void {
+fn stopRunWorker(server: *Server, handle: *Server.WorkerHandle) void {
+    defer handle.done.store(true, .release);
     server.eng.stopTask();
 }
 
 /// 每个任务 run 一个轻量 watcher：把该 run 的 UI 日志落到 run.log、状态落 status.json，
 /// 终态时尝试保留一张失败/取消现场截图；不阻塞 MCP 请求线程。
-fn watchRun(server: *Server, rec: *RunRecord, start_cursor: u64) void {
+fn watchRun(server: *Server, rec: *RunRecord, start_cursor: u64, handle: *Server.WorkerHandle) void {
+    defer handle.done.store(true, .release);
     const alloc = server.alloc;
     const io = server.io;
     var cursor = start_cursor;
+    var tick_arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer tick_arena.deinit();
     const log_file: ?std.Io.File = std.Io.Dir.cwd().createFile(io, rec.log_path, .{ .truncate = false, .read = true }) catch null;
     defer if (log_file) |f| f.close(io);
     var log_size: u64 = 0;
@@ -1390,15 +1421,15 @@ fn watchRun(server: *Server, rec: *RunRecord, start_cursor: u64) void {
     var last_status_ms = nowEpochMs(io);
     var ending_samples: u8 = 0;
     while (!server.shutdown.load(.acquire)) {
+        _ = tick_arena.reset(.{ .retain_with_limit = 64 * 1024 });
+        const ta = tick_arena.allocator();
         var dirty = false;
         var next_cursor: u64 = cursor;
-        if (server.eng.uiLogsAfter(alloc, cursor, 256, &next_cursor)) |entries| {
-            defer notify_mod.freeLogEntries(alloc, entries);
+        if (server.eng.uiLogsAfter(ta, cursor, 256, &next_cursor)) |entries| {
             cursor = next_cursor;
             for (entries) |e| {
                 if (e.run_id != rec.id) continue;
-                var aw = std.Io.Writer.Allocating.init(alloc);
-                defer aw.deinit();
+                var aw = std.Io.Writer.Allocating.init(ta);
                 if (e.level.len > 0 and !std.mem.eql(u8, e.level, "info")) {
                     aw.writer.print("{s} [{s}] {s}\n", .{ e.time, e.level, e.message }) catch {};
                 } else {
@@ -1419,8 +1450,7 @@ fn watchRun(server: *Server, rec: *RunRecord, start_cursor: u64) void {
             }
         } else |_| {}
 
-        var snap = server.eng.snapshotDup(alloc) catch continue;
-        defer Engine.freeStatus(alloc, &snap);
+        const snap = server.eng.snapshotDup(ta) catch continue;
         const cur_run = server.eng.currentTaskRunId();
         const running = server.eng.isTaskRunning();
         const now_sec = nowEpochSecs(io);
@@ -1501,7 +1531,10 @@ pub fn run(eng: *Engine, io: std.Io, alloc: std.mem.Allocator, screenshot_dir: [
     };
     defer {
         server.shutdown.store(true, .release);
-        for (server.threads.items) |t| t.join();
+        for (server.threads.items) |h| {
+            h.thread.join();
+            alloc.destroy(h);
+        }
         server.threads.deinit(alloc);
         for (server.runs.items) |rec| {
             rec.free(alloc);

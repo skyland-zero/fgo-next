@@ -406,12 +406,12 @@ pub fn identifyByFeature(
     second.cosine = -1;
     var tf: []f32 = try alloc.alloc(f32, color_feature_len);
     defer alloc.free(tf);
+    var name_buf: [128]u8 = undefined;
     for (opts.rows) |*row| {
         var it = std.mem.splitScalar(u8, row.images_raw, ',');
         while (it.next()) |stem| {
             if (stem.len == 0) continue;
-            const name = std.fmt.allocPrint(alloc, "{s}{s}", .{ opts.prefix, stem }) catch continue;
-            defer alloc.free(name);
+            const name = std.fmt.bufPrint(&name_buf, "{s}{s}", .{ opts.prefix, stem }) catch continue;
             if (!try templateFeature(ctx, alloc, name, opts.face_region, opts.feat_w, opts.feat_h, &tf)) continue;
             const sc = cosine(cell_feat, tf);
             const cand = Candidate{

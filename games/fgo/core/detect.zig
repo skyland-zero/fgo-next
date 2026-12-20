@@ -1230,10 +1230,65 @@ pub const Detect = struct {
     /// 手卡归属分组（头像条纹互匹配聚类，FGO-py getCardGroup 原算法）：
     /// 第 i 张卡的 (113+257i,460)-(144+257i,472) 条纹作模板，
     /// 在被比卡的 (106+257item,440)-(150+257item,492) 区内找 <0.025 同簇；组号按发现序。
+    fn stripSqdiffNormed(img: *const vision.RgbaImage, tx0: i32, ty0: i32, tw: i32, th: i32, roi: vision.Rect) f64 {
+        const iw: i32 = @intCast(img.width);
+        const ih: i32 = @intCast(img.height);
+        if (tx0 < 0 or ty0 < 0 or tx0 + tw > iw or ty0 + th > ih) return 1.0;
+        const rx0 = @max(0, roi.x);
+        const ry0 = @max(0, roi.y);
+        const rx1 = @min(iw, roi.x + roi.w);
+        const ry1 = @min(ih, roi.y + roi.h);
+        if (rx1 - rx0 < tw or ry1 - ry0 < th) return 1.0;
+        const utw: usize = @intCast(tw);
+        const uth: usize = @intCast(th);
+        const stride: usize = @as(usize, img.width) * 4;
+        var tmpl_sq: u64 = 0;
+        for (0..uth) |dy| {
+            const trow = img.pix[(@as(usize, @intCast(ty0)) + dy) * stride + @as(usize, @intCast(tx0)) * 4 ..];
+            for (0..utw) |dx| {
+                const p = dx * 4;
+                const r: u64 = trow[p];
+                const g: u64 = trow[p + 1];
+                const b: u64 = trow[p + 2];
+                tmpl_sq += r * r + g * g + b * b;
+            }
+        }
+        if (tmpl_sq == 0) return 1.0;
+        var best: f64 = 1.0;
+        var oy: i32 = ry0;
+        while (oy <= ry1 - th) : (oy += 1) {
+            var ox: i32 = rx0;
+            while (ox <= rx1 - tw) : (ox += 1) {
+                var diff_sq: u64 = 0;
+                var img_sq: u64 = 0;
+                for (0..uth) |dy| {
+                    const trow = img.pix[(@as(usize, @intCast(ty0)) + dy) * stride + @as(usize, @intCast(tx0)) * 4 ..];
+                    const frow = img.pix[(@as(usize, @intCast(oy)) + dy) * stride + @as(usize, @intCast(ox)) * 4 ..];
+                    for (0..utw) |dx| {
+                        const p = dx * 4;
+                        inline for (0..3) |c| {
+                            const tv: i32 = trow[p + c];
+                            const fv: i32 = frow[p + c];
+                            const d: i32 = fv - tv;
+                            diff_sq += @intCast(d * d);
+                            img_sq += @intCast(fv * fv);
+                        }
+                    }
+                }
+                if (img_sq == 0) continue;
+                const denom = @sqrt(@as(f64, @floatFromInt(tmpl_sq)) * @as(f64, @floatFromInt(img_sq)));
+                if (denom > 0) {
+                    const s = @as(f64, @floatFromInt(diff_sq)) / denom;
+                    if (s < best) best = s;
+                }
+            }
+        }
+        return best;
+    }
+
     pub fn getCardGroup(self: *Detect) [5]u8 {
         var result = [_]u8{ 255, 255, 255, 255, 255 };
         const img = self.frame() orelse return result;
-        const alloc = self.ctx.deps.allocator;
         var universe = [_]bool{ true, true, true, true, true };
         var remaining: usize = 5;
         var group_idx: u8 = 0;
@@ -1241,24 +1296,17 @@ pub const Detect = struct {
             var item: usize = 0;
             while (!universe[item]) : (item += 1) {}
             const strip_rect = rr(113 + 257 * @as(i32, @intCast(item)), 460, 144 + 257 * @as(i32, @intCast(item)), 472);
-            var strip = self.cropImage(img, strip_rect) catch return result;
-            var tmpl = vision.makeTemplate(alloc, &strip, "") catch {
-                strip.deinit(alloc);
-                return result;
-            };
-            strip.deinit(alloc);
-            // 按原算法逐个尝试同簇合并（条纹来自 item，在 item 区内含自身必中）：
+            // 按原算法逐个尝试同簇合并（纯 Zig SQDIFF_NORMED，免除 OpenCV 临时模板分配与往返）：
             var j: usize = 0;
             while (j < 5) : (j += 1) {
                 if (!universe[j]) continue;
-                const s = self.ctx.matchEphemeralTemplate(&tmpl, rr(106 + 257 * @as(i32, @intCast(j)), 440, 150 + 257 * @as(i32, @intCast(j)), 492));
+                const s = if (j == item) 0.0 else stripSqdiffNormed(img, strip_rect.x, strip_rect.y, strip_rect.w, strip_rect.h, rr(106 + 257 * @as(i32, @intCast(j)), 440, 150 + 257 * @as(i32, @intCast(j)), 492));
                 if (s < 0.025) {
                     result[j] = group_idx;
                     universe[j] = false;
                     remaining -= 1;
                 }
             }
-            vision.deinitTemplate(alloc, &tmpl);
             group_idx += 1;
         }
         return result;
@@ -1309,19 +1357,35 @@ pub const Detect = struct {
     /// 选卡停滞并输掉战斗）。用场上 NP 充能 OCR 复核：读到百分比且 <100 时禁用宝具位；
     /// OCR 后端不可用返回 -1 时保留原启发式结果（兼容测试/降级）。
     pub fn isHouguReadyAtCards(self: *const Detect) [3]bool {
-        var detail: [3]HouguReadyDetail = undefined;
-        const raw = self.isHouguReadyDetail(&detail);
         const np_all = self.getFieldServantNpList(&.{ 0, 1, 2 });
-        var ready = raw;
+        var detail: [3]HouguReadyDetail = .{ .{}, .{}, .{} };
+        var raw = [_]bool{ false, false, false };
+        var ready = [_]bool{ false, false, false };
         for (0..3) |i| {
-            if (detail[i].sealed) {
+            // 先看 NP OCR：明确 0..99% 时直接判未就绪，省掉无意义的封印模板匹配。
+            if (np_all[i] >= 0 and np_all[i] < 100) continue;
+            const bx = 144 + 319 * @as(i32, @intCast(i));
+            const bright = self.meanBrightness(rr(bx, 679, bx + 12, 684));
+            const x = 313 + 231 * @as(i32, @intCast(i));
+            const roi = rr(x, 172, x + 202, 258);
+            const hs = self.ctx.matchScore("hougusealed", roi);
+            const cs = self.ctx.matchScore("charasealed", roi);
+            const sealed = hs < seal_threshold or cs < seal_threshold;
+            detail[i] = .{
+                .brightness = bright,
+                .sealed_score = hs,
+                .chara_score = cs,
+                .sealed = sealed,
+            };
+            raw[i] = bright > 55 and !sealed;
+            if (sealed) {
                 ready[i] = false;
             } else if (np_all[i] >= 100) {
                 // OCR 确认满充能时以 OCR 为准：缩放帧上充能条亮度均值可能略低于 55
                 // （实测 np=100 但 bright=52），亮度启发式只作 OCR 不可用时的兜底。
                 ready[i] = true;
-            } else if (np_all[i] >= 0) {
-                ready[i] = false;
+            } else {
+                ready[i] = raw[i];
             }
         }
         self.ctx.techLogf(
@@ -1363,8 +1427,10 @@ pub const Detect = struct {
         const ux0: usize = @intCast(x0);
         const uy0: usize = @intCast(y0);
         const h: usize = @intCast(y1 - y0);
-        var col_any = alloc.alloc(bool, w) catch return 0;
-        defer alloc.free(col_any);
+        var col_stack: [667]bool = undefined;
+        const use_stack = w <= col_stack.len;
+        const col_any = if (use_stack) col_stack[0..w] else (alloc.alloc(bool, w) catch return 0);
+        defer if (!use_stack) alloc.free(col_any);
         @memset(col_any, false);
         var ry: usize = 0;
         while (ry < h) : (ry += 1) {

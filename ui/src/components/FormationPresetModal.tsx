@@ -650,7 +650,8 @@ export function FormationPresetModal(props: {
                   const n = Number.parseInt(v, 10);
                   if (Number.isFinite(n) && n >= 1 && n < SMART_SLOT) targetSlot.set(n);
                 }}
-                triggerClass="w-[168px] h-[28px]"
+                triggerClass="w-[240px] h-[28px]"
+                popupClass="w-[300px]"
               />
               <ToggleChip
                 testID="preset-opt-name"

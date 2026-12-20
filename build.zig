@@ -189,7 +189,8 @@ pub fn build(b: *std.Build) void {
             },
         }),
     });
-    b.installArtifact(perf_bench_exe);
+    const install_perf_bench = b.addInstallArtifact(perf_bench_exe, .{});
+    b.getInstallStep().dependOn(&install_perf_bench.step);
 
     const perf_bench_step = b.step("perf-bench", "Run offline perf bench (dev/bench_perf.zig)");
     const perf_bench_cmd = b.addRunArtifact(perf_bench_exe);
@@ -205,6 +206,14 @@ pub fn build(b: *std.Build) void {
         );
         b.getInstallStep().dependOn(&install_shim.step);
         install_shim_step = &install_shim.step;
+    }
+
+    const dev_perf_step = b.step("dev-perf", "Single-target build: only automation-perf-bench");
+    dev_perf_step.dependOn(&install_perf_bench.step);
+    dev_perf_step.dependOn(&install_stb.step);
+    dev_perf_step.dependOn(&install_quickjs.step);
+    if (install_shim_step) |s| {
+        dev_perf_step.dependOn(s);
     }
 
     // 开发期单目标构建：每个 step 只编一个 exe；Debug 默认走自研后端（Win 上比 LLVM/LLD 快很多），

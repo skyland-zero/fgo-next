@@ -66,11 +66,11 @@ pub const OrtOcr = struct {
     dict: [][]const u8 = &.{},
 
     mutex: std.Io.Mutex = .init,
-    rec_buf: []f32 = &.{},
+    box_debug: bool = false,
     rec_batch_buf: []f32 = &.{},
     det_buf: []f32 = &.{},
-    det_bin: []bool = &.{},
-    det_seen: []bool = &.{},
+    det_bin: []u8 = &.{},
+    det_seen: []u8 = &.{},
     det_stack: []i32 = &.{},
     det_comp: []i32 = &.{},
     det_pts: []PtF = &.{},
@@ -150,7 +150,7 @@ pub const OrtOcr = struct {
             defer allocator.free(v);
             rec_threads = std.fmt.parseInt(i32, v, 10) catch 2;
         }
-        self.rec = self.createSession(rec_path, rec_threads) catch |err| {
+        self.rec = self.createSession(rec_path, rec_threads, false) catch |err| {
             std.debug.print("[warn] ocr: rec 会话创建失败 {s} ({s})\n", .{ rec_path, @errorName(err) });
             return error.OrtUnavailable;
         };
@@ -160,6 +160,7 @@ pub const OrtOcr = struct {
         // 当前任务链只用 rec（text/text_batch）；不加载 det 可省约 10MB 工作集、
         // 12MB 私有内存和 2~3 个线程，同时保留 Area 能力。
         self.det_path = std.fs.path.join(allocator, &.{ ocr_dir, "ch_PP-OCRv4_det_mobile.onnx" }) catch return error.OutOfMemory;
+        self.box_debug = env.isSet(allocator, "AUTOMATION_OCR_BOX_DEBUG");
         return self;
     }
 
@@ -167,7 +168,6 @@ pub const OrtOcr = struct {
         if (self.det) |d| self.releaseSession(d);
         if (self.rec) |r| self.releaseSession(r);
         if (self.det_path.len > 0) self.allocator.free(self.det_path);
-        if (self.rec_buf.len > 0) self.allocator.free(self.rec_buf);
         if (self.rec_batch_buf.len > 0) self.allocator.free(self.rec_batch_buf);
         if (self.det_buf.len > 0) self.allocator.free(self.det_buf);
         self.freeDetPostScratch();
@@ -193,7 +193,7 @@ pub const OrtOcr = struct {
         }
     }
 
-    fn createSession(self: *OrtOcr, model_path: []const u8, intra_threads: i32) InitError!*SessionImpl {
+    fn createSession(self: *OrtOcr, model_path: []const u8, intra_threads: i32, disable_arena: bool) InitError!*SessionImpl {
         var opts: ?*c.OrtSessionOptions = null;
         self.check(self.api.CreateSessionOptions.?(&opts)) catch return error.OrtUnavailable;
         defer self.api.ReleaseSessionOptions.?(opts.?);
@@ -217,25 +217,27 @@ pub const OrtOcr = struct {
         // 且 arena 默认不归还系统。用 ORT 1.17 RunOption 在每次 Run 后回收未用 chunk：真实幕间场景
         // OCR 内存 93MB→42~49MB，总耗时基本不变（实测 2311ms vs 2298ms）。失败仅告警、不阻断 OCR。
         var run_options: ?*c.OrtRunOptions = null;
-        if (self.api.CreateRunOptions) |create_ro| {
-            if (self.api.ReleaseRunOptions != null) {
-                self.check(create_ro(&run_options)) catch {
-                    std.debug.print("[warn] ocr ort: CreateRunOptions 失败，跳过 arena shrinkage\n", .{});
-                    run_options = null;
-                };
+        if (!disable_arena) {
+            if (self.api.CreateRunOptions) |create_ro| {
+                if (self.api.ReleaseRunOptions != null) {
+                    self.check(create_ro(&run_options)) catch {
+                        std.debug.print("[warn] ocr ort: CreateRunOptions 失败，跳过 arena shrinkage\n", .{});
+                        run_options = null;
+                    };
+                }
             }
-        }
-        if (run_options) |ro| {
-            if (self.api.AddRunConfigEntry) |add_cfg| {
-                if (add_cfg(ro, "memory.enable_memory_arena_shrinkage", "cpu:0")) |st| {
-                    std.debug.print("[warn] ocr ort: arena shrinkage 配置失败: {s}\n", .{self.api.GetErrorMessage.?(st)});
-                    self.api.ReleaseStatus.?(st);
+            if (run_options) |ro| {
+                if (self.api.AddRunConfigEntry) |add_cfg| {
+                    if (add_cfg(ro, "memory.enable_memory_arena_shrinkage", "cpu:0")) |st| {
+                        std.debug.print("[warn] ocr ort: arena shrinkage 配置失败: {s}\n", .{self.api.GetErrorMessage.?(st)});
+                        self.api.ReleaseStatus.?(st);
+                        self.api.ReleaseRunOptions.?(ro);
+                        run_options = null;
+                    }
+                } else {
                     self.api.ReleaseRunOptions.?(ro);
                     run_options = null;
                 }
-            } else {
-                self.api.ReleaseRunOptions.?(ro);
-                run_options = null;
             }
         }
         errdefer if (run_options) |ro| {
@@ -244,6 +246,11 @@ pub const OrtOcr = struct {
         if (intra_threads > 0) {
             self.check(self.api.SetIntraOpNumThreads.?(opts.?, intra_threads)) catch return error.OrtUnavailable;
             self.check(self.api.SetInterOpNumThreads.?(opts.?, 1)) catch return error.OrtUnavailable;
+        }
+        if (disable_arena) {
+            if (self.api.DisableCpuMemArena) |dis_arena| {
+                self.check(dis_arena(opts.?)) catch {};
+            }
         }
         const path16 = std.unicode.utf8ToUtf16LeAllocZ(self.allocator, model_path) catch return error.OutOfMemory;
         defer self.allocator.free(path16);
@@ -276,7 +283,7 @@ pub const OrtOcr = struct {
             std.debug.print("[warn] ocr: det 模型缺失，Area 将不可用\n", .{});
             return;
         }
-        self.det = self.createSession(self.det_path, 4) catch |err| {
+        self.det = self.createSession(self.det_path, 4, true) catch |err| {
             std.debug.print("[warn] ocr: det 会话创建失败 ({s})，Area 将不可用\n", .{@errorName(err)});
             return;
         };
@@ -309,14 +316,10 @@ pub const OrtOcr = struct {
         }
     }
 
-    /// 任务结束后释放 OCR 临时缓冲（下次首次 OCR 按需重建，成本远小于任务间隔）。
+    /// 任务结束后释放 OCR 临时缓冲与低频 det 会话（下次 area()/OCR 按需懒重建，降低空闲常驻内存）。
     pub fn trimBuffers(self: *OrtOcr) void {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        if (self.rec_buf.len > 0) {
-            self.allocator.free(self.rec_buf);
-            self.rec_buf = &.{};
-        }
         if (self.rec_batch_buf.len > 0) {
             self.allocator.free(self.rec_batch_buf);
             self.rec_batch_buf = &.{};
@@ -326,6 +329,11 @@ pub const OrtOcr = struct {
             self.det_buf = &.{};
         }
         self.freeDetPostScratch();
+        if (self.det) |d| {
+            self.releaseSession(d);
+            self.det = null;
+            self.det_checked = false;
+        }
     }
 
     fn releaseSession(self: *OrtOcr, s: *SessionImpl) void {
@@ -373,14 +381,6 @@ pub const OrtOcr = struct {
         return .{ .data = fp[0..total], .ndims = n };
     }
 
-    fn ensureRecBuf(self: *OrtOcr, n: usize) ocr_mod.OcrError!void {
-        if (self.rec_buf.len < n) {
-            const nb = self.allocator.alloc(f32, n) catch return error.OutOfMemory;
-            if (self.rec_buf.len > 0) self.allocator.free(self.rec_buf);
-            self.rec_buf = nb;
-        }
-    }
-
     fn ensureRecBatchBuf(self: *OrtOcr, n: usize) ocr_mod.OcrError!void {
         if (self.rec_batch_buf.len < n) {
             const nb = self.allocator.alloc(f32, n) catch return error.OutOfMemory;
@@ -397,25 +397,26 @@ pub const OrtOcr = struct {
         }
     }
 
-    fn ensureSliceCap(comptime T: type, allocator: std.mem.Allocator, buf: *[]T, needed: usize) !void {
+    fn ensureSliceCap(comptime T: type, allocator: std.mem.Allocator, buf: *[]T, needed: usize, preserve: bool) !void {
         if (buf.*.len >= needed) return;
         const cap = @max(needed, buf.*.len *| 2);
         const fresh = allocator.alloc(T, cap) catch return error.OutOfMemory;
         if (buf.*.len > 0) {
-            @memcpy(fresh[0..buf.*.len], buf.*);
+            if (preserve) @memcpy(fresh[0..buf.*.len], buf.*);
             allocator.free(buf.*);
         }
         buf.* = fresh;
     }
 
     fn ensureDetPostGrid(self: *OrtOcr, n: usize) !void {
-        try ensureSliceCap(bool, self.allocator, &self.det_bin, n);
-        try ensureSliceCap(bool, self.allocator, &self.det_seen, n);
+        const bit_bytes = (n + 7) / 8;
+        try ensureSliceCap(u8, self.allocator, &self.det_bin, bit_bytes, false);
+        try ensureSliceCap(u8, self.allocator, &self.det_seen, bit_bytes, false);
         const init_comp = @min(n, 4096);
-        try ensureSliceCap(i32, self.allocator, &self.det_stack, init_comp);
-        try ensureSliceCap(i32, self.allocator, &self.det_comp, init_comp);
-        try ensureSliceCap(PtF, self.allocator, &self.det_pts, init_comp);
-        try ensureSliceCap(PtF, self.allocator, &self.det_hull, init_comp * 2);
+        try ensureSliceCap(i32, self.allocator, &self.det_stack, init_comp, false);
+        try ensureSliceCap(i32, self.allocator, &self.det_comp, init_comp, false);
+        try ensureSliceCap(PtF, self.allocator, &self.det_pts, init_comp, false);
+        try ensureSliceCap(PtF, self.allocator, &self.det_hull, init_comp + 1, false);
     }
 
     // ---- ocr.Ocr 实现 ----
@@ -440,24 +441,39 @@ pub const OrtOcr = struct {
         return self.textLocked(alloc, img, r);
     }
 
+    fn decodeCtcOwned(self: *OrtOcr, alloc: std.mem.Allocator, data: []const f32, T: usize, C: usize) ocr_mod.OcrError!struct { text: []const u8, conf: f64 } {
+        var stack_buf: [256]u8 = undefined;
+        var fw = std.Io.Writer.fixed(&stack_buf);
+        if (ctcGreedy(data, T, C, self.dict, &fw)) |conf| {
+            const owned = alloc.dupe(u8, fw.buffered()) catch return error.OutOfMemory;
+            return .{ .text = owned, .conf = conf };
+        } else |err| switch (err) {
+            error.OutOfMemory => {
+                var aw = std.Io.Writer.Allocating.init(alloc);
+                errdefer aw.deinit();
+                const conf = try ctcGreedy(data, T, C, self.dict, &aw.writer);
+                const owned = aw.toOwnedSlice() catch return error.OutOfMemory;
+                return .{ .text = owned, .conf = conf };
+            },
+            else => return err,
+        }
+    }
+
     fn textLocked(self: *OrtOcr, alloc: std.mem.Allocator, img: *const vision.RgbaImage, r: vision.Rect) ocr_mod.OcrError!ocr_mod.TextResult {
         const rec = self.rec orelse return error.OcrUnavailable;
         const rect = clampRect(img, r) orelse return error.EmptyCrop;
         const pts = rectPts(rect);
         const W = cropWidth(pts);
-        try self.ensureRecBuf(3 * rec_height * W);
-        fillQuad(img, pts, rect, self.rec_buf, 0, W, W);
+        try self.ensureRecBatchBuf(3 * rec_height * W);
+        fillQuad(img, pts, rect, self.rec_batch_buf, 0, W, W);
         const shape = [_]i64{ 1, 3, rec_height, @intCast(W) };
-        const out_val = try self.runBatch(rec, self.rec_buf[0 .. 3 * rec_height * W], &shape);
+        const out_val = try self.runBatch(rec, self.rec_batch_buf[0 .. 3 * rec_height * W], &shape);
         defer self.api.ReleaseValue.?(out_val);
         var dims: [4]i64 = .{ 0, 0, 0, 0 };
         const td = try self.tensorData(out_val, &dims);
         if (td.ndims != 3 or dims[0] != 1) return error.OrtFailed;
-        var aw = std.Io.Writer.Allocating.init(alloc);
-        errdefer aw.deinit();
-        const conf = try ctcGreedy(td.data, @intCast(dims[1]), @intCast(dims[2]), self.dict, &aw.writer);
-        const text = aw.toOwnedSlice() catch return error.OutOfMemory;
-        return .{ .text = text, .confidence = conf };
+        const dec = try self.decodeCtcOwned(alloc, td.data, @intCast(dims[1]), @intCast(dims[2]));
+        return .{ .text = dec.text, .confidence = dec.conf };
     }
 
     fn textBatchFn(alloc: std.mem.Allocator, ptr: *anyopaque, img: *const vision.RgbaImage, rois: []const vision.Rect) ocr_mod.OcrError![]ocr_mod.TextResult {
@@ -473,11 +489,20 @@ pub const OrtOcr = struct {
         const rec = self.rec orelse return error.OcrUnavailable;
         const n = rois.len;
         const out = alloc.alloc(ocr_mod.TextResult, n) catch return error.OutOfMemory;
-        var done = alloc.alloc(bool, n) catch {
+        if (n == 0) return out;
+
+        const stack_cap: usize = 16;
+        var done_stack: [stack_cap]bool = undefined;
+        var rects_stack: [stack_cap]vision.Rect = undefined;
+        var widths_stack: [stack_cap]usize = undefined;
+        var order_stack: [stack_cap]usize = undefined;
+
+        const use_stack = n <= stack_cap;
+        const done = if (use_stack) done_stack[0..n] else (alloc.alloc(bool, n) catch {
             alloc.free(out);
             return error.OutOfMemory;
-        };
-        defer alloc.free(done);
+        });
+        defer if (!use_stack) alloc.free(done);
         @memset(done, false);
         errdefer {
             for (out, 0..) |res, i| {
@@ -485,14 +510,13 @@ pub const OrtOcr = struct {
             }
             alloc.free(out);
         }
-        if (n == 0) return out;
 
-        const rects = alloc.alloc(vision.Rect, n) catch return error.OutOfMemory;
-        defer alloc.free(rects);
-        const widths = alloc.alloc(usize, n) catch return error.OutOfMemory;
-        defer alloc.free(widths);
-        const order = alloc.alloc(usize, n) catch return error.OutOfMemory;
-        defer alloc.free(order);
+        const rects = if (use_stack) rects_stack[0..n] else (alloc.alloc(vision.Rect, n) catch return error.OutOfMemory);
+        defer if (!use_stack) alloc.free(rects);
+        const widths = if (use_stack) widths_stack[0..n] else (alloc.alloc(usize, n) catch return error.OutOfMemory);
+        defer if (!use_stack) alloc.free(widths);
+        const order = if (use_stack) order_stack[0..n] else (alloc.alloc(usize, n) catch return error.OutOfMemory);
+        defer if (!use_stack) alloc.free(order);
         for (rois, 0..) |r, i| {
             const rect = clampRect(img, r) orelse return error.EmptyCrop;
             rects[i] = rect;
@@ -539,10 +563,8 @@ pub const OrtOcr = struct {
             if (C == 0 or td.data.len < batch_n * T * C) return error.OrtFailed;
             for (lo..hi) |k| {
                 const bi = order[k];
-                var aw = std.Io.Writer.Allocating.init(alloc);
-                errdefer aw.deinit();
-                const conf = try ctcGreedy(td.data[(k - lo) * T * C .. (k - lo + 1) * T * C], T, C, self.dict, &aw.writer);
-                out[bi] = .{ .text = aw.toOwnedSlice() catch return error.OutOfMemory, .confidence = conf };
+                const dec = try self.decodeCtcOwned(alloc, td.data[(k - lo) * T * C .. (k - lo + 1) * T * C], T, C);
+                out[bi] = .{ .text = dec.text, .confidence = dec.conf };
                 done[bi] = true;
             }
             lo = hi;
@@ -610,13 +632,21 @@ pub const OrtOcr = struct {
     }
 
     fn areaLinesLocked(self: *OrtOcr, alloc: std.mem.Allocator, img: *const vision.RgbaImage, filter: ocr_mod.AreaFilter) ocr_mod.OcrError![]ocr_mod.TextLine {
-        const dbg = env.isSet(alloc, "AUTOMATION_OCR_BOX_DEBUG");
+        const dbg = self.box_debug;
         const t0: i64 = if (dbg) @intCast(@divTrunc(std.Io.Timestamp.now(self.io, .awake).toNanoseconds(), 1_000_000)) else 0;
         self.ensureDetLocked();
         const det = self.det orelse return error.OcrUnavailable;
         const rec = self.rec orelse return error.OcrUnavailable;
         if (img.width == 0 or img.height == 0) return error.OcrUnavailable;
         const full_rect = vision.Rect{ .x = 0, .y = 0, .w = @intCast(img.width), .h = @intCast(img.height) };
+        // area() 结束后立即归还 det 输入与后处理临时缓冲（~7-15MB）。
+        defer {
+            self.freeDetPostScratch();
+            if (self.det_buf.len > 0) {
+                self.allocator.free(self.det_buf);
+                self.det_buf = &.{};
+            }
+        }
 
         // det 推理 -> boxes（先算缩放后尺寸再分配 det_buf，防止 det_max_side > 960 越界写）。
         const det_limit_eff: f64 = if (filter.det_max_side > 0) @floatFromInt(filter.det_max_side) else det_limit;
@@ -663,22 +693,25 @@ pub const OrtOcr = struct {
         const t_det_done: i64 = if (dbg) @intCast(@divTrunc(std.Io.Timestamp.now(self.io, .awake).toNanoseconds(), 1_000_000)) else 0;
 
         const n = boxes.items.len;
-        const widths = alloc.alloc(usize, n) catch return error.OutOfMemory;
-        defer alloc.free(widths);
+        var widths_stack: [128]usize = undefined;
+        var done_stack: [128]bool = undefined;
+        const use_stack = n <= widths_stack.len;
+        const widths = if (use_stack) widths_stack[0..n] else (alloc.alloc(usize, n) catch return error.OutOfMemory);
+        defer if (!use_stack) alloc.free(widths);
         for (boxes.items, 0..) |b, i| widths[i] = cropWidth(b.pts);
 
         const results = alloc.alloc(ocr_mod.TextLine, n) catch return error.OutOfMemory;
-        const done = alloc.alloc(bool, n) catch {
+        const done = if (use_stack) done_stack[0..n] else (alloc.alloc(bool, n) catch {
             alloc.free(results);
             return error.OutOfMemory;
-        };
+        });
+        defer if (!use_stack) alloc.free(done);
         @memset(done, false);
         errdefer {
             for (results, 0..) |ln, i| {
                 if (done[i] and ln.text.len > 0) alloc.free(ln.text);
             }
             alloc.free(results);
-            alloc.free(done);
         }
 
         // 按宽分组批量 rec（ingot Pipeline 策略：batch<=8、宽比<=1.25）
@@ -698,9 +731,21 @@ pub const OrtOcr = struct {
             const tensor_len = batch_n * 3 * plane;
             try self.ensureRecBatchBuf(tensor_len);
             const tensor = self.rec_batch_buf[0..tensor_len];
-            @memset(tensor, 0);
             for (order[lo..hi], 0..) |bi, k| {
-                fillQuad(img, boxes.items[bi].pts, full_rect, tensor, k * 3 * plane, widths[bi], wmax);
+                const w_bi = widths[bi];
+                const base_off = k * 3 * plane;
+                fillQuad(img, boxes.items[bi].pts, full_rect, tensor, base_off, w_bi, wmax);
+                // 仅清零右侧补零尾列 [w_bi..wmax]，替代整批清零 4-4.8MB。
+                if (w_bi < wmax) {
+                    const tail = wmax - w_bi;
+                    for (0..3) |ch| {
+                        const ch_off = base_off + ch * plane;
+                        for (0..rec_height) |oy| {
+                            const row_start = ch_off + oy * wmax + w_bi;
+                            @memset(tensor[row_start .. row_start + tail], 0);
+                        }
+                    }
+                }
             }
             const shape = [_]i64{ @intCast(batch_n), 3, rec_height, @intCast(wmax) };
             const out_val = try self.runBatch(rec, tensor, &shape);
@@ -712,13 +757,10 @@ pub const OrtOcr = struct {
             const C: usize = @intCast(dims[2]);
             if (C == 0 or td.data.len < batch_n * T * C) return error.OrtFailed;
             for (order[lo..hi], 0..) |bi, k| {
-                var aw = std.Io.Writer.Allocating.init(alloc);
-                errdefer aw.deinit();
-                const conf = try ctcGreedy(td.data[k * T * C .. (k + 1) * T * C], T, C, self.dict, &aw.writer);
-                const text = aw.toOwnedSlice() catch return error.OutOfMemory;
+                const dec = try self.decodeCtcOwned(alloc, td.data[k * T * C .. (k + 1) * T * C], T, C);
                 results[bi] = .{
-                    .text = text,
-                    .confidence = conf,
+                    .text = dec.text,
+                    .confidence = dec.conf,
                     .rect = boxToClampedRect(boxes.items[bi], full_rect),
                 };
                 done[bi] = true;
@@ -736,7 +778,6 @@ pub const OrtOcr = struct {
                 done[i] = true;
             }
         }
-        alloc.free(done);
         if (dbg) {
             const t1: i64 = @intCast(@divTrunc(std.Io.Timestamp.now(self.io, .awake).toNanoseconds(), 1_000_000));
             std.debug.print("[ocrtime] total={d}ms det={d}ms rec={d}ms boxes={d}\n", .{ t1 - t0, t_det_done - t0, t1 - t_det_done, n });
@@ -847,11 +888,61 @@ fn fillQuad(img: *const vision.RgbaImage, pts: [4]PtF, clamp_r: vision.Rect, dst
     const src_h = @max(dist(pts[0], pts[3]), dist(pts[1], pts[2]));
     const nearest = !(@as(f64, 48) <= 1.5 * @max(src_h, 1));
     const plane = rec_height * Wstride;
+    const inv_W = 1.0 / @as(f64, @floatFromInt(W));
+    const axis_aligned = (pts[0].y == pts[1].y and pts[2].y == pts[3].y and pts[0].x == pts[3].x and pts[1].x == pts[2].x);
+    if (axis_aligned) {
+        const x0 = pts[0].x;
+        const dx = pts[1].x - x0;
+        const y0 = pts[0].y;
+        const dy = pts[3].y - y0;
+        const inv_255_2: f64 = 2.0 / 255.0;
+        for (0..rec_height) |oy| {
+            const v = (@as(f64, @floatFromInt(oy)) + 0.5) / 48.0;
+            const sy = y0 + dy * v;
+            const row_off = offset + oy * Wstride;
+            if (nearest) {
+                const yi_f = @floor(sy + 0.5);
+                for (0..W) |ox| {
+                    const u = (@as(f64, @floatFromInt(ox)) + 0.5) * inv_W;
+                    const sx = x0 + dx * u;
+                    const rgb = sampleAtNearest(img, clamp_r, @floor(sx + 0.5), yi_f);
+                    const o = row_off + ox;
+                    dst[o] = @floatCast(rgb[0] * inv_255_2 - 1.0);
+                    dst[plane + o] = @floatCast(rgb[1] * inv_255_2 - 1.0);
+                    dst[2 * plane + o] = @floatCast(rgb[2] * inv_255_2 - 1.0);
+                }
+            } else {
+                const y0f = @floor(sy);
+                const fy = sy - y0f;
+                const inv_fy = 1.0 - fy;
+                for (0..W) |ox| {
+                    const u = (@as(f64, @floatFromInt(ox)) + 0.5) * inv_W;
+                    const sx = x0 + dx * u;
+                    const x0f = @floor(sx);
+                    const fx = sx - x0f;
+                    const inv_fx = 1.0 - fx;
+                    const c00 = sampleAt(img, clamp_r, x0f, y0f);
+                    const c10 = sampleAt(img, clamp_r, x0f + 1, y0f);
+                    const c01 = sampleAt(img, clamp_r, x0f, y0f + 1);
+                    const c11 = sampleAt(img, clamp_r, x0f + 1, y0f + 1);
+                    const w00 = inv_fx * inv_fy;
+                    const w10 = fx * inv_fy;
+                    const w01 = inv_fx * fy;
+                    const w11 = fx * fy;
+                    const o = row_off + ox;
+                    dst[o] = @floatCast((c00[0] * w00 + c10[0] * w10 + c01[0] * w01 + c11[0] * w11) * inv_255_2 - 1.0);
+                    dst[plane + o] = @floatCast((c00[1] * w00 + c10[1] * w10 + c01[1] * w01 + c11[1] * w11) * inv_255_2 - 1.0);
+                    dst[2 * plane + o] = @floatCast((c00[2] * w00 + c10[2] * w10 + c01[2] * w01 + c11[2] * w11) * inv_255_2 - 1.0);
+                }
+            }
+        }
+        return;
+    }
     for (0..rec_height) |oy| {
         const v = (@as(f64, @floatFromInt(oy)) + 0.5) / 48.0;
         var ox: usize = 0;
         while (ox < W) : (ox += 1) {
-            const u = (@as(f64, @floatFromInt(ox)) + 0.5) / @as(f64, @floatFromInt(W));
+            const u = (@as(f64, @floatFromInt(ox)) + 0.5) * inv_W;
             const topx = pts[0].x * (1 - u) + pts[1].x * u;
             const topy = pts[0].y * (1 - u) + pts[1].y * u;
             const botx = pts[3].x * (1 - u) + pts[2].x * u;
@@ -1162,6 +1253,14 @@ fn orderCorners(c_in: [4]PtF) [4]PtF {
     return [4]PtF{ left[0], right[0], right[1], left[1] };
 }
 
+inline fn bitGet(bits: []const u8, idx: usize) bool {
+    return (bits[idx >> 3] & (@as(u8, 1) << @intCast(idx & 7))) != 0;
+}
+
+inline fn bitSet(bits: []u8, idx: usize) void {
+    bits[idx >> 3] |= @as(u8, 1) << @intCast(idx & 7);
+}
+
 fn boxesFromProb(
     self: *OrtOcr,
     alloc: std.mem.Allocator,
@@ -1174,29 +1273,37 @@ fn boxesFromProb(
 ) !void {
     const cell_n = H * W;
     try self.ensureDetPostGrid(cell_n);
-    const bin = self.det_bin[0..cell_n];
-    for (prob[0..cell_n], 0..) |p, i| bin[i] = p > 0.3;
-    const seen = self.det_seen[0..cell_n];
-    @memset(seen, false);
+    const bit_bytes = (cell_n + 7) / 8;
+    const bin = self.det_bin[0..bit_bytes];
+    @memset(bin, 0);
+    for (prob[0..cell_n], 0..) |p, i| {
+        if (p > 0.3) bitSet(bin, i);
+    }
+    const seen = self.det_seen[0..bit_bytes];
+    @memset(seen, 0);
 
     const total: i32 = @intCast(cell_n);
     const Wi: i32 = @intCast(W);
     const Hi: i32 = @intCast(H);
     var start: i32 = 0;
     while (start < total) : (start += 1) {
-        if (!bin[@intCast(start)] or seen[@intCast(start)]) continue;
+        const su: usize = @intCast(start);
+        if (!bitGet(bin, su) or bitGet(seen, su)) continue;
         var sp: usize = 0;
         var cn: usize = 0;
-        if (sp >= self.det_stack.len) try OrtOcr.ensureSliceCap(i32, self.allocator, &self.det_stack, @min(cell_n, sp + 1));
+        var score_sum: f64 = 0;
+        if (sp >= self.det_stack.len) try OrtOcr.ensureSliceCap(i32, self.allocator, &self.det_stack, @min(cell_n, sp + 1), true);
         self.det_stack[sp] = start;
         sp += 1;
-        seen[@intCast(start)] = true;
+        bitSet(seen, su);
         while (sp > 0) {
             sp -= 1;
             const p = self.det_stack[sp];
-            if (cn >= self.det_comp.len) try OrtOcr.ensureSliceCap(i32, self.allocator, &self.det_comp, @min(cell_n, cn + 1));
+            const pu: usize = @intCast(p);
+            if (cn >= self.det_comp.len) try OrtOcr.ensureSliceCap(i32, self.allocator, &self.det_comp, @min(cell_n, cn + 1), true);
             self.det_comp[cn] = p;
             cn += 1;
+            score_sum += prob[pu];
             const y = @divTrunc(p, Wi);
             const x = p - y * Wi;
             const neighbors = [_]i32{
@@ -1208,17 +1315,20 @@ fn boxesFromProb(
             for (neighbors) |nb| {
                 if (nb < 0) continue;
                 const u: usize = @intCast(nb);
-                if (bin[u] and !seen[u]) {
-                    seen[u] = true;
-                    if (sp >= self.det_stack.len) try OrtOcr.ensureSliceCap(i32, self.allocator, &self.det_stack, @min(cell_n, sp + 1));
+                if (bitGet(bin, u) and !bitGet(seen, u)) {
+                    bitSet(seen, u);
+                    if (sp >= self.det_stack.len) try OrtOcr.ensureSliceCap(i32, self.allocator, &self.det_stack, @min(cell_n, sp + 1), true);
                     self.det_stack[sp] = nb;
                     sp += 1;
                 }
             }
         }
         if (cn < 4) continue;
-        try OrtOcr.ensureSliceCap(PtF, self.allocator, &self.det_pts, cn);
-        try OrtOcr.ensureSliceCap(PtF, self.allocator, &self.det_hull, cn * 2);
+        // 先按均值分过滤低分连通域，避免白跑 sort/convexHull/minAreaRect。
+        const score = score_sum / @as(f64, @floatFromInt(cn));
+        if (score < 0.6) continue;
+        try OrtOcr.ensureSliceCap(PtF, self.allocator, &self.det_pts, cn, false);
+        try OrtOcr.ensureSliceCap(PtF, self.allocator, &self.det_hull, cn + 1, false);
         const comp_s = self.det_comp[0..cn];
         const pts = self.det_pts[0..cn];
         for (comp_s, 0..) |idx, i| {
@@ -1226,10 +1336,6 @@ fn boxesFromProb(
         }
         var rect = minAreaRect(pts, self.det_hull);
         if (@min(rect.w, rect.h) < 3) continue;
-        var score_sum: f64 = 0;
-        for (comp_s) |idx| score_sum += prob[@intCast(idx)];
-        const score = score_sum / @as(f64, @floatFromInt(cn));
-        if (score < 0.6) continue;
         rect.unclip(1.5);
         const corners = orderCorners(rect.corners());
         if (@min(rect.w / sx, rect.h / sy) < 3) continue;

@@ -374,12 +374,15 @@ fn prepareWithCacheAlloc(ctx: *context.Context, tmpl: *vision.Template) void {
 }
 
 fn buildEquipCacheLocked(ctx: *context.Context, rows: []const battlemeta.MysticCodeMeta) void {
+    const store = ctx.deps.templates orelse return;
+    var loader = @import("fgo_next").templates.TemplateStore.BatchLoader.init(store);
+    defer loader.deinit();
     for (rows) |row| {
         const icons = [_][]const u8{ row.male_icon, row.female_icon };
         for (icons) |icon_name_raw| {
             if (icon_name_raw.len == 0) continue;
             const icon_name = stripPngSuffix(icon_name_raw);
-            var src = ctx.templateImage(icon_name) catch continue;
+            var src = loader.loadImageAlloc(ctx.deps.allocator, icon_name) catch continue;
             defer src.deinit(ctx.deps.allocator);
             const sizes = iconSizes(&src, icon_name);
             for (sizes.items[0..sizes.len]) |size| {

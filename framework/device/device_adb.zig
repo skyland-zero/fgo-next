@@ -100,7 +100,15 @@ pub const AdbDevice = struct {
         .text = textFn,
         .launch_app = launchAppFn,
         .stop_app = stopAppFn,
+        .trim_buffers = trimBuffersFn,
     };
+
+    fn trimBuffersFn(ptr: *anyopaque) void {
+        const self = selfOf(ptr);
+        self.decomp_mu.lockUncancelable(self.io);
+        defer self.decomp_mu.unlock(self.io);
+        self.decomp_buf.clearAndFree(self.allocator);
+    }
 
     fn selfOf(ptr: *anyopaque) *AdbDevice {
         return @ptrCast(@alignCast(ptr));
@@ -188,7 +196,13 @@ pub const AdbDevice = struct {
 
     fn decompressIntoBuf(self: *AdbDevice, gz: []const u8) device.CallError!ScreencapSlice {
         self.decomp_buf.clearRetainingCapacity();
-        self.decomp_buf.ensureTotalCapacity(self.allocator, @max(@as(usize, 4096), gz.len * 4)) catch return error.OutOfMemory;
+        const w0 = self.width.load(.monotonic);
+        const h0 = self.height.load(.monotonic);
+        const cap_hint: usize = if (w0 > 0 and h0 > 0)
+            @as(usize, @intCast(w0)) * @as(usize, @intCast(h0)) * 4 + 16
+        else
+            @max(@as(usize, 4096), gz.len * 4);
+        self.decomp_buf.ensureTotalCapacity(self.allocator, @min(cap_hint, max_screencap_bytes)) catch return error.OutOfMemory;
         var aw: std.Io.Writer.Allocating = .fromArrayList(self.allocator, &self.decomp_buf);
         defer self.decomp_buf = aw.toArrayList();
 

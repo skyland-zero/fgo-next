@@ -5,6 +5,7 @@ const std = @import("std");
 const fgo = @import("fgo_next");
 const core = @import("../core/root.zig");
 const team_mod = core.team;
+const module_mod = @import("module.zig");
 
 const vision_mod = fgo.vision;
 const opencv_shim = fgo.opencv_shim;
@@ -61,6 +62,15 @@ pub const Runtime = struct {
 
     fn onTaskFinished(ptr: *anyopaque) void {
         const rt: *Runtime = @ptrCast(@alignCast(ptr));
+        // 释放盘点、识图、编队导入、定位与地图相机缓存，避免任务结束后 MCP/Server 长期高内存常驻。
+        core.task_scan.releasePageScanCaches();
+        core.servant_engine.releaseCoarseDb();
+        core.formation_ui.releaseImportCache();
+        core.task_enhance.releaseLocateCache(rt.allocator);
+        module_mod.releaseAtlasCache(rt.io);
+        // preview / screenshot 等非耗 AP 任务结束时不启 1MB 栈探测线程（避免白抓帧与拉起 ORT）。
+        const last_id = rt.engine.lastFinishedTaskId();
+        if (std.mem.eql(u8, last_id, "preview") or std.mem.eql(u8, last_id, "screenshot")) return;
         rt.spawnProbe();
     }
 
@@ -273,14 +283,14 @@ pub const Runtime = struct {
             self.mutex.unlock(self.io);
         }
         if (ap_cur >= 0) {
-            if (std.fmt.allocPrint(self.allocator, "终端体力 AP {d}/{d}", .{ ap_cur, ap_max })) |m| {
-                defer self.allocator.free(m);
+            var buf: [96]u8 = undefined;
+            if (std.fmt.bufPrint(&buf, "终端体力 AP {d}/{d}", .{ ap_cur, ap_max })) |m| {
                 self.engine.publishLog("info", m);
             } else |_| {}
         }
         if (lvl >= 0) {
-            if (std.fmt.allocPrint(self.allocator, "御主等级 {d}", .{lvl})) |m| {
-                defer self.allocator.free(m);
+            var buf: [64]u8 = undefined;
+            if (std.fmt.bufPrint(&buf, "御主等级 {d}", .{lvl})) |m| {
                 self.engine.publishLog("info", m);
             } else |_| {}
         }
@@ -288,8 +298,8 @@ pub const Runtime = struct {
     }
 
     fn logHudDebug(self: *Runtime, tag: []const u8, txt: []const u8) void {
-        if (std.fmt.allocPrint(self.allocator, "{s}: {s}", .{ tag, txt })) |m| {
-            defer self.allocator.free(m);
+        var buf: [256]u8 = undefined;
+        if (std.fmt.bufPrint(&buf, "{s}: {s}", .{ tag, txt })) |m| {
             self.engine.publishTechLog("debug", m);
         } else |_| {}
     }

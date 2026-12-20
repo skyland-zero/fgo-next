@@ -509,6 +509,27 @@ pub const Scheduler = struct {
             return;
         }
     }
+
+    /// 返回距离最近一个启用/待跑任务到期的等待时间（ms）；无启用任务返回 null（可无限等待）。
+    pub fn nextWaitMs(self: *Scheduler, now_ms: i64) ?u64 {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        var best: ?i64 = null;
+        for (self.jobs.items) |*j| {
+            if (j.force_run) return 0;
+            if (!j.enabled) continue;
+            const due: i64 = if (j.next_due_ms <= 0)
+                now_ms
+            else if (j.retry_after_ms > j.next_due_ms)
+                j.retry_after_ms
+            else
+                j.next_due_ms;
+            if (best == null or due < best.?) best = due;
+        }
+        const earliest = best orelse return null;
+        if (earliest <= now_ms) return 0;
+        return @intCast(earliest - now_ms);
+    }
 };
 
 test "nextDailyDueMs 计算下一个本地时刻" {

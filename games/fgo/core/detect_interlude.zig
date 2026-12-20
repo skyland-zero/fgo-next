@@ -392,8 +392,9 @@ fn f64Less(_: void, a: f64, b: f64) bool {
 }
 
 fn medianV(alloc: std.mem.Allocator, img: *const vision.RgbaImage, top: i32, bottom: i32) !f64 {
-    var vals: std.ArrayList(f64) = .empty;
-    defer vals.deinit(alloc);
+    _ = alloc;
+    var hist: [256]u32 = @splat(0);
+    var total: usize = 0;
     const y_end = @min(bottom, @as(i32, @intCast(img.height)));
     const x_end = @min(header_right, @as(i32, @intCast(img.width)));
     var y = top;
@@ -401,13 +402,19 @@ fn medianV(alloc: std.mem.Allocator, img: *const vision.RgbaImage, top: i32, bot
         var x = header_left;
         while (x < x_end) : (x += 1) {
             const p = pixel(img, x, y);
-            const c = toHsv(p[0], p[1], p[2]);
-            try vals.append(alloc, c.v);
+            const v: u8 = @max(p[0], @max(p[1], p[2]));
+            hist[v] += 1;
+            total += 1;
         }
     }
-    if (vals.items.len == 0) return 0;
-    std.sort.block(f64, vals.items, {}, f64Less);
-    return vals.items[vals.items.len / 2];
+    if (total == 0) return 0;
+    const mid = total / 2;
+    var acc: usize = 0;
+    for (hist, 0..) |c, bin| {
+        acc += c;
+        if (acc > mid) return @as(f64, @floatFromInt(bin)) / 255.0;
+    }
+    return 1.0;
 }
 
 /// 返回棕色卡片行候选：先亮卡定位，再补不与亮卡重叠的暗卡（地图背景不当卡片起点）。

@@ -484,21 +484,24 @@ pub const Vm = struct {
     pub fn hostAvgColor(self: *Vm, rx: i32, ry: i32, rw: i32, rh: i32) !struct { r: f64, g: f64, b: f64 } {
         const region = resolveRegion(rx, ry, rw, rh, false) catch return error.InvalidRoi;
         const img = self.ctx.frame() orelse return error.NoFrame;
+        const x0 = @max(0, region.x);
+        const y0 = @max(0, region.y);
+        const x1 = @min(@as(i32, @intCast(img.width)), region.x + region.w);
+        const y1 = @min(@as(i32, @intCast(img.height)), region.y + region.h);
+        if (x1 <= x0 or y1 <= y0) return .{ .r = 0, .g = 0, .b = 0 };
         var sum = [3]u64{ 0, 0, 0 };
-        var count: u64 = 0;
-        var y: i32 = region.y;
-        while (y < region.y + region.h) : (y += 1) {
-            var x: i32 = region.x;
-            while (x < region.x + region.w) : (x += 1) {
-                if (x < 0 or y < 0 or x >= @as(i32, @intCast(img.width)) or y >= @as(i32, @intCast(img.height))) continue;
-                const i = (@as(usize, @intCast(y)) * @as(usize, img.width) + @as(usize, @intCast(x))) * 4;
+        const count: u64 = @as(u64, @intCast(x1 - x0)) * @as(u64, @intCast(y1 - y0));
+        var y: i32 = y0;
+        while (y < y1) : (y += 1) {
+            const row = @as(usize, @intCast(y)) * @as(usize, img.width);
+            var x: i32 = x0;
+            while (x < x1) : (x += 1) {
+                const i = (row + @as(usize, @intCast(x))) * 4;
                 sum[0] += img.pix[i];
                 sum[1] += img.pix[i + 1];
                 sum[2] += img.pix[i + 2];
-                count += 1;
             }
         }
-        if (count == 0) return .{ .r = 0, .g = 0, .b = 0 };
         return .{
             .r = @floatFromInt(sum[0] / count),
             .g = @floatFromInt(sum[1] / count),
@@ -538,17 +541,35 @@ pub const Vm = struct {
         if (region.x + region.w > @as(i32, @intCast(img.width)) or region.y + region.h > @as(i32, @intCast(img.height))) return error.InvalidRoi;
         const w: usize = @intCast(region.w);
         const h: usize = @intCast(region.h);
-        const buf = try self.allocator.alloc(u8, w * h * 4);
-        errdefer self.allocator.free(buf);
-        const row_bytes = w * 4;
-        var y: usize = 0;
-        while (y < h) : (y += 1) {
-            const src_off = ((@as(usize, @intCast(region.y)) + y) * @as(usize, img.width) + @as(usize, @intCast(region.x))) * 4;
-            @memcpy(buf[y * row_bytes ..][0..row_bytes], img.pix[src_off..][0..row_bytes]);
-        }
+        const need = w * h * 3;
         const slot = &self.snapshots[self.snap_next];
         self.snap_next = (self.snap_next + 1) % self.snapshots.len;
-        if (slot.pix) |old| self.allocator.free(old);
+        // 仅存 RGB（diffRatio 只比 RGB），省 25% 且复用同尺寸槽缓冲。
+        var buf: []u8 = undefined;
+        if (slot.pix) |old| {
+            if (old.len == need) {
+                buf = old;
+            } else {
+                const fresh = try self.allocator.alloc(u8, need);
+                self.allocator.free(old);
+                buf = fresh;
+            }
+        } else {
+            buf = try self.allocator.alloc(u8, need);
+        }
+        var y: usize = 0;
+        while (y < h) : (y += 1) {
+            const src_row = ((@as(usize, @intCast(region.y)) + y) * @as(usize, img.width) + @as(usize, @intCast(region.x))) * 4;
+            const dst_row = y * w * 3;
+            var x: usize = 0;
+            while (x < w) : (x += 1) {
+                const si = src_row + x * 4;
+                const di = dst_row + x * 3;
+                buf[di] = img.pix[si];
+                buf[di + 1] = img.pix[si + 1];
+                buf[di + 2] = img.pix[si + 2];
+            }
+        }
         const id = self.snap_seq;
         self.snap_seq += 1;
         slot.* = .{ .id = id, .x = region.x, .y = region.y, .w = region.w, .h = region.h, .pix = buf };
@@ -575,11 +596,11 @@ pub const Vm = struct {
         var y: usize = 0;
         while (y < h) : (y += 1) {
             const cur_row = ((@as(usize, @intCast(region.y)) + y) * @as(usize, img.width) + @as(usize, @intCast(region.x))) * 4;
-            const snap_row = y * w * 4;
+            const snap_row = y * w * 3;
             var x: usize = 0;
             while (x < w) : (x += 1) {
                 const ci = cur_row + x * 4;
-                const si = snap_row + x * 4;
+                const si = snap_row + x * 3;
                 const dr = absDiff(img.pix[ci], snap_pix[si]);
                 const dg = absDiff(img.pix[ci + 1], snap_pix[si + 1]);
                 const db = absDiff(img.pix[ci + 2], snap_pix[si + 2]);

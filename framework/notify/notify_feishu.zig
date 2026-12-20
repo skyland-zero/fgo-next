@@ -120,18 +120,35 @@ const FeishuChannel = struct {
     }
 
     fn appendCardEntry(self: *FeishuChannel, e: *const notify.LogEntry, max_n: usize) void {
-        var raw = std.Io.Writer.Allocating.init(self.allocator);
-        defer raw.deinit();
-        const w = &raw.writer;
-        if (e.level.len > 0 and !std.mem.eql(u8, e.level, "info")) {
-            w.print("{s} [{s}] {s}", .{ shortTime(e.time), e.level, e.message }) catch return;
-        } else {
-            w.print("{s} {s}", .{ shortTime(e.time), e.message }) catch return;
-        }
-        var line = std.Io.Writer.Allocating.init(self.allocator);
-        defer line.deinit();
-        appendTruncated(&line.writer, raw.writer.buffered(), 220) catch return;
-        const owned = line.toOwnedSlice() catch return;
+        var raw_buf: [512]u8 = undefined;
+        var raw_fallback: ?std.Io.Writer.Allocating = null;
+        defer if (raw_fallback) |*rf| rf.deinit();
+        const raw_bytes: []const u8 = blk: {
+            const printed = if (e.level.len > 0 and !std.mem.eql(u8, e.level, "info"))
+                std.fmt.bufPrint(&raw_buf, "{s} [{s}] {s}", .{ shortTime(e.time), e.level, e.message })
+            else
+                std.fmt.bufPrint(&raw_buf, "{s} {s}", .{ shortTime(e.time), e.message });
+            if (printed) |p| break :blk p else |_| {
+                var rf = std.Io.Writer.Allocating.init(self.allocator);
+                if (e.level.len > 0 and !std.mem.eql(u8, e.level, "info")) {
+                    rf.writer.print("{s} [{s}] {s}", .{ shortTime(e.time), e.level, e.message }) catch {
+                        rf.deinit();
+                        return;
+                    };
+                } else {
+                    rf.writer.print("{s} {s}", .{ shortTime(e.time), e.message }) catch {
+                        rf.deinit();
+                        return;
+                    };
+                }
+                raw_fallback = rf;
+                break :blk raw_fallback.?.writer.buffered();
+            }
+        };
+        var line_buf: [256]u8 = undefined;
+        var fw = std.Io.Writer.fixed(&line_buf);
+        appendTruncated(&fw, raw_bytes, 220) catch return;
+        const owned = self.allocator.dupe(u8, fw.buffered()) catch return;
         while (self.card_lines.items.len >= max_n) {
             const old = self.card_lines.orderedRemove(0);
             self.allocator.free(old);
@@ -337,6 +354,21 @@ pub fn patchJson(alloc: std.mem.Allocator, io: std.Io, url: []const u8, body: []
     return resp_body;
 }
 
+fn jsonTokenAndExpire(alloc: std.mem.Allocator, text: []const u8) !struct { tok: []u8, expire: i64 } {
+    var parsed = try std.json.parseFromSlice(std.json.Value, alloc, text, .{});
+    defer parsed.deinit();
+    if (parsed.value != .object) return error.BadResponse;
+    const tv = parsed.value.object.get("tenant_access_token") orelse return error.BadResponse;
+    if (tv != .string) return error.BadResponse;
+    const tok = try alloc.dupe(u8, tv.string);
+    const expire: i64 = if (parsed.value.object.get("expire")) |ev| switch (ev) {
+        .integer => |i| i,
+        .float => |f| @intFromFloat(f),
+        else => 0,
+    } else 0;
+    return .{ .tok = tok, .expire = expire };
+}
+
 fn jsonField(alloc: std.mem.Allocator, text: []const u8, field: []const u8) ![]u8 {
     var parsed = try std.json.parseFromSlice(std.json.Value, alloc, text, .{});
     defer parsed.deinit();
@@ -369,10 +401,18 @@ fn tsNowMs(io: std.Io) i64 {
 // ---------------------------------------------------------------- 出站
 
 fn chRequest(self: *FeishuChannel, method: std.http.Method, url: []const u8, body: []const u8, headers: []const std.http.Header) ![]u8 {
-    var all = std.ArrayList(std.http.Header).empty;
-    defer all.deinit(self.allocator);
-    try all.append(self.allocator, .{ .name = "content-type", .value = "application/json; charset=utf-8" });
-    for (headers) |h| try all.append(self.allocator, h);
+    var stack_headers: [8]std.http.Header = undefined;
+    var heap_headers: std.ArrayList(std.http.Header) = .empty;
+    defer heap_headers.deinit(self.allocator);
+    const extra_headers: []const std.http.Header = if (headers.len + 1 <= stack_headers.len) blk: {
+        stack_headers[0] = .{ .name = "content-type", .value = "application/json; charset=utf-8" };
+        for (headers, 0..) |h, i| stack_headers[i + 1] = h;
+        break :blk stack_headers[0 .. headers.len + 1];
+    } else blk: {
+        try heap_headers.append(self.allocator, .{ .name = "content-type", .value = "application/json; charset=utf-8" });
+        for (headers) |h| try heap_headers.append(self.allocator, h);
+        break :blk heap_headers.items;
+    };
 
     self.http_mutex.lockUncancelable(self.io);
     defer self.http_mutex.unlock(self.io);
@@ -385,7 +425,7 @@ fn chRequest(self: *FeishuChannel, method: std.http.Method, url: []const u8, bod
         .location = .{ .url = url },
         .method = method,
         .payload = body,
-        .extra_headers = all.items,
+        .extra_headers = extra_headers,
         .response_writer = &aw.writer,
     }) catch |err| {
         // 连接异常时重置复用客户端，避免下次继续命中坏连接。
@@ -417,9 +457,10 @@ fn tenantToken(self: *FeishuChannel, c: api.NotifyChannelConfig) ![]u8 {
     defer self.allocator.free(url);
     const raw = try chRequest(self, .POST, url, body, &.{});
     defer self.allocator.free(raw);
-    const tok = try jsonField(self.allocator, raw, "tenant_access_token");
+    const parsed_tok = try jsonTokenAndExpire(self.allocator, raw);
+    const tok = parsed_tok.tok;
     errdefer self.allocator.free(tok);
-    const expire = jsonInt(raw, "expire");
+    const expire = parsed_tok.expire;
     const ret = try self.allocator.dupe(u8, tok);
 
     self.mutex.lockUncancelable(self.io);

@@ -18,6 +18,24 @@ const team_mod = @import("team.zig");
 
 const preset_formations_json = @embedFile("preset_formations_json");
 
+var preset_dom_lock: std.atomic.Value(u8) = .init(0);
+var preset_dom_ready: bool = false;
+var preset_dom_arena: std.heap.ArenaAllocator = undefined;
+var preset_dom_root: std.json.Value = .null;
+
+fn getPresetDom() ?std.json.Value {
+    while (preset_dom_lock.cmpxchgWeak(0, 1, .acquire, .monotonic) != null) std.atomic.spinLoopHint();
+    defer preset_dom_lock.store(0, .release);
+    if (preset_dom_ready) return preset_dom_root;
+    preset_dom_arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    preset_dom_root = std.json.parseFromSliceLeaky(std.json.Value, preset_dom_arena.allocator(), preset_formations_json, .{}) catch {
+        preset_dom_arena.deinit();
+        return null;
+    };
+    preset_dom_ready = true;
+    return preset_dom_root;
+}
+
 /// 直接返回内嵌热门编队库 JSON（GET /api/formations/presets）。
 pub fn presetsJson() []const u8 {
     return preset_formations_json;
@@ -235,9 +253,8 @@ pub fn applyActiveFormationPreset(
     if (has_quest_rule or is_forced_npc) return out;
     if (saved.preset_id_len == 0) return out;
 
-    var parsed = std.json.parseFromSlice(std.json.Value, alloc, preset_formations_json, .{}) catch return out;
-    defer parsed.deinit();
-    const preset_obj = findPresetObject(parsed.value, saved.presetIdSlice()) orelse return out;
+    const root = getPresetDom() orelse return out;
+    const preset_obj = findPresetObject(root, saved.presetIdSlice()) orelse return out;
     const srows = tables.getServantList();
     if (!presetMatchesTeam(preset_obj, saved, tc, srows)) {
         ctx.techLogf("info", "编队「{s}」当前阵容已偏离预设[{s}]，自动使用通用智能战斗", .{

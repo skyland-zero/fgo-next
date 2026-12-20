@@ -18,6 +18,7 @@ const context = @import("fgo_next").context;
 const vision = @import("fgo_next").vision;
 const sf = @import("servant_face.zig");
 const tables = @import("tables.zig");
+const templates_mod = @import("fgo_next").templates;
 
 const Ctx = context.Context;
 pub const Allocator = std.mem.Allocator;
@@ -174,11 +175,11 @@ pub const TemplateStem = struct {
     regions: RegionVector = .{},
 };
 
-pub fn loadTemplateStem(ctx: *const Ctx, alloc: Allocator, name: []const u8) TemplateStem {
+pub fn loadTemplateStemWithLoader(ctx: *const Ctx, alloc: Allocator, loader: *templates_mod.TemplateStore.BatchLoader, name: []const u8) TemplateStem {
+    _ = ctx;
     var out = TemplateStem{};
-    const store = ctx.deps.templates orelse return out;
-    var img = store.loadImage(name) catch return out;
-    defer img.deinit(store.allocator);
+    var img = loader.loadImageAlloc(alloc, name) catch return out;
+    defer img.deinit(alloc);
     if (!fillTemplateCoarseFeature(&img, out.coarse[0..])) return out;
     for (0..fine_region_count) |ri| {
         const v = alloc.alloc(f32, sf.color_feature_len) catch continue;
@@ -197,14 +198,24 @@ pub fn loadTemplateStem(ctx: *const Ctx, alloc: Allocator, name: []const u8) Tem
     return out;
 }
 
+pub fn loadTemplateStem(ctx: *const Ctx, alloc: Allocator, name: []const u8) TemplateStem {
+    const store = ctx.deps.templates orelse return .{};
+    var loader = templates_mod.TemplateStore.BatchLoader.init(store);
+    defer loader.deinit();
+    return loadTemplateStemWithLoader(ctx, alloc, &loader, name);
+}
+
 var empty_stems_buf: [0]TemplateStem = .{};
 
 pub fn loadTemplateStems(ctx: *const Ctx, alloc: Allocator, names: []const []const u8) []TemplateStem {
     if (names.len == 0) return empty_stems_buf[0..];
+    const store = ctx.deps.templates orelse return empty_stems_buf[0..];
+    var loader = templates_mod.TemplateStore.BatchLoader.init(store);
+    defer loader.deinit();
     const stems = alloc.alloc(TemplateStem, names.len) catch return empty_stems_buf[0..];
     var any = false;
     for (names, 0..) |nm, i| {
-        stems[i] = loadTemplateStem(ctx, alloc, nm);
+        stems[i] = loadTemplateStemWithLoader(ctx, alloc, &loader, nm);
         if (stems[i].valid) any = true;
     }
     if (!any) {
@@ -658,10 +669,11 @@ pub fn locateOnGrid(img: *const vision.RgbaImage, stems: []const TemplateStem, o
     if (row_scan.count > 0) {
         for (0..rows_n) |ri| {
             const base_y = rows_buf[ri];
-            var best_dy: f64 = 0;
+            var best_dy_i: i32 = 0;
             var best_s: f32 = -2.0;
             var dy_i: i32 = -40;
-            while (dy_i <= 40) : (dy_i += 1) {
+            // 步长 2 粗扫 + ±1 精修，减少约一半粗特征计算量。
+            while (dy_i <= 40) : (dy_i += 2) {
                 const yy = base_y + @as(f64, @floatFromInt(dy_i));
                 if (yy < @as(f64, @floatCast(layout.y_min)) - 2.0 or yy > @as(f64, @floatCast(layout.y_max)) + 2.0) continue;
                 var row_best: f32 = -2.0;
@@ -682,9 +694,36 @@ pub fn locateOnGrid(img: *const vision.RgbaImage, stems: []const TemplateStem, o
                 }
                 if (row_best > best_s) {
                     best_s = row_best;
-                    best_dy = @floatFromInt(dy_i);
+                    best_dy_i = dy_i;
                 }
             }
+            const refines = [_]i32{ best_dy_i - 1, best_dy_i + 1 };
+            for (refines) |rdy| {
+                if (rdy < -40 or rdy > 40) continue;
+                const yy = base_y + @as(f64, @floatFromInt(rdy));
+                if (yy < @as(f64, @floatCast(layout.y_min)) - 2.0 or yy > @as(f64, @floatCast(layout.y_max)) + 2.0) continue;
+                var row_best: f32 = -2.0;
+                for (0..layout.cols) |col| {
+                    const cell = CellRect{
+                        .x = col_fit.x0 + col_fit.pitch_x * @as(f64, @floatFromInt(col)),
+                        .y = yy,
+                        .w = layout.cell_w,
+                        .h = layout.cell_h,
+                    };
+                    if (!fillCellCoarseFeature(img, cell, scratch[0..coarse_len])) continue;
+                    for (stems) |s| {
+                        if (!s.valid) continue;
+                        var sc: f32 = 0;
+                        for (0..coarse_len) |k| sc += scratch[k] * s.coarse[k];
+                        if (sc > row_best) row_best = sc;
+                    }
+                }
+                if (row_best > best_s) {
+                    best_s = row_best;
+                    best_dy_i = rdy;
+                }
+            }
+            const best_dy: f64 = @floatFromInt(best_dy_i);
             rows_buf[ri] = base_y + best_dy;
         }
     }
@@ -799,8 +838,9 @@ const CoarseEntry = struct {
     feat: [coarse_len]f16,
 };
 
-const coarse_alloc = std.heap.smp_allocator;
+const coarse_alloc = std.heap.page_allocator;
 var coarse_lock: std.atomic.Value(u8) = .init(0);
+var coarse_arena: ?std.heap.ArenaAllocator = null;
 var coarse_entries: []CoarseEntry = &.{};
 var coarse_map: std.StringHashMap(usize) = undefined;
 var coarse_ready: bool = false;
@@ -815,6 +855,20 @@ fn unlockCoarse() void {
     coarse_lock.store(0, .release);
 }
 
+/// 任务结束后释放粗筛特征库（下次识图按需懒重建），降低空闲常驻内存。
+pub fn releaseCoarseDb() void {
+    lockCoarse();
+    defer unlockCoarse();
+    if (!coarse_ready) return;
+    coarse_map.deinit();
+    coarse_entries = &.{};
+    if (coarse_arena) |*a| {
+        a.deinit();
+        coarse_arena = null;
+    }
+    coarse_ready = false;
+}
+
 fn ensureCoarseDb(ctx: *const Ctx) bool {
     lockCoarse();
     defer unlockCoarse();
@@ -822,39 +876,69 @@ fn ensureCoarseDb(ctx: *const Ctx) bool {
     const store = ctx.deps.templates orelse return false;
     const rows = tables.getServantList();
     if (rows.len == 0) return false;
+    var loader = templates_mod.TemplateStore.BatchLoader.init(store);
+    defer loader.deinit();
+    var scratch = std.heap.ArenaAllocator.init(coarse_alloc);
+    defer scratch.deinit();
+    var perm_arena = std.heap.ArenaAllocator.init(coarse_alloc);
+    errdefer perm_arena.deinit();
+    const pa = perm_arena.allocator();
     var list: std.ArrayList(CoarseEntry) = .empty;
     defer list.deinit(coarse_alloc);
+    var names_blob: std.ArrayList(u8) = .empty;
+    defer names_blob.deinit(coarse_alloc);
+    var name_offs: std.ArrayList(struct { off: usize, len: usize }) = .empty;
+    defer name_offs.deinit(coarse_alloc);
     var tmp: [coarse_len]f32 = undefined;
+    var name_buf: [128]u8 = undefined;
     for (rows) |row| {
         var it = std.mem.splitScalar(u8, row.images_raw, ',');
         while (it.next()) |stem| {
             if (stem.len == 0) continue;
-            const name = std.fmt.allocPrint(coarse_alloc, "servant_face_cn/{s}", .{stem}) catch continue;
-            var img = store.loadImage(name) catch {
-                coarse_alloc.free(name);
-                continue;
-            };
-            defer img.deinit(store.allocator);
-            if (!fillTemplateCoarseFeature(&img, tmp[0..])) {
-                coarse_alloc.free(name);
-                continue;
-            }
+            defer _ = scratch.reset(.retain_capacity);
+            const work = scratch.allocator();
+            const rel_name = std.fmt.bufPrint(&name_buf, "servant_face_cn/{s}", .{stem}) catch continue;
+            var img = loader.loadImageAlloc(work, rel_name) catch continue;
+            defer img.deinit(work);
+            if (!fillTemplateCoarseFeature(&img, tmp[0..])) continue;
             var feat: [coarse_len]f16 = undefined;
             for (0..coarse_len) |k| feat[k] = @floatCast(tmp[k]);
-            list.append(coarse_alloc, .{ .name = name, .feat = feat }) catch {
-                coarse_alloc.free(name);
-                continue;
-            };
+            const off = names_blob.items.len;
+            names_blob.appendSlice(coarse_alloc, rel_name) catch continue;
+            name_offs.append(coarse_alloc, .{ .off = off, .len = rel_name.len }) catch continue;
+            list.append(coarse_alloc, .{ .name = &.{}, .feat = feat }) catch continue;
         }
     }
     if (list.items.len == 0) return false;
-    coarse_entries = list.toOwnedSlice(coarse_alloc) catch return false;
+    const blob = pa.dupe(u8, names_blob.items) catch return false;
+    coarse_entries = pa.dupe(CoarseEntry, list.items) catch return false;
     coarse_map = std.StringHashMap(usize).init(coarse_alloc);
-    for (coarse_entries, 0..) |e, i| {
-        coarse_map.put(e.name, i) catch {};
+    coarse_map.ensureTotalCapacity(@intCast(coarse_entries.len)) catch return false;
+    for (coarse_entries, 0..) |*e, i| {
+        const sp = name_offs.items[i];
+        e.name = blob[sp.off .. sp.off + sp.len];
+        coarse_map.putAssumeCapacity(e.name, i);
     }
+    coarse_arena = perm_arena;
     coarse_ready = true;
     return true;
+}
+
+inline fn dotCoarseF16(a: *const [coarse_len]f32, b: *const [coarse_len]f16) f32 {
+    const vec_len = 8;
+    var acc: @Vector(vec_len, f32) = @splat(0);
+    var i: usize = 0;
+    while (i + vec_len <= coarse_len) : (i += vec_len) {
+        const va: @Vector(vec_len, f32) = a[i..][0..vec_len].*;
+        const vb16: @Vector(vec_len, f16) = b[i..][0..vec_len].*;
+        const vb: @Vector(vec_len, f32) = @floatCast(vb16);
+        acc += va * vb;
+    }
+    var sum: f32 = @reduce(.Add, acc);
+    while (i < coarse_len) : (i += 1) {
+        sum += a[i] * @as(f32, @floatCast(b[i]));
+    }
+    return sum;
 }
 
 const FineCand = struct {
@@ -945,16 +1029,15 @@ pub fn identifyByFeature(ctx: *const Ctx, alloc: Allocator, region: Rect, opts: 
 
     var cands: std.ArrayList(FineCand) = .empty;
     defer cands.deinit(alloc);
+    var name_buf: [128]u8 = undefined;
     for (opts.rows, 0..) |*row, ri| {
         var it = std.mem.splitScalar(u8, row.images_raw, ',');
         while (it.next()) |stem| {
             if (stem.len == 0) continue;
-            const name = std.fmt.allocPrint(alloc, "{s}{s}", .{ opts.prefix, stem }) catch continue;
-            defer alloc.free(name);
+            const name = std.fmt.bufPrint(&name_buf, "{s}{s}", .{ opts.prefix, stem }) catch continue;
             const idx = coarse_map.get(name) orelse continue;
-            const ce = coarse_entries[idx];
-            var sc: f32 = 0;
-            for (0..coarse_len) |k| sc += coarse_live[k] * @as(f32, ce.feat[k]);
+            const ce = &coarse_entries[idx];
+            const sc = dotCoarseF16(&coarse_live, &ce.feat);
             try cands.append(alloc, .{ .ri = ri, .entry = idx, .coarse = sc });
         }
     }
@@ -966,6 +1049,10 @@ pub fn identifyByFeature(ctx: *const Ctx, alloc: Allocator, region: Rect, opts: 
     }.less);
     const top_k = @min(cands.items.len, 40);
     const store = ctx.deps.templates orelse return .{ .reason = "no_templates" };
+    var loader = templates_mod.TemplateStore.BatchLoader.init(store);
+    defer loader.deinit();
+    var work_arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer work_arena.deinit();
     var best = sf.Candidate{ .id = "", .name = "", .class = "" };
     best.cosine = -1;
     var second = sf.Candidate{ .id = "", .name = "", .class = "" };
@@ -977,9 +1064,11 @@ pub fn identifyByFeature(ctx: *const Ctx, alloc: Allocator, region: Rect, opts: 
     const cx = cell_r.x + @divTrunc(cell_r.w, 2);
     const cy = cell_r.y + @divTrunc(cell_r.h, 2);
     for (cands.items[0..top_k]) |c| {
-        const ce = coarse_entries[c.entry];
-        var timg = store.loadImage(ce.name) catch continue;
-        defer timg.deinit(store.allocator);
+        _ = work_arena.reset(.retain_capacity);
+        const work = work_arena.allocator();
+        const ce = &coarse_entries[c.entry];
+        var timg = loader.loadImageAlloc(work, ce.name) catch continue;
+        defer timg.deinit(work);
         if (!fillTemplateRegionFeature(&timg, base_region, tf)) continue;
         const sc = sf.cosine(live, tf);
         const row = opts.rows[c.ri];
@@ -1004,11 +1093,12 @@ pub fn identifyByFeature(ctx: *const Ctx, alloc: Allocator, region: Rect, opts: 
     if (!have_best) return .{ .method = .feature, .reason = "no_templates" };
     // 边界样本：仅对主排名第一的模板用窄带/上带子区域复核。
     if (best.cosine >= rescue_min_score and best.cosine < opts.threshold) {
-        const ce = coarse_entries[best_entry];
-        const maybe_timg: ?vision.RgbaImage = store.loadImage(ce.name) catch null;
-        if (maybe_timg) |img0| {
+        _ = work_arena.reset(.retain_capacity);
+        const work = work_arena.allocator();
+        const ce = &coarse_entries[best_entry];
+        if (loader.loadImageAlloc(work, ce.name)) |img0| {
             var timg = img0;
-            defer timg.deinit(store.allocator);
+            defer timg.deinit(work);
             for (1..fine_region_count) |ri| {
                 if (!fillCellRegionFeature(img, cell, fine_regions[ri], live)) continue;
                 if (!fillTemplateRegionFeature(&timg, fine_regions[ri], tf)) continue;
@@ -1018,7 +1108,7 @@ pub fn identifyByFeature(ctx: *const Ctx, alloc: Allocator, region: Rect, opts: 
                     best.region = @intCast(ri);
                 }
             }
-        }
+        } else |_| {}
     }
     const margin: f64 = if (second.cosine > -1) @as(f64, best.cosine - second.cosine) else 1.0;
     if (best.cosine < opts.threshold) return .{

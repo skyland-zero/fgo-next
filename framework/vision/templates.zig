@@ -22,6 +22,7 @@ const max_template_bytes: usize = 64 << 20;
 const max_meta_bytes: usize = 64 << 10;
 const max_cache_entries: usize = 512;
 const max_cache_bytes: usize = 48 << 20;
+const idle_cache_bytes: usize = 8 << 20;
 const max_meta_entries: usize = 1024;
 
 const CacheEntry = struct {
@@ -54,6 +55,13 @@ pub const TemplateStore = struct {
     eviction_epoch: std.atomic.Value(u64) = .init(0),
     /// 模板 <name>.meta.json 的阈值缓存（与图片缓存同生命周期，reload 清空）。
     meta_cache: std.StringHashMap(MetaCacheEntry),
+    /// 缺失的区服子目录前缀缓存（避免每次冷 load/meta 重复探测不存在的 region 目录，reload 清空）。
+    miss_prefixes: [16][64]u8 = undefined,
+    miss_lens: [16]usize = @splat(0),
+    miss_count: usize = 0,
+    miss_fb_prefixes: [16][64]u8 = undefined,
+    miss_fb_lens: [16]usize = @splat(0),
+    miss_fb_count: usize = 0,
     /// 最近一次 reload 数到的模板图片文件数。
     file_count: std.atomic.Value(usize) = .init(0),
 
@@ -98,13 +106,15 @@ pub const TemplateStore = struct {
         var mit = self.meta_cache.iterator();
         while (mit.next()) |entry| self.allocator.free(entry.key_ptr.*);
         self.meta_cache.clearRetainingCapacity();
+        self.miss_count = 0;
+        self.miss_fb_count = 0;
     }
 
-    /// 持锁下按近似 LRU 淘汰非 pinned 模板，控制常驻上限。
-    fn evictIfNeededLocked(self: *TemplateStore, incoming_bytes: usize) void {
+    /// 持锁下按近似 LRU 淘汰非 pinned 模板到目标字节上限。
+    fn evictToLocked(self: *TemplateStore, target_bytes: usize, check_entry_cap: bool) void {
         var evicted = false;
-        while (self.cache.count() >= max_cache_entries or
-            (self.cache.count() > 0 and self.cache_bytes + incoming_bytes > max_cache_bytes))
+        while ((check_entry_cap and self.cache.count() >= max_cache_entries) or
+            (self.cache.count() > 0 and self.cache_bytes > target_bytes))
         {
             var oldest_key: ?[]const u8 = null;
             var oldest_tick: u64 = std.math.maxInt(u64);
@@ -125,6 +135,19 @@ pub const TemplateStore = struct {
             evicted = true;
         }
         if (evicted) _ = self.eviction_epoch.fetchAdd(1, .release);
+    }
+
+    /// 持锁下按近似 LRU 淘汰非 pinned 模板，控制常驻上限。
+    fn evictIfNeededLocked(self: *TemplateStore, incoming_bytes: usize) void {
+        const target = max_cache_bytes -| incoming_bytes;
+        self.evictToLocked(target, true);
+    }
+
+    /// 任务结束后收缩非 pinned 模板缓存至 idle_cache_bytes（8 MB），降低空闲常驻占用。
+    pub fn trimIdle(self: *TemplateStore) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        self.evictToLocked(idle_cache_bytes, false);
     }
 
     /// 热重载：清空已加载缓存并重新扫描目录计数。返回数到的文件数（目录不存在记 0）。
@@ -193,36 +216,19 @@ pub const TemplateStore = struct {
         };
         defer self.allocator.free(bytes);
 
-        var img = try self.decodeRgba(bytes);
-        defer img.deinit(self.allocator);
-
-        const total: usize = @as(usize, img.width) * img.height;
-        const rgb = self.allocator.alloc(u8, total * 3) catch return error.OutOfMemory;
+        const decoded = try self.decodeRgbMask(bytes);
+        const rgb = decoded.rgb;
+        const mask = decoded.mask;
         errdefer self.allocator.free(rgb);
-        const mask = self.allocator.alloc(u8, total) catch return error.OutOfMemory;
         errdefer self.allocator.free(mask);
 
-        var mask_n: usize = 0;
-        var i: usize = 0;
-        while (i < total) : (i += 1) {
-            rgb[i * 3] = img.pix[i * 4];
-            rgb[i * 3 + 1] = img.pix[i * 4 + 1];
-            rgb[i * 3 + 2] = img.pix[i * 4 + 2];
-            if (img.pix[i * 4 + 3] > 127) {
-                mask[i] = 255;
-                mask_n += 1;
-            } else {
-                mask[i] = 0;
-            }
-        }
-        if (mask_n == 0) return error.EmptyMask;
-
+        const total: usize = @as(usize, decoded.width) * decoded.height;
         const tmpl = self.allocator.create(vision.Template) catch return error.OutOfMemory;
         errdefer self.allocator.destroy(tmpl);
         tmpl.* = .{
             .name = "",
-            .width = img.width,
-            .height = img.height,
+            .width = decoded.width,
+            .height = decoded.height,
             .rgb = rgb,
             .mask = mask,
             .raw_owner = self.allocator,
@@ -285,27 +291,12 @@ pub const TemplateStore = struct {
             return error.FileNotFound;
         };
         defer self.allocator.free(bytes);
-        var img = try self.decodeRgba(bytes);
-        defer img.deinit(self.allocator);
-        if (img.width != t.width or img.height != t.height) return error.DecodeFailed;
-        const rgb = self.allocator.alloc(u8, total * 3) catch return error.OutOfMemory;
+        const decoded = try self.decodeRgbMask(bytes);
+        const rgb = decoded.rgb;
+        const mask = decoded.mask;
         errdefer self.allocator.free(rgb);
-        const mask = self.allocator.alloc(u8, total) catch return error.OutOfMemory;
         errdefer self.allocator.free(mask);
-        var mask_n: usize = 0;
-        var i: usize = 0;
-        while (i < total) : (i += 1) {
-            rgb[i * 3] = img.pix[i * 4];
-            rgb[i * 3 + 1] = img.pix[i * 4 + 1];
-            rgb[i * 3 + 2] = img.pix[i * 4 + 2];
-            if (img.pix[i * 4 + 3] > 127) {
-                mask[i] = 255;
-                mask_n += 1;
-            } else {
-                mask[i] = 0;
-            }
-        }
-        if (mask_n == 0) return error.EmptyMask;
+        if (decoded.width != t.width or decoded.height != t.height) return error.DecodeFailed;
 
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
@@ -316,28 +307,178 @@ pub const TemplateStore = struct {
             self.allocator.free(mask);
             return t;
         }
+        const prev_raw = t.rgb.len + t.mask.len;
         if (t.rgb.len > 0) self.allocator.free(t.rgb);
         if (t.mask.len > 0) self.allocator.free(t.mask);
         t.rgb = rgb;
         t.mask = mask;
         t.raw_pinned = true;
         t.raw_owner = self.allocator;
+        // 补齐 pinned 模板同时持有 prepared cv::Mat + raw 的额外记账。
+        if (self.cache.getPtr(name)) |e| {
+            const add = (rgb.len + mask.len) -| prev_raw;
+            e.bytes += add;
+            self.cache_bytes += add;
+        }
         return t;
     }
 
-    /// 加载模板原图（含 alpha，4 通道紧凑 RGBA），供需要自定义缩放的识别使用。
-    /// 所有权归调用方（用 deinit 释放）。
-    pub fn loadImage(self: *TemplateStore, name: []const u8) TemplateError!vision.RgbaImage {
-        const bytes = self.readTemplateBytes(name) catch |err| {
-            if (err == error.OutOfMemory) return error.OutOfMemory;
-            return error.FileNotFound;
-        };
-        defer self.allocator.free(bytes);
-
-        return self.decodeRgba(bytes);
+    /// 对于仅读取 .rgb 的 pinned 模板（如助战头像余弦打分），在 prepareTemplate 之后释放 .mask（省 25% raw 字节）。
+    pub fn dropMask(self: *TemplateStore, name: []const u8) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        const e = self.cache.getPtr(name) orelse return;
+        const t = e.tmpl;
+        t.lockPrepare();
+        defer t.unlockPrepare();
+        if (t.mask.len == 0) return;
+        const freed = t.mask.len;
+        if (t.raw_owner) |owner| owner.free(t.mask);
+        t.mask = &.{};
+        e.bytes -|= freed;
+        self.cache_bytes -|= freed;
     }
 
-    fn decodeRgba(self: *TemplateStore, bytes: []const u8) TemplateError!vision.RgbaImage {
+    /// 加载模板原图（含 alpha，4 通道紧凑 RGBA），供需要自定义缩放的识别使用。
+    /// 所有权归调用方（用 deinit(self.allocator) 释放）。
+    pub fn loadImage(self: *TemplateStore, name: []const u8) TemplateError!vision.RgbaImage {
+        return self.loadImageAlloc(self.allocator, name);
+    }
+
+    /// 同 loadImage，但临时字节缓冲与返回的 RGBA 缓冲均从 out_alloc 分配（调用方用 deinit(out_alloc) 释放）。
+    /// 适合批量特征构建场景配合可复用的 scratch arena，避免污染全局 smp_allocator 分桶。
+    pub fn loadImageAlloc(self: *TemplateStore, out_alloc: std.mem.Allocator, name: []const u8) TemplateError!vision.RgbaImage {
+        var loader = BatchLoader.init(self);
+        defer loader.deinit();
+        return loader.loadImageAlloc(out_alloc, name);
+    }
+
+    /// 短生命周期批量图片读取器：复用目录句柄并缓存本批缺失的区服子目录前缀，
+    /// 消除上千次模板读取时的重复 openDir、路径堆分配与不存在的区服目录探测。
+    pub const BatchLoader = struct {
+        store: *TemplateStore,
+        opened: bool = false,
+        root_dir: ?std.Io.Dir = null,
+        region_dir: ?std.Io.Dir = null,
+        fb_dir: ?std.Io.Dir = null,
+        region_fb_dir: ?std.Io.Dir = null,
+        miss_prefixes: [8][64]u8 = undefined,
+        miss_lens: [8]usize = @splat(0),
+        miss_count: usize = 0,
+        miss_fb_prefixes: [8][64]u8 = undefined,
+        miss_fb_lens: [8]usize = @splat(0),
+        miss_fb_count: usize = 0,
+
+        pub fn init(store: *TemplateStore) BatchLoader {
+            return .{ .store = store };
+        }
+
+        pub fn deinit(self: *BatchLoader) void {
+            const io = self.store.io;
+            if (self.region_dir) |*d| d.close(io);
+            if (self.root_dir) |*d| d.close(io);
+            if (self.region_fb_dir) |*d| d.close(io);
+            if (self.fb_dir) |*d| d.close(io);
+            self.* = undefined;
+        }
+
+        fn ensureOpened(self: *BatchLoader) void {
+            if (self.opened) return;
+            self.opened = true;
+            const s = self.store;
+            self.root_dir = openDirAny(s.io, s.dir) catch null;
+            if (s.region.len > 0) {
+                if (self.root_dir) |d| {
+                    self.region_dir = d.openDir(s.io, s.region, .{}) catch null;
+                }
+            }
+            if (s.fallback) |fb| {
+                self.fb_dir = openDirAny(s.io, fb) catch null;
+                if (s.region.len > 0) {
+                    if (self.fb_dir) |d| {
+                        self.region_fb_dir = d.openDir(s.io, s.region, .{}) catch null;
+                    }
+                }
+            }
+        }
+
+        fn isMissingPrefix(prefixes: *const [8][64]u8, lens: *const [8]usize, count: usize, pfx: []const u8) bool {
+            for (0..count) |i| {
+                if (lens[i] == pfx.len and std.mem.eql(u8, prefixes[i][0..lens[i]], pfx)) return true;
+            }
+            return false;
+        }
+
+        fn recordMissingPrefix(prefixes: *[8][64]u8, lens: *[8]usize, count: *usize, pfx: []const u8) void {
+            if (pfx.len == 0 or pfx.len > prefixes[0].len or count.* >= prefixes.len) return;
+            if (isMissingPrefix(prefixes, lens, count.*, pfx)) return;
+            @memcpy(prefixes[count.*][0..pfx.len], pfx);
+            lens[count.*] = pfx.len;
+            count.* += 1;
+        }
+
+        fn readFromPair(
+            self: *BatchLoader,
+            out_alloc: std.mem.Allocator,
+            root_opt: ?std.Io.Dir,
+            region_opt: ?std.Io.Dir,
+            miss_prefixes: *[8][64]u8,
+            miss_lens: *[8]usize,
+            miss_count: *usize,
+            name: []const u8,
+            pfx: []const u8,
+        ) !?[]u8 {
+            const io = self.store.io;
+            var path_buf: [512]u8 = undefined;
+            if (region_opt) |rdir| {
+                if (pfx.len == 0 or !isMissingPrefix(miss_prefixes, miss_lens, miss_count.*, pfx)) {
+                    const rel = std.fmt.bufPrint(&path_buf, "{s}.png", .{name}) catch return error.FileNotFound;
+                    if (rdir.readFileAlloc(io, rel, out_alloc, .limited(max_template_bytes))) |bytes| {
+                        return bytes;
+                    } else |err| {
+                        if (err == error.OutOfMemory) return err;
+                        if (err == error.FileNotFound and pfx.len > 0) {
+                            if (rdir.openDir(io, pfx, .{})) |*sub_d| {
+                                sub_d.close(io);
+                            } else |_| {
+                                recordMissingPrefix(miss_prefixes, miss_lens, miss_count, pfx);
+                            }
+                        }
+                    }
+                }
+            }
+            if (root_opt) |dir| {
+                const rel = std.fmt.bufPrint(&path_buf, "{s}.png", .{name}) catch return error.FileNotFound;
+                if (dir.readFileAlloc(io, rel, out_alloc, .limited(max_template_bytes))) |bytes| {
+                    return bytes;
+                } else |err| {
+                    if (err == error.OutOfMemory) return err;
+                }
+            }
+            return null;
+        }
+
+        pub fn loadImageAlloc(self: *BatchLoader, out_alloc: std.mem.Allocator, name: []const u8) TemplateError!vision.RgbaImage {
+            if (!isSafeTemplateName(name)) return error.FileNotFound;
+            self.ensureOpened();
+            const pfx = if (std.mem.lastIndexOfScalar(u8, name, '/')) |idx| name[0..idx] else "";
+            const bytes = blk: {
+                if (self.readFromPair(out_alloc, self.root_dir, self.region_dir, &self.miss_prefixes, &self.miss_lens, &self.miss_count, name, pfx) catch |err| {
+                    if (err == error.OutOfMemory) return error.OutOfMemory;
+                    return error.FileNotFound;
+                }) |b| break :blk b;
+                if (self.readFromPair(out_alloc, self.fb_dir, self.region_fb_dir, &self.miss_fb_prefixes, &self.miss_fb_lens, &self.miss_fb_count, name, pfx) catch |err| {
+                    if (err == error.OutOfMemory) return error.OutOfMemory;
+                    return error.FileNotFound;
+                }) |b| break :blk b;
+                return error.FileNotFound;
+            };
+            defer out_alloc.free(bytes);
+            return self.store.decodeRgbaAlloc(out_alloc, bytes);
+        }
+    };
+
+    fn decodeRgbMask(self: *TemplateStore, bytes: []const u8) TemplateError!struct { width: u32, height: u32, rgb: []u8, mask: []u8 } {
         const api = stb.get(self.allocator) orelse return error.DecodeFailed;
         var w: c_int = 0;
         var h: c_int = 0;
@@ -348,7 +489,40 @@ pub const TemplateStore = struct {
         if (w <= 0 or h <= 0) return error.DecodeFailed;
 
         const total: usize = @intCast(@as(i64, w) * h);
-        const copy = self.allocator.alloc(u8, total * 4) catch return error.OutOfMemory;
+        const rgb = self.allocator.alloc(u8, total * 3) catch return error.OutOfMemory;
+        errdefer self.allocator.free(rgb);
+        const mask = self.allocator.alloc(u8, total) catch return error.OutOfMemory;
+        errdefer self.allocator.free(mask);
+
+        var mask_n: usize = 0;
+        var i: usize = 0;
+        while (i < total) : (i += 1) {
+            rgb[i * 3] = pix[i * 4];
+            rgb[i * 3 + 1] = pix[i * 4 + 1];
+            rgb[i * 3 + 2] = pix[i * 4 + 2];
+            if (pix[i * 4 + 3] > 127) {
+                mask[i] = 255;
+                mask_n += 1;
+            } else {
+                mask[i] = 0;
+            }
+        }
+        if (mask_n == 0) return error.EmptyMask;
+        return .{ .width = @intCast(w), .height = @intCast(h), .rgb = rgb, .mask = mask };
+    }
+
+    fn decodeRgbaAlloc(self: *TemplateStore, out_alloc: std.mem.Allocator, bytes: []const u8) TemplateError!vision.RgbaImage {
+        const api = stb.get(self.allocator) orelse return error.DecodeFailed;
+        var w: c_int = 0;
+        var h: c_int = 0;
+        var comp: c_int = 0;
+        const pix = api.load_from_memory(bytes.ptr, @intCast(bytes.len), &w, &h, &comp, 4) orelse
+            return error.DecodeFailed;
+        defer api.image_free(pix);
+        if (w <= 0 or h <= 0) return error.DecodeFailed;
+
+        const total: usize = @intCast(@as(i64, w) * h);
+        const copy = out_alloc.alloc(u8, total * 4) catch return error.OutOfMemory;
         @memcpy(copy, pix[0 .. total * 4]);
         return .{ .width = @intCast(w), .height = @intCast(h), .pix = copy };
     }
@@ -413,23 +587,77 @@ pub const TemplateStore = struct {
         return true;
     }
 
+    fn storeMissCheck(self: *TemplateStore, is_fb: bool, pfx: []const u8) bool {
+        if (pfx.len == 0 or pfx.len > 64) return false;
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        const prefixes = if (is_fb) &self.miss_fb_prefixes else &self.miss_prefixes;
+        const lens = if (is_fb) &self.miss_fb_lens else &self.miss_lens;
+        const count = if (is_fb) self.miss_fb_count else self.miss_count;
+        for (0..count) |i| {
+            if (lens[i] == pfx.len and std.mem.eql(u8, prefixes[i][0..lens[i]], pfx)) return true;
+        }
+        return false;
+    }
+
+    fn storeMissRecord(self: *TemplateStore, root: []const u8, is_fb: bool, pfx: []const u8) void {
+        if (pfx.len == 0 or pfx.len > 64) return;
+        var sub_buf: [512]u8 = undefined;
+        const sub_path = std.fmt.bufPrint(&sub_buf, "{s}/{s}/{s}", .{ root, self.region, pfx }) catch return;
+        if (openDirAny(self.io, sub_path)) |*d| {
+            d.close(self.io);
+            return;
+        } else |_| {}
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        const prefixes = if (is_fb) &self.miss_fb_prefixes else &self.miss_prefixes;
+        const lens = if (is_fb) &self.miss_fb_lens else &self.miss_lens;
+        const count_ptr = if (is_fb) &self.miss_fb_count else &self.miss_count;
+        if (count_ptr.* >= prefixes.len) return;
+        for (0..count_ptr.*) |i| {
+            if (lens[i] == pfx.len and std.mem.eql(u8, prefixes[i][0..lens[i]], pfx)) return;
+        }
+        @memcpy(prefixes[count_ptr.*][0..pfx.len], pfx);
+        lens[count_ptr.*] = pfx.len;
+        count_ptr.* += 1;
+    }
+
     /// 读取模板 PNG 原始字节：dir 优先（区服子目录 → 基底），再 fallback 同序。
     fn readTemplateBytes(self: *TemplateStore, name: []const u8) ![]u8 {
         if (!isSafeTemplateName(name)) return error.FileNotFound;
+        const pfx = if (std.mem.lastIndexOfScalar(u8, name, '/')) |idx| name[0..idx] else "";
+        var path_buf: [512]u8 = undefined;
         const roots = [_]?[]const u8{ self.dir, self.fallback };
-        for (roots) |maybe_root| {
+        for (roots, 0..) |maybe_root, ri| {
             const root = maybe_root orelse continue;
-            if (self.region.len > 0) {
-                const sub = try std.fmt.allocPrint(self.allocator, "{s}/{s}.png", .{ self.region, name });
-                defer self.allocator.free(sub);
-                if (self.readRel(root, sub)) |bytes| return bytes else |err| {
-                    if (err == error.OutOfMemory) return err;
+            const is_fb = ri == 1;
+            if (self.region.len > 0 and !self.storeMissCheck(is_fb, pfx)) {
+                const sub = std.fmt.bufPrint(&path_buf, "{s}/{s}.png", .{ self.region, name }) catch null;
+                if (sub) |rel| {
+                    if (self.readRel(root, rel)) |bytes| return bytes else |err| {
+                        if (err == error.OutOfMemory) return err;
+                        if (err == error.FileNotFound) self.storeMissRecord(root, is_fb, pfx);
+                    }
+                } else {
+                    const heap_sub = try std.fmt.allocPrint(self.allocator, "{s}/{s}.png", .{ self.region, name });
+                    defer self.allocator.free(heap_sub);
+                    if (self.readRel(root, heap_sub)) |bytes| return bytes else |err| {
+                        if (err == error.OutOfMemory) return err;
+                        if (err == error.FileNotFound) self.storeMissRecord(root, is_fb, pfx);
+                    }
                 }
             }
-            const base = try std.fmt.allocPrint(self.allocator, "{s}.png", .{name});
-            defer self.allocator.free(base);
-            if (self.readRel(root, base)) |bytes| return bytes else |err| {
-                if (err == error.OutOfMemory) return err;
+            const base = std.fmt.bufPrint(&path_buf, "{s}.png", .{name}) catch null;
+            if (base) |rel| {
+                if (self.readRel(root, rel)) |bytes| return bytes else |err| {
+                    if (err == error.OutOfMemory) return err;
+                }
+            } else {
+                const heap_base = try std.fmt.allocPrint(self.allocator, "{s}.png", .{name});
+                defer self.allocator.free(heap_base);
+                if (self.readRel(root, heap_base)) |bytes| return bytes else |err| {
+                    if (err == error.OutOfMemory) return err;
+                }
             }
         }
         return error.FileNotFound;
@@ -444,20 +672,39 @@ pub const TemplateStore = struct {
     /// 读取模板阈值元数据 <name>.meta.json；与 PNG 同查找顺序，找不到返回 null。
     fn readTemplateMetaBytes(self: *TemplateStore, name: []const u8) !?[]u8 {
         if (!isSafeTemplateName(name)) return null;
+        const pfx = if (std.mem.lastIndexOfScalar(u8, name, '/')) |idx| name[0..idx] else "";
+        var path_buf: [512]u8 = undefined;
         const roots = [_]?[]const u8{ self.dir, self.fallback };
-        for (roots) |maybe_root| {
+        for (roots, 0..) |maybe_root, ri| {
             const root = maybe_root orelse continue;
-            if (self.region.len > 0) {
-                const sub = try std.fmt.allocPrint(self.allocator, "{s}/{s}.meta.json", .{ self.region, name });
-                defer self.allocator.free(sub);
-                if (self.readMetaRel(root, sub)) |bytes| return bytes else |err| {
-                    if (err != error.FileNotFound) return err;
+            const is_fb = ri == 1;
+            if (self.region.len > 0 and !self.storeMissCheck(is_fb, pfx)) {
+                const sub = std.fmt.bufPrint(&path_buf, "{s}/{s}.meta.json", .{ self.region, name }) catch null;
+                if (sub) |rel| {
+                    if (self.readMetaRel(root, rel)) |bytes| return bytes else |err| {
+                        if (err != error.FileNotFound) return err;
+                        self.storeMissRecord(root, is_fb, pfx);
+                    }
+                } else {
+                    const heap_sub = try std.fmt.allocPrint(self.allocator, "{s}/{s}.meta.json", .{ self.region, name });
+                    defer self.allocator.free(heap_sub);
+                    if (self.readMetaRel(root, heap_sub)) |bytes| return bytes else |err| {
+                        if (err != error.FileNotFound) return err;
+                        self.storeMissRecord(root, is_fb, pfx);
+                    }
                 }
             }
-            const base = try std.fmt.allocPrint(self.allocator, "{s}.meta.json", .{name});
-            defer self.allocator.free(base);
-            if (self.readMetaRel(root, base)) |bytes| return bytes else |err| {
-                if (err != error.FileNotFound) return err;
+            const base = std.fmt.bufPrint(&path_buf, "{s}.meta.json", .{name}) catch null;
+            if (base) |rel| {
+                if (self.readMetaRel(root, rel)) |bytes| return bytes else |err| {
+                    if (err != error.FileNotFound) return err;
+                }
+            } else {
+                const heap_base = try std.fmt.allocPrint(self.allocator, "{s}.meta.json", .{name});
+                defer self.allocator.free(heap_base);
+                if (self.readMetaRel(root, heap_base)) |bytes| return bytes else |err| {
+                    if (err != error.FileNotFound) return err;
+                }
             }
         }
         return null;
@@ -573,6 +820,13 @@ fn countImageFiles(io: std.Io, dir_path: []const u8) usize {
     return countInDir(io, dir_path, 0);
 }
 
+fn isKnownNonDirName(name: []const u8) bool {
+    for ([_][]const u8{ ".json", ".md", ".txt", ".tsv", ".fnav", ".bin", ".js", ".csv", ".yaml", ".yml" }) |ext| {
+        if (name.len > ext.len and std.ascii.eqlIgnoreCase(name[name.len - ext.len ..], ext)) return true;
+    }
+    return false;
+}
+
 fn countInDir(io: std.Io, dir_path: []const u8, depth: usize) usize {
     var dir = openDirAny(io, dir_path) catch return 0;
     defer dir.close(io);
@@ -582,7 +836,7 @@ fn countInDir(io: std.Io, dir_path: []const u8, depth: usize) usize {
     while (it.next(io) catch null) |entry| {
         if (isImageName(entry.name)) {
             total += 1;
-        } else if (depth < 8) {
+        } else if (depth < 8 and !isKnownNonDirName(entry.name)) {
             var sub_buf: [1024]u8 = undefined;
             const sub_path = std.fmt.bufPrint(&sub_buf, "{s}/{s}", .{ dir_path, entry.name }) catch continue;
             total += countInDir(io, sub_path, depth + 1);

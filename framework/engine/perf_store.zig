@@ -134,9 +134,7 @@ pub const Store = struct {
         self.file = f;
         self.file_size = 0;
         const start = StartLine{ .run_id = run_id, .task = self.task_name, .started_ms = self.started_ms };
-        const line = std.json.Stringify.valueAlloc(self.allocator, start, .{}) catch return;
-        defer self.allocator.free(line);
-        self.writeLine("{s}\n", .{line});
+        self.writeJsonLine(start);
     }
 
     /// 追加一条样本（JSONL 一行）。只在采样线程调用。
@@ -144,16 +142,17 @@ pub const Store = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         if (!self.enabled) return;
-        const line = std.json.Stringify.valueAlloc(self.allocator, s, .{}) catch return;
-        defer self.allocator.free(line);
-        self.writeLine("{s}\n", .{line});
+        self.writeJsonLine(s);
     }
 
-    /// 取文件当前长度并追加写入（与日志 writeLogFile 同款）。
-    fn writeLine(self: *Store, comptime fmt: []const u8, args: anytype) void {
+    /// 直接序列化成一行 JSONL 到栈缓冲（无堆分配）。
+    fn writeJsonLine(self: *Store, value: anytype) void {
         const f = self.file orelse return;
         var line_buf: [line_cap]u8 = undefined;
-        const line = std.fmt.bufPrint(&line_buf, fmt, args) catch return;
+        var fw = std.Io.Writer.fixed(&line_buf);
+        std.json.Stringify.value(value, .{}, &fw) catch return;
+        fw.writeByte('\n') catch return;
+        const line = fw.buffered();
         f.writePositionalAll(self.io, line, self.file_size) catch return;
         self.file_size += line.len;
     }
@@ -190,12 +189,18 @@ pub const Store = struct {
             .sample_count = sample_count,
             .stats = stats,
         };
-        const text = std.json.Stringify.valueAlloc(self.allocator, meta, .{}) catch {
-            self.closeCurrent();
-            return;
-        };
-        defer self.allocator.free(text);
-        f.writePositionalAll(self.io, text, 0) catch {};
+        var text_buf: [2048]u8 = undefined;
+        var fw = std.Io.Writer.fixed(&text_buf);
+        if (std.json.Stringify.value(meta, .{}, &fw)) |_| {
+            f.writePositionalAll(self.io, fw.buffered(), 0) catch {};
+        } else |_| {
+            const text = std.json.Stringify.valueAlloc(self.allocator, meta, .{}) catch {
+                self.closeCurrent();
+                return;
+            };
+            defer self.allocator.free(text);
+            f.writePositionalAll(self.io, text, 0) catch {};
+        }
         self.pruneLocked();
         self.closeCurrent();
     }
@@ -204,16 +209,19 @@ pub const Store = struct {
     fn pruneLocked(self: *Store) void {
         var dir = std.Io.Dir.cwd().openDir(self.io, self.dir, .{ .iterate = true }) catch return;
         defer dir.close(self.io);
+        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena.deinit();
+        const aa = arena.allocator();
         var metas: [256]struct { name: []const u8, mtime: i128 } = undefined;
         var n: usize = 0;
         var it = dir.iterate();
         while (it.next(self.io) catch null) |entry| {
             if (!std.mem.endsWith(u8, entry.name, ".meta.json")) continue;
             if (n >= metas.len) break;
-            const full = std.fmt.allocPrint(self.allocator, "{s}/{s}", .{ self.dir, entry.name }) catch continue;
-            defer self.allocator.free(full);
+            var full_buf: [512]u8 = undefined;
+            const full = std.fmt.bufPrint(&full_buf, "{s}/{s}", .{ self.dir, entry.name }) catch continue;
             const st = std.Io.Dir.cwd().statFile(self.io, full, .{}) catch continue;
-            const name = self.allocator.dupe(u8, entry.name) catch continue;
+            const name = aa.dupe(u8, entry.name) catch continue;
             metas[n] = .{ .name = name, .mtime = st.mtime.toNanoseconds() };
             n += 1;
         }
@@ -227,7 +235,7 @@ pub const Store = struct {
         var k: usize = 0;
         while (k + keep_runs < n) : (k += 1) {
             const stem = metas[k].name[0 .. metas[k].name.len - ".meta.json".len];
-            var del_buf: [256]u8 = undefined;
+            var del_buf: [512]u8 = undefined;
             if (std.fmt.bufPrint(&del_buf, "{s}/{s}", .{ self.dir, metas[k].name })) |meta_path| {
                 std.Io.Dir.cwd().deleteFile(self.io, meta_path) catch {};
             } else |_| {}
@@ -235,7 +243,6 @@ pub const Store = struct {
                 std.Io.Dir.cwd().deleteFile(self.io, json_path) catch {};
             } else |_| {}
         }
-        for (metas[0..n]) |m| self.allocator.free(m.name);
     }
 
     /// 列出已完成 run 的摘要 JSON（api.PerfRunList）。只读 .meta.json。

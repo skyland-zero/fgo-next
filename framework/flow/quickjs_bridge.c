@@ -93,6 +93,14 @@ typedef struct FlowBridgeVm {
     size_t io_buf_cap;
     int io_buf_busy;
     JSValue cached_ctx;
+    JSAtom atom_id;
+    JSAtom atom_name;
+    JSAtom atom_score;
+    JSAtom atom_x;
+    JSAtom atom_y;
+    JSAtom atom_w;
+    JSAtom atom_h;
+    JSAtom atom_hooks;
     char err[2048];
 } FlowBridgeVm;
 
@@ -118,6 +126,12 @@ static void release_io_buf(FlowBridgeVm *vm, char *buf, bool owned) {
         free(buf);
     } else {
         vm->io_buf_busy = 0;
+        // 大读取（如 ocrLines 128KB / readData 1MB）后立即缩回 64KB 以下，避免每个 Flow VM 钉死 1MB。
+        if (vm->io_buf_cap > 65536) {
+            free(vm->io_buf);
+            vm->io_buf = NULL;
+            vm->io_buf_cap = 0;
+        }
     }
 }
 
@@ -370,18 +384,18 @@ static int parse_roi(JSContext *ctx, JSValueConst v, int32_t *rx, int32_t *ry,
     return 0;
 }
 
-static JSValue make_hit_obj(JSContext *ctx, const char *name, size_t nlen,
-                            uint64_t hit_id, double score,
-                            int32_t x, int32_t y, int32_t w, int32_t h) {
+static JSValue make_hit_obj_val(JSContext *ctx, FlowBridgeVm *vm, JSValueConst name_val,
+                                uint64_t hit_id, double score,
+                                int32_t x, int32_t y, int32_t w, int32_t h) {
     JSValue obj = JS_NewObject(ctx);
     if (JS_IsException(obj)) return JS_EXCEPTION;
-    if (!set_prop_number(ctx, obj, "id", (double)hit_id) ||
-        !set_prop_string(ctx, obj, "name", name, nlen) ||
-        !set_prop_number(ctx, obj, "score", score) ||
-        !set_prop_number(ctx, obj, "x", (double)x) ||
-        !set_prop_number(ctx, obj, "y", (double)y) ||
-        !set_prop_number(ctx, obj, "w", (double)w) ||
-        !set_prop_number(ctx, obj, "h", (double)h)) {
+    if (JS_SetProperty(ctx, obj, vm->atom_id, JS_NewFloat64(ctx, (double)hit_id)) < 0 ||
+        JS_SetProperty(ctx, obj, vm->atom_name, JS_DupValue(ctx, name_val)) < 0 ||
+        JS_SetProperty(ctx, obj, vm->atom_score, JS_NewFloat64(ctx, score)) < 0 ||
+        JS_SetProperty(ctx, obj, vm->atom_x, JS_NewInt32(ctx, x)) < 0 ||
+        JS_SetProperty(ctx, obj, vm->atom_y, JS_NewInt32(ctx, y)) < 0 ||
+        JS_SetProperty(ctx, obj, vm->atom_w, JS_NewInt32(ctx, w)) < 0 ||
+        JS_SetProperty(ctx, obj, vm->atom_h, JS_NewInt32(ctx, h)) < 0) {
         JS_FreeValue(ctx, obj);
         return JS_EXCEPTION;
     }
@@ -450,7 +464,7 @@ static JSValue js_match(JSContext *ctx, JSValueConst this_val, int argc,
         JS_FreeCString(ctx, name);
         return JS_NULL;
     }
-    JSValue obj = make_hit_obj(ctx, name, nlen, hit_id, score, x, y, w, h);
+    JSValue obj = make_hit_obj_val(ctx, vm, argv[0], hit_id, score, x, y, w, h);
     JS_FreeCString(ctx, name);
     return obj;
 }
@@ -522,7 +536,7 @@ static JSValue js_match_all(JSContext *ctx, JSValueConst this_val, int argc,
         return JS_EXCEPTION;
     }
     for (int32_t i = 0; i < count; i++) {
-        JSValue obj = make_hit_obj(ctx, name, nlen, ids[i], scores[i], xs[i], ys[i], ws[i], hs[i]);
+        JSValue obj = make_hit_obj_val(ctx, vm, argv[0], ids[i], scores[i], xs[i], ys[i], ws[i], hs[i]);
         if (JS_IsException(obj)) {
             JS_FreeCString(ctx, name);
             JS_FreeValue(ctx, arr);
@@ -1293,6 +1307,14 @@ FLOW_BRIDGE_EXPORT FlowBridgeVm *flow_bridge_vm_new(const FlowBridgeHost *host, 
         return NULL;
     }
     JS_SetContextOpaque(vm->js, vm);
+    vm->atom_id = JS_NewAtom(vm->js, "id");
+    vm->atom_name = JS_NewAtom(vm->js, "name");
+    vm->atom_score = JS_NewAtom(vm->js, "score");
+    vm->atom_x = JS_NewAtom(vm->js, "x");
+    vm->atom_y = JS_NewAtom(vm->js, "y");
+    vm->atom_w = JS_NewAtom(vm->js, "w");
+    vm->atom_h = JS_NewAtom(vm->js, "h");
+    vm->atom_hooks = JS_NewAtom(vm->js, "__flowHooks");
     return vm;
 }
 
@@ -1307,6 +1329,14 @@ FLOW_BRIDGE_EXPORT void flow_bridge_vm_free(FlowBridgeVm *vm) {
             JS_FreeValue(vm->js, vm->cached_ctx);
             vm->cached_ctx = JS_UNDEFINED;
         }
+        JS_FreeAtom(vm->js, vm->atom_id);
+        JS_FreeAtom(vm->js, vm->atom_name);
+        JS_FreeAtom(vm->js, vm->atom_score);
+        JS_FreeAtom(vm->js, vm->atom_x);
+        JS_FreeAtom(vm->js, vm->atom_y);
+        JS_FreeAtom(vm->js, vm->atom_w);
+        JS_FreeAtom(vm->js, vm->atom_h);
+        JS_FreeAtom(vm->js, vm->atom_hooks);
         JS_SetContextOpaque(vm->js, NULL);
         JS_FreeContext(vm->js);
     }
@@ -1314,6 +1344,10 @@ FLOW_BRIDGE_EXPORT void flow_bridge_vm_free(FlowBridgeVm *vm) {
     if (vm->io_buf) free(vm->io_buf);
     if (vm->options_json) free(vm->options_json);
     free(vm);
+}
+
+FLOW_BRIDGE_EXPORT void flow_bridge_vm_run_gc(FlowBridgeVm *vm) {
+    if (vm && vm->rt) JS_RunGC(vm->rt);
 }
 
 static JSValue get_or_create_ctx(FlowBridgeVm *vm) {
@@ -1652,7 +1686,7 @@ FLOW_BRIDGE_EXPORT int flow_bridge_vm_call_hook(FlowBridgeVm *vm, const char *na
     name_z[name_len] = '\0';
     JSContext *ctx = vm->js;
     JSValue global = JS_GetGlobalObject(ctx);
-    JSValue hooks = JS_GetPropertyStr(ctx, global, "__flowHooks");
+    JSValue hooks = JS_GetProperty(ctx, global, vm->atom_hooks);
     if (JS_IsException(hooks)) {
         JS_FreeValue(ctx, global);
         capture_exception(vm);
@@ -1678,9 +1712,10 @@ FLOW_BRIDGE_EXPORT int flow_bridge_vm_call_hook(FlowBridgeVm *vm, const char *na
     if (args_json && args_len > 0) {
         char stack_buf[4096];
         char *abuf = stack_buf;
-        bool heap_abuf = false;
+        bool using_io = false;
+        bool io_owned = false;
         if (args_len >= sizeof(stack_buf)) {
-            abuf = (char *)malloc(args_len + 1);
+            abuf = acquire_io_buf(vm, args_len + 1, &io_owned);
             if (!abuf) {
                 JS_FreeValue(ctx, fn);
                 JS_FreeValue(ctx, hooks);
@@ -1688,12 +1723,12 @@ FLOW_BRIDGE_EXPORT int flow_bridge_vm_call_hook(FlowBridgeVm *vm, const char *na
                 set_err(vm, "out of memory", 13);
                 return -1;
             }
-            heap_abuf = true;
+            using_io = true;
         }
         memcpy(abuf, args_json, args_len);
         abuf[args_len] = '\0';
         state = JS_ParseJSON(ctx, abuf, args_len, "<hook-state>");
-        if (heap_abuf) free(abuf);
+        if (using_io) release_io_buf(vm, abuf, io_owned);
         if (JS_IsException(state)) {
             JS_FreeValue(ctx, fn);
             JS_FreeValue(ctx, hooks);

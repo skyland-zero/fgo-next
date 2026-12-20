@@ -1,4 +1,4 @@
-# 开发期单目标构建：按用途只编一个 exe，统一用 ReleaseFast。
+﻿# 开发期单目标构建：按用途只编一个 exe，统一用 ReleaseFast。
 # TS 流程/策略脚本支持热重载，改脚本无需反复重编 exe；改 Zig/C 代码才重新构建。
 param(
   [Parameter(Mandatory = $true)]
@@ -15,7 +15,7 @@ $step = switch ($Target) {
   'mcp'     { 'dev-mcp' }
   'server'  { 'dev-server' }
   'assets'  { 'dev-assets' }
-  'perf'    { 'perf-bench' }
+  'perf'    { 'dev-perf' }
   'release' { 'install' }
 }
 $optimize = 'ReleaseFast'

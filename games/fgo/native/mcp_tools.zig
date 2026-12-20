@@ -90,8 +90,7 @@ pub const extension = mcp_ext.Extension{
 fn getFormationsTool(tctx: *mcp_ext.ToolContext, args: mcp_ext.Value) !mcp_ext.Value {
     _ = args;
     const a = tctx.alloc;
-    const data = core.formations.configResponseJson(tctx.engine.allocator, tctx.engine.io, null) catch return failText(a, "编队配置读取失败");
-    defer tctx.engine.allocator.free(data);
+    const data = core.formations.configResponseJson(a, tctx.engine.io, null) catch return failText(a, "编队配置读取失败");
     return ok(a, data);
 }
 
@@ -205,7 +204,7 @@ fn strategyMatchTool(tctx: *mcp_ext.ToolContext, args: mcp_ext.Value) !mcp_ext.V
     const primary = getStr(args, "primary") orelse return missing(a, "primary");
     const secondary = getStr(args, "secondary") orelse "";
     const custom = getStr(args, "config") orelse "";
-    var loaded = core.strategy_runtime.loadFresh(tctx.engine.allocator, tctx.engine.io, custom, tctx.engine.templates.dir) catch |err| {
+    var loaded = core.strategy_runtime.loadFresh(a, tctx.engine.io, custom, tctx.engine.templates.dir) catch |err| {
         var msg_buf: [256]u8 = undefined;
         const msg = std.fmt.bufPrint(&msg_buf, "关卡策略包读取/校验失败: {s}", .{@errorName(err)}) catch "关卡策略包读取/校验失败";
         return failText(a, msg);

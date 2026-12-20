@@ -93,12 +93,12 @@ pub fn identifyByFeature(
     var second = Candidate{ .id = "", .name = "" };
     const tf = try alloc.alloc(f32, feature_len);
     defer alloc.free(tf);
+    var name_buf: [128]u8 = undefined;
     for (rows) |*row| {
         var it = std.mem.splitScalar(u8, row.images_raw, ',');
         while (it.next()) |stem| {
             if (stem.len == 0) continue;
-            const name = std.fmt.allocPrint(alloc, "{s}{s}", .{ prefix, stem }) catch continue;
-            defer alloc.free(name);
+            const name = std.fmt.bufPrint(&name_buf, "{s}{s}", .{ prefix, stem }) catch continue;
             if (!templateFeature(ctx, alloc, name, tf)) continue;
             const sc = cosine(cell_feat, tf);
             const cand = Candidate{

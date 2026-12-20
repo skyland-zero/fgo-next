@@ -171,6 +171,7 @@ export function FormationSettingsBlock(props: {
               placeholder="请选择编队 1-9"
               disabled={props.disabled()}
               onChange={(v) => setTaskOption(props.taskId, "formation_id", v)}
+              popupClass="w-[300px]"
             />
           </If>
         </SettingRow>

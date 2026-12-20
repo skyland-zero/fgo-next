@@ -1829,8 +1829,13 @@ pub const Context = struct {
 
     /// OpenCV 缩放（运行时不回退纯 Zig）；直接加载 shim API，不触发整帧 RGB 转换。
     pub fn resizeImage(self: *const Context, src: *const vision.RgbaImage, w: u32, h: u32) CtxError!vision.RgbaImage {
+        return self.resizeImageAlloc(self.deps.allocator, src, w, h);
+    }
+
+    /// 同 resizeImage，但输出像素缓冲由 out_alloc 分配（适合批量处理复用 scratch arena）。
+    pub fn resizeImageAlloc(self: *const Context, out_alloc: std.mem.Allocator, src: *const vision.RgbaImage, w: u32, h: u32) CtxError!vision.RgbaImage {
         const api = opencv_shim.load(self.deps.io, self.deps.allocator, null) catch return error.OpenCvUnavailable;
-        return opencv_shim.resizeRgba(api, self.deps.allocator, src, w, h) catch |err| switch (err) {
+        return opencv_shim.resizeRgba(api, out_alloc, src, w, h) catch |err| switch (err) {
             error.OutOfMemory => error.OutOfMemory,
             else => error.OpenCvFailed,
         };
@@ -1838,8 +1843,13 @@ pub const Context = struct {
 
     /// OpenCV 矩形裁剪（运行时不回退纯 Zig）；直接加载 shim API，不触发整帧 RGB 转换。
     pub fn cropImage(self: *const Context, src: *const vision.RgbaImage, region: vision.Rect) CtxError!vision.RgbaImage {
+        return self.cropImageAlloc(self.deps.allocator, src, region);
+    }
+
+    /// 同 cropImage，但输出像素缓冲由 out_alloc 分配（适合批量处理复用 scratch arena）。
+    pub fn cropImageAlloc(self: *const Context, out_alloc: std.mem.Allocator, src: *const vision.RgbaImage, region: vision.Rect) CtxError!vision.RgbaImage {
         const api = opencv_shim.load(self.deps.io, self.deps.allocator, null) catch return error.OpenCvUnavailable;
-        return opencv_shim.cropRgba(api, self.deps.allocator, src, region) catch |err| switch (err) {
+        return opencv_shim.cropRgba(api, out_alloc, src, region) catch |err| switch (err) {
             error.OutOfMemory => error.OutOfMemory,
             else => error.OpenCvFailed,
         };

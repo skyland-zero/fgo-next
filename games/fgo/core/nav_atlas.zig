@@ -31,6 +31,10 @@ pub const Camera = struct {
     atlas: vision.RgbaImage,
     matcher: opencv_shim.Matcher,
     last_score: f64 = 1.0,
+    crop_buf: vision.RgbaImage = .{ .width = 0, .height = 0, .pix = &.{} },
+    small_buf: vision.RgbaImage = .{ .width = 0, .height = 0, .pix = &.{} },
+    tmpl_rgb: []u8 = &.{},
+    tmpl_mask: []u8 = &.{},
 
     pub fn init(
         alloc: std.mem.Allocator,
@@ -49,12 +53,17 @@ pub const Camera = struct {
         errdefer atlas.deinit(store.allocator);
         if (atlas.width == 0 or atlas.height == 0) return error.AtlasMissing;
         const api = opencv_shim.load(io, alloc, null) catch return error.MatcherUnavailable;
-        const matcher = opencv_shim.Matcher.init(alloc, api, &atlas, 4) catch
+        // 传 0 保留全局 ocv_set_threads(1)，禁止把进程全局 OpenCV 线程池永久抬到 4。
+        const matcher = opencv_shim.Matcher.init(alloc, api, &atlas, 0) catch
             return error.MatcherUnavailable;
         return .{ .alloc = alloc, .image_alloc = store.allocator, .atlas = atlas, .matcher = matcher };
     }
 
     pub fn deinit(self: *Camera) void {
+        if (self.tmpl_mask.len > 0) self.alloc.free(self.tmpl_mask);
+        if (self.tmpl_rgb.len > 0) self.alloc.free(self.tmpl_rgb);
+        self.small_buf.deinit(self.alloc);
+        self.crop_buf.deinit(self.alloc);
         self.matcher.deinit();
         self.atlas.deinit(self.image_alloc);
         self.* = undefined;
@@ -63,19 +72,55 @@ pub const Camera = struct {
     /// 在 atlas 上定位当前帧中心。score >= threshold 视为未命中（返回 null）。
     /// 调用方须保证 frame 是 1280×720 归一化帧（Context.refresh 已保证）。
     pub fn locate(self: *Camera, alloc: std.mem.Allocator, frame: *const vision.RgbaImage, threshold: f64) error{ OutOfMemory, OpenCvFailed }!?Located {
-        var crop = try vision.crop(alloc, frame, .{ .x = 200, .y = 200, .w = 880, .h = 320 });
-        defer crop.deinit(alloc);
-        if (crop.width == 0 or crop.height == 0) return null;
+        _ = alloc;
+        const cw: u32 = 880;
+        const ch: u32 = 320;
+        const rx: i32 = 200;
+        const ry: i32 = 200;
+        if (frame.width < @as(u32, @intCast(rx)) + cw or frame.height < @as(u32, @intCast(ry)) + ch) return null;
+        const crop_len = @as(usize, cw) * ch * 4;
+        if (self.crop_buf.pix.len != crop_len) {
+            self.crop_buf.deinit(self.alloc);
+            self.crop_buf = .{ .width = cw, .height = ch, .pix = try self.alloc.alloc(u8, crop_len) };
+        }
+        const src_stride = @as(usize, frame.width) * 4;
+        const dst_stride = @as(usize, cw) * 4;
+        var y: u32 = 0;
+        while (y < ch) : (y += 1) {
+            const soff = (@as(usize, @intCast(ry)) + y) * src_stride + @as(usize, @intCast(rx)) * 4;
+            const doff = @as(usize, y) * dst_stride;
+            @memcpy(self.crop_buf.pix[doff .. doff + dst_stride], frame.pix[soff .. soff + dst_stride]);
+        }
 
-        // 直接走 shim 的 INTER_CUBIC 缩放（不依赖全局 vision.resize_impl 是否已注入）。
-        var small = opencv_shim.resizeRgba(self.matcher.api, alloc, &crop, 264, 96) catch |err| switch (err) {
+        // 直接走 shim 的 INTER_CUBIC 缩放（复用 small_buf，不依赖全局 vision.resize_impl）。
+        opencv_shim.resizeRgbaInto(self.matcher.api, self.alloc, &self.crop_buf, 264, 96, &self.small_buf) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return error.OpenCvFailed,
         };
-        defer small.deinit(alloc);
 
-        var tmpl = try vision.templateFromImage(alloc, &small);
-        defer vision.deinitTemplate(alloc, &tmpl);
+        const n_px: usize = 264 * 96;
+        if (self.tmpl_rgb.len != n_px * 3) {
+            if (self.tmpl_rgb.len > 0) self.alloc.free(self.tmpl_rgb);
+            self.tmpl_rgb = try self.alloc.alloc(u8, n_px * 3);
+        }
+        if (self.tmpl_mask.len != n_px) {
+            if (self.tmpl_mask.len > 0) self.alloc.free(self.tmpl_mask);
+            self.tmpl_mask = try self.alloc.alloc(u8, n_px);
+        }
+        var i: usize = 0;
+        while (i < n_px) : (i += 1) {
+            self.tmpl_rgb[i * 3] = self.small_buf.pix[i * 4];
+            self.tmpl_rgb[i * 3 + 1] = self.small_buf.pix[i * 4 + 1];
+            self.tmpl_rgb[i * 3 + 2] = self.small_buf.pix[i * 4 + 2];
+            self.tmpl_mask[i] = if (self.small_buf.pix[i * 4 + 3] > 127) 1 else 0;
+        }
+        const tmpl = vision.Template{
+            .name = "atlas_cam",
+            .width = 264,
+            .height = 96,
+            .rgb = self.tmpl_rgb,
+            .mask = self.tmpl_mask,
+        };
 
         const r = self.matcher.match(&tmpl, .{
             .x = 0,

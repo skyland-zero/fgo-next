@@ -44,17 +44,16 @@ pub fn handle(eng: *engine_mod.Engine, body: *std.http.BodyWriter, last_event_id
 
     var last_write_ms: i64 = @intCast(@divTrunc(std.Io.Timestamp.now(eng.io, .awake).toNanoseconds(), 1_000_000));
     while (true) {
-        if (eng.waitEventAfter(cursor, alloc, 1000)) |maybe| {
+        const now_before_ms: i64 = @intCast(@divTrunc(std.Io.Timestamp.now(eng.io, .awake).toNanoseconds(), 1_000_000));
+        const rem_ms: i64 = @max(@as(i64, 1), 5000 - (now_before_ms - last_write_ms));
+        if (eng.waitEventAfterFiltered(cursor, alloc, @intCast(rem_ms), frames_enabled, true)) |maybe| {
             if (maybe) |ev| {
                 defer alloc.free(ev.data);
                 cursor = ev.id;
-                // 未显式订阅帧的 SSE 客户端只关心日志/状态，跳过 frame 事件时仍按时间检查心跳。
-                if (!(std.mem.eql(u8, ev.event, "frame") and !frames_enabled)) {
-                    try body.writer.print("id: {d}\nevent: {s}\ndata: {s}\n\n", .{ ev.id, ev.event, ev.data });
-                    try flushBoth(body);
-                    last_write_ms = @intCast(@divTrunc(std.Io.Timestamp.now(eng.io, .awake).toNanoseconds(), 1_000_000));
-                    continue;
-                }
+                try body.writer.print("id: {d}\nevent: {s}\ndata: {s}\n\n", .{ ev.id, ev.event, ev.data });
+                try flushBoth(body);
+                last_write_ms = @intCast(@divTrunc(std.Io.Timestamp.now(eng.io, .awake).toNanoseconds(), 1_000_000));
+                continue;
             }
         } else |_| {
             return;

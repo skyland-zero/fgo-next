@@ -296,9 +296,11 @@ fn tokenOk(req: *std.http.Server.Request, token: []const u8) bool {
 
 /// 把 DTO 序列化成一行 JSON 响应体（调用方 free）。
 fn dtoJson(alloc: std.mem.Allocator, value: anytype) ![]u8 {
-    const text = try std.json.Stringify.valueAlloc(alloc, value, .{});
-    defer alloc.free(text);
-    return std.fmt.allocPrint(alloc, "{s}\n", .{text});
+    var aw = std.Io.Writer.Allocating.init(alloc);
+    errdefer aw.deinit();
+    try std.json.Stringify.value(value, .{}, &aw.writer);
+    try aw.writer.writeByte('\n');
+    return aw.toOwnedSlice();
 }
 
 /// 扫码成功后把新应用凭证写进对应渠道配置：默认私聊扫码人，并加入白名单。
@@ -424,11 +426,14 @@ pub fn handleConnection(ctx: *ConnectionContext) void {
     var server = std.http.Server.init(&reader.interface, &writer.interface);
 
     const max_keep_alive_requests: usize = 256;
+    var req_arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer req_arena.deinit();
     var req_idx: usize = 0;
     while (req_idx < max_keep_alive_requests and server.reader.state == .ready) : (req_idx += 1) {
         var req = server.receiveHead() catch return;
         const allow_keep_alive = req.head.keep_alive and (req_idx + 1 < max_keep_alive_requests);
-        if (!handleRequest(ctx, &req, alloc, allow_keep_alive)) return;
+        _ = req_arena.reset(.{ .retain_with_limit = 64 * 1024 });
+        if (!handleRequest(ctx, &req, req_arena.allocator(), allow_keep_alive)) return;
     }
 }
 

@@ -70,6 +70,7 @@ pub const FnValidatorCheck = *const fn (*FlowValidator, [*]const u8, usize, [*:0
 pub const FnValidatorCompile = *const fn (*FlowValidator, [*]const u8, usize, [*:0]const u8, *?[*]u8, *usize, [*]u8, usize) callconv(.c) c_int;
 pub const FnBytesFree = *const fn (?[*]u8) callconv(.c) void;
 pub const FnValidatorFree = *const fn (?*FlowValidator) callconv(.c) void;
+pub const FnVmRunGc = *const fn (?*FlowVm) callconv(.c) void;
 
 pub const Api = struct {
     abi_version: FnAbiVersion,
@@ -89,6 +90,7 @@ pub const Api = struct {
     validator_compile: FnValidatorCompile,
     bytes_free: FnBytesFree,
     validator_free: FnValidatorFree,
+    vm_run_gc: ?FnVmRunGc = null,
 };
 
 var spin_lock: std.atomic.Value(u8) = .init(0);
@@ -121,6 +123,7 @@ fn tryLoad(allocator: std.mem.Allocator, lib_path: []const u8) ?Api {
     const p_vcompile = GetProcAddress(lib, "flow_bridge_validator_compile");
     const p_bfree = GetProcAddress(lib, "flow_bridge_bytes_free");
     const p_vfree = GetProcAddress(lib, "flow_bridge_validator_free");
+    const p_gc = GetProcAddress(lib, "flow_bridge_vm_run_gc");
     if (p_abi == 0 or p_new == 0 or p_free == 0 or p_reset == 0 or p_eval == 0 or
         p_eval_bc == 0 or p_run == 0 or p_resume == 0 or p_int == 0 or p_err == 0 or
         p_validate == 0 or p_hook == 0 or p_vnew == 0 or p_vcheck == 0 or
@@ -143,6 +146,7 @@ fn tryLoad(allocator: std.mem.Allocator, lib_path: []const u8) ?Api {
         .validator_compile = bindFn(FnValidatorCompile, p_vcompile),
         .bytes_free = bindFn(FnBytesFree, p_bfree),
         .validator_free = bindFn(FnValidatorFree, p_vfree),
+        .vm_run_gc = if (p_gc != 0) bindFn(FnVmRunGc, p_gc) else null,
     };
     if (api.abi_version() != expected_abi_version) return null;
     return api;

@@ -27,6 +27,32 @@ pub const task_meta = [_]fgo.flow_native_registry.TaskMeta{
     .{ .id = "fgo.mystic-code-ensure", .title = "自动切换御主服装", .description = "在队伍确认页核对并自动切换至指定御主服装 ID；argsJson {id:number}" },
 };
 
+var atlas_cache_mu: std.Io.Mutex = .init;
+var atlas_cache_part: u16 = 0;
+var atlas_cache_sub: u16 = 0;
+var atlas_cache_cam: ?core.nav_atlas.Camera = null;
+
+pub fn releaseAtlasCache(io: std.Io) void {
+    atlas_cache_mu.lockUncancelable(io);
+    defer atlas_cache_mu.unlock(io);
+    if (atlas_cache_cam) |*cam| {
+        cam.deinit();
+        atlas_cache_cam = null;
+    }
+}
+
+fn appendFmtJson(ctx: *fgo.context.Context, out: *std.ArrayList(u8), comptime fmt: []const u8, args: anytype) bool {
+    var buf: [256]u8 = undefined;
+    const s = std.fmt.bufPrint(&buf, fmt, args) catch {
+        const heap = std.fmt.allocPrint(ctx.deps.allocator, fmt, args) catch return false;
+        defer ctx.deps.allocator.free(heap);
+        out.appendSlice(ctx.deps.allocator, heap) catch return false;
+        return true;
+    };
+    out.appendSlice(ctx.deps.allocator, s) catch return false;
+    return true;
+}
+
 pub fn getTaskMeta() []const fgo.flow_native_registry.TaskMeta {
     return &task_meta;
 }
@@ -149,9 +175,7 @@ fn runLaunchAppQuery(ctx: *fgo.context.Context, args_json: []const u8, out: *std
     if (ctx.launchApp(pkg)) |_| {
         out.appendSlice(ctx.deps.allocator, "{\"ok\":true}") catch return false;
     } else |err| {
-        const msg = std.fmt.allocPrint(ctx.deps.allocator, "{{\"ok\":false,\"error\":\"{s}\"}}", .{@errorName(err)}) catch return false;
-        defer ctx.deps.allocator.free(msg);
-        out.appendSlice(ctx.deps.allocator, msg) catch return false;
+        return appendFmtJson(ctx, out, "{{\"ok\":false,\"error\":\"{s}\"}}", .{@errorName(err)});
     }
     return true;
 }
@@ -280,35 +304,42 @@ fn runAtlasLocateQuery(ctx: *fgo.context.Context, args_json: []const u8, out: *s
         ctx.log("error", "fgo.atlas-locate: 当前无帧");
         return false;
     };
-    var cam = core.nav_atlas.Camera.init(ctx.deps.allocator, ctx.deps.io, store, part, sub) catch |err| {
-        ctx.techLogf("warn", "fgo.atlas-locate: Camera.init({d}-{d}) 失败: {s}", .{ part, sub, @errorName(err) });
-        const json = std.fmt.allocPrint(ctx.deps.allocator, "{{\"found\":false,\"score\":1.0,\"coord_w\":0,\"coord_h\":0,\"error\":\"{s}\"}}", .{@errorName(err)}) catch return false;
-        defer ctx.deps.allocator.free(json);
-        out.appendSlice(ctx.deps.allocator, json) catch return false;
-        return true;
-    };
-    defer cam.deinit();
+    atlas_cache_mu.lockUncancelable(ctx.deps.io);
+    defer atlas_cache_mu.unlock(ctx.deps.io);
+    if (atlas_cache_cam == null or atlas_cache_part != part or atlas_cache_sub != sub) {
+        if (atlas_cache_cam) |*old| {
+            old.deinit();
+            atlas_cache_cam = null;
+        }
+        const cam_new = core.nav_atlas.Camera.init(ctx.deps.allocator, ctx.deps.io, store, part, sub) catch |err| {
+            ctx.techLogf("warn", "fgo.atlas-locate: Camera.init({d}-{d}) 失败: {s}", .{ part, sub, @errorName(err) });
+            return appendFmtJson(ctx, out, "{{\"found\":false,\"score\":1.0,\"coord_w\":0,\"coord_h\":0,\"error\":\"{s}\"}}", .{@errorName(err)});
+        };
+        atlas_cache_cam = cam_new;
+        atlas_cache_part = part;
+        atlas_cache_sub = sub;
+    }
+    const cam = &atlas_cache_cam.?;
     const coord_w: u32 = @intFromFloat(@as(f64, @floatFromInt(cam.atlas.width)) / core.nav_atlas.screen_scale + 0.5);
     const coord_h: u32 = @intFromFloat(@as(f64, @floatFromInt(cam.atlas.height)) / core.nav_atlas.screen_scale + 0.5);
     const loc = cam.locate(ctx.deps.allocator, frame, threshold) catch |err| {
         ctx.techLogf("warn", "fgo.atlas-locate: locate 失败: {s}", .{@errorName(err)});
         return false;
     };
-    const json = if (loc) |hit|
-        std.fmt.allocPrint(
-            ctx.deps.allocator,
+    return if (loc) |hit|
+        appendFmtJson(
+            ctx,
+            out,
             "{{\"found\":true,\"score\":{d:.4},\"x\":{d:.1},\"y\":{d:.1},\"coord_w\":{d},\"coord_h\":{d}}}",
             .{ hit.score, hit.x, hit.y, coord_w, coord_h },
-        ) catch return false
+        )
     else
-        std.fmt.allocPrint(
-            ctx.deps.allocator,
+        appendFmtJson(
+            ctx,
+            out,
             "{{\"found\":false,\"score\":{d:.4},\"coord_w\":{d},\"coord_h\":{d}}}",
             .{ cam.last_score, coord_w, coord_h },
-        ) catch return false;
-    defer ctx.deps.allocator.free(json);
-    out.appendSlice(ctx.deps.allocator, json) catch return false;
-    return true;
+        );
 }
 
 fn runNavQuery(ctx: *fgo.context.Context, args_json: []const u8, out: *std.ArrayList(u8)) bool {
@@ -460,10 +491,7 @@ fn runBrightCountQuery(ctx: *fgo.context.Context, args_json: []const u8, out: *s
             if (img.pix[idx] >= min_r and img.pix[idx + 1] >= min_g and img.pix[idx + 2] >= min_b) count += 1;
         }
     }
-    const json = std.fmt.allocPrint(ctx.deps.allocator, "{{\"ok\":true,\"count\":{d},\"width\":{d},\"height\":{d}}}", .{ count, img.width, img.height }) catch return false;
-    defer ctx.deps.allocator.free(json);
-    out.appendSlice(ctx.deps.allocator, json) catch return false;
-    return true;
+    return appendFmtJson(ctx, out, "{{\"ok\":true,\"count\":{d},\"width\":{d},\"height\":{d}}}", .{ count, img.width, img.height });
 }
 
 fn runEquipLocateQuery(ctx: *fgo.context.Context, args_json: []const u8, out: *std.ArrayList(u8)) bool {
@@ -582,14 +610,12 @@ fn runFormationCacheQuery(ctx: *fgo.context.Context, args_json: []const u8, out:
     defer detect.deinit();
     core.support.cacheFormation(ctx, &detect);
     const tc = core.team.cache(ctx);
-    const json = std.fmt.allocPrint(
-        ctx.deps.allocator,
+    return appendFmtJson(
+        ctx,
+        out,
         "{{\"ok\":true,\"valid\":{},\"mystic_code_id\":{d},\"primary_color\":{d},\"need\":\"{s}\"}}",
         .{ tc.valid, tc.mystic_code_id, tc.primary_color, @tagName(tc.need) },
-    ) catch return false;
-    defer ctx.deps.allocator.free(json);
-    out.appendSlice(ctx.deps.allocator, json) catch return false;
-    return true;
+    );
 }
 
 fn runMysticCodeEnsureQuery(ctx: *fgo.context.Context, args_json: []const u8, out: *std.ArrayList(u8)) bool {
@@ -611,14 +637,12 @@ fn runMysticCodeEnsureQuery(ctx: *fgo.context.Context, args_json: []const u8, ou
     var detect = core.detect.Detect.init(ctx);
     defer detect.deinit();
     const ok = core.mystic_code.ensureEquipped(ctx, &detect, target_id);
-    const json = std.fmt.allocPrint(
-        ctx.deps.allocator,
+    return appendFmtJson(
+        ctx,
+        out,
         "{{\"ok\":{},\"target_id\":{d}}}",
         .{ ok, target_id },
-    ) catch return false;
-    defer ctx.deps.allocator.free(json);
-    out.appendSlice(ctx.deps.allocator, json) catch return false;
-    return true;
+    );
 }
 
 fn ignoreProgress(_: *anyopaque, _: []const u8, _: i64) void {}

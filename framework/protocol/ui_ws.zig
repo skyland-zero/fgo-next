@@ -77,6 +77,9 @@ fn sendResultRaw(session: *Session, id: i64, raw_json: []const u8) void {
 
 fn sendFrame(session: *Session) bool {
     if (!session.frames_enabled.load(.acquire)) return false;
+    // 先无分配比对 seq，避免重连/重复 frame 事件白拷整张 50-250KB JPEG。
+    const latest_seq = session.engine.latestFrameSeq();
+    if (latest_seq == 0 or latest_seq == session.last_frame_seq.load(.monotonic)) return false;
     var seq: u64 = 0;
     const jpg = session.engine.latestFrameCopy(&seq) orelse return false;
     defer session.engine.allocator.free(jpg);
@@ -95,9 +98,8 @@ fn sendFrame(session: *Session) bool {
     return true;
 }
 
-fn sendEvent(session: *Session, seq: u64, event: []const u8, data: []const u8) bool {
-    var aw = std.Io.Writer.Allocating.init(alloc);
-    defer aw.deinit();
+fn sendEventWithBuf(session: *Session, aw: *std.Io.Writer.Allocating, seq: u64, event: []const u8, data: []const u8) bool {
+    aw.clearRetainingCapacity();
     const w = &aw.writer;
     w.print("{{\"v\":1,\"type\":\"event\",\"seq\":{d},\"event\":\"", .{seq}) catch return false;
     api.writeJsonStringContent(w, event) catch return false;
@@ -112,8 +114,8 @@ fn sendEvent(session: *Session, seq: u64, event: []const u8, data: []const u8) b
 }
 
 fn sendHello(session: *Session, last_seq: u64) void {
-    const out = std.fmt.allocPrint(alloc, "{{\"v\":1,\"type\":\"hello\",\"protocol\":{d},\"server\":\"automation\",\"seq\":{d}}}", .{ api.protocol_version, last_seq }) catch return;
-    defer alloc.free(out);
+    var buf: [128]u8 = undefined;
+    const out = std.fmt.bufPrint(&buf, "{{\"v\":1,\"type\":\"hello\",\"protocol\":{d},\"server\":\"automation\",\"seq\":{d}}}", .{ api.protocol_version, last_seq }) catch return;
     _ = sendText(session, out);
 }
 
@@ -138,17 +140,21 @@ fn sendSnapshot(session: *Session, last_seq: u64) void {
 fn eventLoop(session: *Session, start_seq: u64) void {
     var cursor = start_seq;
     var last_heartbeat = nowMs(session.engine.io);
+    var aw = std.Io.Writer.Allocating.init(alloc);
+    defer aw.deinit();
     while (!session.stop.load(.acquire)) {
-        if (session.engine.waitEventAfter(cursor, alloc, 1000)) |maybe| {
+        const now_before = nowMs(session.engine.io);
+        const rem_ms: i64 = @max(@as(i64, 1), 5000 - (now_before - last_heartbeat));
+        const want_frames = session.frames_enabled.load(.acquire);
+        const want_logs = session.logs_enabled.load(.acquire);
+        if (session.engine.waitEventAfterFiltered(cursor, alloc, @intCast(rem_ms), want_frames, want_logs)) |maybe| {
             if (maybe) |ev| {
                 defer alloc.free(ev.data);
                 var sent = false;
                 if (std.mem.eql(u8, ev.event, "frame")) {
                     if (session.frames_enabled.load(.acquire)) sent = sendFrame(session);
-                } else if (std.mem.eql(u8, ev.event, "log")) {
-                    if (session.logs_enabled.load(.acquire)) sent = sendEvent(session, ev.id, ev.event, ev.data);
                 } else {
-                    sent = sendEvent(session, ev.id, ev.event, ev.data);
+                    sent = sendEventWithBuf(session, &aw, ev.id, ev.event, ev.data);
                 }
                 cursor = ev.id;
                 if (sent) {

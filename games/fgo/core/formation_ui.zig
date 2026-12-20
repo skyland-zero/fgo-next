@@ -332,17 +332,18 @@ pub fn applyEquipFilter(ctx: *context.Context, rarity: i32, filter_tag: []const 
         ctx.logf("warn", "礼装星级 {d} 无可用筛选模板，放弃筛选", .{rarity});
         return false;
     }
+    const filter_bar_roi = Rect{ .x = 0, .y = 590, .w = 1280, .h = 100 };
     var opened = false;
     for (0..2) |_| {
         if (!refreshOk(ctx)) return false;
-        if (ctx.matchInfoQuiet("inventory/filter_reset", full, filter_th).hit.found) {
+        if (ctx.matchInfoQuiet("inventory/filter_reset", filter_bar_roi, filter_th).hit.found) {
             opened = true;
             break;
         }
         tapRect(ctx, filter_toggle, "打开礼装筛选");
         _ = ctx.sleepMs(1000);
         if (!refreshOk(ctx)) return false;
-        if (ctx.matchInfoQuiet("inventory/filter_reset", full, filter_th).hit.found) {
+        if (ctx.matchInfoQuiet("inventory/filter_reset", filter_bar_roi, filter_th).hit.found) {
             opened = true;
             break;
         }
@@ -669,34 +670,33 @@ const NamedFeat = struct {
 
 const FeatList = struct {
     allocator: std.mem.Allocator,
+    arena: std.heap.ArenaAllocator,
     items: std.ArrayList(NamedFeat) = .empty,
 
     fn init(allocator: std.mem.Allocator) FeatList {
-        return .{ .allocator = allocator };
+        return .{
+            .allocator = allocator,
+            .arena = std.heap.ArenaAllocator.init(std.heap.page_allocator),
+        };
     }
 
     fn deinit(self: *FeatList) void {
-        for (self.items.items) |e| self.allocator.free(e.feat);
         self.items.deinit(self.allocator);
+        self.arena.deinit();
     }
 
     fn addStems(self: *FeatList, ctx: *context.Context, prefix: []const u8, id: []const u8, images_raw: []const u8) usize {
-        const alloc = self.allocator;
+        const pa = self.arena.allocator();
+        var name_buf: [128]u8 = undefined;
         var added: usize = 0;
         var it = std.mem.splitScalar(u8, images_raw, ',');
         while (it.next()) |stem| {
             if (stem.len == 0) continue;
-            const name = std.fmt.allocPrint(alloc, "{s}{s}", .{ prefix, stem }) catch continue;
-            defer alloc.free(name);
-            const feat = alloc.alloc(f32, equip_face.feature_len) catch continue;
-            if (equip_face.templateFeature(ctx, alloc, name, feat)) {
-                self.items.append(alloc, .{ .id = id, .feat = feat }) catch {
-                    alloc.free(feat);
-                    continue;
-                };
+            const name = std.fmt.bufPrint(&name_buf, "{s}{s}", .{ prefix, stem }) catch continue;
+            const feat = pa.alloc(f32, equip_face.feature_len) catch continue;
+            if (equip_face.templateFeature(ctx, self.allocator, name, feat)) {
+                self.items.append(self.allocator, .{ .id = id, .feat = feat }) catch continue;
                 added += 1;
-            } else {
-                alloc.free(feat);
             }
         }
         return added;
@@ -942,6 +942,16 @@ const ImportFeatCache = struct {
 
 var import_cache_lock = std.atomic.Value(u8).init(0);
 var import_cache: ImportFeatCache = .{};
+
+/// 任务结束后释放编队导入特征缓存，降低空闲常驻内存。
+pub fn releaseImportCache() void {
+    while (import_cache_lock.cmpxchgWeak(0, 1, .acquire, .monotonic) != null) std.atomic.spinLoopHint();
+    defer import_cache_lock.store(0, .release);
+    if (!import_cache.inited) return;
+    import_cache.serv.deinit();
+    import_cache.equip.deinit();
+    import_cache = .{};
+}
 
 fn invSignature(inv: *const formations.Inventory) u64 {
     var h: u64 = 14695981039346656037;

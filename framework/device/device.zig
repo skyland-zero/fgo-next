@@ -37,6 +37,8 @@ pub const VTable = struct {
     text: *const fn (*anyopaque, []const u8) CallError!void,
     launch_app: *const fn (*anyopaque, []const u8) CallError!void,
     stop_app: *const fn (*anyopaque, []const u8) CallError!void,
+    /// 可选：任务结束/空闲时释放设备内部可重建大缓冲（如 ADB 解压暂存缓冲）。
+    trim_buffers: ?*const fn (*anyopaque) void = null,
 };
 
 pub const Device = struct {
@@ -54,6 +56,10 @@ pub const Device = struct {
             return true;
         }
         return false;
+    }
+
+    pub fn trimBuffers(self: Device) void {
+        if (self.vtable.trim_buffers) |f| f(self.ptr);
     }
 
     pub fn supportsRawScreenshot(self: Device) bool {

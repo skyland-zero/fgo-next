@@ -140,6 +140,8 @@ pub const Hub = struct {
     queue: std.ArrayList(OwnedMessage) = .empty,
     queue_head: usize = 0,
     channels: std.ArrayList(Channel) = .empty,
+    /// 当前启用渠道数（无锁快路径：0 渠道时 publish 直接跳过 5 次 dupe，workerLoop 可无限休眠）。
+    channel_count: std.atomic.Value(usize) = .init(0),
     thread: ?std.Thread = null,
     stop: std.atomic.Value(bool) = .init(false),
 
@@ -276,9 +278,11 @@ pub const Hub = struct {
         self.mutex.lockUncancelable(self.io);
         const old_channels = self.channels;
         self.channels = next_channels;
+        self.channel_count.store(self.channels.items.len, .release);
         const old_raw = self.config_raw;
         self.config_raw = next_raw;
         self.setLastErrorLocked(err_msg);
+        self.cond.signal(self.io);
         self.mutex.unlock(self.io);
 
         // 防止 errdefer 在 swap 成功后误释放旧列表。
@@ -314,9 +318,11 @@ pub const Hub = struct {
             c.last_error = "";
         }
         parsed.value.channels = channels.items;
-        const text = try std.json.Stringify.valueAlloc(alloc, parsed.value, .{});
-        defer alloc.free(text);
-        return std.fmt.allocPrint(alloc, "{s}\n", .{text});
+        var aw = std.Io.Writer.Allocating.init(alloc);
+        errdefer aw.deinit();
+        try std.json.Stringify.value(parsed.value, .{}, &aw.writer);
+        try aw.writer.writeByte('\n');
+        return aw.toOwnedSlice();
     }
 
     /// POST /api/notify/config：校验 → 合并旧 Secret（留空=不修改）→ 落盘 → 重建渠道。
@@ -453,15 +459,18 @@ pub const Hub = struct {
             .channels = channels.items,
             .last_error = last_err_dup,
         };
-        const text = try std.json.Stringify.valueAlloc(alloc, status, .{});
-        defer alloc.free(text);
-        return std.fmt.allocPrint(alloc, "{s}\n", .{text});
+        var aw = std.Io.Writer.Allocating.init(alloc);
+        errdefer aw.deinit();
+        try std.json.Stringify.value(status, .{}, &aw.writer);
+        try aw.writer.writeByte('\n');
+        return aw.toOwnedSlice();
     }
 
     // ------------------------------------------------------------ 投递
 
     /// 入队一条通知：非阻塞、OOM 静默丢弃（绝不影响任务线程）。
     pub fn publish(self: *Hub, msg: Message) void {
+        if (self.channel_count.load(.acquire) == 0) return;
         const kind = self.allocator.dupe(u8, msg.kind) catch return;
         errdefer self.allocator.free(kind);
         const label = self.allocator.dupe(u8, msg.label) catch {
@@ -513,7 +522,12 @@ pub const Hub = struct {
             {
                 self.mutex.lockUncancelable(self.io);
                 if (self.queue.items.len <= self.queue_head and !self.stop.load(.acquire)) {
-                    self.cond.waitTimeout(self.io, &self.mutex, tick_timeout) catch {};
+                    if (self.channel_count.load(.acquire) == 0) {
+                        // 无启用渠道时彻底休眠，等待 applyConfig/publish/deinit 唤醒（0 Hz）。
+                        self.cond.waitUncancelable(self.io, &self.mutex);
+                    } else {
+                        self.cond.waitTimeout(self.io, &self.mutex, tick_timeout) catch {};
+                    }
                 }
                 if (self.queue.items.len > self.queue_head) {
                     msg_opt = self.queue.items[self.queue_head];
