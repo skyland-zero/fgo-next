@@ -54,7 +54,7 @@ export interface OcrLine {
 export type LogLevel = "debug" | "info" | "warn" | "error";
 
 export type NativeTaskId =
-  | "fgo.login"  | "fgo.daily-fp"  | "fgo.battle-once"  | "fgo.quest-battle"  | "fgo.servant-locate"  | "fgo.servant-verify"  | "fgo.servant-info"  | "fgo.atlas-locate"  | "fgo.nav-query"  | "fgo.collection-page-scan"  | "fgo.stock-sidebar-read";
+  | "fgo.login"  | "fgo.battle-once"  | "fgo.quest-battle"  | "fgo.servant-locate"  | "fgo.servant-verify"  | "fgo.servant-info"  | "fgo.atlas-locate"  | "fgo.nav-query"  | "fgo.collection-page-scan"  | "fgo.stock-sidebar-read"  | "fgo.bright-count"  | "fgo.equip-locate"  | "fgo.formation-read-slots";
 
 export interface FlowContext {
   readonly runId: number;
@@ -132,14 +132,16 @@ export interface FlowHooks {
 
 export const nativeTasks: readonly { id: NativeTaskId; title: string; description: string }[] = [
   { id: "fgo.login", title: "登录", description: "启动游戏并推进公告/更新到主界面；argsJson 可选 {pkg,timeout_ms}" },
-  { id: "fgo.daily-fp", title: "每日免费友情池", description: "执行每日免费友情池抽卡（复用 task_daily.runFp）" },
   { id: "fgo.battle-once", title: "单场战斗", description: "从当前战斗界面打完一场（复用 task_farm.fightOnceFull）；每回合开始前调用流程 hooks.onTurn，argsJson 可选 {strategy,max_turns,profile}" },
   { id: "fgo.quest-battle", title: "关卡编队战斗", description: "从当前画面完成 AP/苹果、助战、编队、开战并执行 Zig 自动战斗，战斗结束到达结算画面立即返回（不结算）；argsJson 兼容 farm/interlude 选项，可带 quest_title 用于 TS 策略匹配" },
   { id: "fgo.servant-locate", title: "头像定位（只读查询）", description: "在从者选择列表当前帧按头像眼部特征定位目标从者；argsJson {servant_id, banned?:[{x,y}], layout?:\"enhance\"|\"formation\"}；返回 JSON {found,score,second,margin,stem,region,center,rect,rows_detected,hitId?}；不点击不改状态" },
-  { id: "fgo.servant-verify", title: "核验已选从者（只读查询）", description: "核验强化页当前已选从者就是目标：已选（无+框）、等级可读、HP/ATK 与数值表某级一致；argsJson {servant_id}；返回 JSON {ok,level,level_ok,plus_present,stats_ok,expected_hp?,expected_atk?}；不点击不改状态" },
+  { id: "fgo.servant-verify", title: "核验已选从者（只读查询）", description: "核验强化/技能页当前已选从者就是目标；argsJson {servant_id,mode?:\"enhance\"|\"skill\",reuse_frame?:bool}；返回 JSON {ok,plus_present,stats_ok,...}；不点击不改状态" },
   { id: "fgo.servant-info", title: "从者图鉴数据（只读查询）", description: "按图鉴 id 返回从者静态数据；argsJson {servant_id}；返回 JSON {id,name,class,rarity}" },
   { id: "fgo.atlas-locate", title: "章节地图相机定位（只读查询）", description: "裁剪当前帧中心 880×320 缩放到 0.3× 后在 map/atlas/<atlas>.png 内定位相机；argsJson {atlas:\"1-0\",threshold?:0.5}；返回 JSON {found,score,x?,y?,coord_w,coord_h}；不点击不改状态" },
   { id: "fgo.nav-query", title: "国服导航离线表查询（只读查询）", description: "查询由 Atlas Academy CN 生成的 world_nav.fnav（FNAV v2，懒加载+热更新）；argsJson {op:\"stats\"|\"list_wars\"|\"war\"|\"spot\"|\"find_spots\"|\"quest\", ...}；返回 <64KB JSON" },
   { id: "fgo.collection-page-scan", title: "背包页面扫描（只读查询）", description: "对当前帧小图标 8/7 列网格逐格反查，或单格核验：argsJson {kind:\"servants\"|\"equips\",layout?:\"inventory8\"|\"archive7\",reuse_frame?:bool,verify?:{id,cx,cy}}；返回 JSON {found,kind,error?,origins?,hits:[...]} 或 {found,kind,mode:\"verify\",matched,...}；不点击不改状态" },
   { id: "fgo.stock-sidebar-read", title: "所持栏位矩阵读数（只读查询）", description: "读取从者强化选择页右侧「所持栏位」当前页签（经验值/ATK芙芙/HP芙芙）的 8×5 数量矩阵；argsJson {reuse_frame?:bool}；暗态 0 与空格零 OCR，白字黑描边非零格隔离放大后 OCR；返回 JSON {ok,tab?,total,nonzero_cells,ocr_cells,unreadable,rows}；不点击不改状态" },
+  { id: "fgo.bright-count", title: "亮像素计数（只读查询）", description: "统计 ROI 内满足 r>=min_r && g>=min_g && b>=min_b 的像素数（用于奖池按钮亮态门控）；argsJson {roi:{x,y,w,h},min_r?:218,min_g?:218,min_b?:218,reuse_frame?:bool}；返回 JSON {ok,count,width,height}；不点击不改状态" },
+  { id: "fgo.equip-locate", title: "礼装列表定位（只读查询）", description: "在 8 列最密礼装选择列表当前帧按 EquipFaces/list 彩色余弦定位目标礼装；argsJson {equip_id,threshold?:0.82,reuse_frame?:bool}；返回 JSON {found,equip_id,score,second,center,rect,hitId?}；不点击不改状态" },
+  { id: "fgo.formation-read-slots", title: "编队槽位识别（只读查询）", description: "识别当前帧编队 6 槽位的空槽状态及库存过滤后的从者/礼装 ID；argsJson {reuse_frame?:bool,include_equips?:bool,slot_empty_only?:bool}；不点击不改状态" },
 ];

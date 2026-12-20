@@ -419,6 +419,144 @@ const equip_scan_y_max: i32 = 678;
 const equip_scan_y_step: i32 = 2;
 const equip_scan_threshold: f32 = 0.82;
 
+const EquipBandHit = struct {
+    found: bool = false,
+    score: f32 = -2.0,
+    second: f32 = -2.0,
+    x: i32 = 0,
+    y: i32 = 0,
+    tx: i32 = 0,
+    ty: i32 = 0,
+};
+
+fn scanEquipBand(fimg: *const vision.RgbaImage, feats: []const []f32, scratch: []f32, threshold: f32) EquipBandHit {
+    var best_score: f32 = -2.0;
+    var second_score: f32 = -2.0;
+    var best_x: i32 = 0;
+    var best_y: i32 = 0;
+    var y: i32 = equip_scan_y_min;
+    while (y <= equip_scan_y_max) : (y += equip_scan_y_step) {
+        for (0..equip_scan_cols) |col| {
+            const x: i32 = equip_scan_x0 + equip_scan_pitch * @as(i32, @intCast(col));
+            if (!equip_face.fillFeatureRect(
+                fimg,
+                @floatFromInt(x),
+                @floatFromInt(y),
+                @floatFromInt(equip_scan_w),
+                @floatFromInt(equip_scan_h),
+                scratch,
+            )) continue;
+            var cell_best: f32 = -2.0;
+            for (feats) |feat| {
+                const c = equip_face.cosine(scratch, feat);
+                if (c > cell_best) cell_best = c;
+            }
+            const same_cluster = (x == best_x and @abs(y - best_y) <= 30);
+            if (cell_best > best_score) {
+                if (!same_cluster and best_score > -1.5) second_score = best_score;
+                best_score = cell_best;
+                best_x = x;
+                best_y = y;
+            } else if (cell_best > second_score and !same_cluster) {
+                second_score = cell_best;
+            }
+        }
+    }
+    // 粗扫(2px)后逐像素精化 y，拿真实峰值。
+    if (best_score >= 0.60) {
+        var ry: i32 = @max(equip_scan_y_min, best_y - 2);
+        const ry_end: i32 = @min(equip_scan_y_max, best_y + 2);
+        while (ry <= ry_end) : (ry += 1) {
+            if (!equip_face.fillFeatureRect(
+                fimg,
+                @floatFromInt(best_x),
+                @floatFromInt(ry),
+                @floatFromInt(equip_scan_w),
+                @floatFromInt(equip_scan_h),
+                scratch,
+            )) continue;
+            for (feats) |feat| {
+                const c = equip_face.cosine(scratch, feat);
+                if (c > best_score) {
+                    best_score = c;
+                    best_y = ry;
+                }
+            }
+        }
+    }
+    return .{
+        .found = best_score >= threshold,
+        .score = best_score,
+        .second = second_score,
+        .x = best_x,
+        .y = best_y,
+        .tx = best_x + @divTrunc(equip_scan_w, 2),
+        .ty = best_y + @divTrunc(equip_scan_h, 2),
+    };
+}
+
+/// 礼装选择列表只读定位（供 TS 流程 bond_fill / formation 使用）。
+pub fn equipLocateQuery(ctx: *context.Context, equip_id: []const u8, threshold: f32, reuse_frame: bool, out: *std.ArrayList(u8)) bool {
+    _ = tables.getEquipList();
+    const row = tables.lookupEquipListById(equip_id) orelse {
+        ctx.logf("error", "fgo.equip-locate: 图鉴表中没有礼装 id {s}", .{equip_id});
+        return false;
+    };
+    const alloc = ctx.deps.allocator;
+    const max_variants = 8;
+    var feats: [max_variants][]f32 = undefined;
+    var nfeat: usize = 0;
+    var first_name: []u8 = &.{};
+    defer {
+        for (feats[0..nfeat]) |f| alloc.free(f);
+        if (first_name.len > 0) alloc.free(first_name);
+    }
+    var it = std.mem.splitScalar(u8, row.images_raw, ',');
+    while (it.next()) |stem| {
+        if (stem.len == 0 or nfeat >= max_variants) continue;
+        const name = std.fmt.allocPrint(alloc, "EquipFaces/list/{s}", .{stem}) catch continue;
+        const feat = alloc.alloc(f32, equip_face.feature_len) catch {
+            alloc.free(name);
+            continue;
+        };
+        if (equip_face.templateFeature(ctx, alloc, name, feat)) {
+            feats[nfeat] = feat;
+            nfeat += 1;
+            if (first_name.len == 0) first_name = name else alloc.free(name);
+        } else {
+            alloc.free(feat);
+            alloc.free(name);
+        }
+    }
+    if (nfeat == 0) {
+        const s = std.fmt.allocPrint(alloc, "{{\"found\":false,\"score\":-2.0,\"second\":-2.0,\"error\":\"no_templates\",\"equip_id\":\"{s}\"}}", .{equip_id}) catch return false;
+        defer alloc.free(s);
+        out.appendSlice(alloc, s) catch return false;
+        return true;
+    }
+    const scratch = alloc.alloc(f32, equip_face.feature_len) catch return false;
+    defer alloc.free(scratch);
+    if (!reuse_frame and !refreshOk(ctx)) return false;
+    const fimg = ctx.frame() orelse return false;
+    const hit = scanEquipBand(fimg, feats[0..nfeat], scratch, threshold);
+    const base_json = std.fmt.allocPrint(
+        alloc,
+        "{{\"found\":{},\"equip_id\":\"{s}\",\"score\":{d:.6},\"second\":{d:.6},\"center\":{{\"x\":{d},\"y\":{d}}},\"rect\":{{\"x\":{d},\"y\":{d},\"w\":{d},\"h\":{d}}}",
+        .{ hit.found, equip_id, hit.score, hit.second, hit.tx, hit.ty, hit.x, hit.y, equip_scan_w, equip_scan_h },
+    ) catch return false;
+    defer alloc.free(base_json);
+    out.appendSlice(alloc, base_json) catch return false;
+    if (hit.found) {
+        if (ctx.registerFlowHit(first_name, hit.score, hit.tx, hit.ty, equip_scan_w, equip_scan_h)) |hit_id| {
+            const extra = std.fmt.allocPrint(alloc, ",\"hitId\":{d}", .{hit_id}) catch return false;
+            defer alloc.free(extra);
+            out.appendSlice(alloc, extra) catch return false;
+        }
+    }
+    out.appendSlice(alloc, "}") catch return false;
+    return true;
+}
+
 /// 在概念礼装选择列表（已按 星级+类别 筛选）用彩带特征查找并点选目标礼装。
 fn chooseEquipFromList(ctx: *context.Context, images_raw: []const u8, max_swipes: usize) bool {
     if (!ensureListReady(ctx, false)) return false;
@@ -452,70 +590,15 @@ fn chooseEquipFromList(ctx: *context.Context, images_raw: []const u8, max_swipes
     while (swipes <= max_swipes and !ctx.isCancelled()) : (swipes += 1) {
         if (!refreshOk(ctx)) return false;
         const fimg = ctx.frame() orelse return false;
-        var best_score: f32 = -2.0;
-        var second_score: f32 = -2.0;
-        var best_x: i32 = 0;
-        var best_y: i32 = 0;
-        var y: i32 = equip_scan_y_min;
-        while (y <= equip_scan_y_max) : (y += equip_scan_y_step) {
-            for (0..equip_scan_cols) |col| {
-                const x: i32 = equip_scan_x0 + equip_scan_pitch * @as(i32, @intCast(col));
-                if (!equip_face.fillFeatureRect(
-                    fimg,
-                    @floatFromInt(x),
-                    @floatFromInt(y),
-                    @floatFromInt(equip_scan_w),
-                    @floatFromInt(equip_scan_h),
-                    scratch,
-                )) continue;
-                var cell_best: f32 = -2.0;
-                for (feats[0..nfeat]) |feat| {
-                    const c = equip_face.cosine(scratch, feat);
-                    if (c > cell_best) cell_best = c;
-                }
-                const same_cluster = (x == best_x and @abs(y - best_y) <= 30);
-                if (cell_best > best_score) {
-                    if (!same_cluster and best_score > -1.5) second_score = best_score;
-                    best_score = cell_best;
-                    best_x = x;
-                    best_y = y;
-                } else if (cell_best > second_score and !same_cluster) {
-                    second_score = cell_best;
-                }
-            }
-        }
-        // 粗扫(2px)后逐像素精化 y，拿真实峰值。
-        if (best_score >= 0.60) {
-            var ry: i32 = @max(equip_scan_y_min, best_y - 2);
-            const ry_end: i32 = @min(equip_scan_y_max, best_y + 2);
-            while (ry <= ry_end) : (ry += 1) {
-                if (!equip_face.fillFeatureRect(
-                    fimg,
-                    @floatFromInt(best_x),
-                    @floatFromInt(ry),
-                    @floatFromInt(equip_scan_w),
-                    @floatFromInt(equip_scan_h),
-                    scratch,
-                )) continue;
-                for (feats[0..nfeat]) |feat| {
-                    const c = equip_face.cosine(scratch, feat);
-                    if (c > best_score) {
-                        best_score = c;
-                        best_y = ry;
-                    }
-                }
-            }
-        }
-        if (best_score >= equip_scan_threshold) {
-            const tx = best_x + @divTrunc(equip_scan_w, 2);
-            const ty = best_y + @divTrunc(equip_scan_h, 2);
-            ctx.logf("info", "礼装列表特征命中 score={d:.3} second={d:.3} band=({d},{d}) center=({d},{d})", .{ best_score, second_score, best_x, best_y, tx, ty });
-            const n = vision.toNormalized(tx, ty);
+        const hit = scanEquipBand(fimg, feats[0..nfeat], scratch, equip_scan_threshold);
+        if (hit.found) {
+            ctx.logf("info", "礼装列表特征命中 score={d:.3} second={d:.3} band=({d},{d}) center=({d},{d})", .{ hit.score, hit.second, hit.x, hit.y, hit.tx, hit.ty });
+            const n = vision.toNormalized(hit.tx, hit.ty);
             ctx.tap(n.x, n.y) catch return false;
             _ = ctx.sleepMs(700);
             return true;
         }
-        ctx.logf("debug", "礼装列表特征未命中 best={d:.3} second={d:.3} band=({d},{d})", .{ best_score, second_score, best_x, best_y });
+        ctx.logf("debug", "礼装列表特征未命中 best={d:.3} second={d:.3} band=({d},{d})", .{ hit.score, hit.second, hit.x, hit.y });
         if (listThumbCenter(ctx)) |cy| {
             if (swipes > 0 and swipes % 20 == 0) {
                 ctx.logf("debug", "礼装列表扫描 第 {d} 步 thumb_y={d}", .{ swipes, cy });
@@ -843,133 +926,175 @@ fn detectSupportSlotOnPage(ctx: *context.Context) ?usize {
     return null;
 }
 
-/// 读取游戏内 10 个编队栏到 cfg_out（覆盖 slots；保留 configure 名称）。
-pub fn importFromGame(ctx: *context.Context, cfg_out: *formations.Config) bool {
+// 旧 importFromGame 已迁至 TS flow:formation_import（复用下方 formationReadSlotsQuery）。
+
+const ImportFeatCache = struct {
+    store_ptr: usize = 0,
+    epoch: u64 = 0,
+    inv_sig: u64 = 0,
+    serv_groups: usize = 0,
+    equip_groups: usize = 0,
+    equips_ready: bool = false,
+    serv: FeatList = undefined,
+    equip: FeatList = undefined,
+    inited: bool = false,
+};
+
+var import_cache_lock = std.atomic.Value(u8).init(0);
+var import_cache: ImportFeatCache = .{};
+
+fn invSignature(inv: *const formations.Inventory) u64 {
+    var h: u64 = 14695981039346656037;
+    h ^= @as(u64, @intFromBool(inv.servants_ready));
+    h *%= 1099511628211;
+    h ^= @as(u64, @intFromBool(inv.equips_ready));
+    h *%= 1099511628211;
+    var ssum: u64 = 0;
+    var sit = inv.servants.keyIterator();
+    while (sit.next()) |k| {
+        var kh: u64 = 2166136261;
+        for (k.*) |b| {
+            kh ^= b;
+            kh *%= 16777619;
+        }
+        ssum +%= kh;
+    }
+    var esum: u64 = 0;
+    var eit = inv.equips.keyIterator();
+    while (eit.next()) |k| {
+        var kh: u64 = 2166136261;
+        for (k.*) |b| {
+            kh ^= b;
+            kh *%= 16777619;
+        }
+        esum +%= kh;
+    }
+    h ^= ssum;
+    h *%= 1099511628211;
+    h ^= esum;
+    return h;
+}
+
+/// 编队当前帧 6 槽位只读识别查询（供 TS formation_import / bond_fill 复用）。
+/// args: {reuse_frame?:bool, include_equips?:bool, slot_empty_only?:bool}
+pub fn formationReadSlotsQuery(ctx: *context.Context, reuse_frame: bool, include_equips: bool, slot_empty_only: bool, out: *std.ArrayList(u8)) bool {
     const alloc = ctx.deps.allocator;
-    if (!refreshOk(ctx)) {
-        ctx.log("error", "读取编队：抓帧失败");
-        return false;
+    if (!reuse_frame and !refreshOk(ctx)) {
+        const s = "{\"ok\":false,\"error\":\"refresh_failed\"}";
+        out.appendSlice(alloc, s) catch return false;
+        return true;
     }
-    if (!onConfirmPage(ctx) and !onEditPage(ctx)) {
-        ctx.log("error", "读取编队需要停在游戏「队伍确认」或「编队编辑」页面（当前界面未识别），请打开编成界面后重试");
-        return false;
+    if (ctx.frame() == null) {
+        const s = "{\"ok\":false,\"error\":\"no_frame\"}";
+        out.appendSlice(alloc, s) catch return false;
+        return true;
     }
+    if (slot_empty_only) {
+        out.appendSlice(alloc, "{\"ok\":true,\"slot_empty_only\":true,\"slots\":[") catch return false;
+        for (0..formations.slot_count) |i| {
+            if (i > 0) out.appendSlice(alloc, ",") catch return false;
+            const s_empty = slotEmpty(ctx, servant_slots[i], 25, 6);
+            const e_empty = equipSlotEmpty(ctx, equip_slots[i]);
+            const item = std.fmt.allocPrint(alloc, "{{\"index\":{d},\"servant_empty\":{},\"equip_empty\":{}}}", .{ i, s_empty, e_empty }) catch return false;
+            defer alloc.free(item);
+            out.appendSlice(alloc, item) catch return false;
+        }
+        out.appendSlice(alloc, "]}") catch return false;
+        return true;
+    }
+    const store = ctx.deps.templates orelse {
+        out.appendSlice(alloc, "{\"ok\":false,\"error\":\"no_templates\"}") catch return false;
+        return true;
+    };
     var inv = formations.loadInventory(alloc, ctx.deps.io);
     defer inv.deinit();
     if (!inv.servants_ready) {
-        ctx.log("error", "读取编队需要本地从者库存（servant_inventory.json 且 scan_complete=true）；请先运行「构建从者库」");
-        return false;
+        out.appendSlice(alloc, "{\"ok\":false,\"error\":\"inventory_not_ready\"}") catch return false;
+        return true;
     }
-    if (!inv.equips_ready) {
-        ctx.log("warn", "本地礼装库存未就绪（servant_inventory_equips.json），本次读取仅识别从者，礼装留空");
-    }
-    const srows = tables.getServantList();
-    const erows = tables.getEquipList();
+    const sig = invSignature(&inv);
+    const store_ptr = @intFromPtr(store);
+    const ep = store.evictionEpoch();
+    while (import_cache_lock.cmpxchgWeak(0, 1, .acquire, .monotonic) != null) std.atomic.spinLoopHint();
+    defer import_cache_lock.store(0, .release);
 
-    var serv_feats = FeatList.init(alloc);
-    defer serv_feats.deinit();
-    var serv_groups: usize = 0;
-    for (srows) |*row| {
-        if (!inv.servants.contains(row.id)) continue;
-        if (serv_feats.addStems(ctx, "NarrowFigures/", row.id, row.images_raw) > 0) serv_groups += 1;
-    }
-    var equip_feats = FeatList.init(alloc);
-    defer equip_feats.deinit();
-    var equip_groups: usize = 0;
-    if (inv.equips_ready) {
-        for (erows) |*row| {
-            if (!inv.equips.contains(row.id)) continue;
-            if (equip_feats.addStems(ctx, "equipfaces_cn/", row.id, row.images_raw) > 0) equip_groups += 1;
+    if (!import_cache.inited or import_cache.store_ptr != store_ptr or import_cache.epoch != ep or import_cache.inv_sig != sig) {
+        if (import_cache.inited) {
+            import_cache.serv.deinit();
+            import_cache.equip.deinit();
         }
+        const cache_alloc = std.heap.smp_allocator;
+        import_cache.serv = FeatList.init(cache_alloc);
+        import_cache.equip = FeatList.init(cache_alloc);
+        import_cache.serv_groups = 0;
+        import_cache.equip_groups = 0;
+        const srows = tables.getServantList();
+        const erows = tables.getEquipList();
+        for (srows) |*row| {
+            if (!inv.servants.contains(row.id)) continue;
+            if (import_cache.serv.addStems(ctx, "NarrowFigures/", row.id, row.images_raw) > 0) import_cache.serv_groups += 1;
+        }
+        if (inv.equips_ready) {
+            for (erows) |*row| {
+                if (!inv.equips.contains(row.id)) continue;
+                if (import_cache.equip.addStems(ctx, "equipfaces_cn/", row.id, row.images_raw) > 0) import_cache.equip_groups += 1;
+            }
+        }
+        import_cache.store_ptr = store_ptr;
+        import_cache.epoch = ep;
+        import_cache.inv_sig = sig;
+        import_cache.equips_ready = inv.equips_ready;
+        import_cache.inited = true;
     }
-    ctx.logf("info", "读取编队候选特征：从者 {d} 组/{d} 模板、礼装 {d} 组/{d} 模板（库存过滤）", .{ serv_groups, serv_feats.items.items.len, equip_groups, equip_feats.items.items.len });
-    if (serv_groups == 0) {
-        ctx.log("error", "读取编队：库存中没有可匹配的从者模板，请检查库存文件");
-        return false;
+    if (import_cache.serv_groups == 0) {
+        out.appendSlice(alloc, "{\"ok\":false,\"error\":\"no_servant_templates\"}") catch return false;
+        return true;
     }
+    const header = std.fmt.allocPrint(
+        alloc,
+        "{{\"ok\":true,\"serv_groups\":{d},\"equip_groups\":{d},\"equips_ready\":{},\"slots\":[",
+        .{ import_cache.serv_groups, import_cache.equip_groups, import_cache.equips_ready },
+    ) catch return false;
+    defer alloc.free(header);
+    out.appendSlice(alloc, header) catch return false;
 
-    var detect = detect_mod.Detect.init(ctx);
-    defer detect.deinit();
-    var tmp: formations.Config = cfg_out.*;
-    var total_servants: usize = 0;
-    var total_equips: usize = 0;
-    var tabs_ok: usize = 0;
-
-    var slot: u8 = 1;
-    while (slot <= formations.formation_count) : (slot += 1) {
-        if (ctx.isCancelled()) return false;
-        if (!refreshOk(ctx)) return false;
-        if (!switchTabVerified(ctx, &detect, slot)) return false;
-        if (!refreshOk(ctx)) return false;
-        const f = tmp.get(slot) orelse return false;
-        const support_idx: ?usize = detectSupportSlotOnPage(ctx);
-        var tab_servants: usize = 0;
-        var tab_equips: usize = 0;
-        for (0..formations.slot_count) |i| {
-            var sl = formations.OwnedSlot{};
-            if (support_idx != null and support_idx.? == i) {
-                sl.support = true;
-                f.slots[i] = sl;
-                continue;
+    for (0..formations.slot_count) |i| {
+        if (i > 0) out.appendSlice(alloc, ",") catch return false;
+        const s_slot = servant_slots[i];
+        const e_slot = equip_slots[i];
+        const s_empty = slotEmpty(ctx, s_slot, 25, 6);
+        const e_empty = equipSlotEmpty(ctx, e_slot);
+        var s_id: []const u8 = "";
+        var s_sc: f32 = -1;
+        var s_sec: f32 = -1;
+        if (import_cache.serv.items.items.len > 0) {
+            const best = matchCropFeatures(ctx, servantFeatureCrop(s_slot), &import_cache.serv);
+            s_sc = best.score;
+            s_sec = best.second;
+            if (best.id.len > 0 and best.score >= slot_servant_feat_th and best.score - best.second >= slot_servant_feat_margin) {
+                s_id = best.id;
             }
-            // 空槽快速判定后仍尝试特征识别；阈值+margin 拒绝空槽与近似误认。
-            const s_slot = servant_slots[i];
-            var best_id: []const u8 = "";
-            if (serv_feats.items.items.len > 0) {
-                const best = matchCropFeatures(ctx, servantFeatureCrop(s_slot), &serv_feats);
-                if (best.id.len > 0 and best.score >= slot_servant_feat_th and best.score - best.second >= slot_servant_feat_margin) {
-                    best_id = best.id;
-                    ctx.techLogf("info", "读取编队栏 {d} 槽位 {d} 从者 {s} score={d:.3} second={d:.3}", .{ slot, i + 1, best.id, best.score, best.second });
-                } else if (best.id.len > 0) {
-                    ctx.techLogf("info", "读取编队栏 {d} 槽位 {d} 从者低置信 {s} score={d:.3} second={d:.3}，留空", .{ slot, i + 1, best.id, best.score, best.second });
-                }
-            }
-            if (best_id.len > 0) {
-                // 校验无重复从者（同名从者不能编入同队两个槽位）
-                var dup = false;
-                for (0..i) |j| {
-                    if (!f.slots[j].support and std.mem.eql(u8, f.slots[j].servant(), best_id)) {
-                        dup = true;
-                        break;
-                    }
-                }
-                if (!dup) {
-                    sl.setServant(best_id);
-                    tab_servants += 1;
-                }
-            } else if (!slotEmpty(ctx, s_slot, 25, 6)) {
-                ctx.logf("warn", "读取编队：编队 {d} 槽位 {d} 从者未能高置信识别，留空（不猜测）", .{ slot, i + 1 });
-            }
-            // 礼装（助战格跳过；空礼装/未就绪留空）
-            if (inv.equips_ready and equip_feats.items.items.len > 0) {
-                const e_slot = equip_slots[i];
-                const ebest = matchCropFeatures(ctx, equipFeatureCrop(e_slot), &equip_feats);
-                if (ebest.id.len > 0 and ebest.score >= slot_equip_feat_th and ebest.score - ebest.second >= slot_equip_feat_margin) {
-                    sl.setEquip(ebest.id);
-                    tab_equips += 1;
-                    ctx.techLogf("info", "读取编队栏 {d} 槽位 {d} 礼装 {s} score={d:.3} second={d:.3}", .{ slot, i + 1, ebest.id, ebest.score, ebest.second });
-                } else if (ebest.id.len > 0) {
-                    ctx.techLogf("info", "读取编队栏 {d} 槽位 {d} 礼装低置信 {s} score={d:.3} second={d:.3}，留空", .{ slot, i + 1, ebest.id, ebest.score, ebest.second });
-                }
-            }
-            f.slots[i] = sl;
         }
-        if (support_idx == null) {
-            // 未识别到助战位时不强行覆写第 3 格，保留真实读到的从者/礼装识别结果。
-            ctx.logf("warn", "编队栏 {d} 未识别到助战位，保留第 3 格原识别结果", .{slot});
+        var e_id: []const u8 = "";
+        var e_sc: f32 = -1;
+        var e_sec: f32 = -1;
+        if (include_equips and import_cache.equips_ready and import_cache.equip.items.items.len > 0) {
+            const ebest = matchCropFeatures(ctx, equipFeatureCrop(e_slot), &import_cache.equip);
+            e_sc = ebest.score;
+            e_sec = ebest.second;
+            if (ebest.id.len > 0 and ebest.score >= slot_equip_feat_th and ebest.score - ebest.second >= slot_equip_feat_margin) {
+                e_id = ebest.id;
+            }
         }
-        total_servants += tab_servants;
-        total_equips += tab_equips;
-        tabs_ok += 1;
-        ctx.logf("info", "读取游戏编队栏 {d}：从者 {d}、礼装 {d}（{s}）", .{ slot, tab_servants, tab_equips, if (support_idx != null) "含助战位" else "无可见助战位" });
+        const row_json = std.fmt.allocPrint(
+            alloc,
+            "{{\"index\":{d},\"servant_id\":\"{s}\",\"servant_score\":{d:.4},\"servant_second\":{d:.4},\"servant_empty\":{},\"equip_id\":\"{s}\",\"equip_score\":{d:.4},\"equip_second\":{d:.4},\"equip_empty\":{}}}",
+            .{ i, s_id, s_sc, s_sec, s_empty, e_id, e_sc, e_sec, e_empty },
+        ) catch return false;
+        defer alloc.free(row_json);
+        out.appendSlice(alloc, row_json) catch return false;
     }
-    if (tabs_ok != formations.formation_count) return false;
-    formations.validateConfig(&tmp) catch |err| {
-        ctx.logf("error", "读取编队结果校验失败（{s}），不保存", .{@errorName(err)});
-        return false;
-    };
-    cfg_out.* = tmp;
-    ctx.logf("info", "游戏编队读取完成：{d} 栏，共识别从者 {d}、礼装 {d}", .{ tabs_ok, total_servants, total_equips });
+    out.appendSlice(alloc, "]}") catch return false;
     return true;
 }
 

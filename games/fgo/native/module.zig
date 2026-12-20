@@ -11,16 +11,18 @@ const runtime_mod = @import("runtime.zig");
 
 pub const task_meta = [_]fgo.flow_native_registry.TaskMeta{
     .{ .id = "fgo.login", .title = "登录", .description = "启动游戏并推进公告/更新到主界面；argsJson 可选 {pkg,timeout_ms}" },
-    .{ .id = "fgo.daily-fp", .title = "每日免费友情池", .description = "执行每日免费友情池抽卡（复用 task_daily.runFp）" },
     .{ .id = "fgo.battle-once", .title = "单场战斗", .description = "从当前战斗界面打完一场（复用 task_farm.fightOnceFull）；每回合开始前调用流程 hooks.onTurn，argsJson 可选 {strategy,max_turns,profile}" },
     .{ .id = "fgo.quest-battle", .title = "关卡编队战斗", .description = "从当前画面完成 AP/苹果、助战、编队、开战并执行 Zig 自动战斗，战斗结束到达结算画面立即返回（不结算）；argsJson 兼容 farm/interlude 选项，可带 quest_title 用于 TS 策略匹配" },
     .{ .id = "fgo.servant-locate", .title = "头像定位（只读查询）", .description = "在从者选择列表当前帧按头像眼部特征定位目标从者；argsJson {servant_id, banned?:[{x,y}], layout?:\"enhance\"|\"formation\"}；返回 JSON {found,score,second,margin,stem,region,center,rect,rows_detected,hitId?}；不点击不改状态" },
-    .{ .id = "fgo.servant-verify", .title = "核验已选从者（只读查询）", .description = "核验强化页当前已选从者就是目标：已选（无+框）、等级可读、HP/ATK 与数值表某级一致；argsJson {servant_id}；返回 JSON {ok,level,level_ok,plus_present,stats_ok,expected_hp?,expected_atk?}；不点击不改状态" },
+    .{ .id = "fgo.servant-verify", .title = "核验已选从者（只读查询）", .description = "核验强化/技能页当前已选从者就是目标；argsJson {servant_id,mode?:\"enhance\"|\"skill\",reuse_frame?:bool}；返回 JSON {ok,plus_present,stats_ok,...}；不点击不改状态" },
     .{ .id = "fgo.servant-info", .title = "从者图鉴数据（只读查询）", .description = "按图鉴 id 返回从者静态数据；argsJson {servant_id}；返回 JSON {id,name,class,rarity}" },
     .{ .id = "fgo.atlas-locate", .title = "章节地图相机定位（只读查询）", .description = "裁剪当前帧中心 880×320 缩放到 0.3× 后在 map/atlas/<atlas>.png 内定位相机；argsJson {atlas:\"1-0\",threshold?:0.5}；返回 JSON {found,score,x?,y?,coord_w,coord_h}；不点击不改状态" },
     .{ .id = "fgo.nav-query", .title = "国服导航离线表查询（只读查询）", .description = "查询由 Atlas Academy CN 生成的 world_nav.fnav（FNAV v2，懒加载+热更新）；argsJson {op:\"stats\"|\"list_wars\"|\"war\"|\"spot\"|\"find_spots\"|\"quest\", ...}；返回 <64KB JSON" },
     .{ .id = "fgo.collection-page-scan", .title = "背包页面扫描（只读查询）", .description = "对当前帧小图标 8/7 列网格逐格反查，或单格核验：argsJson {kind:\"servants\"|\"equips\",layout?:\"inventory8\"|\"archive7\",reuse_frame?:bool,verify?:{id,cx,cy}}；返回 JSON {found,kind,error?,origins?,hits:[...]} 或 {found,kind,mode:\"verify\",matched,...}；不点击不改状态" },
     .{ .id = "fgo.stock-sidebar-read", .title = "所持栏位矩阵读数（只读查询）", .description = "读取从者强化选择页右侧「所持栏位」当前页签（经验值/ATK芙芙/HP芙芙）的 8×5 数量矩阵；argsJson {reuse_frame?:bool}；暗态 0 与空格零 OCR，白字黑描边非零格隔离放大后 OCR；返回 JSON {ok,tab?,total,nonzero_cells,ocr_cells,unreadable,rows}；不点击不改状态" },
+    .{ .id = "fgo.bright-count", .title = "亮像素计数（只读查询）", .description = "统计 ROI 内满足 r>=min_r && g>=min_g && b>=min_b 的像素数（用于奖池按钮亮态门控）；argsJson {roi:{x,y,w,h},min_r?:218,min_g?:218,min_b?:218,reuse_frame?:bool}；返回 JSON {ok,count,width,height}；不点击不改状态" },
+    .{ .id = "fgo.equip-locate", .title = "礼装列表定位（只读查询）", .description = "在 8 列最密礼装选择列表当前帧按 EquipFaces/list 彩色余弦定位目标礼装；argsJson {equip_id,threshold?:0.82,reuse_frame?:bool}；返回 JSON {found,equip_id,score,second,center,rect,hitId?}；不点击不改状态" },
+    .{ .id = "fgo.formation-read-slots", .title = "编队槽位识别（只读查询）", .description = "识别当前帧编队 6 槽位的空槽状态及库存过滤后的从者/礼装 ID；argsJson {reuse_frame?:bool,include_equips?:bool,slot_empty_only?:bool}；不点击不改状态" },
 };
 
 pub fn getTaskMeta() []const fgo.flow_native_registry.TaskMeta {
@@ -34,8 +36,8 @@ pub fn install(host: *fgo.GameHost) void {
 }
 
 pub fn register(host: *fgo.GameHost) void {
-    const handlers = [_]fgo.flow_native_registry.Handler{ runLogin, runDailyFp, runBattleOnce, runQuestBattle };
-    inline for (task_meta[0..4], handlers) |m, h| {
+    const handlers = [_]fgo.flow_native_registry.Handler{ runLogin, runBattleOnce, runQuestBattle };
+    inline for (task_meta[0..3], handlers) |m, h| {
         host.registerNativeTask(.{
             .id = m.id,
             .title = m.title,
@@ -44,46 +46,64 @@ pub fn register(host: *fgo.GameHost) void {
         });
     }
     host.registerNativeTask(.{
+        .id = task_meta[3].id,
+        .title = task_meta[3].title,
+        .description = task_meta[3].description,
+        .query = runServantLocateQuery,
+    });
+    host.registerNativeTask(.{
         .id = task_meta[4].id,
         .title = task_meta[4].title,
         .description = task_meta[4].description,
-        .query = runServantLocateQuery,
+        .query = runServantVerifyQuery,
     });
     host.registerNativeTask(.{
         .id = task_meta[5].id,
         .title = task_meta[5].title,
         .description = task_meta[5].description,
-        .query = runServantVerifyQuery,
+        .query = runServantInfoQuery,
     });
     host.registerNativeTask(.{
         .id = task_meta[6].id,
         .title = task_meta[6].title,
         .description = task_meta[6].description,
-        .query = runServantInfoQuery,
+        .query = runAtlasLocateQuery,
     });
     host.registerNativeTask(.{
         .id = task_meta[7].id,
         .title = task_meta[7].title,
         .description = task_meta[7].description,
-        .query = runAtlasLocateQuery,
+        .query = runNavQuery,
     });
     host.registerNativeTask(.{
         .id = task_meta[8].id,
         .title = task_meta[8].title,
         .description = task_meta[8].description,
-        .query = runNavQuery,
+        .query = runCollectionPageScanQuery,
     });
     host.registerNativeTask(.{
         .id = task_meta[9].id,
         .title = task_meta[9].title,
         .description = task_meta[9].description,
-        .query = runCollectionPageScanQuery,
+        .query = runStockSidebarReadQuery,
     });
     host.registerNativeTask(.{
         .id = task_meta[10].id,
         .title = task_meta[10].title,
         .description = task_meta[10].description,
-        .query = runStockSidebarReadQuery,
+        .query = runBrightCountQuery,
+    });
+    host.registerNativeTask(.{
+        .id = task_meta[11].id,
+        .title = task_meta[11].title,
+        .description = task_meta[11].description,
+        .query = runEquipLocateQuery,
+    });
+    host.registerNativeTask(.{
+        .id = task_meta[12].id,
+        .title = task_meta[12].title,
+        .description = task_meta[12].description,
+        .query = runFormationReadSlotsQuery,
     });
     tasks.register(host);
 }
@@ -176,6 +196,15 @@ fn runServantVerifyQuery(ctx: *fgo.context.Context, args_json: []const u8, out: 
         return false;
     };
     if (id_v != .string or id_v.string.len == 0) return false;
+    var skill_mode = false;
+    if (parsed.value.object.get("mode")) |mv| {
+        if (mv == .string and std.mem.eql(u8, mv.string, "skill")) skill_mode = true;
+    }
+    var reuse_frame = false;
+    if (parsed.value.object.get("reuse_frame")) |rv| {
+        if (rv == .bool) reuse_frame = rv.bool;
+    }
+    if (skill_mode) return core.task_enhance.servantVerifySkillQuery(ctx, id_v.string, reuse_frame, out);
     return core.task_enhance.servantVerifyQuery(ctx, id_v.string, out);
 }
 
@@ -361,9 +390,113 @@ fn runStockSidebarReadQuery(ctx: *fgo.context.Context, args_json: []const u8, ou
     return core.task_scan.stockSidebarReadQuery(ctx, reuse_frame, out);
 }
 
-fn runDailyFp(ctx: *fgo.context.Context, args_json: []const u8) bool {
-    _ = args_json;
-    return core.task_daily.runFp(ctx);
+fn jsonIntField(obj: std.json.ObjectMap, key: []const u8, fallback: i32) i32 {
+    const v = obj.get(key) orelse return fallback;
+    return switch (v) {
+        .integer => |n| @intCast(n),
+        .float => |f| @intFromFloat(@round(f)),
+        else => fallback,
+    };
+}
+
+fn runBrightCountQuery(ctx: *fgo.context.Context, args_json: []const u8, out: *std.ArrayList(u8)) bool {
+    var arena = std.heap.ArenaAllocator.init(ctx.deps.allocator);
+    defer arena.deinit();
+    const parsed = std.json.parseFromSlice(std.json.Value, arena.allocator(), args_json, .{}) catch {
+        ctx.log("error", "fgo.bright-count: argsJson 不是合法 JSON");
+        return false;
+    };
+    if (parsed.value != .object) return false;
+    const o = parsed.value.object;
+    const rv = o.get("roi") orelse {
+        ctx.log("error", "fgo.bright-count: 缺少 roi");
+        return false;
+    };
+    if (rv != .object) return false;
+    const ro = rv.object;
+    const rx = jsonIntField(ro, "x", 0);
+    const ry = jsonIntField(ro, "y", 0);
+    const rw = jsonIntField(ro, "w", 0);
+    const rh = jsonIntField(ro, "h", 0);
+    const min_r: u8 = @intCast(std.math.clamp(jsonIntField(o, "min_r", 218), 0, 255));
+    const min_g: u8 = @intCast(std.math.clamp(jsonIntField(o, "min_g", 218), 0, 255));
+    const min_b: u8 = @intCast(std.math.clamp(jsonIntField(o, "min_b", 218), 0, 255));
+    const reuse = if (o.get("reuse_frame")) |bv| (bv == .bool and bv.bool) else false;
+    if (!reuse) {
+        _ = ctx.refresh() catch {
+            out.appendSlice(ctx.deps.allocator, "{\"ok\":false,\"count\":0,\"error\":\"refresh_failed\"}") catch return false;
+            return true;
+        };
+    }
+    const img = ctx.frame() orelse {
+        out.appendSlice(ctx.deps.allocator, "{\"ok\":false,\"count\":0,\"error\":\"no_frame\"}") catch return false;
+        return true;
+    };
+    const x0 = @max(0, rx);
+    const y0 = @max(0, ry);
+    const x1 = @min(@as(i32, @intCast(img.width)), rx + rw);
+    const y1 = @min(@as(i32, @intCast(img.height)), ry + rh);
+    var count: usize = 0;
+    var y = y0;
+    while (y < y1) : (y += 1) {
+        var x = x0;
+        while (x < x1) : (x += 1) {
+            const idx = (@as(usize, @intCast(y)) * @as(usize, img.width) + @as(usize, @intCast(x))) * 4;
+            if (img.pix[idx] >= min_r and img.pix[idx + 1] >= min_g and img.pix[idx + 2] >= min_b) count += 1;
+        }
+    }
+    const json = std.fmt.allocPrint(ctx.deps.allocator, "{{\"ok\":true,\"count\":{d},\"width\":{d},\"height\":{d}}}", .{ count, img.width, img.height }) catch return false;
+    defer ctx.deps.allocator.free(json);
+    out.appendSlice(ctx.deps.allocator, json) catch return false;
+    return true;
+}
+
+fn runEquipLocateQuery(ctx: *fgo.context.Context, args_json: []const u8, out: *std.ArrayList(u8)) bool {
+    var arena = std.heap.ArenaAllocator.init(ctx.deps.allocator);
+    defer arena.deinit();
+    const parsed = std.json.parseFromSlice(std.json.Value, arena.allocator(), args_json, .{}) catch {
+        ctx.log("error", "fgo.equip-locate: argsJson 不是合法 JSON");
+        return false;
+    };
+    if (parsed.value != .object) return false;
+    const o = parsed.value.object;
+    const id_v = o.get("equip_id") orelse {
+        ctx.log("error", "fgo.equip-locate: 缺少 equip_id");
+        return false;
+    };
+    if (id_v != .string or id_v.string.len == 0) return false;
+    var threshold: f32 = 0.82;
+    if (o.get("threshold")) |tv| {
+        if (tv == .float) threshold = @floatCast(tv.float) else if (tv == .integer) threshold = @floatFromInt(tv.integer);
+    }
+    const reuse = if (o.get("reuse_frame")) |bv| (bv == .bool and bv.bool) else false;
+    return core.formation_ui.equipLocateQuery(ctx, id_v.string, threshold, reuse, out);
+}
+
+fn runFormationReadSlotsQuery(ctx: *fgo.context.Context, args_json: []const u8, out: *std.ArrayList(u8)) bool {
+    var arena = std.heap.ArenaAllocator.init(ctx.deps.allocator);
+    defer arena.deinit();
+    var reuse = false;
+    var include_equips = true;
+    var slot_empty_only = false;
+    if (args_json.len > 0) {
+        const parsed = std.json.parseFromSlice(std.json.Value, arena.allocator(), args_json, .{}) catch {
+            ctx.log("error", "fgo.formation-read-slots: argsJson 不是合法 JSON");
+            return false;
+        };
+        if (parsed.value != .object) return false;
+        const o = parsed.value.object;
+        if (o.get("reuse_frame")) |v| if (v == .bool) {
+            reuse = v.bool;
+        };
+        if (o.get("include_equips")) |v| if (v == .bool) {
+            include_equips = v.bool;
+        };
+        if (o.get("slot_empty_only")) |v| if (v == .bool) {
+            slot_empty_only = v.bool;
+        };
+    }
+    return core.formation_ui.formationReadSlotsQuery(ctx, reuse, include_equips, slot_empty_only, out);
 }
 
 fn ignoreProgress(_: *anyopaque, _: []const u8, _: i64) void {}

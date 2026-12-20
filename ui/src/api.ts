@@ -255,12 +255,12 @@ export function catalogImageUrl(
   return `${baseUrl}/api/catalog/image?kind=${kind}&id=${encodeURIComponent(id)}`;
 }
 
-/** 启动「从游戏读取编队」任务（task_id = formation-import）。 */
+/** 启动「从游戏读取编队」任务（task_id = flow:formation_import）。 */
 export function startFormationImport(
   baseUrl: string = DEFAULT_BASE_URL,
   token?: string,
 ): Promise<{ ok: boolean }> {
-  return startTask("formation-import", {}, baseUrl, token);
+  return startTask("flow:formation_import", {}, baseUrl, token);
 }
 
 // ---------------------------------------------------------------- 通知渠道

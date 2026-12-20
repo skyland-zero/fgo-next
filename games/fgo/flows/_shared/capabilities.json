@@ -320,5 +320,23 @@
     "templates": [],
     "native_tasks": [],
     "ocr": false
+  },
+  "lottery": {
+    "templates": [
+      "lottery/",
+      "menu",
+      "后退按钮",
+      "enhance/",
+      "networkerror"
+    ],
+    "native_tasks": [
+      "fgo.bright-count"
+    ],
+    "ocr": true
+  },
+  "story_phase": {
+    "templates": [],
+    "native_tasks": [],
+    "ocr": false
   }
 }

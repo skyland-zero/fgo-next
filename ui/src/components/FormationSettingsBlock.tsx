@@ -11,9 +11,8 @@ import { FieldInput, SelectBox, SettingRow, SwitchRow } from "./ui";
 const FORMATION_TASK_IDS = [
   "farm",
   "interlude",
-  "story-push",
-  "free-quest",
-  "daily",
+  "flow:story_push",
+  "flow:daily_routine",
 ];
 
 export function isFormationTask(taskId: string): boolean {

@@ -1,0 +1,54 @@
+{
+  "title": "搓丸子 / 无限池（TS）",
+  "description": "TS 驱动的活动奖池连抽流程（替代 native lottery / infinity-pool）：mode=single_pool 为手动进池后单箱连抽，mode=infinity_pool 为自动进池 + 抽空重置 + 多箱循环。亮像素门控调用只读 fgo.bright-count；满盒安全停机（不自动领/卖）。",
+  "group": "日常行为",
+  "options": [
+    {
+      "key": "mode",
+      "label": "模式",
+      "type": "select",
+      "default": "single_pool",
+      "choices": [
+        "single_pool",
+        "infinity_pool"
+      ]
+    },
+    {
+      "key": "max_taps",
+      "label": "单箱最多点击次数",
+      "type": "number",
+      "default": "20000"
+    },
+    {
+      "key": "max_rounds",
+      "label": "最多重置箱数(0=抽空为止)",
+      "type": "number",
+      "default": "0"
+    },
+    {
+      "key": "timeout_ms",
+      "label": "单步超时(ms)",
+      "type": "number",
+      "default": "90000"
+    }
+  ],
+  "capabilities": {
+    "templates": [
+      "lottery/",
+      "menu",
+      "后退按钮",
+      "enhance/",
+      "networkerror"
+    ],
+    "native_tasks": [
+      "fgo.bright-count"
+    ],
+    "ocr": true,
+    "limits": {
+      "memory_mb": 32,
+      "stack_kb": 256,
+      "max_run_ms": 3600000,
+      "checkpoint_bytes": 8192
+    }
+  }
+}

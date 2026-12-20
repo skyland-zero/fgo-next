@@ -10,9 +10,6 @@ test {
     _ = @import("strategy_types.zig");
     _ = @import("tables.zig");
     _ = @import("detect.zig");
-    _ = @import("story_observe.zig");
-    _ = @import("task_daily.zig");
-    _ = @import("task_mail.zig");
     _ = @import("formations.zig");
     _ = @import("task_scan.zig");
 }

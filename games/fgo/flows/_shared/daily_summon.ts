@@ -468,3 +468,165 @@ export function runDailyFreeFp(ctx: FlowContext): SummonOutcome {
 export function runDailyFreePermanent(ctx: FlowContext): SummonOutcome {
   return runAllDailyFreeSummons(ctx, { drawFreeFp: false, drawFreeSingle: true }).outcome;
 }
+
+export interface PaidStoryOptions {
+  /** 必须显式为 true 才允许消耗 1 个有偿圣晶石。 */
+  readonly paidStory?: boolean;
+  readonly maxBanners?: number;
+}
+
+export interface LoopSummonOptions {
+  /** 必须显式为 true 才允许消耗友情点或呼符。 */
+  readonly confirmed?: boolean;
+  readonly times?: number;
+}
+
+function isStoneShortage(ctx: FlowContext): boolean {
+  return ctx.match("summon/stone_shortage", SUMMON_TH.storageFull, SUMMON_ROI.storageFull) !== null;
+}
+
+/**
+ * 每日 1 石（有偿石单抽；移植自 task_daily.zig runDailyStory）。
+ * 硬门控：仅当 opts.paidStory === true 时执行；默认拒绝触碰有偿石。
+ */
+export function runDailyPaidStory(ctx: FlowContext, opts?: PaidStoryOptions): DailySummonSummary {
+  if (opts?.paidStory !== true) {
+    ctx.log("warn", "daily_summon: 未显式启用 paid_story=true，拒绝消耗有偿圣晶石");
+    return {
+      ok: true,
+      outcome: "skipped",
+      fpDraws: 0,
+      singleDraws: 0,
+      bannersScanned: 0,
+      reason: "paid_story_disabled",
+    };
+  }
+  const maxBanners = Math.max(1, opts.maxBanners ?? 14);
+  ctx.log("warn", "daily_summon: 执行每日 1 石（将消耗 1 个有偿圣晶石）");
+  if (!openSummonPage(ctx)) {
+    return { ok: false, outcome: "failed", fpDraws: 0, singleDraws: 0, bannersScanned: 0, reason: "open_summon_page_failed" };
+  }
+  let bannersScanned = 0;
+  let paidHit: Hit | null = null;
+  for (let i = 0; i < maxBanners && !ctx.cancelled(); i++) {
+    ctx.refresh();
+    if (handleNetworkError(ctx)) continue;
+    if (isStorageFull(ctx)) {
+      return { ok: false, outcome: "failed", fpDraws: 0, singleDraws: 0, bannersScanned, reason: "storage_full" };
+    }
+    bannersScanned++;
+    paidHit = ctx.match("summon/paid_1", SUMMON_TH.button, SUMMON_ROI.buttons);
+    if (paidHit) break;
+    const arrow = ctx.match("summon/prev_arrow", SUMMON_TH.prevArrow, SUMMON_ROI.prevArrow);
+    if (!arrow) break;
+    ctx.tapHit(arrow);
+    ctx.sleep(850);
+  }
+  if (!paidHit) {
+    ctx.log("info", "daily_summon: 未发现每日 1 石按钮，幂等跳过");
+    const ret = returnFromSummonToMain(ctx);
+    return { ok: ret, outcome: ret ? "already_done" : "failed", fpDraws: 0, singleDraws: 0, bannersScanned };
+  }
+  ctx.tapHit(paidHit);
+  ctx.sleep(1000);
+  const res = confirmAndWaitResult(ctx);
+  if (isStoneShortage(ctx)) {
+    const ret = returnFromSummonToMain(ctx);
+    return { ok: ret, outcome: ret ? "skipped" : "failed", fpDraws: 0, singleDraws: 0, bannersScanned, reason: "stone_shortage" };
+  }
+  if (res === "storage_full" || res === "timeout") {
+    return { ok: false, outcome: "failed", fpDraws: 0, singleDraws: 0, bannersScanned, reason: res };
+  }
+  const ret = res === "main" ? true : returnFromSummonToMain(ctx);
+  return { ok: ret, outcome: ret ? "drawn" : "failed", fpDraws: 0, singleDraws: 1, bannersScanned };
+}
+
+/**
+ * 友情池循环抽卡（需用户停在友情池页面；原 task_daily.runFp 为 stub，模板待维护后实机校准）。
+ */
+export function runFpPaidLoop(ctx: FlowContext, opts?: LoopSummonOptions): DailySummonSummary {
+  if (opts?.confirmed !== true) {
+    ctx.log("warn", "daily_summon: 未显式确认 confirmed=true，拒绝消耗友情点");
+    return { ok: true, outcome: "skipped", fpDraws: 0, singleDraws: 0, bannersScanned: 0, reason: "fp_paid_not_confirmed" };
+  }
+  const times = Math.max(1, opts.times ?? 10);
+  let draws = 0;
+  for (let i = 0; i < times && !ctx.cancelled(); i++) {
+    ctx.refresh();
+    if (handleNetworkError(ctx)) {
+      i--;
+      continue;
+    }
+    if (isStorageFull(ctx)) {
+      return { ok: false, outcome: "failed", fpDraws: draws, singleDraws: 0, bannersScanned: 1, reason: "storage_full" };
+    }
+    if (ctx.match("fpsummon", SUMMON_TH.title, SUMMON_ROI.title) === null) {
+      ctx.log("error", "daily_summon: 当前不在友情池页面，停机保留现场（fail-closed）");
+      return { ok: false, outcome: "failed", fpDraws: draws, singleDraws: 0, bannersScanned: 0, reason: "not_on_fp_banner" };
+    }
+    const btn = ctx.match("summon/fp1", SUMMON_TH.button, SUMMON_ROI.buttons);
+    if (!btn) {
+      ctx.log("warn", "daily_summon: 未命中友情池付费按钮 summon/fp1（待维护后实拍校准阈值），停机");
+      return { ok: draws > 0, outcome: draws > 0 ? "drawn" : "failed", fpDraws: draws, singleDraws: 0, bannersScanned: 1, reason: "fp1_button_missing" };
+    }
+    ctx.tapHit(btn);
+    ctx.sleep(1000);
+    const res = confirmAndWaitResult(ctx);
+    if (res === "storage_full" || res === "timeout") {
+      return { ok: false, outcome: "failed", fpDraws: draws, singleDraws: 0, bannersScanned: 1, reason: res };
+    }
+    draws++;
+    if (res === "main" || !returnToCurrentBanner(ctx)) {
+      return { ok: false, outcome: "failed", fpDraws: draws, singleDraws: 0, bannersScanned: 1, reason: "return_banner_failed" };
+    }
+  }
+  return { ok: true, outcome: draws > 0 ? "drawn" : "skipped", fpDraws: draws, singleDraws: 0, bannersScanned: 1 };
+}
+
+/**
+ * 当前卡池自动抽呼符（原 task_daily.runTalisman 为骨架，不自动切池，模板待维护后实机校准）。
+ */
+export function runTalismanSummon(ctx: FlowContext, opts?: LoopSummonOptions): DailySummonSummary {
+  if (opts?.confirmed !== true) {
+    ctx.log("warn", "daily_summon: 未显式确认 confirmed=true，拒绝消耗呼符");
+    return { ok: true, outcome: "skipped", fpDraws: 0, singleDraws: 0, bannersScanned: 0, reason: "talisman_not_confirmed" };
+  }
+  const times = Math.max(1, opts.times ?? 10);
+  let draws = 0;
+  for (let i = 0; i < times && !ctx.cancelled(); i++) {
+    ctx.refresh();
+    if (handleNetworkError(ctx)) {
+      i--;
+      continue;
+    }
+    if (isStorageFull(ctx)) {
+      return { ok: false, outcome: "failed", fpDraws: 0, singleDraws: draws, bannersScanned: 1, reason: "storage_full" };
+    }
+    if (isStoneShortage(ctx)) {
+      return { ok: true, outcome: draws > 0 ? "drawn" : "skipped", fpDraws: 0, singleDraws: draws, bannersScanned: 1, reason: "ticket_or_stone_shortage" };
+    }
+    if (!isSummonPage(ctx)) {
+      ctx.log("error", "daily_summon: 当前不在召唤卡池页面，停机保留现场（fail-closed）");
+      return { ok: false, outcome: "failed", fpDraws: 0, singleDraws: draws, bannersScanned: 0, reason: "not_on_summon_page" };
+    }
+    const btn = ctx.matchAny(["summon/one_ticket", "summon/ticket1", "summon/ticket2"], SUMMON_TH.button, SUMMON_ROI.buttons);
+    if (!btn) {
+      ctx.log("warn", "daily_summon: 未命中呼符召唤按钮（待维护后实拍校准阈值），停机");
+      return { ok: draws > 0, outcome: draws > 0 ? "drawn" : "failed", fpDraws: 0, singleDraws: draws, bannersScanned: 1, reason: "ticket_button_missing" };
+    }
+    ctx.tapHit(btn);
+    ctx.sleep(1000);
+    const res = confirmAndWaitResult(ctx);
+    if (isStoneShortage(ctx)) {
+      return { ok: true, outcome: draws > 0 ? "drawn" : "skipped", fpDraws: 0, singleDraws: draws, bannersScanned: 1, reason: "ticket_or_stone_shortage" };
+    }
+    if (res === "storage_full" || res === "timeout") {
+      return { ok: false, outcome: "failed", fpDraws: 0, singleDraws: draws, bannersScanned: 1, reason: res };
+    }
+    draws++;
+    if (res === "main" || !returnToCurrentBanner(ctx)) {
+      return { ok: false, outcome: "failed", fpDraws: 0, singleDraws: draws, bannersScanned: 1, reason: "return_banner_failed" };
+    }
+  }
+  return { ok: true, outcome: draws > 0 ? "drawn" : "skipped", fpDraws: 0, singleDraws: draws, bannersScanned: 1 };
+}

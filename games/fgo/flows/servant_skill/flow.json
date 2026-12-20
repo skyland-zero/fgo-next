@@ -1,0 +1,134 @@
+{
+  "title": "技能/追加技能升级（TS）",
+  "description": "TS 驱动的从者技能与追加技能升级（替代 native skill-up / append-skill）：导航、选人、筛选重置、最密档切换、3/5 槽 OCR 读级、强化/解放循环与 +1 校验全部在 TS；Zig 仅提供只读查询 fgo.servant-locate / fgo.servant-verify / fgo.servant-info。",
+  "group": "日常行为",
+  "options": [
+    {
+      "key": "kind",
+      "label": "强化类型",
+      "type": "select",
+      "default": "skill",
+      "choices": [
+        "skill",
+        "append"
+      ]
+    },
+    {
+      "key": "servant_id",
+      "label": "目标从者ID（空=当前已选）",
+      "type": "text",
+      "default": ""
+    },
+    {
+      "key": "mode",
+      "label": "强化模式",
+      "type": "select",
+      "default": "all",
+      "choices": [
+        "all",
+        "custom"
+      ]
+    },
+    {
+      "key": "target_level",
+      "label": "全部模式目标等级(1-10)",
+      "type": "number",
+      "default": "10"
+    },
+    {
+      "key": "skill1_level",
+      "label": "技能1目标等级(0=跳过)",
+      "type": "number",
+      "default": "0"
+    },
+    {
+      "key": "skill2_level",
+      "label": "技能2目标等级(0=跳过)",
+      "type": "number",
+      "default": "0"
+    },
+    {
+      "key": "skill3_level",
+      "label": "技能3目标等级(0=跳过)",
+      "type": "number",
+      "default": "0"
+    },
+    {
+      "key": "append1_level",
+      "label": "追加1目标等级(0=不解锁)",
+      "type": "number",
+      "default": "0"
+    },
+    {
+      "key": "append2_level",
+      "label": "追加2目标等级(0=不解锁)",
+      "type": "number",
+      "default": "0"
+    },
+    {
+      "key": "append3_level",
+      "label": "追加3目标等级(0=不解锁)",
+      "type": "number",
+      "default": "0"
+    },
+    {
+      "key": "append4_level",
+      "label": "追加4目标等级(0=不解锁)",
+      "type": "number",
+      "default": "0"
+    },
+    {
+      "key": "append5_level",
+      "label": "追加5目标等级(0=不解锁)",
+      "type": "number",
+      "default": "0"
+    },
+    {
+      "key": "unlock_skills",
+      "label": "全部模式自动解放未解锁追加技能",
+      "type": "bool",
+      "default": "false"
+    },
+    {
+      "key": "exp_bonus",
+      "label": "经验加成闪烁多帧采样",
+      "type": "bool",
+      "default": "false"
+    },
+    {
+      "key": "check_only",
+      "label": "只读检查等级(不强化)",
+      "type": "bool",
+      "default": "false"
+    },
+    {
+      "key": "max_upgrades",
+      "label": "最多强化次数",
+      "type": "number",
+      "default": "120"
+    }
+  ],
+  "capabilities": {
+    "templates": [
+      "enhance/",
+      "inventory/",
+      "bond_fill/",
+      "settle/",
+      "scrollbar/",
+      "summon/",
+      "menu"
+    ],
+    "native_tasks": [
+      "fgo.servant-locate",
+      "fgo.servant-verify",
+      "fgo.servant-info"
+    ],
+    "ocr": true,
+    "limits": {
+      "memory_mb": 32,
+      "stack_kb": 256,
+      "max_run_ms": 1800000,
+      "checkpoint_bytes": 8192
+    }
+  }
+}

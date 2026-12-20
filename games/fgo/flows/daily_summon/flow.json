@@ -1,8 +1,44 @@
 {
-  "title": "每日免费召唤（TS）",
-  "description": "绕圈全扫所有召唤卡池，抽光所有免费友情 10 连（含活动期多友情池与同池多次）及免费单抽。阈值锁死 0.05，绝不触碰有偿 1 石，遇持有上限立即停机。",
+  "title": "召唤任务（TS）",
+  "description": "默认 mode=free：绕圈全扫所有召唤卡池，抽光所有免费友情 10 连与免费单抽（阈值锁死 0.05，绝不触碰有偿 1 石）。另支持显式授权的 mode=paid_story（须 paid_story=true）、mode=fp_paid（须 confirm_paid_fp=true）与 mode=talisman（须 confirm_tickets=true），后两者待维护后实机校准阈值。",
   "group": "日常行为",
   "options": [
+    {
+      "key": "mode",
+      "label": "模式",
+      "type": "select",
+      "default": "free",
+      "choices": [
+        "free",
+        "paid_story",
+        "fp_paid",
+        "talisman"
+      ]
+    },
+    {
+      "key": "paid_story",
+      "label": "显式允许消耗1个有偿石(仅 paid_story 模式)",
+      "type": "bool",
+      "default": "false"
+    },
+    {
+      "key": "confirm_paid_fp",
+      "label": "显式允许消耗友情点(仅 fp_paid 模式)",
+      "type": "bool",
+      "default": "false"
+    },
+    {
+      "key": "confirm_tickets",
+      "label": "显式允许消耗呼符(仅 talisman 模式)",
+      "type": "bool",
+      "default": "false"
+    },
+    {
+      "key": "times",
+      "label": "循环次数(fp_paid/talisman)",
+      "type": "number",
+      "default": "10"
+    },
     {
       "key": "draw_free_fp",
       "label": "抽取所有免费友情10连",

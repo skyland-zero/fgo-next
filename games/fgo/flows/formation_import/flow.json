@@ -1,0 +1,29 @@
+{
+  "title": "读取游戏编队（TS）",
+  "description": "TS 驱动的只读编队导入（替代 native formation-import）：在编队确认/编辑页逐栏切换 1..10 栏、识别助战位并调用只读查询 fgo.formation-read-slots 识别从者与礼装，校验去重后原子写入 formations.json；不修改游戏内编队、不消耗 AP。",
+  "group": "其他",
+  "options": [],
+  "capabilities": {
+    "templates": [
+      "bond_fill/",
+      "formation/",
+      "battle/slot_select_text",
+      "teamindex"
+    ],
+    "native_tasks": [
+      "fgo.formation-read-slots"
+    ],
+    "ocr": false,
+    "data": [
+      "formations.json",
+      "servant_inventory.json",
+      "servant_inventory_equips.json"
+    ],
+    "limits": {
+      "memory_mb": 32,
+      "stack_kb": 256,
+      "max_run_ms": 300000,
+      "checkpoint_bytes": 4096
+    }
+  }
+}

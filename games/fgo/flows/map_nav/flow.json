@@ -1,0 +1,83 @@
+{
+  "title": "地图导航（TS）",
+  "description": "TS 驱动的章节/地点/关卡导航入口（封装 _shared/map_nav.ts，替代 native map-nav）：支持旧 chapter/place 路径与 Atlas CN warId/questId/spotId，抵达助战页后返回；只读查询 fgo.atlas-locate / fgo.nav-query 留在 Zig。",
+  "group": "基础流程",
+  "options": [
+    {
+      "key": "chapter",
+      "label": "章节键(如 1-0)",
+      "type": "text",
+      "default": ""
+    },
+    {
+      "key": "place",
+      "label": "地点路径(如 1-0-0)",
+      "type": "text",
+      "default": ""
+    },
+    {
+      "key": "war_id",
+      "label": "Atlas warId(0=省略)",
+      "type": "number",
+      "default": "0"
+    },
+    {
+      "key": "quest_id",
+      "label": "Atlas questId(0=省略)",
+      "type": "number",
+      "default": "0"
+    },
+    {
+      "key": "spot_id",
+      "label": "Atlas spotId(0=省略)",
+      "type": "number",
+      "default": "0"
+    },
+    {
+      "key": "spot_name",
+      "label": "目标地点名",
+      "type": "text",
+      "default": ""
+    },
+    {
+      "key": "quest_name",
+      "label": "目标关卡名",
+      "type": "text",
+      "default": ""
+    },
+    {
+      "key": "expected_max_ap",
+      "label": "AP 安全上限(0=不限)",
+      "type": "number",
+      "default": "0"
+    }
+  ],
+  "capabilities": {
+    "templates": [
+      "map/",
+      "scrollbar/",
+      "support/",
+      "menu",
+      "menu_cn",
+      "后退按钮",
+      "enhance/",
+      "settle/",
+      "popup/",
+      "battle/是",
+      "cross",
+      "lottery/draw100_help_close_cn",
+      "networkerror"
+    ],
+    "native_tasks": [
+      "fgo.atlas-locate",
+      "fgo.nav-query"
+    ],
+    "ocr": true,
+    "limits": {
+      "memory_mb": 32,
+      "stack_kb": 256,
+      "max_run_ms": 300000,
+      "checkpoint_bytes": 8192
+    }
+  }
+}

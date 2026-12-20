@@ -462,6 +462,145 @@ function runAllDailyFreeSummons(ctx, opts) {
     bannersScanned
   };
 }
+function isStoneShortage(ctx) {
+  return ctx.match("summon/stone_shortage", SUMMON_TH.storageFull, SUMMON_ROI.storageFull) !== null;
+}
+function runDailyPaidStory(ctx, opts) {
+  if (opts?.paidStory !== true) {
+    ctx.log("warn", "daily_summon: 未显式启用 paid_story=true，拒绝消耗有偿圣晶石");
+    return {
+      ok: true,
+      outcome: "skipped",
+      fpDraws: 0,
+      singleDraws: 0,
+      bannersScanned: 0,
+      reason: "paid_story_disabled"
+    };
+  }
+  const maxBanners = Math.max(1, opts.maxBanners ?? 14);
+  ctx.log("warn", "daily_summon: 执行每日 1 石（将消耗 1 个有偿圣晶石）");
+  if (!openSummonPage(ctx)) {
+    return { ok: false, outcome: "failed", fpDraws: 0, singleDraws: 0, bannersScanned: 0, reason: "open_summon_page_failed" };
+  }
+  let bannersScanned = 0;
+  let paidHit = null;
+  for (let i = 0;i < maxBanners && !ctx.cancelled(); i++) {
+    ctx.refresh();
+    if (handleNetworkError(ctx))
+      continue;
+    if (isStorageFull(ctx)) {
+      return { ok: false, outcome: "failed", fpDraws: 0, singleDraws: 0, bannersScanned, reason: "storage_full" };
+    }
+    bannersScanned++;
+    paidHit = ctx.match("summon/paid_1", SUMMON_TH.button, SUMMON_ROI.buttons);
+    if (paidHit)
+      break;
+    const arrow = ctx.match("summon/prev_arrow", SUMMON_TH.prevArrow, SUMMON_ROI.prevArrow);
+    if (!arrow)
+      break;
+    ctx.tapHit(arrow);
+    ctx.sleep(850);
+  }
+  if (!paidHit) {
+    ctx.log("info", "daily_summon: 未发现每日 1 石按钮，幂等跳过");
+    const ret = returnFromSummonToMain(ctx);
+    return { ok: ret, outcome: ret ? "already_done" : "failed", fpDraws: 0, singleDraws: 0, bannersScanned };
+  }
+  ctx.tapHit(paidHit);
+  ctx.sleep(1000);
+  const res = confirmAndWaitResult(ctx);
+  if (isStoneShortage(ctx)) {
+    const ret = returnFromSummonToMain(ctx);
+    return { ok: ret, outcome: ret ? "skipped" : "failed", fpDraws: 0, singleDraws: 0, bannersScanned, reason: "stone_shortage" };
+  }
+  if (res === "storage_full" || res === "timeout") {
+    return { ok: false, outcome: "failed", fpDraws: 0, singleDraws: 0, bannersScanned, reason: res };
+  }
+  const ret = res === "main" ? true : returnFromSummonToMain(ctx);
+  return { ok: ret, outcome: ret ? "drawn" : "failed", fpDraws: 0, singleDraws: 1, bannersScanned };
+}
+function runFpPaidLoop(ctx, opts) {
+  if (opts?.confirmed !== true) {
+    ctx.log("warn", "daily_summon: 未显式确认 confirmed=true，拒绝消耗友情点");
+    return { ok: true, outcome: "skipped", fpDraws: 0, singleDraws: 0, bannersScanned: 0, reason: "fp_paid_not_confirmed" };
+  }
+  const times = Math.max(1, opts.times ?? 10);
+  let draws = 0;
+  for (let i = 0;i < times && !ctx.cancelled(); i++) {
+    ctx.refresh();
+    if (handleNetworkError(ctx)) {
+      i--;
+      continue;
+    }
+    if (isStorageFull(ctx)) {
+      return { ok: false, outcome: "failed", fpDraws: draws, singleDraws: 0, bannersScanned: 1, reason: "storage_full" };
+    }
+    if (ctx.match("fpsummon", SUMMON_TH.title, SUMMON_ROI.title) === null) {
+      ctx.log("error", "daily_summon: 当前不在友情池页面，停机保留现场（fail-closed）");
+      return { ok: false, outcome: "failed", fpDraws: draws, singleDraws: 0, bannersScanned: 0, reason: "not_on_fp_banner" };
+    }
+    const btn = ctx.match("summon/fp1", SUMMON_TH.button, SUMMON_ROI.buttons);
+    if (!btn) {
+      ctx.log("warn", "daily_summon: 未命中友情池付费按钮 summon/fp1（待维护后实拍校准阈值），停机");
+      return { ok: draws > 0, outcome: draws > 0 ? "drawn" : "failed", fpDraws: draws, singleDraws: 0, bannersScanned: 1, reason: "fp1_button_missing" };
+    }
+    ctx.tapHit(btn);
+    ctx.sleep(1000);
+    const res = confirmAndWaitResult(ctx);
+    if (res === "storage_full" || res === "timeout") {
+      return { ok: false, outcome: "failed", fpDraws: draws, singleDraws: 0, bannersScanned: 1, reason: res };
+    }
+    draws++;
+    if (res === "main" || !returnToCurrentBanner(ctx)) {
+      return { ok: false, outcome: "failed", fpDraws: draws, singleDraws: 0, bannersScanned: 1, reason: "return_banner_failed" };
+    }
+  }
+  return { ok: true, outcome: draws > 0 ? "drawn" : "skipped", fpDraws: draws, singleDraws: 0, bannersScanned: 1 };
+}
+function runTalismanSummon(ctx, opts) {
+  if (opts?.confirmed !== true) {
+    ctx.log("warn", "daily_summon: 未显式确认 confirmed=true，拒绝消耗呼符");
+    return { ok: true, outcome: "skipped", fpDraws: 0, singleDraws: 0, bannersScanned: 0, reason: "talisman_not_confirmed" };
+  }
+  const times = Math.max(1, opts.times ?? 10);
+  let draws = 0;
+  for (let i = 0;i < times && !ctx.cancelled(); i++) {
+    ctx.refresh();
+    if (handleNetworkError(ctx)) {
+      i--;
+      continue;
+    }
+    if (isStorageFull(ctx)) {
+      return { ok: false, outcome: "failed", fpDraws: 0, singleDraws: draws, bannersScanned: 1, reason: "storage_full" };
+    }
+    if (isStoneShortage(ctx)) {
+      return { ok: true, outcome: draws > 0 ? "drawn" : "skipped", fpDraws: 0, singleDraws: draws, bannersScanned: 1, reason: "ticket_or_stone_shortage" };
+    }
+    if (!isSummonPage(ctx)) {
+      ctx.log("error", "daily_summon: 当前不在召唤卡池页面，停机保留现场（fail-closed）");
+      return { ok: false, outcome: "failed", fpDraws: 0, singleDraws: draws, bannersScanned: 0, reason: "not_on_summon_page" };
+    }
+    const btn = ctx.matchAny(["summon/one_ticket", "summon/ticket1", "summon/ticket2"], SUMMON_TH.button, SUMMON_ROI.buttons);
+    if (!btn) {
+      ctx.log("warn", "daily_summon: 未命中呼符召唤按钮（待维护后实拍校准阈值），停机");
+      return { ok: draws > 0, outcome: draws > 0 ? "drawn" : "failed", fpDraws: 0, singleDraws: draws, bannersScanned: 1, reason: "ticket_button_missing" };
+    }
+    ctx.tapHit(btn);
+    ctx.sleep(1000);
+    const res = confirmAndWaitResult(ctx);
+    if (isStoneShortage(ctx)) {
+      return { ok: true, outcome: draws > 0 ? "drawn" : "skipped", fpDraws: 0, singleDraws: draws, bannersScanned: 1, reason: "ticket_or_stone_shortage" };
+    }
+    if (res === "storage_full" || res === "timeout") {
+      return { ok: false, outcome: "failed", fpDraws: 0, singleDraws: draws, bannersScanned: 1, reason: res };
+    }
+    draws++;
+    if (res === "main" || !returnToCurrentBanner(ctx)) {
+      return { ok: false, outcome: "failed", fpDraws: 0, singleDraws: draws, bannersScanned: 1, reason: "return_banner_failed" };
+    }
+  }
+  return { ok: true, outcome: draws > 0 ? "drawn" : "skipped", fpDraws: 0, singleDraws: draws, bannersScanned: 1 };
+}
 
 // games/fgo/flows/_shared/opts.ts
 function asInt(v, def) {
@@ -488,11 +627,26 @@ function asBool(v, def) {
   }
   return def;
 }
+function asEnum(v, allowed, def) {
+  if (typeof v === "string" && allowed.indexOf(v) >= 0)
+    return v;
+  return def;
+}
 
 // games/fgo/flows/daily_summon/flow.ts
 var flow = {
   run(ctx) {
-    const res = runAllDailyFreeSummons(ctx, {
+    const mode = asEnum(ctx.options.mode, ["free", "paid_story", "fp_paid", "talisman"], "free");
+    const res = mode === "paid_story" ? runDailyPaidStory(ctx, {
+      paidStory: asBool(ctx.options.paid_story, false),
+      maxBanners: asInt(ctx.options.max_banners, 14)
+    }) : mode === "fp_paid" ? runFpPaidLoop(ctx, {
+      confirmed: asBool(ctx.options.confirm_paid_fp, false),
+      times: asInt(ctx.options.times, 10)
+    }) : mode === "talisman" ? runTalismanSummon(ctx, {
+      confirmed: asBool(ctx.options.confirm_tickets, false),
+      times: asInt(ctx.options.times, 10)
+    }) : runAllDailyFreeSummons(ctx, {
       drawFreeFp: asBool(ctx.options.draw_free_fp, true),
       drawFreeSingle: asBool(ctx.options.draw_free_single, true),
       maxBanners: asInt(ctx.options.max_banners, 15),
@@ -500,9 +654,9 @@ var flow = {
       maxTotalDraws: asInt(ctx.options.max_total_draws, 30)
     });
     if (!res.ok) {
-      ctx.fail(`每日免费召唤失败: ${res.reason ?? res.outcome}`);
+      ctx.fail(`召唤任务(${mode})失败: ${res.reason ?? res.outcome}`);
     }
-    ctx.log("info", `每日免费召唤完成: outcome=${res.outcome} fp10=${res.fpDraws} single=${res.singleDraws} banners=${res.bannersScanned}`);
+    ctx.log("info", `召唤任务(${mode})完成: outcome=${res.outcome} fp=${res.fpDraws} single=${res.singleDraws} banners=${res.bannersScanned}${res.reason ? ` reason=${res.reason}` : ""}`);
   }
 };
 var flow_default = flow;

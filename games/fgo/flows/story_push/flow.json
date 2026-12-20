@@ -1,0 +1,113 @@
+{
+  "title": "自动推主线 / 自由关（TS）",
+  "description": "TS 驱动的 0 AP 主线物语与自由关推进流程（替代 native story-push / free-quest）：列表 OCR 识别、纯决策推进、防续关/防苹果门控与结算推进均在 TS，战斗委托 fgo.quest-battle。需先停在对应列表页起步；缺 story/{start_confirm,skip,skip_yes,reward_continue} 模板待维护后实拍补齐。",
+  "group": "战斗相关",
+  "options": [
+    {
+      "key": "mode",
+      "label": "模式",
+      "type": "select",
+      "default": "story_push",
+      "choices": [
+        "story_push",
+        "free_quest"
+      ]
+    },
+    {
+      "key": "max_battles",
+      "label": "最多完成关卡数(0=不限)",
+      "type": "number",
+      "default": "10"
+    },
+    {
+      "key": "battle_profile",
+      "label": "战斗档位",
+      "type": "select",
+      "default": "fast",
+      "choices": [
+        "fast",
+        "safe"
+      ]
+    },
+    {
+      "key": "strategy",
+      "label": "回合策略",
+      "type": "select",
+      "default": "auto",
+      "choices": [
+        "auto",
+        "smart",
+        "classic",
+        "cards"
+      ]
+    },
+    {
+      "key": "max_turn",
+      "label": "单场回合上限",
+      "type": "number",
+      "default": "40"
+    },
+    {
+      "key": "config",
+      "label": "策略包目录(空=默认)",
+      "type": "text",
+      "default": ""
+    },
+    {
+      "key": "formation_mode",
+      "label": "编队方式",
+      "type": "select",
+      "default": "smart",
+      "choices": [
+        "",
+        "specified",
+        "smart",
+        "auto",
+        "builtin"
+      ]
+    },
+    {
+      "key": "formation_id",
+      "label": "指定/回退编队",
+      "type": "text",
+      "default": "1"
+    },
+    {
+      "key": "formation_fallback_auto",
+      "label": "回退自动编队",
+      "type": "bool",
+      "default": "false"
+    },
+    {
+      "key": "formation_fallback_builtin",
+      "label": "回退游戏内置自动编队",
+      "type": "bool",
+      "default": "false"
+    }
+  ],
+  "capabilities": {
+    "templates": [
+      "free_quest/",
+      "story/",
+      "support/",
+      "battle",
+      "attack",
+      "settle/",
+      "popup/",
+      "enhance/",
+      "battle/是",
+      "cross",
+      "lottery/draw100_help_close_cn"
+    ],
+    "native_tasks": [
+      "fgo.quest-battle"
+    ],
+    "ocr": true,
+    "limits": {
+      "memory_mb": 32,
+      "stack_kb": 256,
+      "max_run_ms": 3600000,
+      "checkpoint_bytes": 16384
+    }
+  }
+}

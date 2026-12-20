@@ -1,7 +1,6 @@
 # 功能矩阵：MaaFgo / BBChannel / 本项目对照
 
-> 状态：**2026-12-19 更新**。全部 24 条 native 任务已注册（`games/fgo/native/task_defs.zig`），
-> 另有 TS 流程 `flow:rankup_quest`（强化任务关卡）。当前测试结论与 TODO 汇总见 [todo.md](todo.md)。
+> 状态：**2026-12-20 更新**。已将非热点任务全部迁至 TS 流程（共 18 个 `flow:<id>`）并移除对应旧 Zig 实现；native 注册表（`games/fgo/native/task_defs.zig`）现仅保留 6 条任务：`preview`、`login`、`close-game`、`farm`、`interlude`、`screenshot`。当前测试结论与 TODO 汇总见 [todo.md](todo.md)。
 >
 > 来源：MaaFgo `assets/tasks/*.json`（35 个任务文件）、BBChannel 公开功能说明。
 >
@@ -15,7 +14,7 @@ MaaFgo 按用途分四组：基础流程 / 战斗相关 / 日常行为 / 其他�
 |---|---|---|---|---|
 | 登录 | 基础 | `login` | task_login.zig | 🧪 已实机跑通（一键日常 3/3 步） |
 | 关闭游戏 | 基础 | `close-game` | task_login.zig | 🛠 仅 ADB 通道可强停，待真机点验 |
-| 地图导航 | 基础 | `map-nav` | navigate.zig + nav_route/nav_atlas/places | 🛠 数据驱动已接（entrance + atlas + places.tsv；Mictlan/Ordael 固定点），待真机校准 |
+| 地图导航 | 基础 | `flow:map_nav` | flows/map_nav + _shared/{map_nav,nav_data,special_nav}.ts | 🛠 旧 Zig `map-nav`/`navigate.zig` 已移除；冬木已实机验，Atlas 分流待复验 |
 | 构建个人从者礼装库 | 基础 | `inventory-scan` | task_scan.zig | 🧪 已实机跑通（139 从者 + 166 礼装，`scan_complete=true`；礼装 `9403990` 待查） |
 | —（扩展）整理从者详情 | 基础 | `roster-scan` | task_scan.zig | 🧪 已实机跑通（`servant_details.json` 83 名 4/5★ `scan_complete=true`） |
 | —（扩展）全面盘点（背包+保管室） | 基础 | `flow:bag_scan` | flows/bag_scan + _shared/{collection_nav,collection_filter,collection_count,stock_sidebar,archive_nav,servant_detail_capture}.ts，识别走只读能力 `fgo.collection-page-scan`（含按 kind 懒加载 + 单格 `verify`）与 `fgo.stock-sidebar-read` | 🛠 v2 重构已编译打包并完成前半段实机验证（2026-12-20）：所持栏位直读 `exp=228`/`atk=263`/`expected=351` 精确（`hp` 尾缀 `-` 已改紧包双线性放大待复验）；灵基一览顶部总数 `999/1000`、`916/1000` 与前置筛选均已跑通（所持从者 17 页/33s、礼装 real 32 页/67s/487 副本、经验卡 2 页/4s）；已修零惯性 300px 滑动步长与 `stock/select_close` 退出。因 FGO 国服 11:11 维护至 16:00，待维护结束后复验 `hp` 矩阵、所持从者=351 校验和、单格 `verify` 详情与保管室段（顶部 `1100/1100`、`132/1100`） |
@@ -31,25 +30,25 @@ MaaFgo 按用途分四组：基础流程 / 战斗相关 / 日常行为 / 其他�
 | 芥雏子学姐连续代打 | 战斗 | `farm` | task_farm.zig | 指定次数连打预设；编队限制关处理待细化 |
 | Chaldea一键战斗 | 战斗 | `farm` | task_farm.zig + plan.zig | Chaldea 数据经 plan 接入 |
 | 自动幕间副本 | 战斗 | `interlude` | task_interlude.zig + detect_interlude.zig | ✅ 已实机测试（多轮 0 AP 幕间连刷、智能/受限编队、撤退跳关、结算推进）；遗留项见 [interlude-known-issues.md](interlude-known-issues.md) |
-| 自动清free本 | 战斗 | `free-quest` | task_story.zig | 🚧 第一步接真：与 story-push 共用框架，按 CLEAR 标记过滤，待真机验证 |
-| 自动推主线（beta） | 战斗 | `story-push` | task_story.zig | 🚧 第一步接真：当前 0 AP 列表起步（达芬奇工房 MIT 决策层），待模板补全与真机校准 |
+| 自动清free本 | 战斗 | `flow:story_push(mode=free_quest)` | flows/story_push + _shared/story_phase.ts | 🚧 旧 Zig `task_story.zig`/`story_observe.zig`/`story_phase.zig` 已移除；待补 `story/` 模板与真机验收 |
+| 自动推主线（beta） | 战斗 | `flow:story_push` | flows/story_push + _shared/story_phase.ts | 🚧 同上，缺 4 个 `story/` 实拍模板待维护后补齐 |
 | 自动主线物语 | 战斗 | `story-push` | task_story.zig | 🚧 同上（自动重定位未做） |
 | 免费友情10连 | 日常 | `daily-fp` | task_daily.zig | 🧪 已实机跑通（一键日常 3/3 步） |
-| 每日1石 | 日常 | `daily-story` | task_daily.zig | 🛠 已实现（显式有偿石开关，默认关闭、未实抽） |
-| 常驻每日1抽 | 日常 | `daily-permanent` | task_daily.zig | 🧪 已实机跑通（今日次数已用时幂等跳过） |
-| 自动抽护符 | 日常 | `talisman` | task_daily.zig | ⚪ 骨架占位，待实现 |
-| 技能升级 | 日常 | `skill-up` | task_enhance.zig | 🧪 部分实机验证（摩根 704000 选人 + 16 次强化跑通，素材不足停机；满级待复测） |
-| 被动升级 | 日常 | `append-skill` | task_enhance.zig | 🛠 已实现待校准（5 槽 + 解放分支 + 硬币不足停机） |
-| 强化从者 | 日常 | `enhance` | task_enhance.zig | 🛠 已实现待校准（三模式选人 + 狗粮/突破/礼盒补领/手动选材） |
-| 搓丸子 | 日常 | `lottery` | task_lottery.zig | 🛠 已实现待校准（连抽核心 + 连续 5 轮无变化停机） |
-| 整理礼物盒 | 日常 | `mail` + `infinity-pool` | task_mail.zig / task_infinity_pool.zig | 🛠 均已实现待校准（`infinity-pool` 自动进池/重置/多箱，满盒交 `mail`） |
+| 每日1石 | 日常 | `flow:daily_summon(mode=paid_story)` | _shared/daily_summon.ts | 🛠 旧 Zig `task_daily.zig` 已移除；显式 `paid_story: true` 硬门控，默认关闭 |
+| 常驻每日1抽 | 日常 | `flow:daily_summon` | _shared/daily_summon.ts | 🧪 旧版曾跑通；TS 版多池绕圈待复验 |
+| 自动抽护符 | 日常 | `flow:daily_summon(mode=talisman)` | _shared/daily_summon.ts | 🛠 已迁 TS（须 `confirm_tickets: true`），待维护后校准呼符按钮阈值 |
+| 技能升级 | 日常 | `flow:servant_skill(kind=skill)` | flows/servant_skill | 🧪 旧版摩根 16 次跑通；TS 版待 9→10 与满闭环复验（`task_enhance.zig` 仅留只读查询） |
+| 被动升级 | 日常 | `flow:servant_skill(kind=append)` | flows/servant_skill | 🛠 已迁 TS（5 槽 + 解放分支 + `fgo.servant-verify` `mode=skill`），待真机校准 |
+| 强化从者 | 日常 | `flow:servant_enhance` | flows/servant_enhance + _shared/{archive_embers,giftbox}.ts | 🛠 已迁 TS，待全闭环复验 |
+| 搓丸子 | 日常 | `flow:lottery(mode=single_pool)` | flows/lottery + _shared/lottery.ts | 🛠 旧 Zig `task_lottery.zig` 已移除（亮像素走 `fgo.bright-count`），待活动期校准 |
+| 整理礼物盒 | 日常 | `flow:mail` + `flow:lottery(mode=infinity_pool)` | flows/mail + flows/lottery | 🛠 旧 Zig `task_mail.zig`/`task_infinity_pool.zig` 已移除，待真机阈值/落点校准 |
 | 种树 | 日常 | 待定 | — | MaaFgo 描述为空，立项前需先调研其确切行为 |
 | 打开编队与战斗编辑器 | 其他 | — | 非目标 | 桌面编辑器；先以 plan JSON 文件替代 |
 | 截图 | 其他 | `screenshot` | task_misc.zig | 🛠 已实现（PNG 落盘 `debug/screencap/`） |
 | BBC配置转Chaldea本地队伍 | 其他 | — | 非目标 | 不解析 BBC 闭源配置格式 |
 | Chaldea自动编队 | 其他 | `farm` 子流程 | task_farm.zig + formation_ui.zig | 🧪 智能/指定编队写入已在幕间验证 |
-| 自动补齐从者礼装（羁绊最大化） | 其他 | `bond-fill` | task_bond_fill.zig | 🛠 已实现待校准（当前编队最小闭环） |
-| —（扩展）读取游戏编队 | 其他 | `formation-import` | formation_ui.zig | 🛠 已实现待校准（只读导入 10 个编队栏） |
+| 自动补齐从者礼装（羁绊最大化） | 其他 | `flow:bond_fill` | flows/bond_fill | 🛠 旧 Zig `task_bond_fill.zig` 已移除，依赖只读查询，待真机校准 |
+| —（扩展）读取游戏编队 | 其他 | `flow:formation_import` | flows/formation_import | 🛠 旧 `formation_ui.importFromGame` 已移除，依赖 `fgo.formation-read-slots`，待真机复测 |
 
 命名注意：`lottery` 为「手动进池后的单箱连抽」；`infinity-pool` 是「自动进池 + 抽空重置 + 多箱循环」
 的完整版，两者共用 `task_lottery.drawLoop` 连抽核心。

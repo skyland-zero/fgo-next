@@ -780,8 +780,8 @@ export function HomeOverview() {
                 </Text>
                 <Button
                   testID="home-goto-scan-btn"
-                  accessibilityLabel="前往构建从者库"
-                  onPress={() => selectTask("inventory-scan")}
+                  accessibilityLabel="前往全面盘点"
+                  onPress={() => selectTask("flow:bag_scan")}
                   class="px-1 py-0.5 rounded-[4px] hover:bg-black/[0.04] transition-colors"
                 >
                   <Text class="text-[11px] font-normal text-primary">
@@ -872,7 +872,7 @@ export function HomeOverview() {
               <Button
                 testID="home-goto-daily-btn"
                 accessibilityLabel="前往一键日常"
-                onPress={() => selectTask("daily")}
+                onPress={() => selectTask("flow:daily_routine")}
                 class="flex-1 rounded-[10px] p-3 bg-linear-to-br from-white via-white to-[#EEFBF3] dark:from-white/[0.07] dark:to-[#162D22] border border-[#D8F0E2] dark:border-white/[0.08] hover:border-[#A7DFC0] transition-all duration-150 ease-out active:scale-[0.985] gap-2 shadow-2xs"
               >
                 <View class="flex-row items-center justify-between">

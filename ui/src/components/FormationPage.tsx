@@ -242,7 +242,7 @@ export function FormationPage() {
     setMessage("正在从游戏读取编队…", "info");
     const base = backendBaseUrl();
     const token = backendToken() || undefined;
-    appendLog("info", "开始从游戏读取编队（formation-import）");
+    appendLog("info", "开始从游戏读取编队（flow:formation_import）");
     try {
       await startFormationImport(base, token);
       await sleep(350);
@@ -253,7 +253,7 @@ export function FormationPage() {
           finished = true;
           break;
         }
-        if (st.task_id !== "formation-import") {
+        if (st.task_id !== "flow:formation_import") {
           throw new Error(`当前正在运行其他任务：${st.task_name || st.task_id}`);
         }
         const stageParts: string[] = [];
