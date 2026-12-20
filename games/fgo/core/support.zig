@@ -1204,6 +1204,186 @@ fn tapSupportCardHit(ctx: *context.Context, hit: detect_mod.HitPoint) bool {
     return true;
 }
 
+/// 单帧只读助战定位（供 TS _shared/quest_prep.ts 调用；零点击、零滑动）。
+/// args: { template?, servant_id?, force_npc?, reuse_frame? }
+pub fn locateVisibleQuery(
+    ctx: *context.Context,
+    template: []const u8,
+    servant_id: i32,
+    force_npc: bool,
+    reuse_frame: bool,
+    out: *std.ArrayList(u8),
+) bool {
+    const alloc = ctx.deps.allocator;
+    if (!reuse_frame) {
+        _ = ctx.refresh() catch {
+            out.appendSlice(alloc, "{\"found\":false,\"kind\":\"none\",\"has_ref\":false,\"error\":\"refresh_failed\"}") catch return false;
+            return true;
+        };
+    }
+    if (ctx.frame() == null) {
+        out.appendSlice(alloc, "{\"found\":false,\"kind\":\"none\",\"has_ref\":false,\"error\":\"no_frame\"}") catch return false;
+        return true;
+    }
+    var detect = detect_mod.Detect.init(ctx);
+    defer detect.deinit();
+
+    const lrows = tables_mod.getServantList();
+    const srows = tables_mod.getServantData();
+    const mrows = tables_mod.getServantMeta();
+    const cur_tab = activeSupportTab(ctx);
+    const plan = preferredTabsForTeam(team_mod.cache(ctx).need, cur_tab, team_mod.cache(ctx).enemy_class);
+    const has_ref = detect.findSupportRef(.{ .x = 1050, .y = 160, .w = 165, .h = 560 }) != null;
+
+    var found = false;
+    var kind: []const u8 = "none";
+    var score: i32 = 0;
+    var cx: i32 = 0;
+    var cy: i32 = 0;
+    var cw: i32 = 220;
+    var ch: i32 = 100;
+    var hit_name: []const u8 = "support/ref";
+    var card_name: []const u8 = "";
+    var collection_no: i32 = 0;
+    var np_lv: i32 = 0;
+    var card_lv: i32 = 0;
+    var skills_ten: i32 = 0;
+    var ce_name: []const u8 = "";
+    var ce_mlb = false;
+
+    if (force_npc) {
+        if (detect.find("support/npc", .{ .x = 40, .y = 160, .w = 1200, .h = 560 }, 0.08)) |p| {
+            found = true;
+            kind = "npc";
+            cx = p.x;
+            cy = p.y;
+            hit_name = "support/npc";
+            team_mod.cache(ctx).forced_npc = true;
+        } else if (findGuestNpcCard(ctx)) |card_rect| {
+            const c = card_rect.center();
+            found = true;
+            kind = "guest_npc";
+            cx = c.x;
+            cy = c.y;
+            cw = card_rect.w;
+            ch = card_rect.h;
+            hit_name = "support/guest_npc";
+            team_mod.cache(ctx).forced_npc = true;
+        }
+    }
+    if (!found and template.len > 0) {
+        if (detect.findFriend(template)) |p| {
+            found = true;
+            kind = "template";
+            cx = p.x;
+            cy = p.y;
+            hit_name = template;
+        }
+    }
+    if (!found and servant_id > 0) {
+        if (resolveManualServant(lrows, servant_id)) |row| {
+            var it = std.mem.splitScalar(u8, row.images_raw, ',');
+            while (it.next()) |stem| {
+                if (stem.len == 0) continue;
+                const nm = std.fmt.allocPrint(alloc, "servant_face_cn/{s}", .{stem}) catch continue;
+                defer alloc.free(nm);
+                if (detect.findFriend(nm)) |p| {
+                    found = true;
+                    kind = "servant_id";
+                    cx = p.x;
+                    cy = p.y;
+                    card_name = row.name;
+                    collection_no = row.collection_no;
+                    hit_name = "support/servant_id";
+                    break;
+                }
+            }
+        }
+    }
+    if (!found and !has_ref) {
+        if (detect.find("support/npc", .{ .x = 40, .y = 160, .w = 1200, .h = 560 }, 0.08)) |p| {
+            found = true;
+            kind = "npc";
+            cx = p.x;
+            cy = p.y;
+            hit_name = "support/npc";
+            team_mod.cache(ctx).forced_npc = true;
+        } else if (findGuestNpcCard(ctx)) |card_rect| {
+            const c = card_rect.center();
+            found = true;
+            kind = "guest_npc";
+            cx = c.x;
+            cy = c.y;
+            cw = card_rect.w;
+            ch = card_rect.h;
+            hit_name = "support/guest_npc";
+            team_mod.cache(ctx).forced_npc = true;
+        }
+    }
+    if (!found and has_ref) {
+        var cards: [4]ScannedCard = undefined;
+        const n = scanVisibleSupportCards(ctx, &detect, lrows, srows, mrows, team_mod.cache(ctx), &cards);
+        var best: ?ScannedCard = null;
+        for (cards[0..n]) |c| {
+            if (best == null or c.score > best.?.score) best = c;
+        }
+        if (best) |b| {
+            found = true;
+            kind = "card";
+            score = b.score;
+            cx = std.math.clamp(b.hit.x - 520, 220, 880);
+            cy = b.hit.y;
+            card_name = b.name;
+            collection_no = b.collection_no;
+            np_lv = b.np_lv;
+            card_lv = b.card_lv;
+            skills_ten = b.skills_ten;
+            ce_name = b.ce_name;
+            ce_mlb = b.ce_mlb;
+            team_mod.cache(ctx).support_np_lv = @intCast(std.math.clamp(b.np_lv, 1, 5));
+            team_mod.cache(ctx).support_skills_ten = @intCast(std.math.clamp(b.skills_ten, 0, 3));
+        } else if (detect.findSupportRef(.{ .x = 1050, .y = 160, .w = 165, .h = 560 })) |p| {
+            found = true;
+            kind = "ref";
+            cx = std.math.clamp(p.x - 520, 220, 880);
+            cy = p.y;
+        }
+    }
+
+    var aw = std.Io.Writer.Allocating.init(alloc);
+    defer aw.deinit();
+    const w = &aw.writer;
+    w.print(
+        "{{\"found\":{},\"kind\":\"{s}\",\"has_ref\":{},\"score\":{d},\"collection_no\":{d},\"np_lv\":{d},\"card_lv\":{d},\"skills_ten\":{d},\"ce_mlb\":{},\"name\":\"",
+        .{ found, kind, has_ref, score, collection_no, np_lv, card_lv, skills_ten, ce_mlb },
+    ) catch return false;
+    @import("fgo_next").api.writeJsonStringContent(w, card_name) catch return false;
+    w.writeAll("\",\"ce_name\":\"") catch return false;
+    @import("fgo_next").api.writeJsonStringContent(w, ce_name) catch return false;
+    w.print("\",\"center\":{{\"x\":{d},\"y\":{d}}},\"active_tab\":", .{ cx, cy }) catch return false;
+    if (cur_tab) |ct| {
+        w.print("{d}", .{@backingInt(ct)}) catch return false;
+    } else {
+        w.writeAll("null") catch return false;
+    }
+    w.writeAll(",\"preferred_tabs\":[") catch return false;
+    for (plan.tabs[0..plan.count], 0..) |t, ti| {
+        if (ti > 0) w.writeByte(',') catch return false;
+        w.print("{d}", .{@backingInt(t)}) catch return false;
+    }
+    w.writeByte(']') catch return false;
+    if (found) {
+        if (ctx.registerFlowHit(hit_name, 0.0, cx, cy, cw, ch)) |hit_id| {
+            w.print(",\"hitId\":{d}", .{hit_id}) catch return false;
+        }
+    }
+    w.writeByte('}') catch return false;
+    const json = aw.toOwnedSlice() catch return false;
+    defer alloc.free(json);
+    out.appendSlice(alloc, json) catch return false;
+    return true;
+}
+
 fn resolveManualServant(rows: []const tables_mod.ServantListRow, id: i32) ?*const tables_mod.ServantListRow {
     var id_buf: [24]u8 = undefined;
     const id_str = std.fmt.bufPrint(&id_buf, "{d}", .{id}) catch "";

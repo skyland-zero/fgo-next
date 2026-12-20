@@ -1,4 +1,4 @@
-//! native 任务注册表：仅保留仍由 Zig 承载的高性能/底层任务（preview/login/close-game/farm/interlude/screenshot）。
+//! native 任务注册表：仅保留仍由 Zig 承载的高性能/底层任务（preview/close-game/farm/interlude/screenshot）。
 //! 其余非热点任务均已迁至 games/fgo/flows/<id>/（TS 流程，启动 id 为 flow:<id>）。
 
 const std = @import("std");
@@ -24,19 +24,6 @@ pub const defs: []const Def = &.{
             .group = "基础流程",
         },
         .phase = "done",
-    },
-    .{
-        .def = .{
-            .id = "login",
-            .name = "登录",
-            .description = "启动游戏并登录到主界面（处理公告、开始游戏、资料更新；仅 ADB 设备支持自动启动）。",
-            .options = &.{
-                .{ .key = "pkg", .label = "游戏包名", .type = "text", .default = "com.bilibili.fatego" },
-                .{ .key = "timeout_ms", .label = "登录超时(ms)", .type = "number", .default = "90000" },
-            },
-            .group = "基础流程",
-        },
-        .phase = "Phase 4",
     },
     .{
         .def = .{
@@ -193,7 +180,7 @@ pub fn writeAllJson(w: *std.Io.Writer) !void {
 }
 
 test "注册表 id 唯一且齐全" {
-    try std.testing.expectEqual(@as(usize, 6), defs.len);
+    try std.testing.expectEqual(@as(usize, 5), defs.len);
     for (defs, 0..) |*d, i| {
         for (defs[i + 1 ..]) |*other| {
             try std.testing.expect(!std.mem.eql(u8, d.def.id, other.def.id));
@@ -205,7 +192,7 @@ test "注册表 id 唯一且齐全" {
 
 test "按 id 查找任务" {
     const testing = std.testing;
-    for ([_][]const u8{ "preview", "login", "close-game", "farm", "interlude", "screenshot" }) |id| {
+    for ([_][]const u8{ "preview", "close-game", "farm", "interlude", "screenshot" }) |id| {
         try testing.expect(find(id) != null);
     }
     try testing.expectEqual(@as(?*const Def, null), find("no-such-task"));
@@ -233,7 +220,7 @@ test "任务列表 JSON 形态" {
     defer parsed.deinit();
     try testing.expect(parsed.value == .array);
     try testing.expectEqual(@as(usize, defs.len), parsed.value.array.items.len);
-    const farm = parsed.value.array.items[3];
+    const farm = parsed.value.array.items[2];
     try testing.expect(farm == .object);
     try testing.expectEqualStrings("farm", farm.object.get("id").?.string);
 }

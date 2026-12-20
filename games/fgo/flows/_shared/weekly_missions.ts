@@ -4,6 +4,7 @@ import { isMissionPage, readDailyAndWeeklyMissions } from "./mission_claim";
 import { planWeeklyMissions, type RawMissionEntry } from "./mission_planner";
 import { isMainInterface } from "./screen";
 import { advanceSettlement } from "./settle";
+import { runQuestBattleTS } from "./quest_prep";
 
 // FGO 每周御主任务自动规划与执行（纯 TS，独立可运行 & 可被 daily_routine 调度）。
 // 规则：账号进度无需手填，遇到未开放/不可导航关卡自动加入黑名单并重规划；
@@ -42,15 +43,17 @@ function runOneQuestBattle(
   questTitle: string,
   opts: WeeklyMissionsOptions,
 ): void {
-  const payload: Record<string, unknown> = {
-    quest_title: questTitle,
+  const br = runQuestBattleTS(ctx, {
+    questTitle,
     strategy: opts.strategy || "auto",
-    max_turn: opts.maxTurn ?? 40,
+    maxTurn: opts.maxTurn ?? 40,
     apples: 0,
-  };
-  if (opts.formationMode) payload.formation_mode = opts.formationMode;
-  if (opts.formationId) payload.formation_id = opts.formationId;
-  ctx.runNative("fgo.quest-battle", JSON.stringify(payload));
+    formationMode: opts.formationMode,
+    formationId: opts.formationId,
+  });
+  if (br.outcome !== "won") {
+    throw new Error(`weekly_missions: 战前准备/战斗未完成 (${br.outcome})`);
+  }
   advanceSettlement(ctx, {
     isDonePage: (c) =>
       isMainInterface(c) || c.match("map/quest_enter", 0.04, { x: 850, y: 120, w: 420, h: 180 }) !== null,

@@ -4,6 +4,7 @@ import { dismissSafePopups } from "./popup";
 import { findScrollbarThumb, isScrollbarAtBottom, scrollToTop } from "./scrollbar";
 import { handleNetworkError, isMainInterface, returnToMain } from "./screen";
 import { advanceSettlement } from "./settle";
+import { runQuestBattleTS } from "./quest_prep";
 
 // FGO 通用冠位戴冠战（纯 TS 编排，独立可运行 & 可被 daily_routine 调度）。
 // 进本流程参考 MaaFgo `assets/resource/base/pipeline/冠位戴冠战.json`（AGPL-3.0）
@@ -915,7 +916,19 @@ export function runGrandDuel(ctx: FlowContext, opts: GrandDuelOptions): GrandDue
     }
 
     try {
-      ctx.runNative("fgo.quest-battle", buildBattleArgs(opts, questTitle, tempo));
+      const br = runQuestBattleTS(ctx, {
+        questTitle,
+        strategy: opts.strategy || "smart",
+        battleProfile: tempo === "safe" ? "safe" : "fast",
+        maxTurn: opts.maxTurn ?? 40,
+        apples: Math.max(0, opts.apples ?? 0),
+        appleKind: opts.appleKind ?? 0,
+        formationMode: opts.formationMode,
+        formationId: opts.formationId,
+        plan: opts.plan,
+        supportTemplate: opts.supportTemplate,
+      });
+      if (br.outcome !== "won") throw new Error(`quest_battle_${br.outcome}`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       ctx.log("warn", `grand_duel: 第 ${i + 1} 场战斗异常/未通过: ${msg}`);

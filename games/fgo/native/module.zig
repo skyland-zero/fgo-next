@@ -10,9 +10,8 @@ const tasks = @import("tasks.zig");
 const runtime_mod = @import("runtime.zig");
 
 pub const task_meta = [_]fgo.flow_native_registry.TaskMeta{
-    .{ .id = "fgo.login", .title = "登录", .description = "启动游戏并推进公告/更新到主界面；argsJson 可选 {pkg,timeout_ms}" },
-    .{ .id = "fgo.battle-once", .title = "单场战斗", .description = "从当前战斗界面打完一场（复用 task_farm.fightOnceFull）；每回合开始前调用流程 hooks.onTurn，argsJson 可选 {strategy,max_turns,profile}" },
-    .{ .id = "fgo.quest-battle", .title = "关卡编队战斗", .description = "从当前画面完成 AP/苹果、助战、编队、开战并执行 Zig 自动战斗，战斗结束到达结算画面立即返回（不结算）；argsJson 兼容 farm/interlude 选项，可带 quest_title 用于 TS 策略匹配" },
+    .{ .id = "fgo.launch-app", .title = "启动游戏", .description = "通过设备通道拉起指定包名（仅 ADB 支持）；argsJson 可选 {pkg}；返回 {ok,error?}" },
+    .{ .id = "fgo.battle-once", .title = "单场战斗", .description = "从当前战斗界面打完一场（复用 task_farm.fightOnceFull），到达结算页立即返回；每回合调用 hooks.onTurn；argsJson 可选 {strategy,max_turns,profile,skip_story,quest_title,config,plan,preset,skills,forced_npc}" },
     .{ .id = "fgo.servant-locate", .title = "头像定位（只读查询）", .description = "在从者选择列表当前帧按头像眼部特征定位目标从者；argsJson {servant_id, banned?:[{x,y}], layout?:\"enhance\"|\"formation\"}；返回 JSON {found,score,second,margin,stem,region,center,rect,rows_detected,hitId?}；不点击不改状态" },
     .{ .id = "fgo.servant-verify", .title = "核验已选从者（只读查询）", .description = "核验强化/技能页当前已选从者就是目标；argsJson {servant_id,mode?:\"enhance\"|\"skill\",reuse_frame?:bool}；返回 JSON {ok,plus_present,stats_ok,...}；不点击不改状态" },
     .{ .id = "fgo.servant-info", .title = "从者图鉴数据（只读查询）", .description = "按图鉴 id 返回从者静态数据；argsJson {servant_id}；返回 JSON {id,name,class,rarity}" },
@@ -23,6 +22,8 @@ pub const task_meta = [_]fgo.flow_native_registry.TaskMeta{
     .{ .id = "fgo.bright-count", .title = "亮像素计数（只读查询）", .description = "统计 ROI 内满足 r>=min_r && g>=min_g && b>=min_b 的像素数（用于奖池按钮亮态门控）；argsJson {roi:{x,y,w,h},min_r?:218,min_g?:218,min_b?:218,reuse_frame?:bool}；返回 JSON {ok,count,width,height}；不点击不改状态" },
     .{ .id = "fgo.equip-locate", .title = "礼装列表定位（只读查询）", .description = "在 8 列最密礼装选择列表当前帧按 EquipFaces/list 彩色余弦定位目标礼装；argsJson {equip_id,threshold?:0.82,reuse_frame?:bool}；返回 JSON {found,equip_id,score,second,center,rect,hitId?}；不点击不改状态" },
     .{ .id = "fgo.formation-read-slots", .title = "编队槽位识别（只读查询）", .description = "识别当前帧编队 6 槽位的空槽状态及库存过滤后的从者/礼装 ID；argsJson {reuse_frame?:bool,include_equips?:bool,slot_empty_only?:bool}；不点击不改状态" },
+    .{ .id = "fgo.support-locate", .title = "助战卡片定位（只读查询）", .description = "单帧只读定位助战列表目标（NPC/模板/从者ID/智能打分最优卡/旗标锚点）；argsJson {template?,servant_id?,force_npc?,reuse_frame?:bool}；返回含 hitId 与 preferred_tabs 的 JSON" },
+    .{ .id = "fgo.formation-cache", .title = "缓存编队画像（只读查询）", .description = "在队伍确认页读取己方阵容、NP/技能等级与御主礼装 ID 写入战斗上下文缓存；argsJson {reuse_frame?:bool}" },
 };
 
 pub fn getTaskMeta() []const fgo.flow_native_registry.TaskMeta {
@@ -36,109 +37,116 @@ pub fn install(host: *fgo.GameHost) void {
 }
 
 pub fn register(host: *fgo.GameHost) void {
-    const handlers = [_]fgo.flow_native_registry.Handler{ runLogin, runBattleOnce, runQuestBattle };
-    inline for (task_meta[0..3], handlers) |m, h| {
-        host.registerNativeTask(.{
-            .id = m.id,
-            .title = m.title,
-            .description = m.description,
-            .run = h,
-        });
-    }
+    host.registerNativeTask(.{
+        .id = task_meta[0].id,
+        .title = task_meta[0].title,
+        .description = task_meta[0].description,
+        .query = runLaunchAppQuery,
+    });
+    host.registerNativeTask(.{
+        .id = task_meta[1].id,
+        .title = task_meta[1].title,
+        .description = task_meta[1].description,
+        .run = runBattleOnce,
+    });
+    host.registerNativeTask(.{
+        .id = task_meta[2].id,
+        .title = task_meta[2].title,
+        .description = task_meta[2].description,
+        .query = runServantLocateQuery,
+    });
     host.registerNativeTask(.{
         .id = task_meta[3].id,
         .title = task_meta[3].title,
         .description = task_meta[3].description,
-        .query = runServantLocateQuery,
+        .query = runServantVerifyQuery,
     });
     host.registerNativeTask(.{
         .id = task_meta[4].id,
         .title = task_meta[4].title,
         .description = task_meta[4].description,
-        .query = runServantVerifyQuery,
+        .query = runServantInfoQuery,
     });
     host.registerNativeTask(.{
         .id = task_meta[5].id,
         .title = task_meta[5].title,
         .description = task_meta[5].description,
-        .query = runServantInfoQuery,
+        .query = runAtlasLocateQuery,
     });
     host.registerNativeTask(.{
         .id = task_meta[6].id,
         .title = task_meta[6].title,
         .description = task_meta[6].description,
-        .query = runAtlasLocateQuery,
+        .query = runNavQuery,
     });
     host.registerNativeTask(.{
         .id = task_meta[7].id,
         .title = task_meta[7].title,
         .description = task_meta[7].description,
-        .query = runNavQuery,
+        .query = runCollectionPageScanQuery,
     });
     host.registerNativeTask(.{
         .id = task_meta[8].id,
         .title = task_meta[8].title,
         .description = task_meta[8].description,
-        .query = runCollectionPageScanQuery,
+        .query = runStockSidebarReadQuery,
     });
     host.registerNativeTask(.{
         .id = task_meta[9].id,
         .title = task_meta[9].title,
         .description = task_meta[9].description,
-        .query = runStockSidebarReadQuery,
+        .query = runBrightCountQuery,
     });
     host.registerNativeTask(.{
         .id = task_meta[10].id,
         .title = task_meta[10].title,
         .description = task_meta[10].description,
-        .query = runBrightCountQuery,
+        .query = runEquipLocateQuery,
     });
     host.registerNativeTask(.{
         .id = task_meta[11].id,
         .title = task_meta[11].title,
         .description = task_meta[11].description,
-        .query = runEquipLocateQuery,
+        .query = runFormationReadSlotsQuery,
     });
     host.registerNativeTask(.{
         .id = task_meta[12].id,
         .title = task_meta[12].title,
         .description = task_meta[12].description,
-        .query = runFormationReadSlotsQuery,
+        .query = runSupportLocateQuery,
+    });
+    host.registerNativeTask(.{
+        .id = task_meta[13].id,
+        .title = task_meta[13].title,
+        .description = task_meta[13].description,
+        .query = runFormationCacheQuery,
     });
     tasks.register(host);
 }
 
-fn runLogin(ctx: *fgo.context.Context, args_json: []const u8) bool {
-    var pkg: []const u8 = "";
-    var timeout_ms: i64 = 90_000;
-    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+fn runLaunchAppQuery(ctx: *fgo.context.Context, args_json: []const u8, out: *std.ArrayList(u8)) bool {
+    var arena = std.heap.ArenaAllocator.init(ctx.deps.allocator);
     defer arena.deinit();
+    var pkg: []const u8 = "com.bilibili.fatego";
     if (args_json.len > 0) {
         const parsed = std.json.parseFromSlice(std.json.Value, arena.allocator(), args_json, .{}) catch {
-            ctx.log("error", "fgo.login: argsJson 不是合法 JSON");
-            return false;
+            out.appendSlice(ctx.deps.allocator, "{\"ok\":false,\"error\":\"invalid_json\"}") catch return false;
+            return true;
         };
-        if (parsed.value != .object) {
-            ctx.log("error", "fgo.login: argsJson 必须是 JSON 对象");
-            return false;
-        }
-        const obj = parsed.value.object;
-        if (obj.get("pkg")) |v| {
-            if (v != .string) {
-                ctx.log("error", "fgo.login: pkg 必须是字符串");
-                return false;
+        if (parsed.value == .object) {
+            if (parsed.value.object.get("pkg")) |v| {
+                if (v == .string and v.string.len > 0) pkg = v.string;
             }
-            pkg = arena.allocator().dupe(u8, v.string) catch return false;
-        }
-        if (obj.get("timeout_ms")) |v| {
-            if (v != .integer or v.integer < 1000 or v.integer > 600_000) {
-                ctx.log("error", "fgo.login: timeout_ms 必须是 1000..600000 的整数");
-                return false;
-            }
-            timeout_ms = v.integer;
         }
     }
-    return core.task_login.run(ctx, .{ .pkg = pkg, .timeout_ms = timeout_ms });
+    if (ctx.launchApp(pkg)) |_| {
+        out.appendSlice(ctx.deps.allocator, "{\"ok\":true}") catch return false;
+    } else |err| {
+        const msg = std.fmt.allocPrint(ctx.deps.allocator, "{{\"ok\":false,\"error\":\"{s}\"}}", .{@errorName(err)}) catch return false;
+        defer ctx.deps.allocator.free(msg);
+        out.appendSlice(ctx.deps.allocator, msg) catch return false;
+    }
+    return true;
 }
 
 fn runServantLocateQuery(ctx: *fgo.context.Context, args_json: []const u8, out: *std.ArrayList(u8)) bool {
@@ -499,28 +507,83 @@ fn runFormationReadSlotsQuery(ctx: *fgo.context.Context, args_json: []const u8, 
     return core.formation_ui.formationReadSlotsQuery(ctx, reuse, include_equips, slot_empty_only, out);
 }
 
-fn ignoreProgress(_: *anyopaque, _: []const u8, _: i64) void {}
-
-fn runQuestBattle(ctx: *fgo.context.Context, args_json: []const u8) bool {
+fn runSupportLocateQuery(ctx: *fgo.context.Context, args_json: []const u8, out: *std.ArrayList(u8)) bool {
     var arena = std.heap.ArenaAllocator.init(ctx.deps.allocator);
     defer arena.deinit();
-    const opts = tasks.parseFarmOptions(arena.allocator(), args_json) catch {
-        ctx.log("error", "fgo.quest-battle: argsJson 不是合法 JSON 对象");
-        return false;
-    };
-    var dummy: u8 = 0;
-    const progress = core.task_farm.Progress{ .ptr = &dummy, .set = ignoreProgress };
-    const res = core.task_interlude.runBattleOnly(ctx, opts, opts.quest_title, progress);
-    ctx.logf("info", "fgo.quest-battle 结束: {s}", .{@tagName(res)});
-    return res == .won;
+    var template: []const u8 = "";
+    var servant_id: i32 = 0;
+    var force_npc = false;
+    var reuse = false;
+    if (args_json.len > 0) {
+        const parsed = std.json.parseFromSlice(std.json.Value, arena.allocator(), args_json, .{}) catch {
+            ctx.log("error", "fgo.support-locate: argsJson 不是合法 JSON");
+            return false;
+        };
+        if (parsed.value != .object) return false;
+        const o = parsed.value.object;
+        if (o.get("template")) |v| if (v == .string) {
+            template = v.string;
+        };
+        if (o.get("servant_id")) |v| if (v == .integer) {
+            servant_id = @intCast(v.integer);
+        };
+        if (o.get("force_npc")) |v| if (v == .bool) {
+            force_npc = v.bool;
+        };
+        if (o.get("reuse_frame")) |v| if (v == .bool) {
+            reuse = v.bool;
+        };
+    }
+    return core.support.locateVisibleQuery(ctx, template, servant_id, force_npc, reuse, out);
 }
+
+fn runFormationCacheQuery(ctx: *fgo.context.Context, args_json: []const u8, out: *std.ArrayList(u8)) bool {
+    var arena = std.heap.ArenaAllocator.init(ctx.deps.allocator);
+    defer arena.deinit();
+    var reuse = false;
+    if (args_json.len > 0) {
+        const parsed = std.json.parseFromSlice(std.json.Value, arena.allocator(), args_json, .{}) catch return false;
+        if (parsed.value == .object) {
+            if (parsed.value.object.get("reuse_frame")) |v| if (v == .bool) {
+                reuse = v.bool;
+            };
+        }
+    }
+    if (!reuse) {
+        _ = ctx.refresh() catch {
+            out.appendSlice(ctx.deps.allocator, "{\"ok\":false,\"error\":\"refresh_failed\"}") catch return false;
+            return true;
+        };
+    }
+    var detect = core.detect.Detect.init(ctx);
+    defer detect.deinit();
+    core.support.cacheFormation(ctx, &detect);
+    const tc = core.team.cache(ctx);
+    const json = std.fmt.allocPrint(
+        ctx.deps.allocator,
+        "{{\"ok\":true,\"valid\":{},\"mystic_code_id\":{d},\"primary_color\":{d},\"need\":\"{s}\"}}",
+        .{ tc.valid, tc.mystic_code_id, tc.primary_color, @tagName(tc.need) },
+    ) catch return false;
+    defer ctx.deps.allocator.free(json);
+    out.appendSlice(ctx.deps.allocator, json) catch return false;
+    return true;
+}
+
+fn ignoreProgress(_: *anyopaque, _: []const u8, _: i64) void {}
 
 fn runBattleOnce(ctx: *fgo.context.Context, args_json: []const u8) bool {
     var mode: core.battle.Strategy = .smart;
     var max_turns: i64 = 40;
     var profile: core.battle.BattleProfile = .fast;
     var skip_story = true;
-    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    var forced_npc = false;
+    var quest_title: []const u8 = "";
+    var config_dir: []const u8 = "";
+    var plan_file: []const u8 = "";
+    var preset_id: []const u8 = "";
+    var skills_json: []const u8 = "";
+    const alloc = ctx.deps.allocator;
+    var arena = std.heap.ArenaAllocator.init(alloc);
     defer arena.deinit();
     if (args_json.len > 0 and !std.mem.eql(u8, std.mem.trim(u8, args_json, " \t\r\n"), "{}")) {
         const parsed = std.json.parseFromSlice(std.json.Value, arena.allocator(), args_json, .{}) catch {
@@ -552,33 +615,83 @@ fn runBattleOnce(ctx: *fgo.context.Context, args_json: []const u8) bool {
                 return false;
             }
             max_turns = v.integer;
+        } else if (obj.get("max_turn")) |v| {
+            if (v == .integer and v.integer >= 1 and v.integer <= 1000) max_turns = v.integer;
         }
         if (obj.get("profile")) |v| {
-            if (v != .string) {
-                ctx.log("error", "fgo.battle-once: profile 必须是字符串");
-                return false;
-            }
-            if (std.mem.eql(u8, v.string, "fast")) {
-                profile = .fast;
-            } else if (std.mem.eql(u8, v.string, "safe")) {
-                profile = .safe;
-            } else {
-                ctx.log("error", "fgo.battle-once: profile 仅支持 fast/safe");
-                return false;
-            }
+            if (v != .string) return false;
+            if (std.mem.eql(u8, v.string, "fast")) profile = .fast else if (std.mem.eql(u8, v.string, "safe")) profile = .safe else return false;
+        } else if (obj.get("battle_profile")) |v| {
+            if (v == .string and std.mem.eql(u8, v.string, "safe")) profile = .safe;
         }
         if (obj.get("skip_story")) |v| {
-            if (v != .bool) {
-                ctx.log("error", "fgo.battle-once: skip_story 必须是 boolean");
-                return false;
-            }
+            if (v != .bool) return false;
             skip_story = v.bool;
         }
+        if (obj.get("forced_npc")) |v| if (v == .bool) {
+            forced_npc = v.bool;
+        };
+        if (obj.get("quest_title")) |v| if (v == .string) {
+            quest_title = v.string;
+        };
+        if (obj.get("config")) |v| if (v == .string) {
+            config_dir = v.string;
+        };
+        if (obj.get("plan")) |v| if (v == .string) {
+            plan_file = v.string;
+        };
+        if (obj.get("preset")) |v| if (v == .string) {
+            preset_id = v.string;
+        };
+        if (obj.get("skills")) |v| if (v == .string) {
+            skills_json = v.string;
+        };
     }
-    const plan = core.plan.Plan{};
+
+    var plan = core.plan.Plan{};
+    var plan_owned = false;
+    defer if (plan_owned) plan.deinit(alloc);
+    if (plan_file.len > 0) {
+        if (std.Io.Dir.cwd().readFileAlloc(ctx.deps.io, plan_file, alloc, .limited(2 * 1024 * 1024))) |bytes| {
+            defer alloc.free(bytes);
+            if (core.plan.parsePlanJson(alloc, bytes)) |p| {
+                if (p.turns.len > 0) {
+                    plan = p;
+                    plan_owned = true;
+                    mode = .plan;
+                }
+            } else |_| {}
+        } else |_| {}
+    }
+    var presets = core.presets.PresetList{};
+    var presets_loaded = false;
+    defer if (presets_loaded) presets.deinit(alloc);
+    if (!plan_owned and preset_id.len > 0) {
+        presets = core.presets.loadBuiltin(alloc) catch core.presets.PresetList{};
+        if (presets.items.len > 0) {
+            presets_loaded = true;
+            if (presets.find(preset_id)) |p| {
+                if (p.plan.turns.len > 0) {
+                    plan = p.plan;
+                    mode = .plan;
+                }
+            }
+        }
+    }
+    var cfg = core.turn.ClassicConfig{};
+    if (mode == .classic and skills_json.len > 0) {
+        cfg = core.turn.parseClassicConfig(alloc, skills_json);
+    }
+    var strategies = core.strategy_runtime.Runtime.init(alloc, ctx.deps.io);
+    defer strategies.deinit();
+    strategies.refreshCtx(ctx, config_dir);
+    const rule = if (quest_title.len > 0) strategies.matchQuest(quest_title, "") else null;
+    const directive = core.strategy_types.directiveFor(rule, forced_npc or core.team.cache(ctx).forced_npc);
+    const eff_profile = if (directive.force_safe) core.battle.BattleProfile.safe else profile;
+
     var dummy: u8 = 0;
     const progress = core.task_farm.Progress{ .ptr = &dummy, .set = ignoreProgress };
-    const res = core.task_farm.fightOnceFull(ctx, mode, .{}, &plan, max_turns, profile, .{}, null, skip_story, progress);
+    const res = core.task_farm.fightOnceFull(ctx, mode, cfg, &plan, max_turns, eff_profile, directive, &strategies, skip_story, progress);
     ctx.logf("info", "fgo.battle-once 结束: won={} turns={d} exceeded={} aborted={}", .{ res.won, res.turns, res.exceeded, res.aborted });
     return res.won and !res.exceeded and !res.aborted;
 }

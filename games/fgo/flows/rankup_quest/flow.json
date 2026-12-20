@@ -159,12 +159,26 @@
       "arts",
       "quick",
       "buster",
+      "battlebegin",
+      "nofriend",
+      "bond_fill/",
+      "formation/",
+      "battle/slot_select_text",
+      "teamindex",
+      "inventory/",
+      "summon/back",
+      "battle/是",
       "cross",
       "close",
       "lottery/draw100_help_close_cn"
     ],
     "native_tasks": [
-      "fgo.quest-battle"
+      "fgo.support-locate",
+      "fgo.formation-read-slots",
+      "fgo.servant-locate",
+      "fgo.equip-locate",
+      "fgo.formation-cache",
+      "fgo.battle-once"
     ],
     "ocr": true,
     "limits": {

@@ -10,6 +10,7 @@ import {
   returnFromGrandToMain,
   runGrandDuel,
 } from "../_shared/grand_duel";
+import { runLogin } from "../_shared/login";
 import { navigateToQuest } from "../_shared/map_nav";
 import {
   ALL_MISSION_TABS,
@@ -22,6 +23,7 @@ import type { RawMissionEntry } from "../_shared/mission_planner";
 import { asBool, asEnum, asInt, asNonEmptyStr, asStr } from "../_shared/opts";
 import { isMainInterface, returnToMain } from "../_shared/screen";
 import { advanceSettlement } from "../_shared/settle";
+import { runQuestBattleTS } from "../_shared/quest_prep";
 import { runWeeklyMissions } from "../_shared/weekly_missions";
 
 // 每日任务纯开关调度器（所有子能力均可作为独立 flow 单独运行）：
@@ -120,7 +122,7 @@ const flow: FlowModule = {
     // 1) 登录
     if (enableLogin && !dryRun) {
       ctx.log("info", "daily_routine [1/7]: 登录");
-      ctx.runNative("fgo.login", "{}");
+      if (!runLogin(ctx)) ctx.fail("登录未抵达主界面");
     }
 
     // 2) 每日免费召唤（全卡池多友情池/多免费单抽绕圈）
@@ -235,15 +237,18 @@ const flow: FlowModule = {
             ctx.log("warn", `daily_routine: 冬木 X-A 第 ${i + 1} 次导航=${navRes}，停止补关`);
             break;
           }
-          const args: Record<string, unknown> = {
-            quest_title: FUYUKI_XA.questName,
+          const br = runQuestBattleTS(ctx, {
+            questTitle: FUYUKI_XA.questName,
             strategy,
-            max_turn: maxTurn,
+            maxTurn,
             apples: 0,
-          };
-          if (fuyukiFormationMode) args.formation_mode = fuyukiFormationMode;
-          if (fuyukiFormationId) args.formation_id = fuyukiFormationId;
-          ctx.runNative("fgo.quest-battle", JSON.stringify(args));
+            formationMode: fuyukiFormationMode,
+            formationId: fuyukiFormationId,
+          });
+          if (br.outcome !== "won") {
+            ctx.log("warn", `daily_routine: 冬木 X-A 第 ${i + 1} 次战斗=${br.outcome}，停止补关`);
+            break;
+          }
           advanceSettlement(ctx, {
             isDonePage: (c) =>
               isMainInterface(c) || c.match("map/quest_enter", 0.04, { x: 850, y: 120, w: 420, h: 180 }) !== null,

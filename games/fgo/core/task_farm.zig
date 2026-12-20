@@ -23,11 +23,7 @@ const strategy_types = @import("strategy_types.zig");
 const strategy_runtime = @import("strategy_runtime.zig");
 const formation_mod = @import("formation.zig");
 
-/// 强化从者选人方式（对齐 MaaFgo）：link=星级/职介/名联动，all=全表搜索，current=当前已选。
-pub const ServantMode = enum { link, all, current };
-/// 技能/追加技能强化模式：all=全部到目标等级，custom=逐槽位目标。
-pub const SlotMode = enum { all, custom };
-
+/// 战斗/关卡核心选项（历史非战斗跨任务字段已随 TS 迁移清理）。
 pub const FarmOptions = struct {
     times: i64 = 1, // 0=无限（直到取消/AP 空无苹果）
     max_turn: i64 = 40,
@@ -35,13 +31,13 @@ pub const FarmOptions = struct {
     quest: []const u8 = "",
     /// 剧情/自由/强化任务自动带入或手工指定的关卡标题（用于匹配特殊攻略，不触发路径导航告警）。
     quest_title: []const u8 = "",
-    /// 地图导航任务复用：章节/篇章路径（如 "1-0"）或地点（"1-0-0"）。
+    /// 关卡二级标题（兼容旧 farm preset）。
     chapter: []const u8 = "",
     team: i64 = 0,
     strategy: []const u8 = "auto",
     battle_profile: []const u8 = "fast",
     support_json: []const u8 = "",
-    /// 助战定向模板名（空=通用旗标定位首行；高级筛选 Phase 4）。
+    /// 助战定向模板名（空=通用旗标定位首行）。
     support_template: []const u8 = "",
     skills_json: []const u8 = "",
     plan_file: []const u8 = "",
@@ -58,52 +54,13 @@ pub const FarmOptions = struct {
     formation_fallback_auto: bool = false,
     /// 智能/自动编队回退开关：前序编队失败后是否使用游戏内置自动编队（第 10 栏）。
     formation_fallback_builtin: bool = false,
-    // 通用任务选项（截图任务输出目录 / 关闭游戏包名 / 一键日常）。
-    output: []const u8 = "",
-    pkg: []const u8 = "",
+    /// 策略包目录（空=默认热加载 games/fgo/strategies/dist）。
     config: []const u8 = "",
-    steps: []const u8 = "",
-    paid_story: bool = false,
-    battle_times: i64 = 0,
     timeout_ms: i64 = 90_000,
     // 幕间任务复用（farm 自身忽略）：完成上限/纯剧情跳过/限制编队自动处理。
     max_challenges: i64 = 10,
     skip_story: bool = true,
     auto_handle_restrictions: bool = true,
-    // 整理礼物盒任务复用（farm 等任务忽略；语义与 tasks.zig 的 mail 选项一致）。
-    mail_all: bool = false,
-    mail_max_stack: i64 = 10,
-    mail_max_select: i64 = 99,
-    mail_star3: bool = true,
-    mail_star4: bool = true,
-    mail_star5: bool = true,
-    mail_scrolls_per_batch: i64 = 10,
-    mail_max_batches: i64 = 20,
-    // 搓丸子任务复用（farm 等任务忽略）。
-    lottery_max_taps: i64 = 20000,
-    infinity_max_rounds: i64 = 0,
-    // 构建从者库任务复用（farm 等任务忽略）：扫描页数上限。
-    inventory_max_pages: i64 = 400,
-    /// 库存扫描范围：servants / equips / both（对应 MaaFgo 的「构建范围」选项）。
-    inventory_scope: []const u8 = "both",
-    /// 礼装扫描模式：all=全部四五星 / bond=仅羁绊礼装。
-    inventory_equip_filter: []const u8 = "all",
-    // 强化类三任务复用（farm 等任务忽略）：目标从者/目标等级/轮次上限/追加技能解锁。
-    enhance_servant_id: []const u8 = "",
-    /// 0=按所选从者稀有度满级（无从者时 90），>=1=显式目标等级。
-    enhance_target_level: i64 = 0,
-    enhance_max_rounds: i64 = 120,
-    enhance_unlock_skills: bool = false,
-    enhance_servant_mode: ServantMode = .link,
-    enhance_exp_bonus: bool = false,
-    skill_mode: SlotMode = .all,
-    append_mode: SlotMode = .all,
-    skill_targets: [3]i64 = .{ 10, 10, 10 },
-    append_targets: [5]i64 = .{ 10, 10, 10, 10, 10 },
-    enhance_check_only: bool = false,
-    // 羁绊补齐任务复用（farm 等任务忽略）：是否重配已有礼装 / 最多填空数。
-    bond_fill_replace_existing: bool = false,
-    bond_fill_max_fills: i64 = 5,
 };
 
 fn tapTmpl(ctx: *context.Context, name: []const u8, roi: vision.Rect, threshold: f64) bool {

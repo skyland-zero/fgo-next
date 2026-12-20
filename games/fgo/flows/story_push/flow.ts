@@ -2,6 +2,7 @@ import type { FlowContext, FlowModule, Rect } from "../../types/fgo";
 import { asBool, asEnum, asInt, asStr } from "../_shared/opts";
 import { classifyDangerText } from "../_shared/popup";
 import { advanceSettlement } from "../_shared/settle";
+import { runQuestBattleTS } from "../_shared/quest_prep";
 import {
   createStoryRoute,
   markBattleCompleted,
@@ -257,7 +258,19 @@ const flow: FlowModule = {
           continue;
         }
         if (act.kind === "hand_off_battle") {
-          ctx.runNative("fgo.quest-battle", JSON.stringify({ ...battleArgsBase, quest_title: activeTitle }));
+          const br = runQuestBattleTS(ctx, {
+            questTitle: activeTitle ?? "",
+            strategy: battleArgsBase.strategy,
+            battleProfile: battleArgsBase.battle_profile,
+            maxTurn: battleArgsBase.max_turn,
+            apples: 0,
+            config: battleArgsBase.config,
+            formationMode: battleArgsBase.formation_mode,
+            formationId: battleArgsBase.formation_id,
+            formationFallbackAuto: battleArgsBase.formation_fallback_auto,
+            formationFallbackBuiltin: battleArgsBase.formation_fallback_builtin,
+          });
+          if (br.outcome !== "won") ctx.fail(`剧情/自由关战前准备或战斗未完成: ${br.outcome}`);
           battles++;
           markBattleCompleted(route);
           const isStoryList = (c: FlowContext): boolean => hasAny(c.ocr(LIST_HEADER_ROI), ["主线物语", "剧情", "物语"]);

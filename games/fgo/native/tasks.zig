@@ -38,7 +38,6 @@ pub fn reloadStrategies(
 fn runnerFor(id: []const u8) ?TaskRunFn {
     if (std.mem.eql(u8, id, "farm")) return runFarm;
     if (std.mem.eql(u8, id, "interlude")) return runInterlude;
-    if (std.mem.eql(u8, id, "login")) return runLogin;
     if (std.mem.eql(u8, id, "screenshot")) return runScreenshot;
     if (std.mem.eql(u8, id, "close-game")) return runCloseGame;
     return null;
@@ -112,20 +111,6 @@ pub fn parseFarmOptions(arena: std.mem.Allocator, opts_json: []const u8) !core.t
         if (ov == .object) obj = ov.object;
     }
     const o = &obj;
-    const mode_s = oStr(o, "mode", "");
-    const mail_mode_s = oStr(o, "mail_mode", "");
-    const eff_mail_mode = if (mail_mode_s.len > 0) mail_mode_s else mode_s;
-    const servant_id = oStr(o, "servant_id", "");
-    const servant_mode_s = oStr(o, "servant_mode", "");
-    const enhance_servant_mode: core.task_farm.ServantMode = if (servant_mode_s.len == 0)
-        (if (servant_id.len > 0) .all else .current)
-    else if (std.mem.eql(u8, servant_mode_s, "current"))
-        .current
-    else if (std.mem.eql(u8, servant_mode_s, "all"))
-        .all
-    else
-        .link;
-    const slot_mode: core.task_farm.SlotMode = if (std.mem.eql(u8, mode_s, "custom")) .custom else .all;
     return .{
         .times = oInt(o, "times", 1),
         .max_turn = oInt(o, "max_turn", 40),
@@ -148,53 +133,23 @@ pub fn parseFarmOptions(arena: std.mem.Allocator, opts_json: []const u8) !core.t
         .formation_id = if (oHas(o, "formation_id")) oStr(o, "formation_id", "") else "1",
         .formation_fallback_auto = oBool(o, "formation_fallback_auto", false),
         .formation_fallback_builtin = oBool(o, "formation_fallback_builtin", false),
-        .output = oStr(o, "output", ""),
-        .pkg = oStr(o, "pkg", ""),
         .config = oStr(o, "config", ""),
-        .steps = oStr(o, "steps", ""),
-        .paid_story = if (oHas(o, "paid_story")) oBool(o, "paid_story", false) else oBool(o, "paid", false),
-        .battle_times = oInt(o, "battle_times", 0),
         .timeout_ms = oInt(o, "timeout_ms", 90000),
         .max_challenges = oInt(o, "max_challenges", 10),
         .skip_story = oBool(o, "skip_story", true),
         .auto_handle_restrictions = oBool(o, "auto_handle_restrictions", true),
-        .mail_all = std.mem.eql(u8, eff_mail_mode, "all"),
-        .mail_max_stack = oInt(o, "max_stack", 10),
-        .mail_max_select = oInt(o, "max_select", 99),
-        .mail_star3 = oBool(o, "star3", true),
-        .mail_star4 = oBool(o, "star4", true),
-        .mail_star5 = oBool(o, "star5", true),
-        .mail_scrolls_per_batch = oInt(o, "scrolls_per_batch", 10),
-        .mail_max_batches = oInt(o, "max_batches", 20),
-        .lottery_max_taps = oInt(o, "max_taps", 20000),
-        .infinity_max_rounds = oInt(o, "max_rounds", 0),
-        .inventory_max_pages = oInt(o, "max_pages", 400),
-        .inventory_scope = if (oHas(o, "scope")) oStr(o, "scope", "both") else "both",
-        .inventory_equip_filter = if (oHas(o, "equip_filter")) oStr(o, "equip_filter", "all") else "all",
-        .enhance_servant_id = servant_id,
-        .enhance_target_level = oInt(o, "target_level", 0),
-        .enhance_max_rounds = oInt(o, "max_upgrades", 120),
-        .enhance_unlock_skills = oBool(o, "unlock_skills", false),
-        .enhance_servant_mode = enhance_servant_mode,
-        .enhance_exp_bonus = oBool(o, "exp_bonus", false),
-        .skill_mode = slot_mode,
-        .append_mode = slot_mode,
-        .skill_targets = .{
-            oInt(o, "skill1_level", 10),
-            oInt(o, "skill2_level", 10),
-            oInt(o, "skill3_level", 10),
-        },
-        .append_targets = .{
-            oInt(o, "append1_level", 10),
-            oInt(o, "append2_level", 10),
-            oInt(o, "append3_level", 10),
-            oInt(o, "append4_level", 10),
-            oInt(o, "append5_level", 10),
-        },
-        .enhance_check_only = oBool(o, "check_only", false),
-        .bond_fill_replace_existing = oBool(o, "replace_existing", false),
-        .bond_fill_max_fills = oInt(o, "max_fills", 5),
     };
+}
+
+fn parseOptString(arena: std.mem.Allocator, opts_json: []const u8, key: []const u8) ![]const u8 {
+    const text = if (std.mem.trim(u8, opts_json, " \t\r\n").len == 0) "{}" else opts_json;
+    const parsed = std.json.parseFromSlice(std.json.Value, arena, text, .{}) catch return error.InvalidTaskOptions;
+    if (parsed.value != .object) return error.InvalidTaskOptions;
+    var obj = parsed.value.object;
+    if (obj.get("opts")) |ov| {
+        if (ov == .object) obj = ov.object;
+    }
+    return oStr(&obj, key, "");
 }
 
 // ------------------------------------------------------------ 游戏任务循环
@@ -223,28 +178,15 @@ fn runInterlude(engine: *anyopaque, ctx: *fgo.context.Context, task_id: []const 
     }
 }
 
-fn runLogin(engine: *anyopaque, ctx: *fgo.context.Context, task_id: []const u8, opts_json: []const u8) void {
-    const eng = engOf(engine);
-    var arena = std.heap.ArenaAllocator.init(eng.allocator);
-    defer arena.deinit();
-    const opts = parseFarmOptions(arena.allocator(), opts_json) catch {
-        parseFailure(eng, task_id);
-        return;
-    };
-    if (!core.task_login.run(ctx, .{ .pkg = opts.pkg, .timeout_ms = opts.timeout_ms })) {
-        eng.publishLog("error", "登录未完成（见上条日志）");
-    }
-}
-
 fn runScreenshot(engine: *anyopaque, ctx: *fgo.context.Context, task_id: []const u8, opts_json: []const u8) void {
     const eng = engOf(engine);
     var arena = std.heap.ArenaAllocator.init(eng.allocator);
     defer arena.deinit();
-    const opts = parseFarmOptions(arena.allocator(), opts_json) catch {
+    const out_dir = parseOptString(arena.allocator(), opts_json, "output") catch {
         parseFailure(eng, task_id);
         return;
     };
-    const path = core.task_misc.run(ctx, opts.output) catch |err| {
+    const path = core.task_misc.run(ctx, out_dir) catch |err| {
         var buf: [96]u8 = undefined;
         const m = std.fmt.bufPrint(&buf, "截图任务失败: {s}", .{@errorName(err)}) catch "截图任务失败";
         eng.publishLog("error", m);
@@ -257,11 +199,11 @@ fn runCloseGame(engine: *anyopaque, ctx: *fgo.context.Context, task_id: []const 
     const eng = engOf(engine);
     var arena = std.heap.ArenaAllocator.init(eng.allocator);
     defer arena.deinit();
-    const opts = parseFarmOptions(arena.allocator(), opts_json) catch {
+    const raw_pkg = parseOptString(arena.allocator(), opts_json, "pkg") catch {
         parseFailure(eng, task_id);
         return;
     };
-    const package = if (opts.pkg.len > 0) opts.pkg else "com.bilibili.fatego";
+    const package = if (raw_pkg.len > 0) raw_pkg else "com.bilibili.fatego";
     ctx.stopApp(package) catch |err| {
         var buf: [96]u8 = undefined;
         const m = std.fmt.bufPrint(&buf, "关闭游戏失败: {s}", .{@errorName(err)}) catch "关闭游戏失败";

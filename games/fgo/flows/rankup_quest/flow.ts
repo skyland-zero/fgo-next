@@ -5,9 +5,10 @@ import { findBack as findBackShared, isMainInterface } from "../_shared/screen";
 import { findCenterClose, findTopRightClose, tapConfirmYes } from "../_shared/popup";
 import { advanceSettlement, isSettleLike as isSettleLikeShared } from "../_shared/settle";
 import { isScrollbarAtTop, scrollToTop } from "../_shared/scrollbar";
+import { runQuestBattleTS } from "../_shared/quest_prep";
 
-// 强化任务（Rank Up Quest）TS 自动化：TS 负责导航/列表扫描/选关/循环与战后结算，
-// 仅把「进本准备（AP/助战/编队）+ 战斗」交给 Zig fgo.quest-battle。
+// 强化任务（Rank Up Quest）TS 自动化：TS 负责导航/列表扫描/选关/战前准备/循环与战后结算，
+// 仅把纯战斗热循环交给 Zig fgo.battle-once。
 // 识别原则：静态 UI 用自采 mask 模板；动态关卡名称才用 OCR；不写死点击坐标。
 
 const ROI = {
@@ -553,9 +554,29 @@ async function ensureRankupList(ctx: FlowContext): Promise<string> {
 }
 
 async function runBattleAndSettle(ctx: FlowContext, opts: Opts, questTitle: string): Promise<void> {
-  const args = buildBattleArgs(opts, questTitle);
-  ctx.log("info", "调用 Zig 编队战斗" + (questTitle ? "：" + questTitle : ""));
-  ctx.runNative("fgo.quest-battle", JSON.stringify(args));
+  ctx.log("info", "TS 战前准备 + Zig 纯战斗热循环" + (questTitle ? "：" + questTitle : ""));
+  const res = runQuestBattleTS(ctx, {
+    questTitle,
+    strategy: opts.strategy,
+    battleProfile: opts.battleProfile,
+    maxTurn: opts.maxTurn,
+    timeoutMs: opts.timeoutMs,
+    skipStory: opts.skipStory,
+    apples: opts.apples,
+    appleKind: opts.appleKind,
+    preset: opts.preset,
+    config: opts.config,
+    plan: opts.plan,
+    supportTemplate: opts.supportTemplate,
+    skills: opts.skills,
+    formationMode: opts.formationMode,
+    formationId: opts.formationId,
+    formationFallbackAuto: opts.formationFallbackAuto,
+    formationFallbackBuiltin: opts.formationFallbackBuiltin,
+  });
+  if (res.outcome !== "won") {
+    ctx.fail(`强化任务战前准备/战斗未完成: ${res.outcome}`);
+  }
   ctx.log("info", "Zig 战斗结束，TS 接管战后结算");
   await settleUntilList(ctx, Math.max(90000, opts.settleMs + 30000));
 }

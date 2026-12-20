@@ -109,6 +109,9 @@ function classifyDangerText(text) {
   }
   return null;
 }
+function findTopRightClose(ctx) {
+  return ctx.match("lottery/draw100_help_close_cn", POPUP_TH.close, POPUP_ROI.topClose) || ctx.match("cross", POPUP_TH.closeText, POPUP_ROI.topClose);
+}
 function findCenterClose(ctx, opts) {
   const h1 = ctx.match("enhance/close_btn", POPUP_TH.close, POPUP_ROI.centerClose);
   if (h1)
@@ -137,6 +140,51 @@ function tapConfirmYes(ctx) {
     return false;
   ctx.tapHit(h);
   return true;
+}
+function dismissSafePopups(ctx, opts) {
+  const maxSteps = opts?.maxSteps ?? 6;
+  const allowConfirmYes = opts?.allowConfirmYes ?? true;
+  const includeTopRight = opts?.includeTopRight ?? true;
+  let acted = false;
+  for (let i = 0;i < maxSteps; i++) {
+    if (ctx.cancelled())
+      throw new Error("flow cancelled");
+    ctx.refresh();
+    if (opts?.checkDanger) {
+      const danger = opts.checkDanger(ctx);
+      if (danger) {
+        ctx.log("warn", "检测到危险弹窗（" + danger + "），拒绝按普通弹窗关闭");
+        return acted;
+      }
+    }
+    if (opts?.beforeClose && opts.beforeClose(ctx)) {
+      acted = true;
+      continue;
+    }
+    if (allowConfirmYes && tapConfirmYes(ctx)) {
+      ctx.sleep(420);
+      acted = true;
+      continue;
+    }
+    const close = findCenterClose(ctx, { includeContinueClose: true });
+    if (close) {
+      ctx.tapHit(close);
+      ctx.sleep(350);
+      acted = true;
+      continue;
+    }
+    if (includeTopRight) {
+      const top = findTopRightClose(ctx);
+      if (top) {
+        ctx.tapHit(top);
+        ctx.sleep(350);
+        acted = true;
+        continue;
+      }
+    }
+    break;
+  }
+  return acted;
 }
 
 // games/fgo/flows/_shared/settle.ts
@@ -320,6 +368,750 @@ function advanceSettlement(ctx, opts) {
     ctx.sleep(280);
   }
   throw new Error("战后结算超时，未确认返回" + doneLabel);
+}
+
+// games/fgo/flows/_shared/list_scale.ts
+var ZOOM_ROI = { x: 2, y: 598, w: 110, h: 122 };
+var TH = 0.14;
+var SCALES = [
+  ["finest", "inventory/icon_scale_small"],
+  ["dense", "bond_fill/icon_scale_dense"],
+  ["large", "bond_fill/icon_scale_large"]
+];
+function detectScaleHit(ctx) {
+  let best = null;
+  let scale = "unknown";
+  for (const [s, name] of SCALES) {
+    const h = ctx.match(name, TH, ZOOM_ROI);
+    if (h && (best === null || h.score < best.score)) {
+      best = h;
+      scale = s;
+    }
+  }
+  return { scale, hit: best };
+}
+function ensureFinestList(ctx) {
+  let unknown = 0;
+  for (let i = 0;i < 6; i++) {
+    if (ctx.cancelled())
+      return false;
+    ctx.refresh();
+    const d = detectScaleHit(ctx);
+    if (d.scale === "finest")
+      return true;
+    if (d.scale !== "unknown" && d.hit) {
+      unknown = 0;
+      ctx.log("debug", "列表缩放按钮命中 " + d.scale + "，切换最大密度");
+      ctx.tapHit(d.hit);
+      ctx.sleep(900);
+      continue;
+    }
+    unknown++;
+    if (unknown >= 2) {
+      ctx.log("warn", "列表图标缩放按钮三档模板均未命中，保持当前布局（fail-closed）");
+      return false;
+    }
+    ctx.sleep(500);
+  }
+  ctx.refresh();
+  return detectScaleHit(ctx).scale === "finest";
+}
+
+// games/fgo/flows/_shared/scrollbar.ts
+var FGO_SCROLLBAR_TOP_TEMPLATE = "scrollbar/thumb_top";
+var FGO_SCROLLBAR_BOTTOM_TEMPLATE = "scrollbar/thumb_bottom";
+var FGO_SCROLLBAR_THRESHOLD = 0.02;
+var FGO_SCROLLBAR_ROI = {
+  track: { x: 1235, y: 84, w: 44, h: 520 },
+  topTip: { x: 1235, y: 84, w: 44, h: 34 },
+  bottomTip: { x: 1235, y: 550, w: 44, h: 54 }
+};
+function resolve(opts) {
+  return {
+    trackRoi: opts?.trackRoi ?? FGO_SCROLLBAR_ROI.track,
+    topTipRoi: opts?.topTipRoi ?? FGO_SCROLLBAR_ROI.topTip,
+    bottomTipRoi: opts?.bottomTipRoi ?? FGO_SCROLLBAR_ROI.bottomTip,
+    threshold: opts?.threshold ?? FGO_SCROLLBAR_THRESHOLD,
+    maxDrags: opts?.maxDrags ?? 4,
+    swipeMs: opts?.swipeMs ?? 500,
+    holdMs: opts?.holdMs ?? 120,
+    settleMs: opts?.settleMs ?? 500,
+    shouldContinue: opts?.shouldContinue
+  };
+}
+function isScrollbarAtTop(ctx, opts) {
+  const o = resolve(opts);
+  return ctx.match(FGO_SCROLLBAR_TOP_TEMPLATE, o.threshold, o.topTipRoi) !== null;
+}
+function findScrollbarThumb(ctx, opts, preferBottom = false) {
+  const o = resolve(opts);
+  const first = preferBottom ? FGO_SCROLLBAR_BOTTOM_TEMPLATE : FGO_SCROLLBAR_TOP_TEMPLATE;
+  const second = preferBottom ? FGO_SCROLLBAR_TOP_TEMPLATE : FGO_SCROLLBAR_BOTTOM_TEMPLATE;
+  return ctx.match(first, o.threshold, o.trackRoi) || ctx.match(second, o.threshold, o.trackRoi);
+}
+function scrollToTop(ctx, opts) {
+  const o = resolve(opts);
+  ctx.refresh();
+  if (o.shouldContinue && !o.shouldContinue())
+    return "left_page";
+  if (isScrollbarAtTop(ctx, o))
+    return "reached";
+  const targetY = o.topTipRoi.y / 720;
+  for (let i = 0;i < o.maxDrags; i++) {
+    if (ctx.cancelled())
+      throw new Error("flow cancelled");
+    const thumb = findScrollbarThumb(ctx, o, false);
+    if (!thumb) {
+      ctx.log("info", "未识别到 FGO 右侧滚动条滑块，回退内容滑动回顶");
+      return "fallback";
+    }
+    ctx.log("info", "识别到滚动条滑块 " + thumb.name + "=(" + thumb.x + "," + thumb.y + ") score=" + thumb.score.toFixed(4) + "，拖动回顶");
+    ctx.swipe(thumb.x / 1280, thumb.y / 720, thumb.x / 1280, targetY, o.swipeMs, o.holdMs);
+    ctx.sleep(o.settleMs);
+    ctx.refresh();
+    if (o.shouldContinue && !o.shouldContinue())
+      return "left_page";
+    if (isScrollbarAtTop(ctx, o))
+      return "reached";
+  }
+  return isScrollbarAtTop(ctx, o) ? "reached" : "fallback";
+}
+
+// games/fgo/flows/_shared/formation.ts
+var FORMATION_ROI = {
+  confirmBtn: { x: 160, y: 640, w: 125, h: 75 },
+  decideBtn: { x: 1070, y: 620, w: 200, h: 95 },
+  teamIndex: { x: 452, y: 34, w: 376, h: 28 },
+  cancelRestore: { x: 680, y: 580, w: 340, h: 120 },
+  equipConfirm: { x: 1020, y: 250, w: 230, h: 110 },
+  unequip: { x: 30, y: 350, w: 1220, h: 365 },
+  cost: { x: 915, y: 671, w: 154, h: 43 },
+  filterToggle: { x: 972, y: 122, w: 19, h: 10 },
+  filterPanelTop: { x: 1135, y: 99, w: 1, h: 1 },
+  back: { x: 0, y: 0, w: 300, h: 140 }
+};
+var SERVANT_SLOTS = [
+  { x: 41, y: 160, w: 187, h: 276 },
+  { x: 241, y: 160, w: 187, h: 276 },
+  { x: 440, y: 160, w: 187, h: 276 },
+  { x: 654, y: 160, w: 187, h: 276 },
+  { x: 854, y: 160, w: 187, h: 276 },
+  { x: 1055, y: 160, w: 188, h: 276 }
+];
+var EQUIP_SLOTS = [
+  { x: 41, y: 436, w: 187, h: 120 },
+  { x: 241, y: 436, w: 187, h: 120 },
+  { x: 440, y: 436, w: 187, h: 120 },
+  { x: 654, y: 436, w: 187, h: 120 },
+  { x: 854, y: 436, w: 187, h: 120 },
+  { x: 1055, y: 436, w: 188, h: 120 }
+];
+var FULL = { x: 0, y: 0, w: 1280, h: 720 };
+var BTN_TH = 0.06;
+var FILTER_TH = 0.14;
+var SMART_SLOT = 10;
+function tapHit(ctx, name, roi, th = BTN_TH) {
+  const h = ctx.match(name, th, roi);
+  if (!h)
+    return false;
+  ctx.tapHit(h);
+  return true;
+}
+function onFormationConfirmPage(ctx) {
+  return ctx.match("bond_fill/config_change", BTN_TH, FORMATION_ROI.confirmBtn) !== null;
+}
+function onFormationEditPage(ctx) {
+  if (onFormationConfirmPage(ctx))
+    return false;
+  return ctx.match("bond_fill/formation_confirm", BTN_TH, FORMATION_ROI.decideBtn) !== null;
+}
+function getGameTeamIndex(ctx) {
+  const hit = ctx.match("teamindex", 0.05, FORMATION_ROI.teamIndex);
+  if (!hit)
+    return null;
+  return Math.trunc((hit.x - 452) / 25);
+}
+function teamTabRect(index) {
+  const cx = 465 + 25 * Math.min(14, Math.max(0, index));
+  return { x: cx - 6, y: 40, w: 12, h: 20 };
+}
+function switchGameTeamTab(ctx, slot) {
+  const cur = getGameTeamIndex(ctx);
+  if (cur !== null && cur + 1 === slot)
+    return true;
+  if (cur === null && !onFormationConfirmPage(ctx) && !onFormationEditPage(ctx))
+    return false;
+  ctx.tapRoi(teamTabRect(slot - 1));
+  for (let i = 0;i < 8 && !ctx.cancelled(); i++) {
+    ctx.sleep(220);
+    ctx.refresh();
+    const now = getGameTeamIndex(ctx);
+    if (now !== null && now + 1 === slot) {
+      ctx.sleep(900);
+      ctx.refresh();
+      const confirmed = getGameTeamIndex(ctx);
+      if (confirmed !== null && confirmed + 1 === slot)
+        return true;
+    }
+  }
+  ctx.log("warn", `formation: 切换游戏编队栏 ${slot} 失败`);
+  return false;
+}
+function parseSlotId(cfg, raw) {
+  const t = raw.trim();
+  if (!t)
+    return null;
+  const n = Number.parseInt(t, 10);
+  if (Number.isFinite(n) && String(n) === t && n >= 1 && n < SMART_SLOT)
+    return n;
+  for (const f of cfg.formations) {
+    if (f.slot >= 1 && f.slot < SMART_SLOT && f.name && f.name === t)
+      return f.slot;
+  }
+  return null;
+}
+function loadFormationsConfig(ctx) {
+  try {
+    const raw = ctx.readData("formations.json");
+    if (!raw)
+      return null;
+    const obj = JSON.parse(raw);
+    if (!obj || !Array.isArray(obj.formations))
+      return null;
+    return obj;
+  } catch {
+    return null;
+  }
+}
+function loadOwnedIds(ctx, file, field) {
+  try {
+    const raw = ctx.readData(file);
+    if (!raw)
+      return null;
+    const obj = JSON.parse(raw);
+    if (!obj || obj.scan_complete !== true)
+      return null;
+    const arr = obj[field];
+    if (!Array.isArray(arr))
+      return null;
+    const set = new Set;
+    for (const item of arr) {
+      if (item && typeof item === "object" && typeof item.id === "string") {
+        set.add(item.id);
+      }
+    }
+    return set;
+  } catch {
+    return null;
+  }
+}
+function readCost(ctx) {
+  const m = ctx.ocr(FORMATION_ROI.cost).replace(/,/g, "").match(/(\d+)\s*\/\s*(\d+)/);
+  if (!m)
+    return null;
+  const used = Number.parseInt(m[1], 10);
+  const max = Number.parseInt(m[2], 10);
+  if (!Number.isFinite(used) || !Number.isFinite(max) || max <= 0 || used > max)
+    return null;
+  return { used, max };
+}
+function abortEditSafely(ctx) {
+  ctx.log("warn", "formation: 放弃编队变更（未提交）");
+  for (let i = 0;i < 4 && !ctx.cancelled(); i++) {
+    ctx.refresh();
+    if (onFormationConfirmPage(ctx))
+      return;
+    if (tapHit(ctx, "bond_fill/cancel_restore_confirm", FORMATION_ROI.cancelRestore, BTN_TH)) {
+      ctx.sleep(1000);
+      continue;
+    }
+    if (tapHit(ctx, "summon/back", FORMATION_ROI.back, BTN_TH)) {
+      ctx.sleep(800);
+      continue;
+    }
+    ctx.sleep(500);
+  }
+}
+function detectSupportSlotIndex(ctx) {
+  let bestIdx = null;
+  let bestScore = 1;
+  for (let i = 0;i < SERVANT_SLOTS.length; i++) {
+    const h = ctx.match("bond_fill/support_mark", 0.05, SERVANT_SLOTS[i]);
+    if (h && h.score < bestScore) {
+      bestScore = h.score;
+      bestIdx = i;
+    }
+  }
+  if (bestIdx !== null && bestScore <= 0.05)
+    return bestIdx;
+  for (let i = 0;i < SERVANT_SLOTS.length; i++) {
+    const s = SERVANT_SLOTS[i];
+    const roi = { x: s.x, y: s.y + 110, w: s.w, h: 70 };
+    if (ctx.match("formation/support_slot_text", 0.1, roi) !== null || ctx.match("battle/slot_select_text", 0.08, roi) !== null) {
+      return i;
+    }
+  }
+  return null;
+}
+function chooseServantInList(ctx, servantId, maxSwipes = 18) {
+  if (!ensureFinestList(ctx))
+    return false;
+  scrollToTop(ctx, { maxDrags: 4 });
+  for (let s = 0;s <= maxSwipes && !ctx.cancelled(); s++) {
+    const loc = ctx.callNative("fgo.servant-locate", JSON.stringify({ servant_id: servantId, layout: "formation" }));
+    if (loc && loc.found && typeof loc.hitId === "number") {
+      ctx.tapHit({ id: loc.hitId });
+      ctx.sleep(900);
+      return true;
+    }
+    ctx.swipe(600, 560, 600, 240, 400, 120);
+    ctx.sleep(500);
+  }
+  return false;
+}
+function chooseEquipInList(ctx, equipId, maxSwipes = 20) {
+  if (!ensureFinestList(ctx))
+    return false;
+  scrollToTop(ctx, { maxDrags: 4 });
+  for (let s = 0;s <= maxSwipes && !ctx.cancelled(); s++) {
+    const loc = ctx.callNative("fgo.equip-locate", JSON.stringify({ equip_id: equipId, threshold: 0.82 }));
+    if (loc && loc.found && typeof loc.hitId === "number") {
+      ctx.tapHit({ id: loc.hitId });
+      ctx.sleep(800);
+      return true;
+    }
+    ctx.swipe(600, 640, 600, 400, 300, 120);
+    ctx.sleep(500);
+  }
+  return false;
+}
+function clearEquipSlot(ctx, slot) {
+  ctx.tapRoi(slot);
+  ctx.sleep(900);
+  ctx.refresh();
+  if (onFormationEditPage(ctx))
+    return true;
+  if (!tapHit(ctx, "bond_fill/unequip", FORMATION_ROI.unequip, 0.22)) {
+    tapHit(ctx, "summon/back", FORMATION_ROI.back, BTN_TH);
+    return false;
+  }
+  ctx.sleep(500);
+  ctx.refresh();
+  if (onFormationEditPage(ctx))
+    return true;
+  tapHit(ctx, "bond_fill/equip_confirm", FORMATION_ROI.equipConfirm, BTN_TH);
+  for (let i = 0;i < 8 && !ctx.cancelled(); i++) {
+    ctx.sleep(300);
+    ctx.refresh();
+    if (onFormationEditPage(ctx))
+      return true;
+  }
+  return false;
+}
+function applyLineup(ctx, gameSlot, lineup) {
+  ctx.refresh();
+  if (!onFormationConfirmPage(ctx) && !onFormationEditPage(ctx))
+    return false;
+  if (!switchGameTeamTab(ctx, gameSlot))
+    return false;
+  if (onFormationConfirmPage(ctx)) {
+    if (!tapHit(ctx, "bond_fill/config_change", FORMATION_ROI.confirmBtn, BTN_TH))
+      return false;
+    ctx.sleep(900);
+    ctx.refresh();
+  }
+  if (!onFormationEditPage(ctx))
+    return false;
+  const cur = ctx.callNative("fgo.formation-read-slots", JSON.stringify({ reuse_frame: true, include_equips: true }));
+  const supportIdx = detectSupportSlotIndex(ctx);
+  for (let i = 0;i < SERVANT_SLOTS.length && i < lineup.slots.length && !ctx.cancelled(); i++) {
+    const want = lineup.slots[i];
+    if (want.support || supportIdx === i)
+      continue;
+    const haveServant = cur?.ok ? cur.slots?.[i]?.servant_id ?? "" : "";
+    if (want.servant_id && want.servant_id !== haveServant) {
+      ctx.tapRoi(SERVANT_SLOTS[i]);
+      ctx.sleep(900);
+      if (!chooseServantInList(ctx, want.servant_id)) {
+        abortEditSafely(ctx);
+        return false;
+      }
+      ctx.refresh();
+      if (!onFormationEditPage(ctx))
+        tapHit(ctx, "summon/back", FORMATION_ROI.back, BTN_TH);
+      ctx.sleep(700);
+    }
+    const haveEquip = cur?.ok ? cur.slots?.[i]?.equip_id ?? "" : "";
+    const haveEquipEmpty = cur?.ok ? cur.slots?.[i]?.equip_empty ?? false : false;
+    if (want.equip_id && want.equip_id !== haveEquip) {
+      if (!haveEquipEmpty && haveEquip)
+        clearEquipSlot(ctx, EQUIP_SLOTS[i]);
+      ctx.tapRoi(EQUIP_SLOTS[i]);
+      ctx.sleep(900);
+      if (!chooseEquipInList(ctx, want.equip_id)) {
+        ctx.log("warn", `formation: 槽位 ${i + 1} 礼装 ${want.equip_id} 未找到，保留原状`);
+      }
+      ctx.refresh();
+      if (!onFormationEditPage(ctx))
+        tapHit(ctx, "summon/back", FORMATION_ROI.back, BTN_TH);
+      ctx.sleep(700);
+    }
+  }
+  ctx.refresh();
+  const cost = readCost(ctx);
+  if (!cost || cost.used > cost.max) {
+    ctx.log("error", "formation: 最终 COST 读取失败或超限，放弃提交");
+    abortEditSafely(ctx);
+    return false;
+  }
+  if (!tapHit(ctx, "bond_fill/formation_confirm", FORMATION_ROI.decideBtn, BTN_TH)) {
+    abortEditSafely(ctx);
+    return false;
+  }
+  ctx.sleep(900);
+  return true;
+}
+function useBuiltinAutoFormation(ctx) {
+  if (!switchGameTeamTab(ctx, SMART_SLOT))
+    return false;
+  ctx.refresh();
+  if (onFormationConfirmPage(ctx)) {
+    if (!tapHit(ctx, "bond_fill/config_change", FORMATION_ROI.confirmBtn, BTN_TH))
+      return false;
+    ctx.sleep(900);
+    ctx.refresh();
+  }
+  if (!onFormationEditPage(ctx))
+    return false;
+  if (!tapHit(ctx, "formation/auto_formation", FULL, FILTER_TH)) {
+    abortEditSafely(ctx);
+    return false;
+  }
+  ctx.sleep(700);
+  ctx.refresh();
+  tapHit(ctx, "bond_fill/equip_confirm", FULL, BTN_TH);
+  ctx.sleep(900);
+  ctx.refresh();
+  if (!tapHit(ctx, "bond_fill/formation_confirm", FORMATION_ROI.decideBtn, BTN_TH)) {
+    abortEditSafely(ctx);
+    return false;
+  }
+  ctx.sleep(900);
+  return true;
+}
+function cacheCurrentFormationProfile(ctx, reuseFrame = true) {
+  try {
+    ctx.callNative("fgo.formation-cache", JSON.stringify({ reuse_frame: reuseFrame }));
+  } catch {}
+}
+function prepareFormation(ctx, opts) {
+  const mode = (opts?.mode ?? "").trim();
+  if (opts?.skipWrite || !mode) {
+    cacheCurrentFormationProfile(ctx, true);
+    return true;
+  }
+  const cfg = loadFormationsConfig(ctx);
+  if (mode === "builtin") {
+    const ok = useBuiltinAutoFormation(ctx);
+    if (ok)
+      cacheCurrentFormationProfile(ctx, false);
+    return ok;
+  }
+  if (mode === "specified") {
+    if (!cfg) {
+      ctx.log("error", "formation: 未找到 formations.json，无法应用指定编队");
+      return false;
+    }
+    const slot = parseSlotId(cfg, opts?.formationId ?? "1");
+    if (slot === null) {
+      ctx.log("error", `formation: 无效的指定编队 ${opts?.formationId ?? ""}`);
+      return false;
+    }
+    const ok = switchGameTeamTab(ctx, slot);
+    if (ok)
+      cacheCurrentFormationProfile(ctx, false);
+    return ok;
+  }
+  if (mode === "smart" && opts?.recommendedServants && opts.recommendedServants.length > 0) {
+    const ownedS = loadOwnedIds(ctx, "servant_inventory.json", "servants");
+    const ownedE = loadOwnedIds(ctx, "servant_inventory_equips.json", "equips");
+    const allOwned = ownedS ? opts.recommendedServants.every((id) => !id || ownedS.has(id)) : false;
+    if (allOwned) {
+      const slots = [];
+      let ri = 0;
+      for (let i = 0;i < 6; i++) {
+        if (i === 2) {
+          slots.push({ servant_id: "", equip_id: "", support: true });
+          continue;
+        }
+        const sid = opts.recommendedServants[ri] ?? "";
+        const eidRaw = opts.recommendedEquips?.[ri] ?? "";
+        const eid = eidRaw && (!ownedE || ownedE.has(eidRaw)) ? eidRaw : "";
+        slots.push({ servant_id: sid, equip_id: eid, support: false });
+        ri++;
+      }
+      if (applyLineup(ctx, SMART_SLOT, { slot: SMART_SLOT, name: "smart", slots })) {
+        cacheCurrentFormationProfile(ctx, false);
+        return true;
+      }
+    }
+  }
+  if (cfg) {
+    const fallbackSlot = parseSlotId(cfg, opts?.formationId ?? "1");
+    if (fallbackSlot !== null && switchGameTeamTab(ctx, fallbackSlot)) {
+      cacheCurrentFormationProfile(ctx, false);
+      return true;
+    }
+  }
+  if (opts?.fallbackBuiltin && useBuiltinAutoFormation(ctx)) {
+    cacheCurrentFormationProfile(ctx, false);
+    return true;
+  }
+  if (opts?.fallbackAuto) {
+    ctx.log("warn", "formation: 当前无可用程序自动编队候选，回退至当前编队");
+  }
+  cacheCurrentFormationProfile(ctx, false);
+  return true;
+}
+
+// games/fgo/flows/_shared/quest_prep.ts
+var FULL2 = { x: 0, y: 0, w: 1280, h: 720 };
+var SUPPORT_HEADER_ROI = { x: 900, y: 0, w: 380, h: 95 };
+var SUPPORT_REFRESH_ROI = { x: 897, y: 111, w: 60, h: 40 };
+var START_RECT = { x: 1000, y: 580, w: 260, h: 120 };
+var ATTACK_ROI = { x: 1155, y: 635, w: 55, h: 47 };
+var APPLE_CONFIRM_ROI = { x: 851, y: 548, w: 80, h: 50 };
+var APPLE_BLUE_ROI = { x: 979, y: 478, w: 70, h: 44 };
+var APPLE_NONE_ROI = { x: 595, y: 604, w: 90, h: 50 };
+var APPLE_PTS = [
+  { x: 867, y: 292, w: 80, h: 50 },
+  { x: 835, y: 415, w: 80, h: 50 },
+  { x: 761, y: 548, w: 80, h: 50 },
+  { x: 835, y: 415, w: 80, h: 50 },
+  { x: 867, y: 292, w: 80, h: 50 }
+];
+var TAB_X = [91, 159, 228, 296, 362, 434, 497, 565, 629, 698];
+var TAB_Y = 130;
+function isSupportPage(ctx) {
+  return ctx.match("support/header_select", 0.08, SUPPORT_HEADER_ROI) !== null || ctx.match("support/header_select", 0.08, { x: 0, y: 0, w: 450, h: 120 }) !== null;
+}
+function isBattlePage(ctx) {
+  return ctx.match("attack", 0.05, ATTACK_ROI) !== null;
+}
+function isApEmptyPopup(ctx) {
+  return ctx.match("apempty", 0.08, FULL2) !== null;
+}
+function isNoFriend(ctx) {
+  return ctx.match("nofriend", 0.08, FULL2) !== null;
+}
+function eatApple(ctx, appleKind) {
+  const k = Math.max(0, Math.min(4, Math.trunc(appleKind)));
+  if (k === 3) {
+    ctx.tapRoi(APPLE_BLUE_ROI);
+    ctx.sleep(200);
+  }
+  ctx.tapRoi(APPLE_PTS[k]);
+  ctx.sleep(200);
+  ctx.tapRoi(APPLE_CONFIRM_ROI);
+  ctx.sleep(450);
+  ctx.log("warn", `quest_prep: 已按配置消耗苹果 (kind=${k})`);
+}
+function switchSupportTab(ctx, tabIdx) {
+  if (tabIdx < 0 || tabIdx >= TAB_X.length)
+    return;
+  ctx.tapRoi({ x: TAB_X[tabIdx] - 24, y: TAB_Y - 14, w: 48, h: 28 });
+  ctx.sleep(450);
+  ctx.refresh();
+}
+function pickSupportOnce(ctx, opts) {
+  const first = ctx.callNative("fgo.support-locate", JSON.stringify({
+    template: opts.supportTemplate || "",
+    servant_id: opts.supportServantId || 0,
+    force_npc: opts.forceNpc === true,
+    reuse_frame: true
+  }));
+  if (!first)
+    return { picked: false, forcedNpc: false };
+  if (first.found && typeof first.hitId === "number") {
+    if (first.kind === "npc" || first.kind === "guest_npc" || first.kind === "template" || first.kind === "servant_id") {
+      ctx.log("info", `quest_prep: 助战命中 ${first.kind}${first.name ? ` (${first.name})` : ""}`);
+      ctx.tapHit({ id: first.hitId });
+      ctx.sleep(300);
+      return { picked: true, forcedNpc: first.kind === "npc" || first.kind === "guest_npc" };
+    }
+  }
+  if (!first.has_ref)
+    return { picked: false, forcedNpc: false };
+  const tabs = first.preferred_tabs.length > 0 ? first.preferred_tabs : [first.active_tab ?? 0];
+  let bestScore = first.found ? first.score : -1;
+  let bestTab = first.active_tab;
+  let bestHit = first.found ? first.hitId : undefined;
+  for (let ti = 0;ti < tabs.length && !ctx.cancelled(); ti++) {
+    const tab = tabs[ti];
+    if (ti > 0 || tab !== first.active_tab)
+      switchSupportTab(ctx, tab);
+    const maxSwipes = ti <= 1 ? 1 : 0;
+    for (let sw = 0;sw <= maxSwipes && !ctx.cancelled(); sw++) {
+      const resp = ctx.callNative("fgo.support-locate", JSON.stringify({
+        template: opts.supportTemplate || "",
+        servant_id: opts.supportServantId || 0,
+        force_npc: opts.forceNpc === true,
+        reuse_frame: true
+      }));
+      if (resp && resp.found && typeof resp.hitId === "number") {
+        if (resp.score >= 165 || resp.kind === "npc" || resp.kind === "guest_npc") {
+          ctx.log("info", `quest_prep: 智能助战命中「${resp.name ?? resp.kind}」分=${resp.score}`);
+          ctx.tapHit({ id: resp.hitId });
+          ctx.sleep(300);
+          return { picked: true, forcedNpc: resp.kind === "npc" || resp.kind === "guest_npc" };
+        }
+        if (resp.score > bestScore) {
+          bestScore = resp.score;
+          bestTab = tab;
+          bestHit = resp.hitId;
+        }
+      }
+      if (sw < maxSwipes) {
+        ctx.swipe(640, 560, 640, 216, 280);
+        ctx.sleep(280);
+        ctx.refresh();
+      }
+    }
+  }
+  if (bestTab !== null) {
+    switchSupportTab(ctx, bestTab);
+    const live = ctx.callNative("fgo.support-locate", JSON.stringify({
+      template: opts.supportTemplate || "",
+      servant_id: opts.supportServantId || 0,
+      force_npc: opts.forceNpc === true,
+      reuse_frame: true
+    }));
+    if (live && live.found && typeof live.hitId === "number") {
+      ctx.log("info", `quest_prep: 择优助战「${live.name ?? live.kind}」分=${live.score}`);
+      ctx.tapHit({ id: live.hitId });
+      ctx.sleep(300);
+      return { picked: true, forcedNpc: live.kind === "npc" || live.kind === "guest_npc" };
+    }
+  }
+  if (typeof bestHit === "number") {
+    const fallback = ctx.callNative("fgo.support-locate", JSON.stringify({ reuse_frame: true }));
+    if (fallback && fallback.found && typeof fallback.hitId === "number") {
+      ctx.tapHit({ id: fallback.hitId });
+      ctx.sleep(300);
+      return { picked: true, forcedNpc: fallback.kind === "npc" || fallback.kind === "guest_npc" };
+    }
+  }
+  return { picked: false, forcedNpc: false };
+}
+function runQuestBattleTS(ctx, opts) {
+  const timeoutMs = opts.timeoutMs && opts.timeoutMs > 0 ? opts.timeoutMs : 90000;
+  let applesLeft = Math.max(0, opts.apples ?? 0);
+  const maxRefresh = Math.max(0, opts.maxRefresh ?? 3);
+  let refreshes = 0;
+  let forcedNpc = opts.forceNpc === true;
+  let formationApplied = false;
+  let beginTaps = 0;
+  const deadline = Date.now() + timeoutMs;
+  const isNonSettle = (c) => isSupportPage(c) || onFormationConfirmPage(c) || isBattlePage(c);
+  while (!ctx.cancelled() && Date.now() < deadline) {
+    ctx.refresh();
+    if (isBattlePage(ctx)) {
+      break;
+    }
+    if (isSettleLike(ctx, isNonSettle)) {
+      return { outcome: "won", applesLeft, forcedNpc };
+    }
+    if (isApEmptyPopup(ctx)) {
+      if (applesLeft <= 0) {
+        ctx.tapRoi(APPLE_NONE_ROI);
+        ctx.sleep(350);
+        return { outcome: "ap_empty", applesLeft, forcedNpc };
+      }
+      eatApple(ctx, opts.appleKind ?? 0);
+      applesLeft--;
+      continue;
+    }
+    if (isNoFriend(ctx)) {
+      if (refreshes >= maxRefresh) {
+        ctx.log("error", "quest_prep: 助战刷新达到上限仍无好友，停机");
+        return { outcome: "failed", applesLeft, forcedNpc };
+      }
+      ctx.tapRoi(SUPPORT_REFRESH_ROI);
+      refreshes++;
+      ctx.sleep(400);
+      continue;
+    }
+    if (isSupportPage(ctx)) {
+      const sp = pickSupportOnce(ctx, opts);
+      if (sp.picked) {
+        if (sp.forcedNpc)
+          forcedNpc = true;
+        ctx.sleep(500);
+        continue;
+      }
+      ctx.sleep(300);
+      continue;
+    }
+    if (onFormationConfirmPage(ctx)) {
+      if (!formationApplied) {
+        const fOpts = {
+          mode: opts.formationMode,
+          formationId: opts.formationId,
+          fallbackAuto: opts.formationFallbackAuto,
+          fallbackBuiltin: opts.formationFallbackBuiltin,
+          recommendedServants: opts.recommendedServants,
+          recommendedEquips: opts.recommendedEquips,
+          skipWrite: opts.formationSkip
+        };
+        if (!prepareFormation(ctx, fOpts)) {
+          return { outcome: "failed", applesLeft, forcedNpc };
+        }
+        formationApplied = true;
+        ctx.refresh();
+      }
+      const begin = ctx.match("battlebegin", 0.05, START_RECT);
+      if (begin) {
+        ctx.tapHit(begin);
+        beginTaps++;
+        if (beginTaps >= 15)
+          return { outcome: "failed", applesLeft, forcedNpc };
+        ctx.sleep(600);
+        continue;
+      }
+      ctx.sleep(300);
+      continue;
+    }
+    if (dismissSafePopups(ctx)) {
+      ctx.sleep(350);
+      continue;
+    }
+    ctx.sleep(300);
+  }
+  if (ctx.cancelled())
+    return { outcome: "cancelled", applesLeft, forcedNpc };
+  if (!isBattlePage(ctx)) {
+    ctx.log("error", "quest_prep: 等待进入战斗超时，停机保留现场");
+    return { outcome: "failed", applesLeft, forcedNpc };
+  }
+  const battleArgs = {
+    strategy: opts.strategy || "auto",
+    max_turns: Math.max(1, opts.maxTurn ?? 40),
+    profile: opts.battleProfile || "fast",
+    skip_story: opts.skipStory !== false,
+    forced_npc: forcedNpc
+  };
+  if (opts.questTitle)
+    battleArgs.quest_title = opts.questTitle;
+  if (opts.config)
+    battleArgs.config = opts.config;
+  if (opts.plan)
+    battleArgs.plan = opts.plan;
+  if (opts.preset)
+    battleArgs.preset = opts.preset;
+  if (opts.skills)
+    battleArgs.skills = opts.skills;
+  ctx.runNative("fgo.battle-once", JSON.stringify(battleArgs));
+  return { outcome: "won", applesLeft, forcedNpc };
 }
 
 // games/fgo/flows/_shared/story_phase.ts
@@ -619,7 +1411,7 @@ function phaseNext(route, obs) {
 }
 
 // games/fgo/flows/story_push/flow.ts
-var FULL = { x: 0, y: 0, w: 1280, h: 720 };
+var FULL3 = { x: 0, y: 0, w: 1280, h: 720 };
 var LIST_HEADER_ROI = { x: 0, y: 0, w: 400, h: 110 };
 var LIST_BODY = { x: 600, y: 95, w: 640, h: 470 };
 var LIST_BOTTOM_ROI = { x: 0, y: 600, w: 1280, h: 120 };
@@ -718,7 +1510,7 @@ function observe(ctx) {
     rewardContinueOnly: null,
     listVisible: false
   };
-  const fullText = ctx.ocr(FULL);
+  const fullText = ctx.ocr(FULL3);
   if (classifyDangerText(fullText) !== null || hasAny(fullText, ["续关", "复活"])) {
     obs.defeatPrompt = true;
     return obs;
@@ -851,7 +1643,20 @@ var flow = {
           continue;
         }
         if (act.kind === "hand_off_battle") {
-          ctx.runNative("fgo.quest-battle", JSON.stringify({ ...battleArgsBase, quest_title: activeTitle }));
+          const br = runQuestBattleTS(ctx, {
+            questTitle: activeTitle ?? "",
+            strategy: battleArgsBase.strategy,
+            battleProfile: battleArgsBase.battle_profile,
+            maxTurn: battleArgsBase.max_turn,
+            apples: 0,
+            config: battleArgsBase.config,
+            formationMode: battleArgsBase.formation_mode,
+            formationId: battleArgsBase.formation_id,
+            formationFallbackAuto: battleArgsBase.formation_fallback_auto,
+            formationFallbackBuiltin: battleArgsBase.formation_fallback_builtin
+          });
+          if (br.outcome !== "won")
+            ctx.fail(`剧情/自由关战前准备或战斗未完成: ${br.outcome}`);
           battles++;
           markBattleCompleted(route);
           const isStoryList = (c) => hasAny(c.ocr(LIST_HEADER_ROI), ["主线物语", "剧情", "物语"]);

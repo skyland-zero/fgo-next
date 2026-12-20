@@ -210,7 +210,12 @@
       "networkerror"
     ],
     "native_tasks": [
-      "fgo.quest-battle"
+      "fgo.support-locate",
+      "fgo.formation-read-slots",
+      "fgo.servant-locate",
+      "fgo.equip-locate",
+      "fgo.formation-cache",
+      "fgo.battle-once"
     ],
     "ocr": true
   },
@@ -233,7 +238,12 @@
       "networkerror"
     ],
     "native_tasks": [
-      "fgo.quest-battle",
+      "fgo.support-locate",
+      "fgo.formation-read-slots",
+      "fgo.servant-locate",
+      "fgo.equip-locate",
+      "fgo.formation-cache",
+      "fgo.battle-once",
       "fgo.atlas-locate",
       "fgo.nav-query"
     ],
@@ -338,5 +348,65 @@
     "templates": [],
     "native_tasks": [],
     "ocr": false
+  },
+  "login": {
+    "templates": [
+      "menu",
+      "login/",
+      "networkerror"
+    ],
+    "native_tasks": [
+      "fgo.launch-app"
+    ],
+    "ocr": false
+  },
+  "formation": {
+    "templates": [
+      "bond_fill/",
+      "formation/",
+      "battle/slot_select_text",
+      "teamindex",
+      "inventory/",
+      "scrollbar/",
+      "summon/back"
+    ],
+    "native_tasks": [
+      "fgo.formation-read-slots",
+      "fgo.servant-locate",
+      "fgo.equip-locate",
+      "fgo.formation-cache"
+    ],
+    "ocr": true
+  },
+  "quest_prep": {
+    "templates": [
+      "support/",
+      "bond_fill/",
+      "formation/",
+      "battle/slot_select_text",
+      "teamindex",
+      "inventory/",
+      "scrollbar/",
+      "summon/back",
+      "battlebegin",
+      "attack",
+      "apempty",
+      "nofriend",
+      "settle/",
+      "popup/",
+      "enhance/",
+      "battle/是",
+      "cross",
+      "lottery/draw100_help_close_cn"
+    ],
+    "native_tasks": [
+      "fgo.support-locate",
+      "fgo.formation-read-slots",
+      "fgo.servant-locate",
+      "fgo.equip-locate",
+      "fgo.formation-cache",
+      "fgo.battle-once"
+    ],
+    "ocr": true
   }
 }

@@ -29,6 +29,9 @@
 | [collection_filter.ts](collection_filter.ts) | `applyServantKindFilter`、`applyEquipKindFilter`、`openFilterModal`、`filterModalOpen`、`cancelFilterModal` | `templates`: `["archive/", "ce_filter/", "inventory/", "enhance/", "giftbox/"]` | 灵基一览/保管室共用筛选面板前置隔离（从者/经验值/芙芙；礼装排除/单选经验值礼装） | `bag_scan` | 灵基一览从者/礼装 `real`/`exp` 均实机跑通；保管室段待 16:00 维护后复验 |
 | [cleanup_policy.ts](cleanup_policy.ts) | `createDefaultPolicy`、`normalizePolicy`、`planCleanup` | 无 | 严格白名单制仓库安全整理规划器（硬锁 4★/5★从者、800100玛修、5★种火、芙芙、4★/5★礼装与未识别ID；支持低星/0★显式授权升宝具与 `keep_counts` 留底；不在白名单一律 `KEEP`） | `bag_tidy` | 纯逻辑已本地验证（待维护后对接实机变还） |
 | [lottery.ts](lottery.ts) | `drawPoolLoop`、`runLottery`、`parseTicketDigits`、`isPrizeRemainingZeroText` | `templates`: `["lottery/", "menu", "后退按钮", "enhance/", "networkerror"]`、`native_tasks`: `["fgo.bright-count"]`、`ocr`: `true` | 搓丸子 / 无限池连抽与自动进池/重置状态机（自 `task_lottery.zig` + `task_infinity_pool.zig` 迁出；静态 OCR 待补 mask 模板） | `lottery` | 已迁 TS 待活动期/实机校准 |
+| [login.ts](login.ts) | `runLogin` | `templates`: `["menu", "login/", "networkerror"]`、`native_tasks`: `["fgo.launch-app"]` | 启动与登录轮询（自 `task_login.zig` 迁出） | `login`、`daily_routine` | 已迁 TS（待维护后补/核实 `login/` 模板） |
+| [formation.ts](formation.ts) | `prepareFormation`、`applyLineup`、`useBuiltinAutoFormation`、`switchGameTeamTab`、`cacheCurrentFormationProfile` | `templates`: `["bond_fill/", "formation/", "battle/slot_select_text", "teamindex", "inventory/", "scrollbar/", "summon/back"]`、`native_tasks`: `["fgo.formation-read-slots", "fgo.servant-locate", "fgo.equip-locate", "fgo.formation-cache"]`、`ocr`: `true` | 统一 TS 编队引擎（选队策略/回退链/切栏/写入/内置自动编队/COST 复核）；`formations.json` 仍与 `/api/formations`/MCP 共用 | `quest_prep` | 已迁 TS 待开服实机验收 |
+| [quest_prep.ts](quest_prep.ts) | `runQuestBattleTS` | 含 `formation` + `support/`、`battlebegin`、`attack`、`apempty`、`nofriend`、`settle/`、`popup/`、`enhance/`、`battle/是`、`cross`、`lottery/draw100_help_close_cn`、`fgo.support-locate`、`fgo.battle-once` | 战前准备（AP/苹果 + 助战定位 + 编队 + 开战确认）→ 调用纯战斗 `fgo.battle-once`（取代已移除的 `fgo.quest-battle`） | `farm`、`rankup_quest`、`grand_duel`、`weekly_missions`、`story_push`、`daily_routine` | 已解耦重构待开服实机验收 |
 | [story_phase.ts](story_phase.ts) | `selectNextStoryRow`、`phaseNext`、`verifyStoryProgressAdvanced`、`storyTitlesFuzzySame` | 无 | 剧情/自由关推进纯决策层（自 `story_phase.zig` 迁出，零设备依赖） | `story_push` | 纯逻辑已迁移 |
 | [mission_planner.ts](mission_planner.ts) | `normalizeMissionText`、`parseProgressText`、`classifyMission`、`countMissionContribution`、`planWeeklyMissions` | 无 | 每周/每日御主任务文本解析与最小 AP Free 本规划器（剪枝 + 贪心 + 有界分支限界，支持 `excludedQuestIds` 黑名单重规划）；依赖离线生成表 [data/mission_data.ts](data/mission_data.ts) | `mission_claim`、`weekly_missions`、`daily_routine` | 阶段 1 已实现并本地冒烟（待真机联调） |
 | [daily_summon.ts](daily_summon.ts) | `openSummonPage`、`returnFromSummonToMain`、`runAllDailyFreeSummons`、`runDailyFreeFp`、`runDailyFreePermanent` | `templates`: `["menu", "menu_cn", "后退按钮", "enhance/", "networkerror", "giftbox/", "summon/", "fpsummon", "storysummon", "fpcontinue", "summonfinish"]` | 纯 TS 每日免费召唤（绕圈全扫所有卡池，支持多友情池、同池多次免费 10 连与多免费单抽；阈值锁死 `0.05`，绝不碰有偿 1 石，仓库满停机） | `daily_summon`、`daily_routine` | 阶段 1 已实现（待真机复验） |
@@ -50,8 +53,10 @@
 
 | Native ID | 调用方式 | 作用 |
 |---|---|---|
-| `fgo.battle-once` | `runNative` | 单场战斗（`fightOnceFull`），每回合触发 `hooks.onTurn` |
-| `fgo.quest-battle` | `runNative` | AP/苹果 + 助战 + 编队 + 自动战斗，抵达结算画面立即返回（不结算） |
+| `fgo.launch-app` | `callNative` | 通过设备通道拉起指定包名（仅 ADB 支持） |
+| `fgo.battle-once` | `runNative` | 纯单场战斗热循环（支持 `quest_title`/`config`/`plan`/`preset`/`skills`/`profile`/`forced_npc`），每回合触发 `hooks.onTurn` |
+| `fgo.support-locate` | `callNative`（只读） | 单帧只读定位助战目标（NPC/模板/从者ID/智能打分最优卡/旗标），返回 `hitId` 与 `preferred_tabs` |
+| `fgo.formation-cache` | `callNative`（只读） | 队伍确认页读取己方阵容、NP/技能等级与御主礼装 ID 写入 Zig 战斗上下文缓存 |
 | `fgo.servant-locate` | `callNative`（只读） | 4×4 网格从者头像眼部特征定位，返回 JSON（含帧绑定 `hitId` 供 `tapHit`） |
 | `fgo.servant-verify` | `callNative`（只读） | 核验强化页当前已选从者（无 `+` 框、等级可读、HP/ATK 符合数值表） |
 | `fgo.servant-info` | `callNative`（只读） | 按图鉴 id 返回名称、职阶、稀有度 |

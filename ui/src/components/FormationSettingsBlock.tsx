@@ -10,6 +10,7 @@ import { FieldInput, SelectBox, SettingRow, SwitchRow } from "./ui";
 
 const FORMATION_TASK_IDS = [
   "farm",
+  "flow:farm",
   "interlude",
   "flow:story_push",
   "flow:daily_routine",
