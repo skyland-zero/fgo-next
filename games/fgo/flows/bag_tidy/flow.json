@@ -1,0 +1,41 @@
+{
+  "title": "安全仓库整理规划（白名单）",
+  "description": "严格白名单制的仓库整理规划流程：读取 collection_audit.json 与 cleanup_policy.json（缺失时按全空白名单运行，不碰任何资产），生成 cleanup_plan.json（KEEP/FEED_NP/BURN/BOMB/REVIEW_MLB/REVIEW_ARCHIVE/DEFERRED_CAP）。硬锁 4★/5★ 从者、800100 玛修、5★ 种火、全部芙芙、4★/5★ 礼装、礼装经验卡与未识别 ID；支持 0★~3★ 低星按白名单自动化升满宝并保留自定义数量（keep_counts / keep_lv1_ids，例如 0★ 1100100 留 1 个满宝）。当前仅开放 dry_run=true 只读规划；实机宝具强化与灵基变还页面待维护结束后标定再开放 execute。",
+  "group": "基础流程",
+  "options": [
+    {
+      "key": "dry_run",
+      "label": "仅生成计划不点击变还（安全默认）",
+      "type": "bool",
+      "default": "true"
+    },
+    {
+      "key": "confirm_burn",
+      "label": "显式确认允许执行变还（待标定，当前拒绝）",
+      "type": "bool",
+      "default": "false"
+    },
+    {
+      "key": "max_per_run",
+      "label": "覆盖单批最多变还数量（0=不覆盖策略值）",
+      "type": "number",
+      "default": "0"
+    }
+  ],
+  "capabilities": {
+    "templates": [],
+    "native_tasks": [],
+    "ocr": false,
+    "data": [
+      "collection_audit.json",
+      "cleanup_policy.json",
+      "cleanup_plan.json"
+    ],
+    "limits": {
+      "memory_mb": 16,
+      "stack_kb": 128,
+      "max_run_ms": 60000,
+      "checkpoint_bytes": 4096
+    }
+  }
+}

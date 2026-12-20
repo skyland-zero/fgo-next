@@ -19,6 +19,8 @@ pub const task_meta = [_]fgo.flow_native_registry.TaskMeta{
     .{ .id = "fgo.servant-info", .title = "从者图鉴数据（只读查询）", .description = "按图鉴 id 返回从者静态数据；argsJson {servant_id}；返回 JSON {id,name,class,rarity}" },
     .{ .id = "fgo.atlas-locate", .title = "章节地图相机定位（只读查询）", .description = "裁剪当前帧中心 880×320 缩放到 0.3× 后在 map/atlas/<atlas>.png 内定位相机；argsJson {atlas:\"1-0\",threshold?:0.5}；返回 JSON {found,score,x?,y?,coord_w,coord_h}；不点击不改状态" },
     .{ .id = "fgo.nav-query", .title = "国服导航离线表查询（只读查询）", .description = "查询由 Atlas Academy CN 生成的 world_nav.fnav（FNAV v2，懒加载+热更新）；argsJson {op:\"stats\"|\"list_wars\"|\"war\"|\"spot\"|\"find_spots\"|\"quest\", ...}；返回 <64KB JSON" },
+    .{ .id = "fgo.collection-page-scan", .title = "背包页面扫描（只读查询）", .description = "对当前帧小图标 8/7 列网格逐格反查，或单格核验：argsJson {kind:\"servants\"|\"equips\",layout?:\"inventory8\"|\"archive7\",reuse_frame?:bool,verify?:{id,cx,cy}}；返回 JSON {found,kind,error?,origins?,hits:[...]} 或 {found,kind,mode:\"verify\",matched,...}；不点击不改状态" },
+    .{ .id = "fgo.stock-sidebar-read", .title = "所持栏位矩阵读数（只读查询）", .description = "读取从者强化选择页右侧「所持栏位」当前页签（经验值/ATK芙芙/HP芙芙）的 8×5 数量矩阵；argsJson {reuse_frame?:bool}；暗态 0 与空格零 OCR，白字黑描边非零格隔离放大后 OCR；返回 JSON {ok,tab?,total,nonzero_cells,ocr_cells,unreadable,rows}；不点击不改状态" },
 };
 
 pub fn getTaskMeta() []const fgo.flow_native_registry.TaskMeta {
@@ -70,6 +72,18 @@ pub fn register(host: *fgo.GameHost) void {
         .title = task_meta[8].title,
         .description = task_meta[8].description,
         .query = runNavQuery,
+    });
+    host.registerNativeTask(.{
+        .id = task_meta[9].id,
+        .title = task_meta[9].title,
+        .description = task_meta[9].description,
+        .query = runCollectionPageScanQuery,
+    });
+    host.registerNativeTask(.{
+        .id = task_meta[10].id,
+        .title = task_meta[10].title,
+        .description = task_meta[10].description,
+        .query = runStockSidebarReadQuery,
     });
     tasks.register(host);
 }
@@ -261,6 +275,90 @@ fn runNavQuery(ctx: *fgo.context.Context, args_json: []const u8, out: *std.Array
         return false;
     };
     return true;
+}
+
+fn runCollectionPageScanQuery(ctx: *fgo.context.Context, args_json: []const u8, out: *std.ArrayList(u8)) bool {
+    var arena = std.heap.ArenaAllocator.init(ctx.deps.allocator);
+    defer arena.deinit();
+    const parsed = std.json.parseFromSlice(std.json.Value, arena.allocator(), args_json, .{}) catch {
+        ctx.log("error", "fgo.collection-page-scan: argsJson 不是合法 JSON");
+        return false;
+    };
+    if (parsed.value != .object) {
+        ctx.log("error", "fgo.collection-page-scan: argsJson 必须是 JSON 对象");
+        return false;
+    }
+    const kind_v = parsed.value.object.get("kind") orelse {
+        ctx.log("error", "fgo.collection-page-scan: 缺少 kind");
+        return false;
+    };
+    if (kind_v != .string or kind_v.string.len == 0) {
+        ctx.log("error", "fgo.collection-page-scan: kind 必须是非空字符串");
+        return false;
+    }
+    var layout_str: []const u8 = "";
+    if (parsed.value.object.get("layout")) |lv| {
+        if (lv != .string) {
+            ctx.log("error", "fgo.collection-page-scan: layout must be string");
+            return false;
+        }
+        layout_str = lv.string;
+    }
+    var reuse_frame = false;
+    if (parsed.value.object.get("reuse_frame")) |rv| {
+        if (rv == .bool) reuse_frame = rv.bool;
+    }
+    if (parsed.value.object.get("verify")) |vv| {
+        if (vv != .object) {
+            ctx.log("error", "fgo.collection-page-scan: verify must be object");
+            return false;
+        }
+        const id_v = vv.object.get("id") orelse {
+            ctx.log("error", "fgo.collection-page-scan: verify.id missing");
+            return false;
+        };
+        const cx_v = vv.object.get("cx") orelse {
+            ctx.log("error", "fgo.collection-page-scan: verify.cx missing");
+            return false;
+        };
+        const cy_v = vv.object.get("cy") orelse {
+            ctx.log("error", "fgo.collection-page-scan: verify.cy missing");
+            return false;
+        };
+        if (id_v != .string or id_v.string.len == 0) return false;
+        const cx: i32 = switch (cx_v) {
+            .integer => |n| @intCast(n),
+            .float => |f| @intFromFloat(@round(f)),
+            else => return false,
+        };
+        const cy: i32 = switch (cy_v) {
+            .integer => |n| @intCast(n),
+            .float => |f| @intFromFloat(@round(f)),
+            else => return false,
+        };
+        return core.task_scan.verifyCellQuery(ctx, id_v.string, cx, cy, reuse_frame, out);
+    }
+    return core.task_scan.pageScanQuery(ctx, kind_v.string, layout_str, reuse_frame, out);
+}
+
+fn runStockSidebarReadQuery(ctx: *fgo.context.Context, args_json: []const u8, out: *std.ArrayList(u8)) bool {
+    var arena = std.heap.ArenaAllocator.init(ctx.deps.allocator);
+    defer arena.deinit();
+    var reuse_frame = false;
+    if (args_json.len > 0) {
+        const parsed = std.json.parseFromSlice(std.json.Value, arena.allocator(), args_json, .{}) catch {
+            ctx.log("error", "fgo.stock-sidebar-read: argsJson 不是合法 JSON");
+            return false;
+        };
+        if (parsed.value != .object) {
+            ctx.log("error", "fgo.stock-sidebar-read: argsJson 必须是 JSON 对象");
+            return false;
+        }
+        if (parsed.value.object.get("reuse_frame")) |rv| {
+            if (rv == .bool) reuse_frame = rv.bool;
+        }
+    }
+    return core.task_scan.stockSidebarReadQuery(ctx, reuse_frame, out);
 }
 
 fn runDailyFp(ctx: *fgo.context.Context, args_json: []const u8) bool {

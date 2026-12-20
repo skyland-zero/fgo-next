@@ -1,5 +1,5 @@
 import type { FlowContext, Hit, Rect } from "../../types/fgo";
-import { isMainInterface, returnToMain } from "./screen";
+import { openArchive } from "./archive_nav";
 
 // 灵基保管室取对应职阶种火（TS 编排，公共模块）。
 // 入口：主界面 → 菜单 → 编队 → 灵基保管室；切成「灵基保管室 → 所持栏位」方向，
@@ -126,88 +126,9 @@ export function runArchiveEmbers(ctx: FlowContext, optsIn: ArchiveOptions): Arch
     }
   };
 
-  // ---- 导航到灵基保管室 ----
-  if (!refresh()) return result;
-  if (!isMainInterface(ctx)) {
-    if (!returnToMain(ctx, { maxSteps: 6, stepSleepMs: 1000, refresh })) {
-      result.reason = "未能回到主界面";
-      log("error", result.reason);
-      return result;
-    }
-  }
-  let openedMenu = false;
-  for (let i = 0; i < 3 && !openedMenu; i++) {
-    const menuHit = ctx.match("menu", TH.menu, R.mainMenu) || ctx.match("menu_cn", TH.menu, R.mainMenu);
-    if (!menuHit) {
-      ctx.sleep(500);
-      if (!refresh()) return result;
-      continue;
-    }
-    ctx.tapHit(menuHit);
-    ctx.sleep(1200);
-    if (!refresh()) return result;
-    openedMenu = ctx.match("inventory/formation", TH.button, R.formationEntry) !== null || ctx.match("archive/entry", TH.entry, R.entry) !== null;
-  }
-  if (!openedMenu) {
-    result.reason = "主界面菜单未能打开";
-    log("error", result.reason);
-    return result;
-  }
-  const formHit = ctx.match("inventory/formation", TH.button);
-  if (!formHit) {
-    result.reason = "菜单中未找到「编队」入口";
-    log("error", result.reason);
-    return result;
-  }
-  ctx.tapHit(formHit);
-  ctx.sleep(1500);
-  if (!refresh()) return result;
-  let entryHit: Hit | null = null;
-  for (let i = 0; i < 5 && !entryHit; i++) {
-    entryHit = ctx.match("archive/entry", TH.entry, R.entry);
-    if (!entryHit) {
-      ctx.sleep(600);
-      if (!refresh()) return result;
-    }
-  }
-  if (!entryHit) {
-    result.reason = "编队菜单未找到「灵基保管室」入口";
-    log("error", result.reason);
-    return result;
-  }
-  ctx.tapHit(entryHit);
-  ctx.sleep(1800);
-  let onArchive = false;
-  for (let i = 0; i < 8; i++) {
-    if (!refresh()) return result;
-    if (ctx.match("archive/title", TH.title, R.full) !== null) {
-      onArchive = true;
-      break;
-    }
-    ctx.sleep(500);
-  }
-  if (!onArchive) {
-    result.reason = "未进入灵基保管室页面";
-    log("error", result.reason);
-    return result;
-  }
-
-  // ---- 切换方向为「灵基保管室 → 所持栏位」 ----
-  for (let i = 0; i < 4; i++) {
-    if (!refresh()) return result;
-    if (ctx.match("archive/dir_active", TH.dirActive, R.dirTop) !== null) break;
-    const blue = ctx.match("archive/dir_btn", TH.button, R.dirTop);
-    if (!blue) {
-      result.reason = "未识别到保管室方向切换按钮";
-      log("error", result.reason);
-      return result;
-    }
-    ctx.tapHit(blue);
-    ctx.sleep(900);
-  }
-  if (!refresh()) return result;
-  if (ctx.match("archive/dir_active", TH.dirActive, R.dirTop) === null) {
-    result.reason = "未能切到「灵基保管室 → 所持栏位」方向";
+  const nav = openArchive(ctx, { direction: "toHeld", label: opts.label });
+  if (!nav.ok) {
+    result.reason = nav.reason;
     log("error", result.reason);
     return result;
   }

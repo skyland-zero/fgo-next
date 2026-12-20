@@ -54,7 +54,7 @@ export interface OcrLine {
 export type LogLevel = "debug" | "info" | "warn" | "error";
 
 export type NativeTaskId =
-  | "fgo.login"  | "fgo.daily-fp"  | "fgo.battle-once"  | "fgo.quest-battle"  | "fgo.servant-locate"  | "fgo.servant-verify"  | "fgo.servant-info"  | "fgo.atlas-locate"  | "fgo.nav-query";
+  | "fgo.login"  | "fgo.daily-fp"  | "fgo.battle-once"  | "fgo.quest-battle"  | "fgo.servant-locate"  | "fgo.servant-verify"  | "fgo.servant-info"  | "fgo.atlas-locate"  | "fgo.nav-query"  | "fgo.collection-page-scan"  | "fgo.stock-sidebar-read";
 
 export interface FlowContext {
   readonly runId: number;
@@ -140,4 +140,6 @@ export const nativeTasks: readonly { id: NativeTaskId; title: string; descriptio
   { id: "fgo.servant-info", title: "从者图鉴数据（只读查询）", description: "按图鉴 id 返回从者静态数据；argsJson {servant_id}；返回 JSON {id,name,class,rarity}" },
   { id: "fgo.atlas-locate", title: "章节地图相机定位（只读查询）", description: "裁剪当前帧中心 880×320 缩放到 0.3× 后在 map/atlas/<atlas>.png 内定位相机；argsJson {atlas:\"1-0\",threshold?:0.5}；返回 JSON {found,score,x?,y?,coord_w,coord_h}；不点击不改状态" },
   { id: "fgo.nav-query", title: "国服导航离线表查询（只读查询）", description: "查询由 Atlas Academy CN 生成的 world_nav.fnav（FNAV v2，懒加载+热更新）；argsJson {op:\"stats\"|\"list_wars\"|\"war\"|\"spot\"|\"find_spots\"|\"quest\", ...}；返回 <64KB JSON" },
+  { id: "fgo.collection-page-scan", title: "背包页面扫描（只读查询）", description: "对当前帧小图标 8/7 列网格逐格反查，或单格核验：argsJson {kind:\"servants\"|\"equips\",layout?:\"inventory8\"|\"archive7\",reuse_frame?:bool,verify?:{id,cx,cy}}；返回 JSON {found,kind,error?,origins?,hits:[...]} 或 {found,kind,mode:\"verify\",matched,...}；不点击不改状态" },
+  { id: "fgo.stock-sidebar-read", title: "所持栏位矩阵读数（只读查询）", description: "读取从者强化选择页右侧「所持栏位」当前页签（经验值/ATK芙芙/HP芙芙）的 8×5 数量矩阵；argsJson {reuse_frame?:bool}；暗态 0 与空格零 OCR，白字黑描边非零格隔离放大后 OCR；返回 JSON {ok,tab?,total,nonzero_cells,ocr_cells,unreadable,rows}；不点击不改状态" },
 ];

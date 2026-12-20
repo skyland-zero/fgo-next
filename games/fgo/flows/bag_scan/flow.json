@@ -1,0 +1,83 @@
+{
+  "title": "全面盘点（背包+保管室）",
+  "description": "只读全面盘点当前账号全部资产：先读从者强化选择页「持有从者」与右侧「所持栏位」三页签（种火/ATK芙芙/HP芙芙）8×5 精确矩阵；再进灵基一览按「种类=从者」前置筛选并单趟原地读详情（缓存页内坐标 + 单格 verify 校验），礼装页排除经验值礼装扫描真礼装；最后进灵基保管室读顶部总数，按「从者/芙芙」前置筛选并用互补减法精确算种火总数，礼装页排除经验值礼装扫描。产物 collection_audit.json 含 held_stock 与 checksums 校验和；不点击取出/贩卖，不消耗任何道具。",
+  "group": "基础流程",
+  "options": [
+    {
+      "key": "scan_held",
+      "label": "扫描所持（灵基一览从者+礼装）",
+      "type": "bool",
+      "default": "true"
+    },
+    {
+      "key": "scan_archive",
+      "label": "扫描灵基保管室（从者/礼装/种火总数）",
+      "type": "bool",
+      "default": "true"
+    },
+    {
+      "key": "scan_items",
+      "label": "扫描背包道具一览（待标定）",
+      "type": "bool",
+      "default": "true"
+    },
+    {
+      "key": "include_detail",
+      "label": "逐名读取从者详情（等级/宝具/技能）",
+      "type": "bool",
+      "default": "true"
+    },
+    {
+      "key": "min_rarity",
+      "label": "详情最低星级(1-5)",
+      "type": "number",
+      "default": "1"
+    },
+    {
+      "key": "max_pages",
+      "label": "每段最多扫描页数",
+      "type": "number",
+      "default": "400"
+    },
+    {
+      "key": "resume",
+      "label": "从检查点恢复已读详情（断点续扫）",
+      "type": "bool",
+      "default": "true"
+    }
+  ],
+  "capabilities": {
+    "templates": [
+      "inventory/",
+      "archive/",
+      "ce_filter/",
+      "stock/",
+      "scrollbar/",
+      "enhance/",
+      "giftbox/",
+      "menu",
+      "menu_cn",
+      "后退按钮",
+      "networkerror",
+      "bond_fill/",
+      "close",
+      "equip_exp/"
+    ],
+    "native_tasks": [
+      "fgo.collection-page-scan",
+      "fgo.stock-sidebar-read",
+      "fgo.servant-info"
+    ],
+    "ocr": true,
+    "data": [
+      "collection_audit.json",
+      "collection_checkpoint.json"
+    ],
+    "limits": {
+      "memory_mb": 32,
+      "stack_kb": 256,
+      "max_run_ms": 3600000,
+      "checkpoint_bytes": 16384
+    }
+  }
+}

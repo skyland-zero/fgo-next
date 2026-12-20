@@ -43,6 +43,10 @@ const list_reset_btn = Rect{ .x = 1231, .y = 186, .w = 21, .h = 6 };
 
 // 小图标 8 列网格（inventory_scan_action.py L68-98）。
 const card_x = [8]i32{ 83, 223, 362, 502, 642, 781, 921, 1061 };
+/// 灵基保管室转移列表 7 列（右侧方向按钮栏占位；列距 132，卡宽同为 123，2026-12-19 实机量测）。
+const card_x_archive = [7]i32{ 80, 212, 344, 476, 608, 744, 876 };
+/// 礼装卡行距（2026-12-20 保管室礼装页实测图带顶边距 142；与从者卡 149 不同，混用会逐行漂移撞桶/错带）。
+const equip_row_pitch: i32 = 142;
 const card_w: i32 = 123;
 const row_pitch: i32 = 149;
 const rarity_search_top: i32 = 165;
@@ -78,6 +82,13 @@ const Observed = struct {
     score: f64,
     cx: i32,
     cy: i32,
+};
+
+/// 页面扫描实例（flow 只读能力专用）：逐格命中不去重，保留行列相位供 TS 跨帧计数。
+const ServantPageHit = struct {
+    obs: Observed,
+    row: usize,
+    col: usize,
 };
 
 // ---------------------------------------------------------------- 通用小工具
@@ -278,6 +289,13 @@ const equip_tab = Rect{ .x = 269, .y = 118, .w = 46, .h = 21 };
 const equip_tab_roi = Rect{ .x = 202, .y = 98, .w = 168, .h = 61 };
 const equip_bond_roi = Rect{ .x = 160, .y = 90, .w = 900, .h = 500 };
 
+/// 页面扫描礼装实例（flow 只读能力专用），语义同 ServantPageHit。
+const EquipPageHit = struct {
+    obs: EquipObserved,
+    row: usize,
+    col: usize,
+};
+
 const EquipObserved = struct {
     id: []const u8,
     name: []const u8,
@@ -340,7 +358,8 @@ const EquipFullCache = struct {
             if (std.mem.eql(u8, self.names[i], stem)) return &self.imgs[i];
         }
         var name_buf: [96]u8 = undefined;
-        const name = std.fmt.bufPrint(&name_buf, "equipfaces_cn/{s}", .{stem}) catch return null;
+        // 列表页横带模板源（EquipFaces/list 147x56）；equipfaces_cn 是编队槽整面图（150x68），口径不符。
+        const name = std.fmt.bufPrint(&name_buf, "EquipFaces/list/{s}", .{stem}) catch return null;
         var raw = ctx.templateImage(name) catch return null;
         defer raw.deinit(self.alloc);
         const scaled = ctx.resizeImage(&raw, @intCast(equip_template_size.w), @intCast(equip_template_size.h)) catch return null;
@@ -394,7 +413,7 @@ fn initEquipDb(ctx: *context.Context, catalog: []const tables.EquipListRow) !Equ
         if (!has_fallback) try names.append(alloc, try alloc.dupe(u8, fallback));
 
         for (names.items) |stem| {
-            const name = try std.fmt.allocPrint(alloc, "equipfaces_cn/{s}", .{stem});
+            const name = try std.fmt.allocPrint(alloc, "EquipFaces/list/{s}", .{stem});
             defer alloc.free(name);
             var img = ctx.templateImage(name) catch continue;
             defer img.deinit(alloc);
@@ -477,11 +496,11 @@ fn ccoeffScore(t: *const vision.RgbaImage, frame: *const vision.RgbaImage, ox: i
 }
 
 /// 礼装页整页匹配（粗筛 + 按需加载完整模板复核），按 id 去重。
-fn equipPageHits(ctx: *context.Context, db: *const EquipDb, full_cache: *EquipFullCache, origins: []const i32, out: *std.StringHashMap(EquipObserved)) !void {
+fn equipPageHits(ctx: *context.Context, db: *const EquipDb, full_cache: *EquipFullCache, origins: []const i32, xs: []const i32, out: *std.StringHashMap(EquipObserved), instances: ?*std.ArrayList(EquipPageHit)) !void {
     const alloc = ctx.deps.allocator;
     const frame = ctx.frame() orelse return;
-    for (origins) |oy| {
-        for (card_x) |x| {
+    for (origins, 0..) |oy, row_idx| {
+        for (xs, 0..) |x, col_idx| {
             const face_x = x + equip_x_offset;
             const feature_y = oy + equip_template_top_offset + equip_cut_top;
             if (feature_y < rarity_search_top or feature_y + 27 > rarity_search_bottom) continue;
@@ -530,6 +549,9 @@ fn equipPageHits(ctx: *context.Context, db: *const EquipDb, full_cache: *EquipFu
                 } else if (s > second) second = s;
             }
             const b = best orelse continue;
+            if (instances != null and ctx.recogLogEnabled()) {
+                ctx.logf("debug", "equip cell oy={d} x={d}: best={s} score={d:.3} margin={d:.3}", .{ oy, x, b.v.id, b.score, b.score - second });
+            }
             if (b.score < equip_threshold or b.score - second < equip_margin) continue;
 
             // 完整 110x42 模板在预期位置 ±5px 内做 CCOEFF 复核（仅对过线候选按需加载并进有界页缓存）。
@@ -560,7 +582,9 @@ fn equipPageHits(ctx: *context.Context, db: *const EquipDb, full_cache: *EquipFu
                 .cx = cx,
                 .cy = cy,
             };
-            if (out.get(hit.id)) |old| {
+            if (instances) |inst| {
+                try inst.append(alloc, .{ .obs = hit, .row = row_idx, .col = col_idx });
+            } else if (out.get(hit.id)) |old| {
                 if (hit.score > old.score) try out.put(hit.id, hit);
             } else {
                 try out.put(hit.id, hit);
@@ -576,14 +600,14 @@ fn equipStableHits(ctx: *context.Context, db: *const EquipDb, origins: []const i
     defer full_cache.deinit();
     var first: std.StringHashMap(EquipObserved) = .init(alloc);
     errdefer first.deinit();
-    try equipPageHits(ctx, db, &full_cache, origins, &first);
+    try equipPageHits(ctx, db, &full_cache, origins, &card_x, &first, null);
     _ = ctx.sleepMs(350);
     if (!refreshOk(ctx)) return first;
-    const origins2 = (try rowOrigins(ctx, alloc, anchor)) orelse return first;
+    const origins2 = (try rowOrigins(ctx, alloc, anchor, &card_x, row_pitch)) orelse return first;
     defer alloc.free(origins2);
     var second: std.StringHashMap(EquipObserved) = .init(alloc);
     defer second.deinit();
-    try equipPageHits(ctx, db, &full_cache, origins2, &second);
+    try equipPageHits(ctx, db, &full_cache, origins2, &card_x, &second, null);
     var result: std.StringHashMap(EquipObserved) = .init(alloc);
     errdefer result.deinit();
     var it = first.valueIterator();
@@ -717,17 +741,17 @@ fn betterRow(a: RowCandidate, b: RowCandidate) bool {
     return a.score_sum > b.score_sum;
 }
 
-/// 8 列星级曲线 → 至少两行、间距 149px 的整页相位，外推卡片顶部行。
-fn rowOrigins(ctx: *context.Context, alloc: std.mem.Allocator, a: *const Anchor) !?[]i32 {
+/// 星级曲线 → 至少两行、间距 pitch px 的整页相位，外推卡片顶部行（从者 149 / 礼装 142）。
+fn rowOrigins(ctx: *context.Context, alloc: std.mem.Allocator, a: *const Anchor, xs: []const i32, pitch: i32) !?[]i32 {
     const img = ctx.frame() orelse return null;
     const len: usize = @intCast(rarity_search_bottom - rarity_search_top - @as(i32, @intCast(a.h)) + 1);
     if (len == 0) return null;
-    var curves = try alloc.alloc([]f32, card_x.len);
+    var curves = try alloc.alloc([]f32, xs.len);
     defer {
         for (curves) |c| alloc.free(c);
         alloc.free(curves);
     }
-    for (card_x, 0..) |x, ci| {
+    for (xs, 0..) |x, ci| {
         curves[ci] = try alloc.alloc(f32, len);
         for (curves[ci], 0..) |*slot, yi| {
             const y = rarity_search_top + @as(i32, @intCast(yi));
@@ -745,15 +769,15 @@ fn rowOrigins(ctx: *context.Context, alloc: std.mem.Allocator, a: *const Anchor)
     var best_candidate: ?RowCandidate = null;
     errdefer if (best_candidate) |c| alloc.free(c.origins);
     var phase: i32 = 0;
-    while (phase < row_pitch) : (phase += 1) {
-        const first = rarity_search_top + @mod(phase - rarity_search_top, row_pitch);
+    while (phase < pitch) : (phase += 1) {
+        const first = rarity_search_top + @mod(phase - rarity_search_top, pitch);
         var rows: usize = 0;
         var support_sum: usize = 0;
         var score_sum: f64 = 0;
         var first_star_y: i32 = 0;
         var star_y = first;
         const last_star = rarity_search_bottom - @as(i32, @intCast(a.h));
-        while (star_y <= last_star) : (star_y += row_pitch) {
+        while (star_y <= last_star) : (star_y += pitch) {
             const index: usize = @intCast(star_y - rarity_search_top);
             var support: usize = 0;
             var mean_score: f64 = 0;
@@ -766,15 +790,15 @@ fn rowOrigins(ctx: *context.Context, alloc: std.mem.Allocator, a: *const Anchor)
                 if (rows == 0) first_star_y = star_y;
                 rows += 1;
                 support_sum += support;
-                score_sum += mean_score / @as(f64, @floatFromInt(card_x.len));
+                score_sum += mean_score / @as(f64, @floatFromInt(xs.len));
             }
         }
         if (rows < 2) continue;
-        const card_phase = @mod(first_star_y - rarity_to_card_top, row_pitch);
+        const card_phase = @mod(first_star_y - rarity_to_card_top, pitch);
         var origins: std.ArrayList(i32) = .empty;
         errdefer origins.deinit(alloc);
         var top = card_phase;
-        while (top < 720) : (top += row_pitch) try origins.append(alloc, top);
+        while (top < 720) : (top += pitch) try origins.append(alloc, top);
         const candidate = RowCandidate{
             .origins = try origins.toOwnedSlice(alloc),
             .rows = rows,
@@ -900,16 +924,19 @@ fn finerHit(ctx: *context.Context, db: *const Db, frame: *const vision.RgbaImage
 // 当前帧的图鉴表（initDb 时绑定；任务线程单线程持有，无锁）。
 var ctx_catalog: []const tables.ServantListRow = &.{};
 
-fn pageHits(ctx: *context.Context, db: *const Db, origins: []const i32, out: *std.StringHashMap(Observed)) !void {
+fn pageHits(ctx: *context.Context, db: *const Db, origins: []const i32, xs: []const i32, out: *std.StringHashMap(Observed), instances: ?*std.ArrayList(ServantPageHit)) !void {
+    const alloc = ctx.deps.allocator;
     const frame = ctx.frame() orelse return;
-    for (origins) |oy| {
-        for (card_x) |x| {
+    for (origins, 0..) |oy, row_idx| {
+        for (xs, 0..) |x, col_idx| {
             for (feature_regions, 0..) |reg, ri| {
                 // 短裁剪仅用于底部行（主区域超出搜索下界）。
                 const y2 = @as(i32, @intFromFloat(@as(f64, @floatFromInt(reg.y2)) * servant_overview_scale));
                 if (ri == 1 and oy + y2 <= rarity_search_bottom) continue;
                 if (finerHit(ctx, db, frame, oy, x, reg)) |hit| {
-                    if (out.get(hit.id)) |old| {
+                    if (instances) |inst| {
+                        try inst.append(alloc, .{ .obs = hit, .row = row_idx, .col = col_idx });
+                    } else if (out.get(hit.id)) |old| {
                         // 同一从者多张重复卡（灵基一览逐副本展示）：按「等级顺序 降序」取列表
                         // 更靠前（等级更高）的那张，而不是取特征分更高的那张。
                         const earlier = hit.cy < old.cy or (hit.cy == old.cy and hit.cx < old.cx);
@@ -926,14 +953,14 @@ fn pageHits(ctx: *context.Context, db: *const Db, origins: []const i32, out: *st
 fn stableHits(ctx: *context.Context, db: *const Db, origins: []const i32, alloc: std.mem.Allocator, anchor: *const Anchor) !std.StringHashMap(Observed) {
     var first: std.StringHashMap(Observed) = .init(alloc);
     errdefer first.deinit();
-    try pageHits(ctx, db, origins, &first);
+    try pageHits(ctx, db, origins, &card_x, &first, null);
     _ = ctx.sleepMs(350);
     if (!refreshOk(ctx)) return first;
-    const origins2 = (try rowOrigins(ctx, alloc, anchor)) orelse return first;
+    const origins2 = (try rowOrigins(ctx, alloc, anchor, &card_x, row_pitch)) orelse return first;
     defer alloc.free(origins2);
     var second: std.StringHashMap(Observed) = .init(alloc);
     defer second.deinit();
-    try pageHits(ctx, db, origins2, &second);
+    try pageHits(ctx, db, origins2, &card_x, &second, null);
 
     var result: std.StringHashMap(Observed) = .init(alloc);
     errdefer result.deinit();
@@ -1490,7 +1517,7 @@ fn scanEquips(ctx: *context.Context, db: *const EquipDb, anchor: *const Anchor, 
             _ = ctx.sleepMs(1500);
             if (!refreshOk(ctx) or !smallIconsVisible(ctx)) return false;
         }
-        const origins = (rowOrigins(ctx, alloc, anchor) catch return false) orelse {
+        const origins = (rowOrigins(ctx, alloc, anchor, &card_x, row_pitch) catch return false) orelse {
             null_streak += 1;
             if (null_streak >= 10) {
                 ctx.log("error", "连续 10 次未识别到礼装网格相位，停机");
@@ -1638,7 +1665,7 @@ fn scanServants(ctx: *context.Context, db: *const Db, anchor: *const Anchor, opt
                 return false;
             }
         }
-        const origins = rowOrigins(ctx, alloc, anchor) catch |err| {
+        const origins = rowOrigins(ctx, alloc, anchor, &card_x, row_pitch) catch |err| {
             ctx.logf("error", "行相位识别失败: {s}", .{@errorName(err)});
             return false;
         } orelse {
@@ -2356,7 +2383,7 @@ fn refreshRosterTargets(ctx: *context.Context, db: *const Db, anchor: *const Anc
     var tries: usize = 0;
     while (tries < 3) : (tries += 1) {
         if (!refreshOk(ctx)) return false;
-        const origins_opt = rowOrigins(ctx, alloc, anchor) catch null;
+        const origins_opt = rowOrigins(ctx, alloc, anchor, &card_x, row_pitch) catch null;
         if (origins_opt) |origins| {
             defer alloc.free(origins);
             var hits = stableHits(ctx, db, origins, alloc, anchor) catch return false;
@@ -2468,7 +2495,7 @@ fn scanRosterServants(ctx: *context.Context, db: *const Db, anchor: *const Ancho
             ctx.log("error", "整理从者详情：当前不在小图标灵基一览列表，停机保留现场");
             return false;
         }
-        const origins = rowOrigins(ctx, alloc, anchor) catch |err| {
+        const origins = rowOrigins(ctx, alloc, anchor, &card_x, row_pitch) catch |err| {
             ctx.logf("error", "行相位识别失败: {s}", .{@errorName(err)});
             return false;
         } orelse {
@@ -2676,6 +2703,513 @@ pub fn run(ctx: *context.Context, opts: task_farm.FarmOptions, progress: task_fa
     _ = ctx.sleepMs(1000);
     progress.set(progress.ptr, "已停止", 0);
     return ok;
+}
+
+
+// ---------------------------------------------------------------- flow 只读页面扫描（fgo.collection-page-scan）
+// 供 TS bag_scan 流程逐页取景：对当前帧已经检测到的 8 列网格逐格反查并返回全部实例
+// （含同 id 重复副本，TS 侧负责跨帧计数）。本能力只读不点击；特征库进程内缓存一次，
+// 与 servant_engine 粗特征库同策略，随模板文件变更需重启进程才 freshness（数值向量为值拷贝）。
+var page_scan_db: ?Db = null;
+var page_scan_equip_db: ?EquipDb = null;
+var page_scan_equip_cache: ?EquipFullCache = null;
+var page_scan_anchor: ?Anchor = null;
+
+fn ensurePageScanCaches(ctx: *context.Context, need_servants: bool, need_equips: bool) bool {
+    const alloc = ctx.deps.allocator;
+    // 按 kind 懒加载特征库，避免只扫从者时白建 1248 模板的礼装库。
+    if (need_servants) {
+        ctx_catalog = tables.getServantList();
+        if (page_scan_db == null) {
+            if (ctx_catalog.len == 0) {
+                ctx.log("error", "页面扫描: 从者图鉴表加载失败，停机");
+                return false;
+            }
+            page_scan_db = initDb(ctx, ctx_catalog) catch |err| {
+                ctx.logf("error", "页面扫描: 头像特征库构建失败: {s}", .{@errorName(err)});
+                return false;
+            };
+        }
+    }
+    if (need_equips) {
+        equip_catalog = tables.getEquipList();
+        if (page_scan_equip_db == null) {
+            if (equip_catalog.len == 0) {
+                ctx.log("error", "页面扫描: 礼装图鉴表加载失败，停机");
+                return false;
+            }
+            page_scan_equip_db = initEquipDb(ctx, equip_catalog) catch |err| {
+                ctx.logf("error", "页面扫描: 礼装特征库构建失败: {s}", .{@errorName(err)});
+                return false;
+            };
+            page_scan_equip_cache = EquipFullCache.init(alloc);
+        }
+    }
+    if (page_scan_anchor == null) {
+        page_scan_anchor = loadAnchor(ctx) catch |err| {
+            ctx.logf("error", "页面扫描: 星级锚点加载失败: {s}", .{@errorName(err)});
+            return false;
+        };
+    }
+    return true;
+}
+
+/// 单格锚点核对（只读）：详情返回后仅验证 1 格而非重扫整页 32 格 + 星级相位。
+/// 输出 JSON {found:true, kind:"servants", mode:"verify", matched, id?, score?, cx?, cy?}
+pub fn verifyCellQuery(ctx: *context.Context, target_id: []const u8, cx: i32, cy: i32, reuse_frame: bool, out: *std.ArrayList(u8)) bool {
+    const alloc = ctx.deps.allocator;
+    if (!ensurePageScanCaches(ctx, true, false)) return false;
+    if (!reuse_frame and !refreshOk(ctx)) return false;
+    const frame = ctx.frame() orelse return false;
+    const half: i32 = @divTrunc(card_w, 2);
+    const x = cx - half;
+    const oy = cy - half;
+    var matched_obs: ?Observed = null;
+    for (feature_regions) |reg| {
+        if (finerHit(ctx, &page_scan_db.?, frame, oy, x, reg)) |hit| {
+            if (std.mem.eql(u8, hit.id, target_id) and @abs(hit.cx - cx) <= 6 and @abs(hit.cy - cy) <= 6) {
+                matched_obs = hit;
+                break;
+            }
+        }
+    }
+    var aw = std.Io.Writer.Allocating.init(alloc);
+    defer aw.deinit();
+    const w = &aw.writer;
+    if (matched_obs) |o| {
+        w.writeAll("{\"found\":true,\"kind\":\"servants\",\"mode\":\"verify\",\"matched\":true,\"id\":\"") catch return false;
+        api.writeJsonStringContent(w, o.id) catch return false;
+        w.print("\",\"score\":{d:.4},\"cx\":{d},\"cy\":{d}}}", .{ o.score, o.cx, o.cy }) catch return false;
+    } else {
+        w.writeAll("{\"found\":true,\"kind\":\"servants\",\"mode\":\"verify\",\"matched\":false}") catch return false;
+    }
+    out.appendSlice(alloc, aw.written()) catch return false;
+    return true;
+}
+
+/// 输出 JSON {found, kind, error?, origins?, hits:[{id,name,class?,collection_no,rarity,score,template,cx,cy,col,row,hitId?}]}
+pub fn pageScanQuery(ctx: *context.Context, kind: []const u8, layout: []const u8, reuse_frame: bool, out: *std.ArrayList(u8)) bool {
+    const alloc = ctx.deps.allocator;
+    const is_servants = std.mem.eql(u8, kind, "servants");
+    const is_equips = std.mem.eql(u8, kind, "equips");
+    if (!is_servants and !is_equips) {
+        ctx.logf("error", "fgo.collection-page-scan: 不支持的 kind {s}（仅 servants/equips）", .{kind});
+        return false;
+    }
+    if (!std.mem.eql(u8, layout, "") and !std.mem.eql(u8, layout, "inventory8") and !std.mem.eql(u8, layout, "archive7")) {
+        ctx.logf("error", "fgo.collection-page-scan: unsupported layout {s}", .{layout});
+        return false;
+    }
+    const xs: []const i32 = if (std.mem.eql(u8, layout, "archive7")) &card_x_archive else &card_x;
+    if (!ensurePageScanCaches(ctx, is_servants, is_equips)) return false;
+    if (!reuse_frame and !refreshOk(ctx)) return false;
+    const anchor = &page_scan_anchor.?;
+    const origins = (rowOrigins(ctx, alloc, anchor, xs, if (is_equips and std.mem.eql(u8, layout, "archive7")) equip_row_pitch else row_pitch) catch null) orelse {
+        ctx.log("warn", "fgo.collection-page-scan: 未识别到星级网格相位（no_grid，可能不在小图标列表页）");
+        const json = std.fmt.allocPrint(alloc, "{{\"found\":false,\"error\":\"no_grid\",\"kind\":\"{s}\",\"hits\":[]}}", .{kind}) catch return false;
+        defer alloc.free(json);
+        out.appendSlice(alloc, json) catch return false;
+        return true;
+    };
+    defer alloc.free(origins);
+
+    var aw = std.Io.Writer.Allocating.init(alloc);
+    defer aw.deinit();
+    const w = &aw.writer;
+
+    if (is_servants) {
+        var list: std.ArrayList(ServantPageHit) = .empty;
+        defer list.deinit(alloc);
+        var dummy: std.StringHashMap(Observed) = .init(alloc);
+        defer dummy.deinit();
+        pageHits(ctx, &page_scan_db.?, origins, xs, &dummy, &list) catch |err| {
+            ctx.logf("error", "fgo.collection-page-scan: 从者逐格识别失败: {s}", .{@errorName(err)});
+            return false;
+        };
+        w.writeAll("{\"found\":true,\"kind\":\"servants\",\"origins\":[") catch return false;
+        for (origins, 0..) |oy, oi| {
+            if (oi > 0) w.writeAll(",") catch return false;
+            w.print("{d}", .{oy}) catch return false;
+        }
+        w.writeAll("],\"hits\":[") catch return false;
+        for (list.items, 0..) |hit, hi| {
+            if (hi > 0) w.writeAll(",") catch return false;
+            const o = hit.obs;
+            w.writeAll("{\"id\":\"") catch return false;
+            api.writeJsonStringContent(w, o.id) catch return false;
+            w.writeAll("\",\"name\":\"") catch return false;
+            api.writeJsonStringContent(w, o.name) catch return false;
+            w.writeAll("\",\"class\":\"") catch return false;
+            api.writeJsonStringContent(w, o.class) catch return false;
+            w.print("\",\"collection_no\":{d},\"rarity\":{d},\"score\":{d:.4},\"template\":\"", .{ o.collection_no, o.rarity, o.score }) catch return false;
+            api.writeJsonStringContent(w, o.template) catch return false;
+            w.print("\",\"cx\":{d},\"cy\":{d},\"col\":{d},\"row\":{d}", .{ o.cx, o.cy, hit.col, hit.row }) catch return false;
+            if (ctx.registerFlowHit(o.template, o.score, o.cx, o.cy, card_w, card_w)) |tok| {
+                w.print(",\"hitId\":{d}", .{tok}) catch return false;
+            }
+            w.writeAll("}") catch return false;
+        }
+        w.writeAll("]}") catch return false;
+        out.appendSlice(alloc, aw.written()) catch return false;
+        return true;
+    }
+
+    var list: std.ArrayList(EquipPageHit) = .empty;
+    defer list.deinit(alloc);
+    var dummy: std.StringHashMap(EquipObserved) = .init(alloc);
+    defer dummy.deinit();
+    equipPageHits(ctx, &page_scan_equip_db.?, &page_scan_equip_cache.?, origins, xs, &dummy, &list) catch |err| {
+        ctx.logf("error", "fgo.collection-page-scan: 礼装逐格识别失败: {s}", .{@errorName(err)});
+        return false;
+    };
+    w.writeAll("{\"found\":true,\"kind\":\"equips\",\"origins\":[") catch return false;
+    for (origins, 0..) |oy, oi| {
+        if (oi > 0) w.writeAll(",") catch return false;
+        w.print("{d}", .{oy}) catch return false;
+    }
+    w.writeAll("],\"hits\":[") catch return false;
+    for (list.items, 0..) |hit, hi| {
+        if (hi > 0) w.writeAll(",") catch return false;
+        const o = hit.obs;
+        w.writeAll("{\"id\":\"") catch return false;
+        api.writeJsonStringContent(w, o.id) catch return false;
+        w.writeAll("\",\"name\":\"") catch return false;
+        api.writeJsonStringContent(w, o.name) catch return false;
+        w.print("\",\"collection_no\":{d},\"rarity\":{d},\"score\":{d:.4},\"template\":\"", .{ o.collection_no, o.rarity, o.score }) catch return false;
+        api.writeJsonStringContent(w, o.template) catch return false;
+        w.print("\",\"cx\":{d},\"cy\":{d},\"col\":{d},\"row\":{d}", .{ o.cx, o.cy, hit.col, hit.row }) catch return false;
+        if (ctx.registerFlowHit(o.template, o.score, o.cx, o.cy, equip_template_size.w, equip_template_size.h)) |tok| {
+            w.print(",\"hitId\":{d}", .{tok}) catch return false;
+        }
+        w.writeAll("}") catch return false;
+    }
+    w.writeAll("]}") catch return false;
+    out.appendSlice(alloc, aw.written()) catch return false;
+    return true;
+}
+
+// ---------------------------------------------------------------- flow 所持栏位矩阵读数（fgo.stock-sidebar-read）
+// 国服「从者强化 → 从者选择页」右侧「所持栏位」三页签（exp/atk/hp）的 8 职阶 × 5 星级矩阵。
+// 几何经 2026-12-20 实机 1280×720 测量：120 格中暗态 0 格与空格的 whiteStroke 均为 0、
+// 非零白字黑描边格为 157..285，零误判跳过 0 格 OCR，仅将非零格隔离放大后送 ORT 识别。
+const stock_header_roi = Rect{ .x = 1020, .y = 170, .w = 200, .h = 50 };
+const stock_tabs_roi = Rect{ .x = 1030, .y = 200, .w = 250, .h = 65 };
+const stock_cell_w: usize = 36;
+const stock_cell_h: usize = 19; // y0=287..305（避开 dy=0..3 上沿亮卡画）
+const stock_scale: usize = 3;
+
+fn parseStrictPositiveInt(text: []const u8) ?i64 {
+    var val: i64 = 0;
+    var digits: usize = 0;
+    for (text) |ch| {
+        if (ch == ' ' or ch == '\t' or ch == '\r' or ch == '\n') continue;
+        if (ch < '0' or ch > '9') return null;
+        if (digits == 0 and ch == '0') return null;
+        digits += 1;
+        if (digits > 4) return null;
+        val = val * 10 + (ch - '0');
+    }
+    if (digits == 0 or val <= 0) return null;
+    return val;
+}
+
+fn hasDarkNeighbor(frame: *const vision.RgbaImage, fx: i32, fy: i32, rad: i32, luma_max: u32) bool {
+    const iw: i32 = @intCast(frame.width);
+    const ih: i32 = @intCast(frame.height);
+    var dy: i32 = -rad;
+    while (dy <= rad) : (dy += 1) {
+        const ny = fy + dy;
+        if (ny < 0 or ny >= ih) continue;
+        var dx: i32 = -rad;
+        while (dx <= rad) : (dx += 1) {
+            if (dx == 0 and dy == 0) continue;
+            const nx = fx + dx;
+            if (nx < 0 or nx >= iw) continue;
+            const p = frame.pix[(@as(usize, @intCast(ny)) * frame.width + @as(usize, @intCast(nx))) * 4 ..][0..3];
+            const lum: u32 = (@as(u32, p[0]) + @as(u32, p[1]) + @as(u32, p[2])) / 3;
+            if (lum < luma_max) return true;
+        }
+    }
+    return false;
+}
+
+fn detectStockTab(ctx: *context.Context) ?[]const u8 {
+    if (ctx.match("stock/tab_exp_active", stock_tabs_roi, 0.015).found) return "exp";
+    if (ctx.match("stock/tab_atk_active", stock_tabs_roi, 0.015).found) return "atk";
+    if (ctx.match("stock/tab_hp_active", stock_tabs_roi, 0.015).found) return "hp";
+    return null;
+}
+
+fn ocrStockDigitsIsolated(
+    ctx: *context.Context,
+    alloc: std.mem.Allocator,
+    frame: *const vision.RgbaImage,
+    x0: i32,
+    y0: i32,
+    mask: []const bool,
+) !?struct { value: ?i64, raw: []u8 } {
+    const o = ctx.deps.ocr orelse return error.OcrUnavailable;
+    var kmin_x: usize = stock_cell_w;
+    var kmax_x: usize = 0;
+    var kmin_y: usize = stock_cell_h;
+    var kmax_y: usize = 0;
+    for (0..stock_cell_h) |y| {
+        for (0..stock_cell_w) |x| {
+            if (!mask[y * stock_cell_w + x]) continue;
+            kmin_x = @min(kmin_x, x);
+            kmax_x = @max(kmax_x, x);
+            kmin_y = @min(kmin_y, y);
+            kmax_y = @max(kmax_y, y);
+        }
+    }
+    if (kmin_x > kmax_x or kmin_y > kmax_y) return null;
+
+    // 紧包字形外扩 2px 白边 → 双线性放大 3× → 外加留白，避免最近邻阶梯波纹或过宽长宽比触发 PP-OCR 尾部 '-'。
+    const tw: usize = (kmax_x - kmin_x + 1) + 4;
+    const th: usize = (kmax_y - kmin_y + 1) + 4;
+    const raw_pix = try alloc.alloc(u8, tw * th * 4);
+    defer alloc.free(raw_pix);
+    @memset(raw_pix, 255);
+    for (kmin_y..kmax_y + 1) |y| {
+        for (kmin_x..kmax_x + 1) |x| {
+            if (!mask[y * stock_cell_w + x]) continue;
+            const ox = (x - kmin_x) + 2;
+            const oy = (y - kmin_y) + 2;
+            const idx = (oy * tw + ox) * 4;
+            raw_pix[idx] = 0;
+            raw_pix[idx + 1] = 0;
+            raw_pix[idx + 2] = 0;
+            raw_pix[idx + 3] = 255;
+        }
+    }
+    const tight = vision.RgbaImage{ .width = @intCast(tw), .height = @intCast(th), .pix = raw_pix };
+    var scaled = try ctx.resizeImage(&tight, @intCast(tw * stock_scale), @intCast(th * stock_scale));
+    defer scaled.deinit(alloc);
+    const pad_x: usize = 18;
+    const pad_y: usize = 12;
+    const cw: usize = scaled.width + pad_x * 2;
+    const ch: usize = scaled.height + pad_y * 2;
+    const pix = try alloc.alloc(u8, cw * ch * 4);
+    defer alloc.free(pix);
+    @memset(pix, 255);
+    for (0..scaled.height) |sy| {
+        const dst_off = ((sy + pad_y) * cw + pad_x) * 4;
+        const src_off = sy * scaled.width * 4;
+        @memcpy(pix[dst_off .. dst_off + scaled.width * 4], scaled.pix[src_off .. src_off + scaled.width * 4]);
+    }
+    const canvas = vision.RgbaImage{ .width = @intCast(cw), .height = @intCast(ch), .pix = pix };
+    const res = try o.text(alloc, &canvas, .{ .x = 0, .y = 0, .w = @intCast(cw), .h = @intCast(ch) });
+    if (parseStrictPositiveInt(res.text)) |v| {
+        return .{ .value = v, .raw = @constCast(res.text) };
+    }
+    const first_raw = res.text;
+    defer alloc.free(first_raw);
+
+    // 兜底：偶发极细笔画断裂时改送原始 3× 放大裁剪再试一次（仍严格只收正整数）。
+    var crop = try ctx.cropImage(frame, .{ .x = x0, .y = y0, .w = @intCast(stock_cell_w), .h = @intCast(stock_cell_h) });
+    defer crop.deinit(alloc);
+    var big = try ctx.resizeImage(&crop, @intCast(stock_cell_w * stock_scale), @intCast(stock_cell_h * stock_scale));
+    defer big.deinit(alloc);
+    const res2 = try o.text(alloc, &big, .{ .x = 0, .y = 0, .w = @intCast(big.width), .h = @intCast(big.height) });
+    if (parseStrictPositiveInt(res2.text)) |v2| {
+        return .{ .value = v2, .raw = @constCast(res2.text) };
+    }
+    const combined = try std.fmt.allocPrint(alloc, "{s}|{s}", .{ first_raw, res2.text });
+    alloc.free(res2.text);
+    return .{ .value = null, .raw = combined };
+}
+
+pub fn stockSidebarReadQuery(ctx: *context.Context, reuse_frame: bool, out: *std.ArrayList(u8)) bool {
+    const alloc = ctx.deps.allocator;
+    if (!reuse_frame and !refreshOk(ctx)) return false;
+    const frame = ctx.frame() orelse return false;
+    if (!ctx.match("stock/header", stock_header_roi, 0.05).found) {
+        out.appendSlice(alloc, "{\"ok\":false,\"error\":\"no_sidebar\",\"total\":0,\"nonzero_cells\":0,\"ocr_cells\":0,\"unreadable\":[],\"rows\":[]}") catch return false;
+        return true;
+    }
+    const tab = detectStockTab(ctx) orelse {
+        out.appendSlice(alloc, "{\"ok\":false,\"error\":\"unknown_tab\",\"total\":0,\"nonzero_cells\":0,\"ocr_cells\":0,\"unreadable\":[],\"rows\":[]}") catch return false;
+        return true;
+    };
+
+    var rows: [8][5]i64 = @splat(@splat(0));
+    var total: i64 = 0;
+    var nonzero_cells: usize = 0;
+    var ocr_cells: usize = 0;
+    const Unreadable = struct { row: usize, col: usize, raw: []u8 };
+    var unread: std.ArrayList(Unreadable) = .empty;
+    defer {
+        for (unread.items) |u| alloc.free(u.raw);
+        unread.deinit(alloc);
+    }
+
+    var mask: [stock_cell_w * stock_cell_h]bool = undefined;
+    var clean: [stock_cell_w * stock_cell_h]bool = undefined;
+    var visited: [stock_cell_w * stock_cell_h]bool = undefined;
+    var comp_pts: [stock_cell_w * stock_cell_h]usize = undefined;
+    var queue: [stock_cell_w * stock_cell_h]usize = undefined;
+    for (0..8) |r| {
+        const y0: i32 = @intFromFloat(@round(287.0 + 54.97 * @as(f64, @floatFromInt(r))));
+        for (0..5) |c| {
+            const x0: i32 = @intFromFloat(@round(1077.0 + 38.93 * @as(f64, @floatFromInt(c))));
+            var strict_hits: usize = 0;
+            for (0..stock_cell_h) |dy| {
+                const fy = y0 + @as(i32, @intCast(dy));
+                for (0..stock_cell_w) |dx| {
+                    const fx = x0 + @as(i32, @intCast(dx));
+                    const p = frame.pix[(@as(usize, @intCast(fy)) * frame.width + @as(usize, @intCast(fx))) * 4 ..][0..3];
+                    const mn = @min(p[0], @min(p[1], p[2]));
+                    const mx = @max(p[0], @max(p[1], p[2]));
+                    const ptp = mx - mn;
+                    const idx = dy * stock_cell_w + dx;
+                    const near_white = mn >= 180 and ptp <= 38;
+                    if (mn >= 190 and ptp <= 35 and hasDarkNeighbor(frame, fx, fy, 3, 80)) {
+                        strict_hits += 1;
+                    }
+                    mask[idx] = near_white;
+                }
+            }
+            if (strict_hits < 40) continue;
+
+            // 连通域黑描边环过滤：仅保留高 12..19、宽 3..15、贴底线且外环暗像素占比 >=0.55 的数字字形，
+            // 彻底剥离紧贴数字左右两侧的芙芙/星芒亮卡画干扰（实测修正 5→15、8→8-、14→74）。
+            @memset(&clean, false);
+            @memset(&visited, false);
+            var kept_comps: usize = 0;
+            for (0..stock_cell_h * stock_cell_w) |start| {
+                if (!mask[start] or visited[start]) continue;
+                var qhead: usize = 0;
+                var qtail: usize = 0;
+                var comp_len: usize = 0;
+                queue[qtail] = start;
+                qtail += 1;
+                visited[start] = true;
+                var min_x: usize = stock_cell_w;
+                var max_x: usize = 0;
+                var min_y: usize = stock_cell_h;
+                var max_y: usize = 0;
+                while (qhead < qtail) {
+                    const cur = queue[qhead];
+                    qhead += 1;
+                    comp_pts[comp_len] = cur;
+                    comp_len += 1;
+                    const cy = cur / stock_cell_w;
+                    const cx = cur % stock_cell_w;
+                    min_x = @min(min_x, cx);
+                    max_x = @max(max_x, cx);
+                    min_y = @min(min_y, cy);
+                    max_y = @max(max_y, cy);
+                    // 4-邻域连通避免数字与卡画对角擦边粘连
+                    if (cy > 0) {
+                        const ni = cur - stock_cell_w;
+                        if (mask[ni] and !visited[ni]) {
+                            visited[ni] = true;
+                            queue[qtail] = ni;
+                            qtail += 1;
+                        }
+                    }
+                    if (cy + 1 < stock_cell_h) {
+                        const ni = cur + stock_cell_w;
+                        if (mask[ni] and !visited[ni]) {
+                            visited[ni] = true;
+                            queue[qtail] = ni;
+                            qtail += 1;
+                        }
+                    }
+                    if (cx > 0) {
+                        const ni = cur - 1;
+                        if (mask[ni] and !visited[ni]) {
+                            visited[ni] = true;
+                            queue[qtail] = ni;
+                            qtail += 1;
+                        }
+                    }
+                    if (cx + 1 < stock_cell_w) {
+                        const ni = cur + 1;
+                        if (mask[ni] and !visited[ni]) {
+                            visited[ni] = true;
+                            queue[qtail] = ni;
+                            qtail += 1;
+                        }
+                    }
+                }
+                const bw = max_x - min_x + 1;
+                const bh = max_y - min_y + 1;
+                // 拒绝触及格左右边界的连通域（卡片边框/亮背景，非居中数字）
+                if (min_x == 0 or max_x + 1 == stock_cell_w) continue;
+                if (bh < 11 or bh > 19 or bw < 2 or bw > 16 or comp_len < 18 or max_y < 13) continue;
+
+                // 计算 2px 外环暗描边占比（数字四周被纯黑描边包裹；卡画白块仅局部邻黑）
+                var ring_seen: [stock_cell_w * stock_cell_h]bool = @splat(false);
+                var ring_total: usize = 0;
+                var ring_dark: usize = 0;
+                for (comp_pts[0..comp_len]) |idx| {
+                    const cy: i32 = @intCast(idx / stock_cell_w);
+                    const cx: i32 = @intCast(idx % stock_cell_w);
+                    var ddy: i32 = -2;
+                    while (ddy <= 2) : (ddy += 1) {
+                        const ny = cy + ddy;
+                        if (ny < 0 or ny >= @as(i32, @intCast(stock_cell_h))) continue;
+                        var ddx: i32 = -2;
+                        while (ddx <= 2) : (ddx += 1) {
+                            const nx = cx + ddx;
+                            if (nx < 0 or nx >= @as(i32, @intCast(stock_cell_w))) continue;
+                            const nidx: usize = @as(usize, @intCast(ny)) * stock_cell_w + @as(usize, @intCast(nx));
+                            if (mask[nidx] or ring_seen[nidx]) continue;
+                            ring_seen[nidx] = true;
+                            const fx = x0 + nx;
+                            const fy = y0 + ny;
+                            const p = frame.pix[(@as(usize, @intCast(fy)) * frame.width + @as(usize, @intCast(fx))) * 4 ..][0..3];
+                            const lum: u32 = (@as(u32, p[0]) + @as(u32, p[1]) + @as(u32, p[2])) / 3;
+                            ring_total += 1;
+                            if (lum < 115) ring_dark += 1;
+                        }
+                    }
+                }
+                if (ring_total == 0 or ring_dark * 100 < ring_total * 55) continue;
+                for (comp_pts[0..comp_len]) |idx| clean[idx] = true;
+                kept_comps += 1;
+            }
+            if (kept_comps == 0) continue;
+
+            nonzero_cells += 1;
+            ocr_cells += 1;
+            const ocr_res = (ocrStockDigitsIsolated(ctx, alloc, frame, x0, y0, &clean) catch |err| {
+                const msg = std.fmt.allocPrint(alloc, "err:{s}", .{@errorName(err)}) catch continue;
+                unread.append(alloc, .{ .row = r, .col = c, .raw = msg }) catch alloc.free(msg);
+                continue;
+            }) orelse continue;
+            if (ocr_res.value) |v| {
+                alloc.free(ocr_res.raw);
+                rows[r][c] = v;
+                total += v;
+            } else {
+                unread.append(alloc, .{ .row = r, .col = c, .raw = ocr_res.raw }) catch alloc.free(ocr_res.raw);
+            }
+        }
+    }
+
+    var aw = std.Io.Writer.Allocating.init(alloc);
+    defer aw.deinit();
+    const w = &aw.writer;
+    const ok = unread.items.len == 0;
+    w.print("{{\"ok\":{s},\"tab\":\"{s}\",\"total\":{d},\"nonzero_cells\":{d},\"ocr_cells\":{d},\"unreadable\":[", .{
+        if (ok) "true" else "false", tab, total, nonzero_cells, ocr_cells,
+    }) catch return false;
+    for (unread.items, 0..) |u, ui| {
+        if (ui > 0) w.writeAll(",") catch return false;
+        w.print("{{\"row\":{d},\"col\":{d},\"raw\":\"", .{ u.row, u.col }) catch return false;
+        api.writeJsonStringContent(w, u.raw) catch return false;
+        w.writeAll("\"}") catch return false;
+    }
+    w.writeAll("],\"rows\":[") catch return false;
+    for (rows, 0..) |row, ri| {
+        if (ri > 0) w.writeAll(",") catch return false;
+        w.print("[{d},{d},{d},{d},{d}]", .{ row[0], row[1], row[2], row[3], row[4] }) catch return false;
+    }
+    w.writeAll("]}") catch return false;
+    out.appendSlice(alloc, aw.written()) catch return false;
+    return true;
 }
 
 test "inventory-scan 选项默认值" {

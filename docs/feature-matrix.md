@@ -18,6 +18,8 @@ MaaFgo 按用途分四组：基础流程 / 战斗相关 / 日常行为 / 其他�
 | 地图导航 | 基础 | `map-nav` | navigate.zig + nav_route/nav_atlas/places | 🛠 数据驱动已接（entrance + atlas + places.tsv；Mictlan/Ordael 固定点），待真机校准 |
 | 构建个人从者礼装库 | 基础 | `inventory-scan` | task_scan.zig | 🧪 已实机跑通（139 从者 + 166 礼装，`scan_complete=true`；礼装 `9403990` 待查） |
 | —（扩展）整理从者详情 | 基础 | `roster-scan` | task_scan.zig | 🧪 已实机跑通（`servant_details.json` 83 名 4/5★ `scan_complete=true`） |
+| —（扩展）全面盘点（背包+保管室） | 基础 | `flow:bag_scan` | flows/bag_scan + _shared/{collection_nav,collection_filter,collection_count,stock_sidebar,archive_nav,servant_detail_capture}.ts，识别走只读能力 `fgo.collection-page-scan`（含按 kind 懒加载 + 单格 `verify`）与 `fgo.stock-sidebar-read` | 🛠 v2 重构已编译打包并完成前半段实机验证（2026-12-20）：所持栏位直读 `exp=228`/`atk=263`/`expected=351` 精确（`hp` 尾缀 `-` 已改紧包双线性放大待复验）；灵基一览顶部总数 `999/1000`、`916/1000` 与前置筛选均已跑通（所持从者 17 页/33s、礼装 real 32 页/67s/487 副本、经验卡 2 页/4s）；已修零惯性 300px 滑动步长与 `stock/select_close` 退出。因 FGO 国服 11:11 维护至 16:00，待维护结束后复验 `hp` 矩阵、所持从者=351 校验和、单格 `verify` 详情与保管室段（顶部 `1100/1100`、`132/1100`） |
+| —（扩展）安全仓库整理规划（白名单） | 基础 | `flow:bag_tidy` | flows/bag_tidy + _shared/cleanup_policy.ts | 🛠 `dry_run` 规划器已完成并本地验证（严格白名单制 + 硬锁代码化，见 [cleanup-policy.md](cleanup-policy.md)）；实机变还 `execute` 待维护后标定弹窗/锁态模板 |
 | 启动bbc / 关闭bbc | 基础 | — | 非目标 | BBC 为闭源运行时，不集成；由原生战斗替代 |
 | 日常战斗 | 战斗 | `farm` | task_farm.zig | 🧪 战斗核心已随幕间/强化任务大量验证；独立 preset 待验收 |
 | 直接战斗 | 战斗 | `farm` | task_farm.zig | quest 留空=当前界面直接开始 |

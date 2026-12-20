@@ -1105,8 +1105,139 @@ function runGiftbox(ctx, optsIn) {
   return result;
 }
 
-// games/fgo/flows/_shared/archive_embers.ts
+// games/fgo/flows/_shared/archive_nav.ts
 var R2 = {
+  full: { x: 0, y: 0, w: 1280, h: 720 },
+  mainMenu: { x: 1104, y: 613, w: 163, h: 63 },
+  formationEntry: { x: 185, y: 521, w: 235, h: 178 },
+  entry: { x: 600, y: 300, w: 680, h: 400 },
+  title: { x: 900, y: 0, w: 380, h: 100 },
+  dirTop: { x: 1050, y: 175, w: 200, h: 120 },
+  filterBtn: { x: 800, y: 80, w: 300, h: 110 },
+  filterReset: { x: 100, y: 590, w: 320, h: 90 },
+  filterDecide: { x: 900, y: 580, w: 350, h: 120 }
+};
+var TH2 = {
+  title: 0.05,
+  dirActive: 0.03,
+  entry: 0.1,
+  menu: 0.05,
+  button: 0.14,
+  filterBlue: 0.03,
+  filterActive: 0.01,
+  reset: 0.25,
+  decide: 0.02
+};
+var ok = () => ({ ok: true, reason: "" });
+var fail = (reason) => ({ ok: false, reason });
+function openArchive(ctx, optsIn) {
+  const direction = optsIn?.direction ?? "toHeld";
+  const tag = "[" + (optsIn?.label ?? "保管室") + "] ";
+  const log = (level, msg) => ctx.log(level, tag + msg);
+  const refresh = () => {
+    try {
+      ctx.refresh();
+      return true;
+    } catch (e) {
+      log("warn", "截图失败");
+      return false;
+    }
+  };
+  if (!refresh())
+    return fail("截图失败");
+  if (!isMainInterface(ctx)) {
+    if (!returnToMain(ctx, { maxSteps: 6, stepSleepMs: 1000, refresh })) {
+      return fail("未能回到主界面");
+    }
+  }
+  let openedMenu = false;
+  for (let i = 0;i < 3 && !openedMenu; i++) {
+    const menuHit = ctx.match("menu", TH2.menu, R2.mainMenu) || ctx.match("menu_cn", TH2.menu, R2.mainMenu);
+    if (!menuHit) {
+      ctx.sleep(500);
+      if (!refresh())
+        return fail("截图失败");
+      continue;
+    }
+    ctx.tapHit(menuHit);
+    ctx.sleep(1200);
+    if (!refresh())
+      return fail("截图失败");
+    openedMenu = ctx.match("inventory/formation", TH2.button, R2.formationEntry) !== null || ctx.match("archive/entry", TH2.entry, R2.entry) !== null;
+  }
+  if (!openedMenu)
+    return fail("主界面菜单未能打开");
+  const formHit = ctx.match("inventory/formation", TH2.button);
+  if (!formHit)
+    return fail("菜单中未找到「编队」入口");
+  ctx.tapHit(formHit);
+  ctx.sleep(1500);
+  if (!refresh())
+    return fail("截图失败");
+  let entryHit = ctx.match("archive/entry", TH2.entry, R2.entry);
+  for (let i = 0;i < 5 && !entryHit; i++) {
+    ctx.sleep(600);
+    if (!refresh())
+      return fail("截图失败");
+    entryHit = ctx.match("archive/entry", TH2.entry, R2.entry);
+  }
+  if (!entryHit)
+    return fail("编队菜单未找到「灵基保管室」入口");
+  ctx.tapHit(entryHit);
+  ctx.sleep(1800);
+  let onArchive = false;
+  for (let i = 0;i < 8; i++) {
+    if (!refresh())
+      return fail("截图失败");
+    if (ctx.match("archive/title", TH2.title, R2.title) !== null) {
+      onArchive = true;
+      break;
+    }
+    ctx.sleep(500);
+  }
+  if (!onArchive)
+    return fail("未进入灵基保管室页面");
+  const dirActive = () => ctx.match("archive/dir_active", TH2.dirActive, R2.dirTop) !== null;
+  if (direction === "toHeld") {
+    for (let i = 0;i < 4; i++) {
+      if (!refresh())
+        return fail("截图失败");
+      if (dirActive())
+        break;
+      const blue = ctx.match("archive/dir_btn", TH2.button, R2.dirTop);
+      if (!blue)
+        return fail("未识别到保管室方向切换按钮");
+      ctx.tapHit(blue);
+      ctx.sleep(900);
+    }
+    if (!refresh())
+      return fail("截图失败");
+    if (!dirActive())
+      return fail("未能切到「灵基保管室 → 所持栏位」方向");
+    log("info", "已切到「灵基保管室 → 所持栏位」方向");
+  } else {
+    for (let i = 0;i < 4; i++) {
+      if (!refresh())
+        return fail("截图失败");
+      if (!dirActive())
+        break;
+      const blue = ctx.match("archive/dir_btn", TH2.button, R2.dirTop);
+      if (!blue)
+        return fail("未识别到保管室方向切换按钮");
+      ctx.tapHit(blue);
+      ctx.sleep(900);
+    }
+    if (!refresh())
+      return fail("截图失败");
+    if (dirActive())
+      return fail("未能切到「所持栏位 → 灵基保管室」方向");
+    log("info", "已切到「所持栏位 → 灵基保管室」方向");
+  }
+  return ok();
+}
+
+// games/fgo/flows/_shared/archive_embers.ts
+var R3 = {
   full: { x: 0, y: 0, w: 1280, h: 720 },
   mainMenu: { x: 1104, y: 613, w: 163, h: 63 },
   formationEntry: { x: 185, y: 521, w: 235, h: 178 },
@@ -1122,7 +1253,7 @@ var R2 = {
   filterDecide: { x: 900, y: 580, w: 350, h: 120 },
   mainDecide: { x: 1010, y: 615, w: 250, h: 95 }
 };
-var TH2 = {
+var TH3 = {
   title: 0.08,
   dirActive: 0.03,
   entry: 0.1,
@@ -1198,101 +1329,16 @@ function runArchiveEmbers(ctx, optsIn) {
       return false;
     }
   };
-  if (!refresh())
-    return result;
-  if (!isMainInterface(ctx)) {
-    if (!returnToMain(ctx, { maxSteps: 6, stepSleepMs: 1000, refresh })) {
-      result.reason = "未能回到主界面";
-      log("error", result.reason);
-      return result;
-    }
-  }
-  let openedMenu = false;
-  for (let i = 0;i < 3 && !openedMenu; i++) {
-    const menuHit = ctx.match("menu", TH2.menu, R2.mainMenu) || ctx.match("menu_cn", TH2.menu, R2.mainMenu);
-    if (!menuHit) {
-      ctx.sleep(500);
-      if (!refresh())
-        return result;
-      continue;
-    }
-    ctx.tapHit(menuHit);
-    ctx.sleep(1200);
-    if (!refresh())
-      return result;
-    openedMenu = ctx.match("inventory/formation", TH2.button, R2.formationEntry) !== null || ctx.match("archive/entry", TH2.entry, R2.entry) !== null;
-  }
-  if (!openedMenu) {
-    result.reason = "主界面菜单未能打开";
-    log("error", result.reason);
-    return result;
-  }
-  const formHit = ctx.match("inventory/formation", TH2.button);
-  if (!formHit) {
-    result.reason = "菜单中未找到「编队」入口";
-    log("error", result.reason);
-    return result;
-  }
-  ctx.tapHit(formHit);
-  ctx.sleep(1500);
-  if (!refresh())
-    return result;
-  let entryHit = null;
-  for (let i = 0;i < 5 && !entryHit; i++) {
-    entryHit = ctx.match("archive/entry", TH2.entry, R2.entry);
-    if (!entryHit) {
-      ctx.sleep(600);
-      if (!refresh())
-        return result;
-    }
-  }
-  if (!entryHit) {
-    result.reason = "编队菜单未找到「灵基保管室」入口";
-    log("error", result.reason);
-    return result;
-  }
-  ctx.tapHit(entryHit);
-  ctx.sleep(1800);
-  let onArchive = false;
-  for (let i = 0;i < 8; i++) {
-    if (!refresh())
-      return result;
-    if (ctx.match("archive/title", TH2.title, R2.full) !== null) {
-      onArchive = true;
-      break;
-    }
-    ctx.sleep(500);
-  }
-  if (!onArchive) {
-    result.reason = "未进入灵基保管室页面";
-    log("error", result.reason);
-    return result;
-  }
-  for (let i = 0;i < 4; i++) {
-    if (!refresh())
-      return result;
-    if (ctx.match("archive/dir_active", TH2.dirActive, R2.dirTop) !== null)
-      break;
-    const blue = ctx.match("archive/dir_btn", TH2.button, R2.dirTop);
-    if (!blue) {
-      result.reason = "未识别到保管室方向切换按钮";
-      log("error", result.reason);
-      return result;
-    }
-    ctx.tapHit(blue);
-    ctx.sleep(900);
-  }
-  if (!refresh())
-    return result;
-  if (ctx.match("archive/dir_active", TH2.dirActive, R2.dirTop) === null) {
-    result.reason = "未能切到「灵基保管室 → 所持栏位」方向";
+  const nav = openArchive(ctx, { direction: "toHeld", label: opts.label });
+  if (!nav.ok) {
+    result.reason = nav.reason;
     log("error", result.reason);
     return result;
   }
   log("info", "已切到「灵基保管室 → 所持栏位」方向");
   let panelOpen = false;
   for (let i = 0;i < 3 && !panelOpen; i++) {
-    const fb = ctx.match("enhance/filter_btn_active", 0.01, R2.filterBtn) || ctx.match("enhance/filter_btn", TH2.button, R2.filterBtn);
+    const fb = ctx.match("enhance/filter_btn_active", 0.01, R3.filterBtn) || ctx.match("enhance/filter_btn", TH3.button, R3.filterBtn);
     if (!fb) {
       ctx.sleep(300);
       if (!refresh())
@@ -1303,7 +1349,7 @@ function runArchiveEmbers(ctx, optsIn) {
     ctx.sleep(1000);
     if (!refresh())
       return result;
-    panelOpen = ctx.match("archive/decide_btn", TH2.decide, R2.filterDecide) !== null;
+    panelOpen = ctx.match("archive/decide_btn", TH3.decide, R3.filterDecide) !== null;
   }
   if (!panelOpen) {
     result.reason = "保管室筛选面板未打开";
@@ -1312,7 +1358,7 @@ function runArchiveEmbers(ctx, optsIn) {
   }
   let resetDone = false;
   for (let i = 0;i < 4; i++) {
-    const rh = ctx.match("giftbox/初始设定按钮", TH2.reset, R2.filterReset);
+    const rh = ctx.match("giftbox/初始设定按钮", TH3.reset, R3.filterReset);
     if (!rh) {
       if (resetDone)
         break;
@@ -1334,14 +1380,14 @@ function runArchiveEmbers(ctx, optsIn) {
     log("error", result.reason);
     return result;
   }
-  let prev = ctx.snapshot(R2.panelRegion);
+  let prev = ctx.snapshot(R3.panelRegion);
   for (let i = 0;i < 8; i++) {
     ctx.swipe(700 / 1280, 180 / 720, 700 / 1280, 520 / 720, 500);
     ctx.sleep(450);
     if (!refresh())
       return result;
-    const now = ctx.snapshot(R2.panelRegion);
-    if (ctx.diffRatio(prev, R2.panelRegion) < 0.01)
+    const now = ctx.snapshot(R3.panelRegion);
+    if (ctx.diffRatio(prev, R3.panelRegion) < 0.01)
       break;
     prev = now;
   }
@@ -1353,13 +1399,13 @@ function runArchiveEmbers(ctx, optsIn) {
   for (const [want, tpl] of stars) {
     if (!want)
       continue;
-    let hit = ctx.match(tpl, TH2.star, R2.starRow);
+    let hit = ctx.match(tpl, TH3.star, R3.starRow);
     if (!hit) {
       ctx.swipe(700 / 1280, 480 / 720, 700 / 1280, 380 / 720, 300);
       ctx.sleep(300);
       if (!refresh())
         return result;
-      hit = ctx.match(tpl, TH2.star, R2.starRow);
+      hit = ctx.match(tpl, TH3.star, R3.starRow);
     }
     if (!hit) {
       result.reason = "筛选面板未找到星级按钮 " + tpl;
@@ -1370,7 +1416,7 @@ function runArchiveEmbers(ctx, optsIn) {
     ctx.sleep(220);
     if (!refresh())
       return result;
-    if (ctx.match(tpl, TH2.star, R2.starRow) !== null) {
+    if (ctx.match(tpl, TH3.star, R3.starRow) !== null) {
       result.reason = "星级按钮点击后仍为未选中态 " + tpl;
       log("error", result.reason);
       return result;
@@ -1380,7 +1426,7 @@ function runArchiveEmbers(ctx, optsIn) {
   for (let i = 0;i < 5 && !classHit; i++) {
     if (!refresh())
       return result;
-    classHit = ctx.match(classTpl, TH2.kind, R2.full);
+    classHit = ctx.match(classTpl, TH3.kind, R3.full);
     if (!classHit) {
       ctx.swipe(700 / 1280, 480 / 720, 700 / 1280, 360 / 720, 300);
       ctx.sleep(300);
@@ -1395,7 +1441,7 @@ function runArchiveEmbers(ctx, optsIn) {
   ctx.sleep(220);
   if (!refresh())
     return result;
-  if (ctx.match(classTpl, TH2.kind, R2.full) !== null) {
+  if (ctx.match(classTpl, TH3.kind, R3.full) !== null) {
     result.reason = "职阶按钮点击后仍为未选中态 " + opts.servantClass;
     log("error", result.reason);
     return result;
@@ -1404,7 +1450,7 @@ function runArchiveEmbers(ctx, optsIn) {
   for (let i = 0;i < 18 && !expHit; i++) {
     if (!refresh())
       return result;
-    expHit = ctx.match("archive/exp_btn", TH2.kind, R2.full);
+    expHit = ctx.match("archive/exp_btn", TH3.kind, R3.full);
     if (!expHit) {
       ctx.swipe(700 / 1280, 480 / 720, 700 / 1280, 240 / 720, 300);
       ctx.sleep(280);
@@ -1419,7 +1465,7 @@ function runArchiveEmbers(ctx, optsIn) {
   ctx.sleep(250);
   if (!refresh())
     return result;
-  if (ctx.match("archive/exp_btn", TH2.kind, R2.full) !== null) {
+  if (ctx.match("archive/exp_btn", TH3.kind, R3.full) !== null) {
     result.reason = "「经验值」种类按钮点击后仍为未选中态";
     log("error", result.reason);
     return result;
@@ -1427,7 +1473,7 @@ function runArchiveEmbers(ctx, optsIn) {
   const decideHit = (() => {
     if (!refresh())
       return null;
-    return ctx.match("archive/decide_btn", TH2.decide, R2.filterDecide);
+    return ctx.match("archive/decide_btn", TH3.decide, R3.filterDecide);
   })();
   if (!decideHit) {
     result.reason = "筛选面板未找到「决定」按钮";
@@ -1438,20 +1484,20 @@ function runArchiveEmbers(ctx, optsIn) {
   ctx.sleep(1000);
   if (!refresh())
     return result;
-  if (ctx.match("archive/decide_btn", TH2.decide, R2.filterDecide) !== null) {
+  if (ctx.match("archive/decide_btn", TH3.decide, R3.filterDecide) !== null) {
     result.reason = "筛选面板关闭失败";
     log("error", result.reason);
     return result;
   }
   log("info", "已应用筛选：经验值 + " + opts.servantClass + " + 星级[" + (opts.star5 ? "5" : "") + (opts.star4 ? "4" : "") + (opts.star3 ? "3" : "") + "]");
-  if (ctx.match("archive/empty_text", TH2.empty, R2.emptyText) !== null) {
+  if (ctx.match("archive/empty_text", TH3.empty, R3.emptyText) !== null) {
     result.ok = true;
     result.empty = true;
     result.reason = "保管室没有符合条件的种火";
     log("info", result.reason);
     return result;
   }
-  const labels = ctx.matchAll("archive/exp_label", TH2.expLabel, R2.listLabels, opts.maxSelect);
+  const labels = ctx.matchAll("archive/exp_label", TH3.expLabel, R3.listLabels, opts.maxSelect);
   if (labels.length === 0) {
     result.reason = "筛选结果中未识别到经验值种火标签";
     log("warn", result.reason);
@@ -1478,7 +1524,7 @@ function runArchiveEmbers(ctx, optsIn) {
     return result;
   let selected = -1;
   try {
-    const txt = ctx.ocr(R2.selectedCount);
+    const txt = ctx.ocr(R3.selectedCount);
     const m = txt.replace(/\s/g, "").match(/(\d+)\/(\d+)/);
     if (m)
       selected = parseInt(m[1], 10);
@@ -1491,7 +1537,7 @@ function runArchiveEmbers(ctx, optsIn) {
     log("error", result.reason);
     return result;
   }
-  const mainDecide = ctx.match("archive/main_decide_active", TH2.decide, R2.mainDecide);
+  const mainDecide = ctx.match("archive/main_decide_active", TH3.decide, R3.mainDecide);
   if (!mainDecide) {
     result.reason = "保管室主界面未找到已激活的「决定」按钮";
     log("error", result.reason);
@@ -1502,7 +1548,7 @@ function runArchiveEmbers(ctx, optsIn) {
   if (!refresh())
     return result;
   for (let i = 0;i < 3; i++) {
-    const okHit = ctx.match("enhance/confirm_btn", TH2.button, R2.full) || ctx.match("giftbox/领取确认按钮", TH2.button, { x: 700, y: 518, w: 271, h: 79 });
+    const okHit = ctx.match("enhance/confirm_btn", TH3.button, R3.full) || ctx.match("giftbox/领取确认按钮", TH3.button, { x: 700, y: 518, w: 271, h: 79 });
     if (okHit) {
       ctx.tapHit(okHit);
       ctx.sleep(1200);
@@ -1510,13 +1556,13 @@ function runArchiveEmbers(ctx, optsIn) {
         return result;
       break;
     }
-    if (ctx.match("archive/main_decide_active", TH2.decide, R2.mainDecide) === null)
+    if (ctx.match("archive/main_decide_active", TH3.decide, R3.mainDecide) === null)
       break;
     ctx.sleep(400);
   }
   if (!refresh())
     return result;
-  if (ctx.match("giftbox/礼物盒已满提示", TH2.button, R2.full) !== null) {
+  if (ctx.match("giftbox/礼物盒已满提示", TH3.button, R3.full) !== null) {
     result.reason = "所持栏位已达上限，无法继续取出";
     log("warn", result.reason);
     ctx.tapRoi({ x: 640, y: 560, w: 1, h: 1 });
@@ -1626,7 +1672,7 @@ var ROI = {
   starRow: { x: 0, y: 0, w: 1280, h: 720 },
   filterCancel: { x: 650, y: 580, w: 600, h: 130 }
 };
-var TH3 = {
+var TH4 = {
   synthTitle: 0.02,
   bar: 0.02,
   skillTitle: 0.02,
@@ -1727,22 +1773,22 @@ function ocrSafe(ctx, roi) {
   }
 }
 function isSynthPage(ctx) {
-  return hit(ctx, "enhance/synth_title", TH3.synthTitle, ROI.synthTitle) !== null;
+  return hit(ctx, "enhance/synth_title", TH4.synthTitle, ROI.synthTitle) !== null;
 }
 function isSkillPage(ctx) {
-  return hit(ctx, "enhance/skill_interface", TH3.skillTitle, ROI.skillTitle) !== null;
+  return hit(ctx, "enhance/skill_interface", TH4.skillTitle, ROI.skillTitle) !== null;
 }
 function isMaterialScreen(ctx) {
-  return hit(ctx, "enhance/clear_all", TH3.default, ROI.clearAll) !== null;
+  return hit(ctx, "enhance/clear_all", TH4.default, ROI.clearAll) !== null;
 }
 function isEnhancePage(ctx) {
-  return hit(ctx, "enhance/interface_mark", TH3.enhanceMark, ROI.enhanceMark) !== null || hit(ctx, "enhance/interface_judge", TH3.enhanceJudge, ROI.full) !== null || hit(ctx, "enhance/page_title_servant", TH3.pageTitleServant, ROI.full) !== null;
+  return hit(ctx, "enhance/interface_mark", TH4.enhanceMark, ROI.enhanceMark) !== null || hit(ctx, "enhance/interface_judge", TH4.enhanceJudge, ROI.full) !== null || hit(ctx, "enhance/page_title_servant", TH4.pageTitleServant, ROI.full) !== null;
 }
 function onAscendPage(ctx) {
-  return hit(ctx, "enhance/back_menu_btn", TH3.backMenu, ROI.backMenu) !== null;
+  return hit(ctx, "enhance/back_menu_btn", TH4.backMenu, ROI.backMenu) !== null;
 }
 function tapAscendDirect(ctx) {
-  const btn = hit(ctx, "enhance/breakthrough_done", TH3.default, ROI.breakthroughDone);
+  const btn = hit(ctx, "enhance/breakthrough_done", TH4.default, ROI.breakthroughDone);
   if (!btn)
     return false;
   ctx.tapHit(btn);
@@ -1756,9 +1802,9 @@ function tapAscendDirect(ctx) {
   return false;
 }
 function onTapHint(ctx) {
-  if (hit(ctx, "enhance/tap_hint", TH3.tapHint, ROI.tapHint) !== null)
+  if (hit(ctx, "enhance/tap_hint", TH4.tapHint, ROI.tapHint) !== null)
     return true;
-  return hit(ctx, "settle/tap_hint_core", TH3.tapHintCore, ROI.resultTouch) !== null;
+  return hit(ctx, "settle/tap_hint_core", TH4.tapHintCore, ROI.resultTouch) !== null;
 }
 function navigateToSynth(ctx) {
   const deadline = Date.now() + 25000;
@@ -1767,22 +1813,22 @@ function navigateToSynth(ctx) {
     if (Date.now() > deadline)
       ctx.fail("未能进入强化菜单，停机保留现场");
     ctx.refresh();
-    if (hit(ctx, "enhance/overflow_close", TH3.overflow, ROI.overflow) !== null) {
-      tap(ctx, "enhance/overflow_close", TH3.overflow, ROI.overflow);
+    if (hit(ctx, "enhance/overflow_close", TH4.overflow, ROI.overflow) !== null) {
+      tap(ctx, "enhance/overflow_close", TH4.overflow, ROI.overflow);
       ctx.sleep(800);
       continue;
     }
-    if (tap(ctx, "enhance/recommend_close", TH3.recommendClose, ROI.recommendClose)) {
+    if (tap(ctx, "enhance/recommend_close", TH4.recommendClose, ROI.recommendClose)) {
       ctx.sleep(800);
       continue;
     }
-    if (hit(ctx, "enhance/clear_all", TH3.clearAllNav, ROI.clearAll) !== null) {
-      tap(ctx, "enhance/close_btn", TH3.default, ROI.closeBtnWide);
+    if (hit(ctx, "enhance/clear_all", TH4.clearAllNav, ROI.clearAll) !== null) {
+      tap(ctx, "enhance/close_btn", TH4.default, ROI.closeBtnWide);
       ctx.sleep(1000);
       continue;
     }
     if (isSkillPage(ctx)) {
-      tap(ctx, "enhance/close_btn", TH3.closeBtn, ROI.closeBtn);
+      tap(ctx, "enhance/close_btn", TH4.closeBtn, ROI.closeBtn);
       ctx.sleep(1200);
       continue;
     }
@@ -1792,7 +1838,7 @@ function navigateToSynth(ctx) {
       continue;
     }
     if (onTapHint(ctx)) {
-      if (!tap(ctx, "enhance/tap_hint", TH3.tapHint, ROI.tapHint))
+      if (!tap(ctx, "enhance/tap_hint", TH4.tapHint, ROI.tapHint))
         ctx.tapRoi(ROI.resultTouch);
       ctx.sleep(800);
       continue;
@@ -1804,17 +1850,17 @@ function navigateToSynth(ctx) {
     if (onAscendPage(ctx)) {
       if (tapAscendDirect(ctx))
         continue;
-      if (!tap(ctx, "enhance/back_menu_btn", TH3.backMenu, ROI.backMenu)) {
-        tap(ctx, "enhance/goto_enhance_text", TH3.default, ROI.goto);
+      if (!tap(ctx, "enhance/back_menu_btn", TH4.backMenu, ROI.backMenu)) {
+        tap(ctx, "enhance/goto_enhance_text", TH4.default, ROI.goto);
       }
       ctx.sleep(1200);
       continue;
     }
-    if (tap(ctx, "enhance/menu_enhance_icon", TH3.menuIcon, ROI.menuIcon)) {
+    if (tap(ctx, "enhance/menu_enhance_icon", TH4.menuIcon, ROI.menuIcon)) {
       ctx.sleep(1200);
       continue;
     }
-    if (tap(ctx, "enhance/notice_close", TH3.noticeClose, ROI.noticeClose)) {
+    if (tap(ctx, "enhance/notice_close", TH4.noticeClose, ROI.noticeClose)) {
       ctx.sleep(1000);
       continue;
     }
@@ -1822,7 +1868,7 @@ function navigateToSynth(ctx) {
       ctx.sleep(1200);
       continue;
     }
-    if (tap(ctx, "menu_cn", TH3.menu, ROI.mainMenu) || tap(ctx, "inventory/menu", TH3.invMenu, ROI.invMenu)) {
+    if (tap(ctx, "menu_cn", TH4.menu, ROI.mainMenu) || tap(ctx, "inventory/menu", TH4.invMenu, ROI.invMenu)) {
       ctx.sleep(800);
       continue;
     }
@@ -1839,22 +1885,22 @@ function navigateToEnhancePage(ctx) {
     }
     if (!refreshOk(ctx))
       return false;
-    if (hit(ctx, "enhance/overflow_close", TH3.overflow, ROI.overflow) !== null) {
-      tap(ctx, "enhance/overflow_close", TH3.overflow, ROI.overflow);
+    if (hit(ctx, "enhance/overflow_close", TH4.overflow, ROI.overflow) !== null) {
+      tap(ctx, "enhance/overflow_close", TH4.overflow, ROI.overflow);
       ctx.sleep(800);
       continue;
     }
-    if (tap(ctx, "enhance/recommend_close", TH3.recommendClose, ROI.recommendClose)) {
+    if (tap(ctx, "enhance/recommend_close", TH4.recommendClose, ROI.recommendClose)) {
       ctx.sleep(800);
       continue;
     }
-    if (hit(ctx, "enhance/clear_all", TH3.clearAllNav, ROI.clearAll) !== null) {
-      tap(ctx, "enhance/close_btn", TH3.default, ROI.closeBtnWide);
+    if (hit(ctx, "enhance/clear_all", TH4.clearAllNav, ROI.clearAll) !== null) {
+      tap(ctx, "enhance/close_btn", TH4.default, ROI.closeBtnWide);
       ctx.sleep(1000);
       continue;
     }
     if (isSkillPage(ctx)) {
-      tap(ctx, "enhance/close_btn", TH3.closeBtn, ROI.closeBtn);
+      tap(ctx, "enhance/close_btn", TH4.closeBtn, ROI.closeBtn);
       ctx.sleep(1200);
       continue;
     }
@@ -1864,7 +1910,7 @@ function navigateToEnhancePage(ctx) {
       continue;
     }
     if (onTapHint(ctx)) {
-      if (!tap(ctx, "enhance/tap_hint", TH3.tapHint, ROI.tapHint))
+      if (!tap(ctx, "enhance/tap_hint", TH4.tapHint, ROI.tapHint))
         ctx.tapRoi(ROI.resultTouch);
       ctx.sleep(800);
       continue;
@@ -1874,18 +1920,18 @@ function navigateToEnhancePage(ctx) {
     if (onAscendPage(ctx)) {
       if (tapAscendDirect(ctx))
         continue;
-      if (!tap(ctx, "enhance/back_menu_btn", TH3.backMenu, ROI.backMenu)) {
-        tap(ctx, "enhance/goto_enhance_text", TH3.default, ROI.goto);
+      if (!tap(ctx, "enhance/back_menu_btn", TH4.backMenu, ROI.backMenu)) {
+        tap(ctx, "enhance/goto_enhance_text", TH4.default, ROI.goto);
       }
       ctx.sleep(1200);
       continue;
     }
-    if (tap(ctx, "enhance/menu_enhance_icon", TH3.menuIcon, ROI.menuIcon)) {
+    if (tap(ctx, "enhance/menu_enhance_icon", TH4.menuIcon, ROI.menuIcon)) {
       ctx.sleep(1200);
       continue;
     }
     if (isSynthPage(ctx)) {
-      const bar = hit(ctx, "enhance/servant_up_bar", TH3.bar, ROI.full);
+      const bar = hit(ctx, "enhance/servant_up_bar", TH4.bar, ROI.full);
       if (bar) {
         ctx.tapHit(bar);
         ctx.sleep(1200);
@@ -1896,7 +1942,7 @@ function navigateToEnhancePage(ctx) {
       ctx.sleep(600);
       continue;
     }
-    if (tap(ctx, "enhance/notice_close", TH3.noticeClose, ROI.noticeClose)) {
+    if (tap(ctx, "enhance/notice_close", TH4.noticeClose, ROI.noticeClose)) {
       ctx.sleep(1000);
       continue;
     }
@@ -1904,7 +1950,7 @@ function navigateToEnhancePage(ctx) {
       ctx.sleep(1200);
       continue;
     }
-    if (tap(ctx, "menu_cn", TH3.menu, ROI.mainMenu) || tap(ctx, "inventory/menu", TH3.invMenu, ROI.invMenu)) {
+    if (tap(ctx, "menu_cn", TH4.menu, ROI.mainMenu) || tap(ctx, "inventory/menu", TH4.invMenu, ROI.invMenu)) {
       ctx.sleep(800);
       continue;
     }
@@ -1915,7 +1961,7 @@ function ensureServantBar(ctx) {
   for (let attempt = 0;attempt < 4; attempt++) {
     check(ctx);
     ctx.refresh();
-    const bar = hit(ctx, "enhance/servant_up_bar", TH3.bar, ROI.bars);
+    const bar = hit(ctx, "enhance/servant_up_bar", TH4.bar, ROI.bars);
     if (bar)
       return bar;
     const r = scrollToTop(ctx, { topTipRoi: ROI.synthTopTip, shouldContinue: () => isSynthPage(ctx) });
@@ -1928,14 +1974,14 @@ function ensureServantBar(ctx) {
     }
   }
   ctx.refresh();
-  const last = hit(ctx, "enhance/servant_up_bar", TH3.bar, ROI.bars);
+  const last = hit(ctx, "enhance/servant_up_bar", TH4.bar, ROI.bars);
   if (!last)
     ctx.fail("回顶后仍未识别到「从者强化」条，停机保留现场");
   return last;
 }
 function enterEnhancePage(ctx) {
   ctx.refresh();
-  const bar = hit(ctx, "enhance/servant_up_bar", TH3.bar, ROI.bars);
+  const bar = hit(ctx, "enhance/servant_up_bar", TH4.bar, ROI.bars);
   if (!bar)
     ctx.fail("进入从者强化页前未识别到「从者强化」条，停机保留现场");
   ctx.tapHit(bar);
@@ -1985,13 +2031,13 @@ var SERVANT_CLASS_TPL = {
   beast: "archive/class_beast"
 };
 function isListOpen(ctx) {
-  return hit(ctx, "bond_fill/icon_scale_dense", TH3.default, SEL.zoom) !== null || hit(ctx, "bond_fill/icon_scale_large", TH3.default, SEL.zoom) !== null || hit(ctx, "inventory/icon_scale_small", TH3.default, SEL.zoom) !== null;
+  return hit(ctx, "bond_fill/icon_scale_dense", TH4.default, SEL.zoom) !== null || hit(ctx, "bond_fill/icon_scale_large", TH4.default, SEL.zoom) !== null || hit(ctx, "inventory/icon_scale_small", TH4.default, SEL.zoom) !== null;
 }
 function openSelectList(ctx) {
   ctx.refresh();
   if (isListOpen(ctx))
     return true;
-  if (!(tap(ctx, "enhance/servant_select_plus", TH3.default, SEL.panel) || tap(ctx, "enhance/reselect_btn", TH3.default, SEL.reselect))) {
+  if (!(tap(ctx, "enhance/servant_select_plus", TH4.default, SEL.panel) || tap(ctx, "enhance/reselect_btn", TH4.default, SEL.reselect))) {
     return false;
   }
   ctx.sleep(1500);
@@ -2158,7 +2204,7 @@ function selectServant(ctx, servantId) {
   ctx.refresh();
   const onEnhance = isEnhancePage(ctx) && !isListOpen(ctx) && !isMaterialScreen(ctx);
   if (onEnhance) {
-    const noServant = hit(ctx, "enhance/servant_select_plus", TH3.default, SEL.panel) !== null;
+    const noServant = hit(ctx, "enhance/servant_select_plus", TH4.default, SEL.panel) !== null;
     if (!noServant) {
       let ok = false;
       for (let tryN = 0;tryN < 3 && !ok; tryN++) {
@@ -2368,25 +2414,25 @@ function resolveTargetLevel(opts, rarity) {
 function openMaterialScreen(ctx) {
   if (!refreshOk(ctx))
     return false;
-  const slotHit = hit(ctx, "enhance/slot_mark", TH3.default, ROI.slot);
+  const slotHit = hit(ctx, "enhance/slot_mark", TH4.default, ROI.slot);
   if (slotHit) {
     ctx.tapHit(slotHit);
   } else {
     ctx.tapRoi(ROI.slot);
   }
-  return waitUntil(ctx, () => hit(ctx, "enhance/clear_all", TH3.default, ROI.clearAll) !== null || selectedCount(ctx) !== null, 3200, 100);
+  return waitUntil(ctx, () => hit(ctx, "enhance/clear_all", TH4.default, ROI.clearAll) !== null || selectedCount(ctx) !== null, 3200, 100);
 }
 function clearPreselected(ctx) {
   if (!refreshOk(ctx))
     return false;
-  if (hit(ctx, "enhance/slot_mark", TH3.default, ROI.slot))
+  if (hit(ctx, "enhance/slot_mark", TH4.default, ROI.slot))
     return true;
   if (!openMaterialScreen(ctx)) {
     ctx.log("error", "未能进入素材选择页确认预选素材，停机；请在游戏中点「清除全部选择」后重试");
     return false;
   }
   ensureDenseList(ctx);
-  if (!tap(ctx, "enhance/clear_all", TH3.default, ROI.clearAll)) {
+  if (!tap(ctx, "enhance/clear_all", TH4.default, ROI.clearAll)) {
     ctx.log("error", "素材选择页未命中「清除全部选择」按钮，无法确认已清空预选素材，停机");
     return false;
   }
@@ -2398,22 +2444,22 @@ function clearPreselected(ctx) {
     ctx.log("error", "清除预选素材后未能确认计数为 0（OCR=" + n + "），停机；请在游戏中手动清除后重试");
     return false;
   }
-  if (!tap(ctx, "enhance/confirm_btn", TH3.default, ROI.full)) {
-    tap(ctx, "enhance/close_btn", TH3.default, ROI.closeBtnWide);
+  if (!tap(ctx, "enhance/confirm_btn", TH4.default, ROI.full)) {
+    tap(ctx, "enhance/close_btn", TH4.default, ROI.closeBtnWide);
   }
   ctx.sleep(1000);
   if (!refreshOk(ctx))
     return false;
-  if (hit(ctx, "enhance/clear_all", TH3.default, ROI.clearAll)) {
+  if (hit(ctx, "enhance/clear_all", TH4.default, ROI.clearAll)) {
     ctx.log("error", "清除后仍停留在素材选择页，停机保留现场");
     return false;
   }
-  return hit(ctx, "enhance/page_title_servant", TH3.pageTitleServant, ROI.full) !== null;
+  return hit(ctx, "enhance/page_title_servant", TH4.pageTitleServant, ROI.full) !== null;
 }
 function isFirstCardUnselectable(ctx) {
-  if (hit(ctx, "enhance/card_cap_unselectable", TH3.cardUnselectable, ROI.firstCard) !== null)
+  if (hit(ctx, "enhance/card_cap_unselectable", TH4.cardUnselectable, ROI.firstCard) !== null)
     return "已达上限/不可选对象";
-  if (hit(ctx, "enhance/card_unselectable", TH3.cardUnselectable, ROI.firstCard) !== null)
+  if (hit(ctx, "enhance/card_unselectable", TH4.cardUnselectable, ROI.firstCard) !== null)
     return "非选择对象";
   return null;
 }
@@ -2436,7 +2482,7 @@ function selectMaterialsManual(ctx, opts) {
       return "failed";
     return "empty";
   }
-  if (tap(ctx, "enhance/clear_all", TH3.default, ROI.clearAll)) {
+  if (tap(ctx, "enhance/clear_all", TH4.default, ROI.clearAll)) {
     ctx.sleep(700);
     if (!refreshOk(ctx))
       return "failed";
@@ -2507,7 +2553,7 @@ function selectMaterialsManual(ctx, opts) {
   if (selected === 0)
     return "empty";
   ctx.log("info", "手动选材完成：已选 " + selected + " 张，点决定");
-  if (!tap(ctx, "enhance/confirm_btn", TH3.default, ROI.full)) {
+  if (!tap(ctx, "enhance/confirm_btn", TH4.default, ROI.full)) {
     ctx.log("error", "手动选材后未找到决定按钮，停机保留现场");
     return "failed";
   }
@@ -2554,7 +2600,7 @@ function selectMaterialsPlan(ctx, opts, target, maxCardsAllowed, qpSpent) {
       return { outcome: "failed", cards: 0, qp: 0 };
     return { outcome: "empty", cards: 0, qp: 0 };
   }
-  if (tap(ctx, "enhance/clear_all", TH3.default, ROI.clearAll)) {
+  if (tap(ctx, "enhance/clear_all", TH4.default, ROI.clearAll)) {
     ctx.sleep(700);
     if (!refreshOk(ctx))
       return { outcome: "failed", cards: 0, qp: 0 };
@@ -2665,7 +2711,7 @@ function selectMaterialsPlan(ctx, opts, target, maxCardsAllowed, qpSpent) {
     return { outcome: "budget", cards: 0, qp: 0 };
   }
   ctx.log("info", "plan 选材完成：已选 " + selected + " 张，预测等级=" + (targetReached ? "达标" : "未达标") + "，预计消耗 QP=" + qp + "，点决定");
-  if (!tap(ctx, "enhance/confirm_btn", TH3.default, ROI.full)) {
+  if (!tap(ctx, "enhance/confirm_btn", TH4.default, ROI.full)) {
     ctx.log("error", "plan 选材后未找到决定按钮，停机保留现场");
     return { outcome: "failed", cards: 0, qp: 0 };
   }
@@ -2872,10 +2918,10 @@ function scrollMaterialListTop(ctx) {
   return true;
 }
 function panelOpen(ctx) {
-  return hit(ctx, "archive/decide_btn", KIND_BLUE_TH, ROI.filterDecide) !== null || hit(ctx, "enhance/filter_decide", TH3.default, SEL.filterDecide) !== null;
+  return hit(ctx, "archive/decide_btn", KIND_BLUE_TH, ROI.filterDecide) !== null || hit(ctx, "enhance/filter_decide", TH4.default, SEL.filterDecide) !== null;
 }
 function openFilterPanelFast(ctx, filterBtnRoi) {
-  const fb = hit(ctx, "enhance/filter_btn_active", 0.01, filterBtnRoi) || hit(ctx, "enhance/filter_btn", TH3.default, filterBtnRoi);
+  const fb = hit(ctx, "enhance/filter_btn_active", 0.01, filterBtnRoi) || hit(ctx, "enhance/filter_btn", TH4.default, filterBtnRoi);
   if (!fb)
     return false;
   ctx.tapHit(fb);
@@ -2886,7 +2932,7 @@ function openFilterPanelFast(ctx, filterBtnRoi) {
   return refreshOk(ctx);
 }
 function resetFilterPanelFast(ctx) {
-  const rh = hit(ctx, "enhance/filter_reset", TH3.default, SEL.filterReset) || hit(ctx, "giftbox/初始设定按钮", 0.25, { x: 100, y: 590, w: 320, h: 90 });
+  const rh = hit(ctx, "enhance/filter_reset", TH4.default, SEL.filterReset) || hit(ctx, "giftbox/初始设定按钮", 0.25, { x: 100, y: 590, w: 320, h: 90 });
   if (!rh)
     return false;
   const roi = { x: 180, y: 130, w: 920, h: 470 };
@@ -2897,7 +2943,7 @@ function resetFilterPanelFast(ctx) {
   return refreshOk(ctx);
 }
 function decideFilterPanelFast(ctx) {
-  const decide = hit(ctx, "enhance/filter_decide", TH3.default, SEL.filterDecide) || hit(ctx, "archive/decide_btn", KIND_BLUE_TH, ROI.filterDecide);
+  const decide = hit(ctx, "enhance/filter_decide", TH4.default, SEL.filterDecide) || hit(ctx, "archive/decide_btn", KIND_BLUE_TH, ROI.filterDecide);
   if (!decide)
     return false;
   ctx.tapHit(decide);
@@ -3015,7 +3061,7 @@ function closeMaterialScreen(ctx) {
     if (isMaterialScreen(ctx)) {
       const n = selectedCountRobust(ctx);
       if (n !== null && n > 0) {
-        if (tap(ctx, "enhance/clear_all", TH3.default, ROI.clearAll)) {
+        if (tap(ctx, "enhance/clear_all", TH4.default, ROI.clearAll)) {
           waitUntil(ctx, () => {
             const nn = selectedCountRobust(ctx);
             return nn === null || nn === 0;
@@ -3023,7 +3069,7 @@ function closeMaterialScreen(ctx) {
           continue;
         }
       }
-      const close = hit(ctx, "enhance/close_btn", TH3.default, ROI.closeBtnWide) || hit(ctx, "enhance/close_btn", TH3.closeBtn, ROI.closeBtn);
+      const close = hit(ctx, "enhance/close_btn", TH4.default, ROI.closeBtnWide) || hit(ctx, "enhance/close_btn", TH4.closeBtn, ROI.closeBtn);
       if (!close) {
         ctx.log("error", "关闭素材选择页失败：未识别到「关闭」按钮");
         return false;
@@ -3077,7 +3123,7 @@ function runFou3Phase(ctx, opts, actionsLeft) {
     if (!refreshOk(ctx))
       return { ok: false, actionsUsed };
     if ((selectedCountRobust(ctx) ?? 0) !== 0) {
-      if (tap(ctx, "enhance/clear_all", TH3.default, ROI.clearAll)) {
+      if (tap(ctx, "enhance/clear_all", TH4.default, ROI.clearAll)) {
         ctx.sleep(700);
         refreshOk(ctx);
       }
@@ -3227,15 +3273,15 @@ function skipResult(ctx) {
       return;
     if (!refreshOk(ctx))
       return;
-    if (hit(ctx, "enhance/overflow_close", TH3.overflow, ROI.overflow) !== null) {
-      tap(ctx, "enhance/overflow_close", TH3.overflow, ROI.overflow);
+    if (hit(ctx, "enhance/overflow_close", TH4.overflow, ROI.overflow) !== null) {
+      tap(ctx, "enhance/overflow_close", TH4.overflow, ROI.overflow);
       continue;
     }
-    if (hit(ctx, "enhance/detail_close", TH3.detail, ROI.detail) !== null) {
-      tap(ctx, "enhance/detail_close", TH3.detail, ROI.detail);
+    if (hit(ctx, "enhance/detail_close", TH4.detail, ROI.detail) !== null) {
+      tap(ctx, "enhance/detail_close", TH4.detail, ROI.detail);
       continue;
     }
-    if (i >= 8 && hit(ctx, "enhance/slot_mark", TH3.default, ROI.slot) !== null && hit(ctx, "enhance/page_title_servant", TH3.pageTitleServant, ROI.full) !== null && !onTapHint(ctx)) {
+    if (i >= 8 && hit(ctx, "enhance/slot_mark", TH4.default, ROI.slot) !== null && hit(ctx, "enhance/page_title_servant", TH4.pageTitleServant, ROI.full) !== null && !onTapHint(ctx)) {
       return;
     }
     if (i >= 8 && onAscendPage(ctx))
@@ -3246,17 +3292,17 @@ function skipResult(ctx) {
   }
 }
 function materialStop(ctx, includeNoMaterial = true) {
-  if (includeNoMaterial && hit(ctx, "enhance/no_material", TH3.default, ROI.upgradeBtn))
+  if (includeNoMaterial && hit(ctx, "enhance/no_material", TH4.default, ROI.upgradeBtn))
     return "material_short";
-  if (hit(ctx, "enhance/item_short", TH3.default, ROI.itemShort))
+  if (hit(ctx, "enhance/item_short", TH4.default, ROI.itemShort))
     return "material_short";
-  if (hit(ctx, "enhance/level_full", TH3.default, ROI.full))
+  if (hit(ctx, "enhance/level_full", TH4.default, ROI.full))
     return "level_full";
   return null;
 }
 function upgradeOnce(ctx) {
-  if (!tap(ctx, "enhance/upgrade_btn", TH3.default, ROI.upgradeBtn) && !tap(ctx, "enhance/upgrade_btn2", TH3.default, ROI.upgradeBtn)) {
-    if (hit(ctx, "enhance/no_material", TH3.default, ROI.upgradeBtn))
+  if (!tap(ctx, "enhance/upgrade_btn", TH4.default, ROI.upgradeBtn) && !tap(ctx, "enhance/upgrade_btn2", TH4.default, ROI.upgradeBtn)) {
+    if (hit(ctx, "enhance/no_material", TH4.default, ROI.upgradeBtn))
       return "material_short";
     return "failed";
   }
@@ -3265,12 +3311,12 @@ function upgradeOnce(ctx) {
   for (let t = 0;t < 6 && !confirmed; t++) {
     if (!refreshOk(ctx))
       return "failed";
-    confirmed = tap(ctx, "enhance/confirm_btn", TH3.default, ROI.full);
+    confirmed = tap(ctx, "enhance/confirm_btn", TH4.default, ROI.full);
     if (!confirmed)
       ctx.sleep(700);
   }
   if (!confirmed) {
-    const wide = hit(ctx, "enhance/confirm_btn_wide", TH3.confirmWide, ROI.full);
+    const wide = hit(ctx, "enhance/confirm_btn_wide", TH4.confirmWide, ROI.full);
     if (wide) {
       ctx.tapHit(wide);
       confirmed = true;
@@ -3281,18 +3327,18 @@ function upgradeOnce(ctx) {
   ctx.sleep(1200);
   if (!refreshOk(ctx))
     return "failed";
-  tap(ctx, "enhance/execute_btn", TH3.default, ROI.full);
+  tap(ctx, "enhance/execute_btn", TH4.default, ROI.full);
   skipResult(ctx);
   if (!refreshOk(ctx))
     return "failed";
-  if (hit(ctx, "enhance/all_done", TH3.allDone, ROI.full))
+  if (hit(ctx, "enhance/all_done", TH4.allDone, ROI.full))
     return "all_done";
-  if (hit(ctx, "enhance/complete_mark", TH3.default, ROI.full) || hit(ctx, "enhance/breakthrough_done", TH3.default, ROI.full))
+  if (hit(ctx, "enhance/complete_mark", TH4.default, ROI.full) || hit(ctx, "enhance/breakthrough_done", TH4.default, ROI.full))
     return "reached";
   const why = materialStop(ctx, false);
   if (why)
     return why;
-  if (isNetworkError(ctx, { template: "summon/network_error", threshold: TH3.networkError, roi: FULL_SCREEN })) {
+  if (isNetworkError(ctx, { template: "summon/network_error", threshold: TH4.networkError, roi: FULL_SCREEN })) {
     ctx.log("warn", "疑似断网弹窗（严格阈值命中），停机保留现场");
     return "failed";
   }
@@ -3441,7 +3487,7 @@ var flow_default = {
       }
       if (opts.servantId !== "") {
         if (!verifySelectedTarget(ctx, opts.servantId)) {
-          const noServant = hit(ctx, "enhance/servant_select_plus", TH3.default, SEL.panel) !== null;
+          const noServant = hit(ctx, "enhance/servant_select_plus", TH4.default, SEL.panel) !== null;
           if (noServant) {
             ctx.log("warn", "强化页当前未选从者，重新选择目标从者");
             selectServant(ctx, opts.servantId);
@@ -3480,21 +3526,21 @@ var flow_default = {
       }
       const caps = rarity !== null ? ascendCaps(rarity) : null;
       const atCap = caps !== null && caps.indexOf(level) >= 0 && level < target;
-      if (atCap && hit(ctx, "enhance/ascend_btn", TH3.default, ROI.full)) {
+      if (atCap && hit(ctx, "enhance/ascend_btn", TH4.default, ROI.full)) {
         if (opts.stopAtCap) {
           ctx.log("info", "已达当前再临阶段上限，按设置停机（stop_at_cap）");
           break;
         }
-        if (!tap(ctx, "enhance/ascend_btn", TH3.default, ROI.full))
+        if (!tap(ctx, "enhance/ascend_btn", TH4.default, ROI.full))
           break;
         if (!waitUntil(ctx, () => onAscendPage(ctx), 3000, 100)) {
           ctx.fail("点击灵基再临按钮后未确认进入再临页，停机保留现场");
         }
-        if (hit(ctx, "enhance/item_short", TH3.itemShort, ROI.itemShort) || hit(ctx, "enhance/no_material", TH3.default, ROI.upgradeBtn)) {
+        if (hit(ctx, "enhance/item_short", TH4.itemShort, ROI.itemShort) || hit(ctx, "enhance/no_material", TH4.default, ROI.upgradeBtn)) {
           ctx.log("warn", "再临所需素材不足，强化停止（保留再临页面，请补足素材后重试）");
           break;
         }
-        if (!tap(ctx, "enhance/upgrade_btn", TH3.default, ROI.upgradeBtn) && !tap(ctx, "enhance/upgrade_btn2", TH3.default, ROI.upgradeBtn)) {
+        if (!tap(ctx, "enhance/upgrade_btn", TH4.default, ROI.upgradeBtn) && !tap(ctx, "enhance/upgrade_btn2", TH4.default, ROI.upgradeBtn)) {
           ctx.fail("再临页未找到「升级」按钮，停机保留现场");
         }
         ctx.sleep(1000);
@@ -3502,12 +3548,12 @@ var flow_default = {
         for (let t = 0;t < 6 && !ascConfirmed; t++) {
           if (!refreshOk(ctx))
             ctx.fail("再临确认刷新失败，停机保留现场");
-          ascConfirmed = tap(ctx, "enhance/confirm_btn", TH3.default, ROI.full);
+          ascConfirmed = tap(ctx, "enhance/confirm_btn", TH4.default, ROI.full);
           if (!ascConfirmed)
             ctx.sleep(700);
         }
         if (!ascConfirmed) {
-          const wide = hit(ctx, "enhance/confirm_btn_wide", TH3.confirmWide, ROI.full);
+          const wide = hit(ctx, "enhance/confirm_btn_wide", TH4.confirmWide, ROI.full);
           if (wide) {
             ctx.tapHit(wide);
             ascConfirmed = true;
@@ -3527,8 +3573,8 @@ var flow_default = {
             }
           }
           if (!directReturn) {
-            if (!tap(ctx, "enhance/back_menu_btn", TH3.backMenu, ROI.backMenu)) {
-              tap(ctx, "enhance/goto_enhance_text", TH3.default, ROI.goto);
+            if (!tap(ctx, "enhance/back_menu_btn", TH4.backMenu, ROI.backMenu)) {
+              tap(ctx, "enhance/goto_enhance_text", TH4.default, ROI.goto);
             }
             ctx.sleep(1500);
             if (!refreshOk(ctx))
@@ -3576,46 +3622,46 @@ var flow_default = {
           qpThis = pr.qp;
         }
       } else {
-        if (hit(ctx, "enhance/slot_mark", TH3.default, ROI.slot)) {
-          const rec = hit(ctx, "enhance/recommend_btn_on", 0.08, ROI.recommend) || hit(ctx, "enhance/recommend_btn", TH3.default, ROI.recommend);
+        if (hit(ctx, "enhance/slot_mark", TH4.default, ROI.slot)) {
+          const rec = hit(ctx, "enhance/recommend_btn_on", 0.08, ROI.recommend) || hit(ctx, "enhance/recommend_btn", TH4.default, ROI.recommend);
           if (!rec)
             ctx.fail("auto 模式未识别到「推荐选择」按钮，停机保留现场");
           ctx.tapHit(rec);
           ctx.sleep(1200);
           if (!refreshOk(ctx))
             ctx.fail("推荐选择刷新失败，停机保留现场");
-          const toggle = hit(ctx, "enhance/auto_toggle_off", TH3.default, ROI.toggle);
+          const toggle = hit(ctx, "enhance/auto_toggle_off", TH4.default, ROI.toggle);
           if (toggle) {
             ctx.tapHit(toggle);
             ctx.sleep(700);
             if (!refreshOk(ctx))
               ctx.fail("自动配置刷新失败，停机保留现场");
           }
-          const exec = hit(ctx, "enhance/recommend_execute", TH3.default, ROI.full);
+          const exec = hit(ctx, "enhance/recommend_execute", TH4.default, ROI.full);
           if (exec) {
             ctx.tapHit(exec);
             ctx.sleep(1200);
             if (!refreshOk(ctx))
               ctx.fail("推荐填充刷新失败，停机保留现场");
-          } else if (hit(ctx, "enhance/overflow_close", TH3.overflow, ROI.overflow) === null && hit(ctx, "enhance/recommend_close", TH3.recommendClose, ROI.recommendClose) === null) {
+          } else if (hit(ctx, "enhance/overflow_close", TH4.overflow, ROI.overflow) === null && hit(ctx, "enhance/recommend_close", TH4.recommendClose, ROI.recommendClose) === null) {
             ctx.fail("auto 模式未识别到推荐填充确认按钮（也无狗粮不足/关闭弹窗），停机保留现场");
           }
         }
         if (!refreshOk(ctx))
           ctx.fail("素材刷新失败，停机保留现场");
-        if (hit(ctx, "enhance/overflow_close", TH3.overflow, ROI.overflow) !== null) {
-          tap(ctx, "enhance/overflow_close", TH3.overflow, ROI.overflow);
+        if (hit(ctx, "enhance/overflow_close", TH4.overflow, ROI.overflow) !== null) {
+          tap(ctx, "enhance/overflow_close", TH4.overflow, ROI.overflow);
           ctx.sleep(700);
           if (!refreshOk(ctx))
             ctx.fail("关闭狗粮不足提示后刷新失败，停机保留现场");
         }
-        if (hit(ctx, "enhance/recommend_close", TH3.recommendClose, ROI.recommendClose) !== null) {
-          tap(ctx, "enhance/recommend_close", TH3.recommendClose, ROI.recommendClose);
+        if (hit(ctx, "enhance/recommend_close", TH4.recommendClose, ROI.recommendClose) !== null) {
+          tap(ctx, "enhance/recommend_close", TH4.recommendClose, ROI.recommendClose);
           ctx.sleep(800);
           if (!refreshOk(ctx))
             ctx.fail("关闭推荐选择对话框后刷新失败，停机保留现场");
         }
-        if (hit(ctx, "enhance/slot_mark", TH3.default, ROI.slot))
+        if (hit(ctx, "enhance/slot_mark", TH4.default, ROI.slot))
           dogfoodEmpty = true;
       }
       if (dogfoodEmpty) {
