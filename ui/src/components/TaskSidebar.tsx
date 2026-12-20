@@ -7,10 +7,10 @@ import {
   searchQuery,
   selectFormation,
   selectHome,
+  selectSettings,
   selectedTaskId,
   selectTask,
   status,
-  taskFilter,
   tasks,
   toggleGroupCollapsed,
 } from "../store";
@@ -23,52 +23,37 @@ function TaskNavRow(props: { task: MockTaskMeta; testPrefix?: string }) {
   return (
     <Button
       testID={`${props.testPrefix ?? "task-item"}-${props.task.id}`}
-      accessibilityLabel={`${props.task.name} ${props.task.implemented ? "已就绪" : "骨架"}`}
+      accessibilityLabel={props.task.name}
       selected={isSelected()}
       onPress={() => selectTask(props.task.id)}
-      class={`w-full min-h-[27px] pr-1.5 pl-1 py-0.5 rounded-[6px] flex-row items-center justify-between gap-1 transition-all duration-150 ease-out active:scale-[0.985] ${
+      class={`w-full min-h-[26px] pr-1.5 pl-[28px] py-0.5 rounded-[7px] flex-row items-center justify-between gap-1.5 transition-all duration-150 ease-out active:scale-[0.985] ${
         isSelected()
-          ? "bg-white/95 dark:bg-white/12 border border-black/[0.05]"
-          : "bg-transparent hover:bg-white/55 dark:hover:bg-white/[0.06]"
+          ? "bg-[#0067C0]/[0.12] dark:bg-[#3B82F6]/[0.2]"
+          : "bg-transparent hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
       }`}
     >
-      <View class="flex-1 flex-row items-center gap-1.5">
-        <View
-          class={`w-[3px] h-[12px] rounded-full transition-all duration-150 ease-out ${
-            isSelected()
-              ? "bg-primary scale-y-100 opacity-100"
-              : "bg-transparent scale-y-50 opacity-0"
-          }`}
-        />
-        <View
-          class={`size-1.5 rounded-full ${
-            isActiveRun()
-              ? "bg-[#16A34A]"
-              : props.task.implemented
-                ? "bg-[#16A34A]/85"
-                : "border border-[#94A3B8] bg-transparent"
-          }`}
-        />
-        <Text
-          class={`text-[12px] font-normal flex-1 ${
-            isSelected()
-              ? "text-foreground"
-              : "text-[#4B5563] dark:text-foreground/80"
-          }`}
-          style={{ numberOfLines: 1 }}
-        >
-          {props.task.name}
-        </Text>
-      </View>
+      <Text
+        class={`text-[12px] flex-1 min-w-0 ${
+          isSelected()
+            ? "font-medium text-[#005A9E] dark:text-[#93C5FD]"
+            : "font-normal text-[#4B5563] dark:text-foreground/80"
+        }`}
+        style={{ numberOfLines: 1 }}
+      >
+        {props.task.name}
+      </Text>
 
       <If when={isActiveRun()}>
-        <Text class="text-[11.5px] font-normal text-primary">运行中</Text>
+        <View class="flex-row items-center gap-1 shrink-0">
+          <View class="size-1.5 rounded-full bg-[#16A34A]" />
+          <Text class="text-[11px] font-normal text-primary">运行中</Text>
+        </View>
       </If>
     </Button>
   );
 }
 
-type NavGlyphKind = "home" | "pinned" | "formation" | "battle" | "daily" | "flow" | "other";
+type NavGlyphKind = "home" | "pinned" | "formation" | "battle" | "daily" | "flow" | "other" | "settings";
 
 const GROUP_GLYPH: Record<string, NavGlyphKind> = {
   战斗相关: "battle",
@@ -84,7 +69,7 @@ function NavGlyph(props: { kind: NavGlyphKind; active?: boolean }) {
       <Canvas
         style={{ width: 14, height: 14 }}
         draw={(cx: CanvasRenderingContext2D) => {
-          const tint = props.active ? "#0067C0" : "#57606A";
+          const tint = props.active ? "#005A9E" : "#57606A";
           cx.strokeStyle = tint;
           cx.fillStyle = tint;
           cx.lineWidth = 1.2;
@@ -165,6 +150,29 @@ function NavGlyph(props: { kind: NavGlyphKind; active?: boolean }) {
               cx.fill();
               cx.stroke();
             }
+          } else if (props.kind === "settings") {
+            // 简洁齿轮轮廓
+            cx.beginPath();
+            cx.arc(7, 7, 2.2, 0, Math.PI * 2);
+            cx.stroke();
+            cx.beginPath();
+            for (let i = 0; i < 8; i++) {
+              const a0 = (i * Math.PI) / 4 - 0.16;
+              const a1 = (i * Math.PI) / 4 + 0.16;
+              const a2 = (i * Math.PI) / 4 + Math.PI / 4 - 0.16;
+              const x0 = 7 + 5.2 * Math.cos(a0);
+              const y0 = 7 + 5.2 * Math.sin(a0);
+              const x1 = 7 + 5.2 * Math.cos(a1);
+              const y1 = 7 + 5.2 * Math.sin(a1);
+              const x2 = 7 + 3.9 * Math.cos((a1 + a2) / 2);
+              const y2 = 7 + 3.9 * Math.sin((a1 + a2) / 2);
+              if (i === 0) cx.moveTo(x0, y0);
+              else cx.lineTo(x0, y0);
+              cx.lineTo(x1, y1);
+              cx.lineTo(x2, y2);
+            }
+            cx.closePath();
+            cx.stroke();
           } else {
             for (const x of [3, 7, 11]) {
               cx.beginPath();
@@ -194,9 +202,7 @@ function NavChevron(props: { open: boolean }) {
 export function TaskSidebar() {
   const filteredTasks = () => {
     const q = searchQuery().trim().toLowerCase();
-    const mode = taskFilter();
     return tasks().filter((t) => {
-      if (mode === "ready" && !t.implemented) return false;
       if (!q) return true;
       return (
         t.name.toLowerCase().includes(q) ||
@@ -208,15 +214,12 @@ export function TaskSidebar() {
 
   const pinnedTasks = () => {
     if (searchQuery().trim() !== "") return [];
-    const mode = taskFilter();
-    return tasks().filter(
-      (t) => t.pinned && (mode === "all" || t.implemented),
-    );
+    return tasks().filter((t) => t.pinned);
   };
 
-  const readyCount = () => tasks().filter((t) => t.implemented).length;
   const isHomeSelected = () => activePage() === "home";
   const isFormationSelected = () => activePage() === "formation";
+  const isSettingsSelected = () => activePage() === "settings";
   const showHomeNav = () => {
     const q = searchQuery().trim().toLowerCase();
     return !q || ["首页", "home", "账号", "御主", "概览"].some((k) => k.includes(q));
@@ -231,88 +234,38 @@ export function TaskSidebar() {
       testID="task-sidebar"
       class="h-full bg-transparent flex-col"
     >
-      {/* 搜索与模式过滤 */}
-      <View class="px-1.5 pt-0.5 pb-1.5 gap-1.5">
+      {/* 搜索框 */}
+      <View class="px-1.5 pt-0.5 pb-1.5">
         <Input
           testID="task-search-input"
           accessibilityLabel="搜索任务"
           value={searchQuery()}
           placeholder="搜索任务…"
           onChange={(e) => searchQuery.set(e.value)}
-          class="h-[28px] px-2 rounded-[6px] border border-black/[0.07] bg-white/80 dark:bg-white/10 text-[12px] text-foreground placeholder:text-muted-foreground transition-colors duration-150 ease-out focus:bg-card focus:border-ring"
+          class="h-[28px] px-2 rounded-[6px] border border-black/[0.06] dark:border-white/[0.08] bg-white/55 dark:bg-white/[0.06] text-[12px] text-foreground placeholder:text-muted-foreground transition-colors duration-150 ease-out focus:bg-white/85 dark:focus:bg-white/[0.1] focus:border-ring"
         />
-
-        <View class="flex-row gap-0.5 bg-black/[0.045] dark:bg-white/[0.08] p-0.5 rounded-[6px]">
-          <Button
-            testID="filter-all-btn"
-            onPress={() => taskFilter.set("all")}
-            class={`flex-1 h-[24px] rounded-[5px] items-center justify-center transition-all duration-150 ease-out active:scale-[0.98] ${
-              taskFilter() === "all"
-                ? "bg-white/95 dark:bg-white/15"
-                : "bg-transparent hover:bg-white/40"
-            }`}
-          >
-            <Text
-              class={`text-[11.5px] font-normal ${
-                taskFilter() === "all"
-                  ? "text-foreground"
-                  : "text-muted-foreground"
-              }`}
-              style={{ fontVariant: ["tabular-nums"] }}
-            >
-              全部 ({tasks().length})
-            </Text>
-          </Button>
-          <Button
-            testID="filter-ready-btn"
-            onPress={() => taskFilter.set("ready")}
-            class={`flex-1 h-[24px] rounded-[5px] items-center justify-center transition-all duration-150 ease-out active:scale-[0.98] ${
-              taskFilter() === "ready"
-                ? "bg-white/95 dark:bg-white/15"
-                : "bg-transparent hover:bg-white/40"
-            }`}
-          >
-            <Text
-              class={`text-[11.5px] font-normal ${
-                taskFilter() === "ready"
-                  ? "text-foreground"
-                  : "text-muted-foreground"
-              }`}
-              style={{ fontVariant: ["tabular-nums"] }}
-            >
-              已就绪 ({readyCount()})
-            </Text>
-          </Button>
-        </View>
       </View>
 
-      {/* 首页置顶入口 + 任务分组列表（一级标题统一左齐 + 数量胶囊；二级任务整体右缩进 10px） */}
-      <Scroll scrollbar={false} class="flex-1" contentClass="px-1.5 pb-2 gap-3">
+      {/* 首页置顶入口 + 任务分组列表（一级行统一 28px 高 + 4px 间距；二级任务统一 26px 高 + 2px 间距） */}
+      <Scroll scrollbar={false} class="flex-1" contentClass="px-1.5 pb-3 gap-1">
         <If when={showHomeNav()}>
           <Button
             testID="nav-home-btn"
             accessibilityLabel="首页"
             selected={isHomeSelected()}
             onPress={() => selectHome()}
-            class={`relative w-full min-h-[29px] pl-[7px] pr-1.5 py-0.5 rounded-[6px] border flex-row items-center justify-between gap-1 transition-all duration-150 ease-out active:scale-[0.985] ${
+            class={`w-full min-h-[28px] pl-2 pr-1.5 py-0.5 rounded-[7px] flex-row items-center justify-between gap-1 transition-all duration-150 ease-out active:scale-[0.985] ${
               isHomeSelected()
-                ? "bg-white/95 dark:bg-white/12 border-black/[0.05]"
-                : "bg-transparent border-transparent hover:bg-white/55 dark:hover:bg-white/[0.06]"
+                ? "bg-[#0067C0]/[0.12] dark:bg-[#3B82F6]/[0.2]"
+                : "bg-transparent hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
             }`}
           >
-            <View
-              class={`absolute left-[2px] top-[8px] w-[3px] h-[12px] rounded-full transition-all duration-150 ease-out ${
-                isHomeSelected()
-                  ? "bg-primary scale-y-100 opacity-100"
-                  : "bg-transparent scale-y-50 opacity-0"
-              }`}
-            />
             <View class="flex-1 flex-row items-center gap-1.5">
               <NavGlyph kind="home" active={isHomeSelected()} />
               <Text
                 class={`text-[12.5px] font-medium flex-1 ${
                   isHomeSelected()
-                    ? "text-foreground"
+                    ? "text-[#005A9E] dark:text-[#93C5FD]"
                     : "text-[#4B5563] dark:text-foreground/85"
                 }`}
                 style={{ numberOfLines: 1 }}
@@ -329,25 +282,18 @@ export function TaskSidebar() {
             accessibilityLabel="编队"
             selected={isFormationSelected()}
             onPress={() => selectFormation()}
-            class={`relative w-full min-h-[29px] pl-[7px] pr-1.5 py-0.5 rounded-[6px] border flex-row items-center justify-between gap-1 transition-all duration-150 ease-out active:scale-[0.985] ${
+            class={`w-full min-h-[28px] pl-2 pr-1.5 py-0.5 rounded-[7px] flex-row items-center justify-between gap-1 transition-all duration-150 ease-out active:scale-[0.985] ${
               isFormationSelected()
-                ? "bg-white/95 dark:bg-white/12 border-black/[0.05]"
-                : "bg-transparent border-transparent hover:bg-white/55 dark:hover:bg-white/[0.06]"
+                ? "bg-[#0067C0]/[0.12] dark:bg-[#3B82F6]/[0.2]"
+                : "bg-transparent hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
             }`}
           >
-            <View
-              class={`absolute left-[2px] top-[8px] w-[3px] h-[12px] rounded-full transition-all duration-150 ease-out ${
-                isFormationSelected()
-                  ? "bg-primary scale-y-100 opacity-100"
-                  : "bg-transparent scale-y-50 opacity-0"
-              }`}
-            />
             <View class="flex-1 flex-row items-center gap-1.5">
               <NavGlyph kind="formation" active={isFormationSelected()} />
               <Text
                 class={`text-[12.5px] font-medium flex-1 ${
                   isFormationSelected()
-                    ? "text-foreground"
+                    ? "text-[#005A9E] dark:text-[#93C5FD]"
                     : "text-[#4B5563] dark:text-foreground/85"
                 }`}
                 style={{ numberOfLines: 1 }}
@@ -359,7 +305,7 @@ export function TaskSidebar() {
         </If>
 
         <If when={pinnedTasks().length > 0}>
-          <View class="gap-1">
+          <View class="gap-0.5">
             <Button
               testID="nav-pinned-btn"
               accessibilityLabel="常用（打开第一项）"
@@ -367,7 +313,7 @@ export function TaskSidebar() {
                 const first = pinnedTasks()[0];
                 if (first) selectTask(first.id);
               }}
-              class="w-full pl-2 pr-1 py-0.5 rounded-[6px] flex-row items-center justify-between hover:bg-black/[0.04] transition-colors duration-150 ease-out active:scale-[0.99]"
+              class="w-full min-h-[28px] pl-2 pr-1 py-0.5 rounded-[6px] flex-row items-center justify-between hover:bg-black/[0.04] transition-colors duration-150 ease-out active:scale-[0.99]"
             >
               <View class="flex-row items-center gap-1.5">
                 <NavGlyph kind="pinned" />
@@ -387,7 +333,7 @@ export function TaskSidebar() {
                 <View class="w-3" />
               </View>
             </Button>
-            <View class="pl-2.5 gap-0.5">
+            <View class="gap-0.5">
               <Each of={pinnedTasks()} key={(t) => `pin-${t.id}`}>
                 {(t) => <TaskNavRow task={t()} testPrefix="pin-task-item" />}
               </Each>
@@ -407,7 +353,7 @@ export function TaskSidebar() {
                   open={!isCollapsed()}
                   reveal
                   content={
-                    <View class="pl-2.5 pt-1 gap-0.5">
+                    <View class="pt-0.5 gap-0.5">
                       <Each of={groupItems()} key={(t) => t.id}>
                         {(t) => <TaskNavRow task={t()} />}
                       </Each>
@@ -418,7 +364,7 @@ export function TaskSidebar() {
                     accessibilityLabel={`折叠或展开 ${groupName()}`}
                     accessibilityState={{ expanded: !isCollapsed() }}
                     onPress={() => toggleGroupCollapsed(groupName())}
-                    class="w-full pl-2 pr-1 py-0.5 rounded-[6px] flex-row items-center justify-between hover:bg-black/[0.04] transition-colors duration-150 ease-out active:scale-[0.99]"
+                    class="w-full min-h-[28px] pl-2 pr-1 py-0.5 rounded-[6px] flex-row items-center justify-between hover:bg-black/[0.04] transition-colors duration-150 ease-out active:scale-[0.99]"
                   >
                     <View class="flex-row items-center gap-1.5">
                       <NavGlyph kind={GROUP_GLYPH[groupName()] ?? "other"} />
@@ -452,6 +398,33 @@ export function TaskSidebar() {
           </View>
         </If>
       </Scroll>
+
+      {/* 固定在导航栏底部的设置入口（不随列表滚动） */}
+      <View class="shrink-0 px-1.5 py-1.5 border-t border-black/[0.06] dark:border-white/[0.08]">
+        <Button
+          testID="open-settings-btn"
+          accessibilityLabel="设置"
+          selected={isSettingsSelected()}
+          onPress={() => selectSettings()}
+          class={`w-full min-h-[28px] pl-2 pr-1.5 py-0.5 rounded-[7px] flex-row items-center gap-1.5 transition-all duration-150 ease-out active:scale-[0.985] ${
+            isSettingsSelected()
+              ? "bg-[#0067C0]/[0.12] dark:bg-[#3B82F6]/[0.2]"
+              : "bg-transparent hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
+          }`}
+        >
+          <NavGlyph kind="settings" active={isSettingsSelected()} />
+          <Text
+            class={`text-[12.5px] font-medium flex-1 ${
+              isSettingsSelected()
+                ? "text-[#005A9E] dark:text-[#93C5FD]"
+                : "text-[#4B5563] dark:text-foreground/85"
+            }`}
+            style={{ numberOfLines: 1 }}
+          >
+            设置
+          </Text>
+        </Button>
+      </View>
     </View>
   );
 }

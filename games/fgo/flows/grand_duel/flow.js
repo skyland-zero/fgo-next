@@ -757,7 +757,7 @@ function chooseServantInList(ctx, servantId, maxSwipes = 18) {
       ctx.sleep(900);
       return true;
     }
-    ctx.swipe(600, 560, 600, 240, 400, 120);
+    ctx.swipe(600 / 1280, 560 / 720, 600 / 1280, 240 / 720, 400, 120);
     ctx.sleep(500);
   }
   return false;
@@ -773,7 +773,7 @@ function chooseEquipInList(ctx, equipId, maxSwipes = 20) {
       ctx.sleep(800);
       return true;
     }
-    ctx.swipe(600, 640, 600, 400, 300, 120);
+    ctx.swipe(600 / 1280, 640 / 720, 600 / 1280, 400 / 720, 300, 120);
     ctx.sleep(500);
   }
   return false;
@@ -971,7 +971,7 @@ function prepareFormation(ctx, opts) {
 var FULL2 = { x: 0, y: 0, w: 1280, h: 720 };
 var SUPPORT_HEADER_ROI = { x: 900, y: 0, w: 380, h: 95 };
 var SUPPORT_REFRESH_ROI = { x: 897, y: 111, w: 60, h: 40 };
-var START_RECT = { x: 1000, y: 580, w: 260, h: 120 };
+var START_RECT = { x: 1000, y: 580, w: 280, h: 140 };
 var ATTACK_ROI = { x: 1155, y: 635, w: 55, h: 47 };
 var APPLE_CONFIRM_ROI = { x: 851, y: 548, w: 80, h: 50 };
 var APPLE_BLUE_ROI = { x: 979, y: 478, w: 70, h: 44 };
@@ -986,6 +986,8 @@ var APPLE_PTS = [
 var TAB_X = [91, 159, 228, 296, 362, 434, 497, 565, 629, 698];
 var TAB_Y = 130;
 function isSupportPage(ctx) {
+  if (onFormationConfirmPage(ctx))
+    return false;
   return ctx.match("support/header_select", 0.08, SUPPORT_HEADER_ROI) !== null || ctx.match("support/header_select", 0.08, { x: 0, y: 0, w: 450, h: 120 }) !== null;
 }
 function isBattlePage(ctx) {
@@ -1065,7 +1067,7 @@ function pickSupportOnce(ctx, opts) {
         }
       }
       if (sw < maxSwipes) {
-        ctx.swipe(640, 560, 640, 216, 280);
+        ctx.swipe(640 / 1280, 560 / 720, 640 / 1280, 216 / 720, 280);
         ctx.sleep(280);
         ctx.refresh();
       }
@@ -1408,11 +1410,24 @@ function closeQuestPopup(ctx) {
     ctx.sleep(500);
   }
 }
+function isApInsufficientConfirm(ctx) {
+  if (ctx.match(GRAND_TMPL.popupEnter, GRAND_TH.ui, GRAND_ROI.popupEnter) !== null)
+    return false;
+  const cancel = ctx.match(GRAND_TMPL.popupCancel, GRAND_TH.ui, GRAND_ROI.popupCancel) || ctx.match(GRAND_TMPL.popupCancelText, 0.12, GRAND_ROI.popupCancel);
+  if (!cancel)
+    return false;
+  const text = ctx.ocrLines(GRAND_ROI.popup).map((ln) => ln.text).join("").replace(/\s+/g, "");
+  return text.indexOf("AP不足") >= 0 || text.indexOf("无法开始") >= 0 || text.indexOf("行动力不足") >= 0 || text.indexOf("回复AP") >= 0;
+}
 function returnFromGrandToMain(ctx, maxSteps = 5) {
   for (let i = 0;i < maxSteps && !ctx.cancelled(); i++) {
     ctx.refresh();
     if (isApRecoveryOpen(ctx)) {
       closeApRecoveryPopup(ctx);
+      continue;
+    }
+    if (isApInsufficientConfirm(ctx)) {
+      closeQuestPopup(ctx);
       continue;
     }
     if (isCeStorageFull(ctx)) {
@@ -1653,6 +1668,11 @@ function openQuestPopup(ctx, difficulty, variant) {
       if (isApRecoveryOpen(ctx)) {
         closeApRecoveryPopup(ctx);
         ctx.log("info", "grand_duel: AP 不足弹出「行动力恢复」，已安全关闭（不吃苹果/石头）");
+        return { ok: false, reason: "insufficient_ap", cardText: check.text, zeroPodCard: check.zeroPodCard };
+      }
+      if (isApInsufficientConfirm(ctx)) {
+        closeQuestPopup(ctx);
+        ctx.log("info", "grand_duel: 当前AP不足，已取消出击确认（不吃苹果/石头）");
         return { ok: false, reason: "insufficient_ap", cardText: check.text, zeroPodCard: check.zeroPodCard };
       }
       if (isCeStorageFull(ctx)) {

@@ -7,7 +7,9 @@
       "key": "dry_run",
       "label": "仅探测不兑换",
       "type": "bool",
-      "default": "false"
+      "default": "false",
+      "help": "仅探测可兑换的剩余自然 AP/青铜果实数量并输出计划，不实际兑换。",
+      "section": "兑换设置"
     }
   ],
   "capabilities": {
@@ -32,5 +34,7 @@
       "max_run_ms": 180000,
       "checkpoint_bytes": 16384
     }
-  }
+  },
+  "phase": "待校准",
+  "hint": "只把剩余自然 AP 兑换为青铜果实，0 个可换幂等跳过；确认弹窗严格校验青铜果实标题，防误耗圣晶石/苹果。"
 }

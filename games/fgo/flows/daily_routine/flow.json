@@ -7,31 +7,41 @@
       "key": "dry_run",
       "label": "仅探测规划不进本/不领奖/不种树",
       "type": "bool",
-      "default": "false"
+      "default": "false",
+      "help": "仅探测各子任务可执行状态并输出规划，不实际进本/领奖/种树/召唤。",
+      "section": "全局限制"
     },
     {
       "key": "daily_max_ap",
       "label": "每日 AP 预算上限(0=不额外限制)",
       "type": "number",
-      "default": "0"
+      "default": "0",
+      "help": "每日任务流程允许消耗的 AP 预算上限；0=不额外限制。",
+      "section": "全局限制"
     },
     {
       "key": "enable_login",
       "label": "1. 登录游戏",
       "type": "bool",
-      "default": "true"
+      "default": "true",
+      "help": "是否执行步骤 1：启动并登录游戏到主界面。",
+      "section": "任务开关与领奖"
     },
     {
       "key": "enable_summon",
       "label": "2. 每日免费召唤(全卡池多友情池)",
       "type": "bool",
-      "default": "true"
+      "default": "true",
+      "help": "是否执行步骤 2：每日免费召唤（全卡池多友情池绕圈）。",
+      "section": "任务开关与领奖"
     },
     {
       "key": "enable_grand",
       "label": "3. 启用冠位戴冠战调度",
       "type": "bool",
-      "default": "false"
+      "default": "false",
+      "help": "是否执行步骤 3：冠位戴冠战调度（默认关闭）。",
+      "section": "任务开关与领奖"
     },
     {
       "key": "grand_on_zero_pod",
@@ -42,6 +52,13 @@
         "skip",
         "natural_ap",
         "runs"
+      ],
+      "help": "免罐期行为：skip=跳过省体力；natural_ap=仅用自然 AP 刷；runs=按配置场数执行。",
+      "section": "冠位戴冠战设置",
+      "choice_titles": [
+        "跳过省体力",
+        "仅自然 AP",
+        "按配置场数"
       ]
     },
     {
@@ -53,19 +70,30 @@
         "skip",
         "clear_on_threshold",
         "always"
+      ],
+      "help": "非免罐期行为：skip=跳过；clear_on_threshold=罐数达到阈值才清罐；always=始终执行。",
+      "section": "冠位戴冠战设置",
+      "choice_titles": [
+        "跳过",
+        "达阈值才清罐",
+        "始终执行"
       ]
     },
     {
       "key": "grand_pod_threshold",
       "label": "防溢出清罐阈值(罐数>=)",
       "type": "number",
-      "default": "7"
+      "default": "7",
+      "help": "防溢出清罐阈值：风暴罐数量达到该值时触发清罐。",
+      "section": "冠位戴冠战设置"
     },
     {
       "key": "grand_daily_runs",
       "label": "单次清罐/runs场数",
       "type": "number",
-      "default": "3"
+      "default": "3",
+      "help": "单次清罐/执行冠位戴冠战的场数。",
+      "section": "冠位戴冠战设置"
     },
     {
       "key": "grand_class",
@@ -82,6 +110,19 @@
         "berserker",
         "ex1",
         "ex2"
+      ],
+      "help": "冠位挑战职阶；未开放职阶会识别并安全跳过。",
+      "section": "冠位戴冠战设置",
+      "choice_titles": [
+        "剑阶",
+        "弓阶",
+        "枪阶",
+        "骑阶",
+        "术阶",
+        "杀阶",
+        "狂阶",
+        "EX1（火/土）",
+        "EX2（风/水）"
       ]
     },
     {
@@ -93,7 +134,12 @@
         "primary",
         "secondary"
       ],
-      "help": "primary=首选 100★★★（Ⅶ，40 AP，羁绊约 4,748 / QP 约 340~430 万 / 星冠结晶约 44 个最高）；secondary=次选 100★★（Ⅵ，40 AP，压力更低适合稳过 1~2T）。"
+      "help": "冠位刷取档位：primary=首选 100★★★（Ⅶ，40 AP）；secondary=次选 100★★（Ⅵ，40 AP）。",
+      "section": "冠位戴冠战设置",
+      "choice_titles": [
+        "首选 100★★★（Ⅶ）",
+        "次选 100★★（Ⅵ）"
+      ]
     },
     {
       "key": "grand_variant",
@@ -107,7 +153,15 @@
         "fire",
         "earth"
       ],
-      "help": "仅 EX1（火/土）与 EX2（风/水）生效；同组奖励互通。"
+      "help": "冠位 EX 属性变体；仅 EX1（火/土）与 EX2（风/水）生效，同组奖励互通。",
+      "section": "冠位戴冠战设置",
+      "choice_titles": [
+        "自动匹配",
+        "水（1主2小）",
+        "风（单体免控）",
+        "火（单体）",
+        "土（1主2小）"
+      ]
     },
     {
       "key": "grand_formation_mode",
@@ -120,13 +174,24 @@
         "smart",
         "auto",
         "builtin"
+      ],
+      "help": "冠位戴冠战使用的编队方式；空=沿用已记住的冠位编队。",
+      "section": "冠位戴冠战设置",
+      "choice_titles": [
+        "沿用记住的冠位编队",
+        "直接指定编队",
+        "智能编队（攻略优先）",
+        "程序自动编队",
+        "游戏内置自动编队"
       ]
     },
     {
       "key": "grand_formation_id",
       "label": "冠位指定项目编队编号",
       "type": "text",
-      "default": "1"
+      "default": "1",
+      "help": "冠位戴冠战指定/回退项目编队编号 1-9。",
+      "section": "冠位戴冠战设置"
     },
     {
       "key": "grand_strategy",
@@ -138,6 +203,14 @@
         "smart",
         "classic",
         "cards"
+      ],
+      "help": "冠位戴冠战使用的回合策略。",
+      "section": "冠位戴冠战设置",
+      "choice_titles": [
+        "auto · 全自动最优",
+        "smart · 状态感知评分",
+        "classic · 经典固定技能表",
+        "cards · 仅智能选卡"
       ]
     },
     {
@@ -150,25 +223,37 @@
         "speed",
         "safe"
       ],
-      "help": "balanced=T1爆发T2+稳健（默认）；speed=全程速刷；safe=全程稳过保命。"
+      "help": "冠位战斗节奏：balanced/speed/safe，含义同通用 tempo。",
+      "section": "冠位戴冠战设置",
+      "choice_titles": [
+        "均衡",
+        "高速速刷",
+        "全程稳过"
+      ]
     },
     {
       "key": "grand_plan",
       "label": "冠位可选打法 plan 文件",
       "type": "text",
-      "default": ""
+      "default": "",
+      "help": "冠位戴冠战专用的操作序列 plan 文件路径；留空走自动策略。",
+      "section": "冠位戴冠战设置"
     },
     {
       "key": "enable_weekly",
       "label": "4. 自动规划清每周任务",
       "type": "bool",
-      "default": "true"
+      "default": "true",
+      "help": "是否执行步骤 4：自动规划并清理每周御主任务。",
+      "section": "任务开关与领奖"
     },
     {
       "key": "enable_fuyuki_fallback",
       "label": "5. 不足3关时补冬木3AP",
       "type": "bool",
-      "default": "true"
+      "default": "true",
+      "help": "是否执行步骤 5：周常不足 3 关时补冬木 3 AP 关卡。",
+      "section": "任务开关与领奖"
     },
     {
       "key": "fuyuki_formation_mode",
@@ -181,13 +266,24 @@
         "smart",
         "auto",
         "builtin"
+      ],
+      "help": "冬木 3 AP 补足使用的编队方式（空=沿用旧设置）。",
+      "section": "冬木补 AP 设置",
+      "choice_titles": [
+        "沿用旧设置/当前编队",
+        "直接指定编队",
+        "智能编队（攻略优先）",
+        "程序自动编队",
+        "游戏内置自动编队"
       ]
     },
     {
       "key": "fuyuki_formation_id",
       "label": "常规/冬木指定编队编号",
       "type": "text",
-      "default": "1"
+      "default": "1",
+      "help": "冬木 3 AP 补足使用的指定/回退编队编号 1-9。",
+      "section": "冬木补 AP 设置"
     },
     {
       "key": "strategy",
@@ -199,37 +295,55 @@
         "smart",
         "classic",
         "cards"
+      ],
+      "help": "回合策略：auto=全自动最优；smart=状态感知评分；classic=经典固定技能表；cards=仅智能选卡。",
+      "section": "通用战斗设置",
+      "choice_titles": [
+        "auto · 全自动最优",
+        "smart · 状态感知评分",
+        "classic · 经典固定技能表",
+        "cards · 仅智能选卡"
       ]
     },
     {
       "key": "max_turn",
       "label": "单场回合上限",
       "type": "number",
-      "default": "40"
+      "default": "40",
+      "help": "单场战斗最多允许的回合数，超过上限按失败/超时处理。",
+      "section": "通用战斗设置"
     },
     {
       "key": "max_replan_skips",
       "label": "周常未开放关卡最大跳过数",
       "type": "number",
-      "default": "20"
+      "default": "20",
+      "help": "规划中遇到未开放关卡时最多跳过并重规划的次数。",
+      "section": "全局限制"
     },
     {
       "key": "enable_claim",
       "label": "6. 任务栏全部领取",
       "type": "bool",
-      "default": "true"
+      "default": "true",
+      "help": "是否执行步骤 6：领取任务栏全部可领奖励。",
+      "section": "任务开关与领奖"
     },
     {
       "key": "claim_tabs",
       "label": "领奖页签(默认全部领取)",
       "type": "text",
-      "default": "daily,weekly,limited,extra"
+      "default": "daily,weekly,limited,extra",
+      "help": "任务栏领奖页签（逗号分隔，默认全部：daily,weekly,limited,extra）。",
+      "section": "任务开关与领奖"
     },
     {
       "key": "enable_tree",
       "label": "7. 种树存体力(剩余AP换青铜果)",
       "type": "bool",
-      "default": "true"
+      "default": "true",
+      "help": "是否执行步骤 7：种树，把剩余自然 AP 兑换为青铜果实。",
+      "section": "任务开关与领奖"
     }
   ],
   "capabilities": {
@@ -287,5 +401,7 @@
       "max_run_ms": 3600000,
       "checkpoint_bytes": 16384
     }
-  }
+  },
+  "phase": "待校准",
+  "hint": "纯开关调度：所有子任务可独立运行，默认严禁吃苹果与有偿石；dry_run 仅探测规划。"
 }

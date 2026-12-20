@@ -7,13 +7,17 @@
       "key": "tabs",
       "label": "领取页签(逗号分隔)",
       "type": "text",
-      "default": "daily,weekly,limited,extra"
+      "default": "daily,weekly,limited,extra",
+      "help": "要处理的御主任务页签（逗号分隔：daily,weekly,limited,extra）。",
+      "section": "任务领取"
     },
     {
       "key": "read_only",
       "label": "仅读取任务进度(不领奖)",
       "type": "bool",
-      "default": "false"
+      "default": "false",
+      "help": "仅读取任务进度，不领取任何奖励。",
+      "section": "任务领取"
     }
   ],
   "capabilities": {
@@ -40,5 +44,7 @@
       "max_run_ms": 300000,
       "checkpoint_bytes": 16384
     }
-  }
+  },
+  "phase": "待校准",
+  "hint": "默认领取全部页签可领奖励；read_only=true 时仅读取每日/每周进度不领取。"
 }

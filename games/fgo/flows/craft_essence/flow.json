@@ -3,13 +3,51 @@
   "description": "TS 骨架：概念礼装搓丸子（1★/2★ 经验包与锁定 1★ 满破丸子），策略 fast/qp_efficient。纯规划与安全约束已实现；页面适配层与 craft_essence/ 模板待实机采集。模板缺失时 fail-closed 不点击。",
   "group": "日常行为",
   "options": [
-    { "key": "mode", "label": "策略", "type": "select", "default": "fast", "choices": ["fast", "qp_efficient"], "help": "fast=1/2★ 素材直接喂锁定丸子；qp_efficient=制作经验包并集中转移（目标 8 个锁定 50 级丸子）" },
-    { "key": "target_level", "label": "目标等级", "type": "number", "default": "50" },
-    { "key": "max_rounds", "label": "最多强化轮数", "type": "number", "default": "1" },
-    { "key": "dry_run", "label": "仅规划不强化", "type": "bool", "default": "true", "help": "骨架阶段默认 true；实机校准后按需关闭" }
+    {
+      "key": "mode",
+      "label": "策略",
+      "type": "select",
+      "default": "fast",
+      "choices": [
+        "fast",
+        "qp_efficient"
+      ],
+      "help": "策略：fast=1/2★ 素材直接喂锁定丸子；qp_efficient=制作经验包并集中转移（省 QP，目标 8 个锁定 50 级丸子）。",
+      "section": "强化规划",
+      "choice_titles": [
+        "fast · 快速直喂",
+        "qp_efficient · 省 QP（经验包）"
+      ]
+    },
+    {
+      "key": "target_level",
+      "label": "目标等级",
+      "type": "number",
+      "default": "50",
+      "help": "目标丸子等级（默认 50 级）；用于判断经验包与丸子成型。",
+      "section": "强化规划"
+    },
+    {
+      "key": "max_rounds",
+      "label": "最多强化轮数",
+      "type": "number",
+      "default": "1",
+      "help": "最多执行的强化轮数上限。",
+      "section": "强化规划"
+    },
+    {
+      "key": "dry_run",
+      "label": "仅规划不强化",
+      "type": "bool",
+      "default": "true",
+      "help": "仅规划概念礼装强化路径，不点击任何页面；骨架阶段默认开启。",
+      "section": "强化规划"
+    }
   ],
   "capabilities": {
-    "templates": ["craft_essence/"],
+    "templates": [
+      "craft_essence/"
+    ],
     "native_tasks": [],
     "ocr": true,
     "limits": {
@@ -18,5 +56,7 @@
       "max_run_ms": 600000,
       "checkpoint_bytes": 8192
     }
-  }
+  },
+  "phase": "骨架",
+  "hint": "骨架阶段默认 dry_run=true，缺 craft_essence/ 模板 fail-closed，不执行有效点击。"
 }

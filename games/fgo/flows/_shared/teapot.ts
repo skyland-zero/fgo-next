@@ -65,6 +65,16 @@ function tryMatch(ctx: FlowContext, name: string, th: number, roi: Rect): Probe 
   }
 }
 
+/** 只读预检 teapot/* 模板可加载（不要求当前帧命中任何状态）；缺失返回错误文本。 */
+export function probeTeapotTemplates(ctx: FlowContext): string | null {
+  try {
+    ctx.refresh();
+  } catch (e) {
+    return `refresh_failed: ${String(e)}`;
+  }
+  return probeTemplates(ctx);
+}
+
 function probeTemplates(ctx: FlowContext): string | null {
   const checks: readonly { name: string; roi: Rect }[] = [
     { name: TEAPOT_TMPL.barOn, roi: TEAPOT_ROI.autoItems },

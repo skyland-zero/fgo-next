@@ -575,16 +575,16 @@ pub const Engine = struct {
         try self.scheduler.upsertJson(body, schedulerNowMs(self.io));
     }
 
-    pub fn schedulerDelete(self: *Engine, id: []const u8) bool {
+    pub fn schedulerDelete(self: *Engine, id: []const u8) !bool {
         return self.scheduler.deleteById(id);
     }
 
-    pub fn schedulerSetEnabled(self: *Engine, id: []const u8, enabled: bool) bool {
+    pub fn schedulerSetEnabled(self: *Engine, id: []const u8, enabled: bool) !bool {
         return self.scheduler.setEnabled(id, enabled, schedulerNowMs(self.io));
     }
 
-    pub fn schedulerRunNow(self: *Engine, id: []const u8) bool {
-        if (!self.scheduler.requestRunNow(id)) return false;
+    pub fn schedulerRunNow(self: *Engine, id: []const u8) !bool {
+        if (!(try self.scheduler.requestRunNow(id))) return false;
         // automation-mcp 等未启动排程线程的进程：立刻尝试一次（设备未连接/已有任务时保持排队）。
         if (self.scheduler_thread == null) self.schedulerTick();
         return true;
@@ -1829,11 +1829,30 @@ pub const Engine = struct {
 
     // ------------------------------------------------------------ 任务循环
 
-    /// GET /api/tasks：游戏包注册的任务定义全量 JSON。
+    /// GET /api/tasks：游戏包注册的 native 任务 + 已加载的 TS flow 任务定义全量 JSON。
+    /// flow 条目映射为 id="flow:<id>"、name=title；注册表尚未加载/无流程目录时退化只返回 native。
     pub fn tasksJson(self: *Engine, alloc: std.mem.Allocator) ![]u8 {
         var aw = std.Io.Writer.Allocating.init(alloc);
         errdefer aw.deinit();
-        try task_registry.writeAllJson(self.task_entries.items, &aw.writer);
+        const w = &aw.writer;
+        try w.writeAll("[");
+        var first = true;
+        for (self.task_entries.items) |*e| {
+            if (!first) try w.writeAll(",");
+            first = false;
+            try task_registry.writeEntry(w, e.def, e.phase);
+        }
+        {
+            self.flow_registry_mutex.lockUncancelable(self.io);
+            defer self.flow_registry_mutex.unlock(self.io);
+            if (self.flow_registry == null) {
+                _ = self.ensureFlowRegistryLocked() catch {};
+            }
+            if (self.flow_registry) |reg| {
+                try reg.writeTaskEntriesLocked(w, &first);
+            }
+        }
+        try w.writeAll("]\n");
         return aw.toOwnedSlice();
     }
 

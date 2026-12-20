@@ -1,5 +1,5 @@
 // 引擎级定时排程设置：按间隔或每日时刻在设备空闲时启动任务（automation-server 内工作线程）。
-import { signal, Text, View } from "nsh";
+import { effect, Scroll, signal, Text, View } from "nsh";
 import {
   deleteSchedulerJob,
   fetchScheduler,
@@ -7,14 +7,16 @@ import {
   setSchedulerEnabled,
   upsertSchedulerJob,
 } from "../api";
-import { backendBaseUrl, backendToken } from "../store";
-import type { SchedulerJob, SchedulerState } from "../types";
+import { activePage, backendBaseUrl, backendToken, tasks } from "../store";
+import type { OptionDef, SchedulerJob, SchedulerState } from "../types";
+import { OptionField } from "./OptionField";
 import {
   ActionButton,
   CardPanel,
   FieldInput,
   SectionBlock,
   SegmentedRow,
+  SelectBox,
   StatusBadge,
   SwitchRow,
 } from "./ui";
@@ -43,9 +45,67 @@ export function SchedulerSettings() {
   const draftEvery = signal("60");
   const draftTimes = signal("04:00");
   const draftOpts = signal("{}");
+  const draftOptsMode = signal<"form" | "json">("form");
   const draftEnabled = signal(true);
 
   const jobs = () => state()?.jobs ?? [];
+  const taskDefs = () => tasks();
+  const defaultTaskId = () => {
+    const list = taskDefs();
+    return (
+      list.find((t) => t.id === "flow:farm")?.id ??
+      list.find((t) => t.id === "farm")?.id ??
+      list[0]?.id ??
+      "flow:farm"
+    );
+  };
+  const selectedDef = () => taskDefs().find((t) => t.id === draftTask());
+  const selectedDescription = () => selectedDef()?.description ?? "";
+  const selectedHint = () => selectedDef()?.hint ?? "";
+  const selectedOptions = (): OptionDef[] => selectedDef()?.options ?? [];
+  const taskItems = () => {
+    const list = taskDefs().map((t) => ({
+      value: t.id,
+      title: `${t.name} · ${t.id}`,
+    }));
+    if (draftTask() && !taskDefs().some((t) => t.id === draftTask())) {
+      list.unshift({
+        value: draftTask(),
+        title: `${draftTask()}（当前任务目录未找到）`,
+      });
+    }
+    return list;
+  };
+  const taskNameOf = (id: string) =>
+    taskDefs().find((t) => t.id === id)?.name ?? id;
+
+  const parseOpts = (): Record<string, unknown> | null => {
+    try {
+      const parsed = JSON.parse(draftOpts().trim() || "{}");
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+      return parsed as Record<string, unknown>;
+    } catch {
+      return null;
+    }
+  };
+  const optsValue = (key: string, def?: string): string => {
+    const obj = parseOpts();
+    if (!obj || !Object.prototype.hasOwnProperty.call(obj, key)) return def ?? "";
+    const v = obj[key];
+    if (v === undefined || v === null) return "";
+    if (typeof v === "boolean") return v ? "true" : "false";
+    return String(v);
+  };
+  const updateDraftOpt = (key: string, value: string) => {
+    const obj = parseOpts() ?? {};
+    draftOpts.set(JSON.stringify({ ...obj, [key]: value }));
+  };
+  const fillDefaultOpts = () => {
+    const obj: Record<string, string> = {};
+    for (const o of selectedOptions()) obj[o.key] = o.default ?? "";
+    draftOpts.set(JSON.stringify(obj));
+    message.set("已填入当前任务默认选项");
+  };
 
   async function reload(): Promise<void> {
     busy.set(true);
@@ -67,18 +127,20 @@ export function SchedulerSettings() {
     draftEvery.set(String(job.every_minutes || 60));
     draftTimes.set(job.times || "04:00");
     draftOpts.set(job.opts_json || "{}");
+    draftOptsMode.set("form");
     draftEnabled.set(job.enabled);
     message.set("已载入计划任务 " + job.id);
   }
 
   function resetDraft(): void {
     draftId.set("");
-    draftTask.set("flow:farm");
+    draftTask.set(defaultTaskId());
     draftName.set("");
     draftKind.set("interval");
     draftEvery.set("60");
     draftTimes.set("04:00");
     draftOpts.set("{}");
+    draftOptsMode.set("form");
     draftEnabled.set(true);
   }
 
@@ -88,15 +150,9 @@ export function SchedulerSettings() {
       message.set("task_id 不能为空");
       return;
     }
-    let opts: Record<string, unknown> = {};
-    try {
-      const parsed = JSON.parse(draftOpts().trim() || "{}");
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-        throw new Error("opts 必须是 JSON 对象");
-      }
-      opts = parsed as Record<string, unknown>;
-    } catch (e) {
-      message.set("选项 JSON 无效: " + errText(e));
+    const opts = parseOpts();
+    if (!opts) {
+      message.set("选项 JSON 无效：必须是 JSON 对象");
       return;
     }
     busy.set(true);
@@ -168,6 +224,14 @@ export function SchedulerSettings() {
     }
   }
 
+  // 每次进入设置页自动刷新排程状态。
+  let wasOpen = false;
+  effect(() => {
+    const open = activePage() === "settings";
+    if (open && !wasOpen) void reload();
+    wasOpen = open;
+  });
+
   return (
     <SectionBlock class="pt-2 border-t border-border">
       <View class="flex-row items-center justify-between">
@@ -194,12 +258,26 @@ export function SchedulerSettings() {
           </View>
         </View>
         <View class="gap-1">
-          <Text class="text-[11.5px] text-muted-foreground">任务 ID（如 flow:farm / flow:prism_shop）</Text>
-          <FieldInput value={draftTask()} monospace placeholder="flow:farm" onChange={(v) => draftTask.set(v)} />
+          <Text class="text-[11.5px] text-muted-foreground">选择任务</Text>
+          <SelectBox
+            testID="scheduler-task-select"
+            accessibilityLabel="选择排程任务"
+            items={taskItems()}
+            value={draftTask()}
+            onChange={(v) => draftTask.set(v)}
+          />
+          <Text class="text-[11px] text-muted-foreground" style={{ numberOfLines: 2 }}>
+            {selectedDescription()}
+          </Text>
+          <If when={selectedHint().length > 0}>
+            <Text class="text-[11px] text-[#9A5B13]" style={{ numberOfLines: 3 }}>
+              {selectedHint()}
+            </Text>
+          </If>
         </View>
         <View class="gap-1">
           <Text class="text-[11.5px] text-muted-foreground">名称（可选）</Text>
-          <FieldInput value={draftName()} placeholder={draftTask() || "计划任务"} onChange={(v) => draftName.set(v)} />
+          <FieldInput value={draftName()} placeholder={taskNameOf(draftTask()) || "计划任务"} onChange={(v) => draftName.set(v)} />
         </View>
         <SegmentedRow
           label="触发方式"
@@ -222,10 +300,60 @@ export function SchedulerSettings() {
             <FieldInput value={draftEvery()} numeric onChange={(v) => draftEvery.set(v)} />
           </View>
         </If>
-        <View class="gap-1">
-          <Text class="text-[11.5px] text-muted-foreground">任务选项 JSON 对象</Text>
-          <FieldInput value={draftOpts()} monospace onChange={(v) => draftOpts.set(v)} />
+        <View class="flex-row items-center justify-between">
+          <Text class="text-[11.5px] text-muted-foreground">任务选项</Text>
+          <View class="flex-row items-center gap-1">
+            <ActionButton
+              label="填入默认选项"
+              size="xs"
+              variant="ghost"
+              disabled={busy() || selectedOptions().length === 0}
+              onPress={fillDefaultOpts}
+            />
+            <ActionButton
+              label={draftOptsMode() === "form" ? "● 表单" : "○ 表单"}
+              size="xs"
+              variant={draftOptsMode() === "form" ? "primary" : "outline"}
+              onPress={() => draftOptsMode.set("form")}
+            />
+            <ActionButton
+              label={draftOptsMode() === "json" ? "● JSON" : "○ JSON"}
+              size="xs"
+              variant={draftOptsMode() === "json" ? "primary" : "outline"}
+              onPress={() => draftOptsMode.set("json")}
+            />
+          </View>
         </View>
+        <If when={draftOptsMode() === "form"}>
+          <If
+            when={parseOpts() === null}
+            else={
+              <Scroll scrollbar={false} class="max-h-[260px]" contentClass="gap-1.5">
+                <Each of={selectedOptions()} key={(o) => o.key}>
+                  {(opt) => (
+                    <OptionField
+                      taskId="scheduler"
+                      opt={opt()}
+                      value={optsValue(opt().key, opt().default)}
+                      disabled={busy()}
+                      onChange={(v) => updateDraftOpt(opt().key, v)}
+                    />
+                  )}
+                </Each>
+              </Scroll>
+            }
+          >
+            <Text class="text-[11px] text-[#B91C1C]">
+              当前选项 JSON 无效，请切换到 JSON 模式修正后再使用表单。
+            </Text>
+          </If>
+          <If when={selectedOptions().length === 0 && parseOpts() !== null}>
+            <Text class="text-[11px] text-muted-foreground">该任务没有可配置选项。</Text>
+          </If>
+        </If>
+        <If when={draftOptsMode() === "json"}>
+          <FieldInput value={draftOpts()} monospace placeholder="{}" onChange={(v) => draftOpts.set(v)} />
+        </If>
         <SwitchRow label="启用该计划" checked={draftEnabled()} onChange={(v) => draftEnabled.set(v)} />
       </CardPanel>
 
@@ -235,7 +363,7 @@ export function SchedulerSettings() {
             <View class="flex-row items-center justify-between">
               <View class="flex-1 min-w-0 gap-0.5">
                 <Text class="text-[12.5px] font-medium text-foreground">
-                  {job().name || job().id} · {job().enabled ? "已启用" : "已停用"}
+                  {job().name || taskNameOf(job().task_id) || job().id} · {job().enabled ? "已启用" : "已停用"}
                 </Text>
                 <Text class="text-[11px] font-mono text-muted-foreground">
                   {job().task_id} · {job().kind === "daily" ? "每日 " + job().times : "每 " + job().every_minutes + " 分钟"}
@@ -261,7 +389,7 @@ export function SchedulerSettings() {
 
       <If when={jobs().length === 0}>
         <Text class="text-[11.5px] text-muted-foreground">
-          暂无计划任务（Mock 模式下显示为空；连接后端后点「刷新」）。
+          暂无计划任务（Mock 模式下显示为空；连接后端后会自动刷新）。
         </Text>
       </If>
       <If when={message().length > 0}>

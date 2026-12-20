@@ -4,21 +4,17 @@ import { isAvailable as desktopAvailable } from "nsh/desktop";
 import {
   activePage,
   backendMode,
-  captureFrame,
   connectDevice,
   currentDevice,
   devicePopoverOpen,
   devices,
-  isRunning,
   refreshDevices,
-  reloadTemplates,
   selectFormation,
   selectHome,
+  selectSettings,
   selectedTaskId,
   selectTask,
-  settingsOpen,
   sidebarCollapsed,
-  startTask,
   status,
   tasks,
 } from "../store";
@@ -55,9 +51,10 @@ export function TitleBarBar(props: {
   const taskSelectItems = () => [
     { value: "__home__", title: "首页 · 账号概览", group: "概览" },
     { value: "__formation__", title: "编队", group: "概览" },
+    { value: "__settings__", title: "设置", group: "概览" },
     ...tasks().map((t) => ({
       value: t.id,
-      title: `${t.name} (${t.implemented ? "已就绪" : "骨架"})`,
+      title: t.name,
       group: t.group ?? "其他",
     })),
   ];
@@ -105,14 +102,18 @@ export function TitleBarBar(props: {
                 ? "__home__"
                 : activePage() === "formation"
                   ? "__formation__"
-                  : selectedTaskId()
+                  : activePage() === "settings"
+                    ? "__settings__"
+                    : selectedTaskId()
             }
             onChange={(id) =>
               id === "__home__"
                 ? selectHome()
                 : id === "__formation__"
                   ? selectFormation()
-                  : selectTask(id)
+                  : id === "__settings__"
+                    ? selectSettings()
+                    : selectTask(id)
             }
             triggerClass="w-[136px] h-[24px]"
           />
@@ -132,7 +133,7 @@ export function TitleBarBar(props: {
               testID="device-popover-trigger"
               role="button"
               accessibilityLabel="选择连接设备"
-              class="h-[26px] px-2 rounded-full bg-white/75 hover:bg-white dark:bg-white/10 dark:hover:bg-white/15 transition-all duration-150 ease-out active:scale-[0.98] flex-row items-center gap-1.5"
+              class="h-[26px] px-2 rounded-full bg-white/55 hover:bg-white/75 border border-black/[0.06] dark:bg-white/[0.06] dark:hover:bg-white/[0.1] dark:border-white/[0.08] transition-all duration-150 ease-out active:scale-[0.98] flex-row items-center gap-1.5"
             >
               <View
                 class={`size-2 rounded-full ${
@@ -156,7 +157,7 @@ export function TitleBarBar(props: {
         >
           <View class="flex-row items-center justify-between pb-1.5 border-b border-border">
             <Text class="text-[12.5px] font-medium text-foreground">
-              可用设备（Mock 列表）
+              可用设备
             </Text>
             <View class="flex-row items-center gap-1.5">
               <ActionButton
@@ -215,40 +216,6 @@ export function TitleBarBar(props: {
             </Each>
           </View>
         </Popover>
-      </View>
-
-      {/* 右簇：轻盈工具操作 */}
-      <View class="flex-row items-center gap-1">
-        <If when={!props.narrowBar?.()}>
-          <ActionButton
-            testID="quick-screenshot-btn"
-            label="截图"
-            size="xs"
-            variant="ghost"
-            tooltip="立即保存一帧 PNG（Mock）"
-            disabled={isRunning()}
-            onPress={() => {
-              captureFrame(true);
-              void startTask("screenshot");
-            }}
-          />
-          <ActionButton
-            testID="quick-reload-btn"
-            label="重载模板"
-            size="xs"
-            variant="ghost"
-            tooltip="清空并重新计数模板缓存"
-            disabled={isRunning()}
-            onPress={() => reloadTemplates()}
-          />
-        </If>
-        <ActionButton
-          testID="open-settings-btn"
-          label="设置"
-          size="xs"
-          variant="ghost"
-          onPress={() => settingsOpen.set(true)}
-        />
       </View>
     </BarContainer>
   );

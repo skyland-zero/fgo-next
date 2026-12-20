@@ -52,9 +52,28 @@ export default {
 {
   "title": "流程调试示例",
   "description": "...",
-  "group": "流程",
+  "group": "其他",
+  "phase": "骨架",
+  "hint": "运行前提示（可选，UI 以警示条展示）",
+  "confirm_text": "任务级二次确认文案（可选）",
   "options": [
-    { "key": "max_challenges", "label": "挑战次数上限(0=不限)", "type": "number", "default": "0" }
+    {
+      "key": "max_challenges",
+      "label": "挑战次数上限(0=不限)",
+      "type": "number",
+      "default": "0",
+      "help": "选项说明（UI 作为副说明/tooltip 展示）",
+      "section": "挑战设置",
+      "advanced": false
+    },
+    {
+      "key": "strategy",
+      "label": "回合策略",
+      "type": "select",
+      "default": "auto",
+      "choices": ["auto", "smart"],
+      "choice_titles": ["auto · 全自动最优", "smart · 状态感知评分"]
+    }
   ],
   "capabilities": {
     "templates": ["summon/"],
@@ -74,7 +93,9 @@ export default {
 - `capabilities.native_tasks`：允许 `ctx.runNative` / `ctx.callNative` 调用的 native 任务/操作 id 列表（精确匹配）。
 - `capabilities.data`（可选）：允许 `ctx.readData` / `ctx.writeData` 访问的顶层数据文件名白名单（精确匹配，禁止路径分隔符；落盘到 `%LOCALAPPDATA%\automation\<name>`，原子写）。
 - `capabilities.ocr`（可选，默认 `false`）：是否允许 `ctx.ocr`；未显式开启时调用会报 `ocr not allowed by flow capabilities`。静态 UI 禁止用 OCR，仅动态内容（关卡/从者名、数值等）在开启后才可读。
-- 顶层 `options`：给 UI/MCP 展示的选项元数据（`key/label/type/default/choices`）；实际值由 `start_task` 的 opts JSON 经 `ctx.options` 注入，默认值由流程自行合并。
+- 顶层 `options`：给 UI/MCP 展示的选项元数据（`key/label/type/default/choices/help`，可选 UI 字段 `section`、`advanced`、`choice_titles`，其中 `choice_titles` 必须与 `choices` 等长）；未知字段、重复 key、非法 type、select 空 choices 直接让整个 reload 失败。实际值由 `start_task` 的 opts JSON 经 `ctx.options` 注入，默认值由流程自行合并。
+- 顶层可选 `phase`（骨架/待校准/已实机/示例，UI 阶段徽标）、`hint`（运行前安全提示）、`confirm_text`（任务级二次确认）；缺失时按空处理。
+- `GET /api/tasks` / MCP `list_tasks` 与 UI WS `snapshot.tasks` 会合并 native 任务与全部 flow 任务：flow 条目映射为 `id="flow:<id>"`、`name=title`，携带 description/group/options/phase/hint/confirm_text；MCP `list_flows` 仍返回注册表原始形态。UI 任务目录由 `bun dev/sync_ui_tasks.ts` 从 flow.json 生成 `ui/src/taskCatalog.generated.ts`（Mock 模式使用），改完 flow.json 元数据后请重新运行。
 - 未知 capability 键/非法范围直接让整个 reload 失败。
 - 文件路径为 `games/fgo/flows/<id>/`；读不到 `flow.json` 的子目录被忽略，其他非法情况整个 reload 失败。
 
@@ -183,6 +204,12 @@ FGO 同样可用 `automation-mcp -game games/fgo ...`（`games/fgo/game.json` �
 - `fgo.login` 已解析可选 `{pkg,timeout_ms}`；`fgo.daily-fp` 无参数；`fgo.battle-once` 已解析 `{strategy,max_turns,profile,skip_story}`。
 - 运行前确认 `flow_quickjs.dll` 位于 exe 同目录或 `zig-out/bin`；可用环境变量 `FLOW_QUICKJS_DLL` 指定路径。
 
+
+## 自由关卡列表默认选最上方可见行（farm / map_nav）
+
+- **共享选择器**：`games/fgo/flows/_shared/quest_list_select.ts`（TS）与 `games/fgo/core/quest_list.zig`（native）使用同一套几何/阈值，识别证据为静态模板 `map/quest_enter.png`（「任务进行度 >> ∞」，thr `0.04`）；`matchAll` 扫描列表区 `{x:600,y:88,w:640,h:562}`，按命中中心 `y` 取**当前可视最上方完整可见**的一行。模板实测卡片几何：中心距卡片顶约 99px、距底约 42px，裁切行与底部越界行均跳过；同一行重复命中去重。
+- **绝不滑动列表**：不调用 `scrollToTop`、不 swipe、不翻页查找；只有裁切行/布局连续帧不稳定/模板缺失时直接 fail-closed 保留现场，不盲点。选中行需要连续两帧坐标稳定（`±12px`），再以模板命中中心点击。
+- **接入入口**：`flow:farm` 起手或战后结算回到列表时自动选行（结算 done page 也识别列表），`flow:map_nav` 在未传 `questName` 时默认走同一选择器（指定 `questName` 仍在当前可视列表 OCR 匹配、不滚动）；native `task_farm.zig` 在 `isMainInterface` 之前识别自由关卡列表，避免列表右下「菜单」误触发固定开始位。已实拍确认列表区与模板几何（`nf-node-selected.jpg` 单卡 / `after-quicklink.jpg` 底部行），真实多行列表点击待维护后实机冒烟。
 
 ## 强化任务（挑战强化本）TS 流程
 

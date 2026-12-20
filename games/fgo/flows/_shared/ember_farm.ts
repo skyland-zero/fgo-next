@@ -12,6 +12,15 @@ import { planEmberRefill } from "./ember_refill_plan";
 export const EMBER_DIFFICULTIES = ["extreme", "super", "senior", "intermediate", "beginner"] as const;
 export type EmberDifficulty = (typeof EMBER_DIFFICULTIES)[number];
 
+/** 种火收集本标准单场 AP 消耗（国服 1280×720 难度对应；如遇 AP 减半活动以实际画面为准）。 */
+export const EMBER_DIFFICULTY_AP: Readonly<Record<EmberDifficulty, number>> = {
+  extreme: 40,
+  super: 40,
+  senior: 30,
+  intermediate: 20,
+  beginner: 10,
+};
+
 export interface EmberFarmOptions {
   readonly difficulty: EmberDifficulty;
   readonly runsPerRefill: number;
@@ -131,7 +140,7 @@ export function runEmberFarm(
   }
   const plan = planEmberRefill({
     ap: apNow,
-    battleApCost: 40,
+    battleApCost: EMBER_DIFFICULTY_AP[opts.difficulty],
     applesLeft: opts.apples,
     maxRuns: opts.runsPerRefill,
     maxApBudget: opts.maxApBudget,

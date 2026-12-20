@@ -7,13 +7,17 @@
       "key": "pkg",
       "label": "游戏包名",
       "type": "text",
-      "default": "com.bilibili.fatego"
+      "default": "com.bilibili.fatego",
+      "help": "游戏包名；仅支持自动启动的 ADB 设备会使用。",
+      "section": "登录设置"
     },
     {
       "key": "timeout_ms",
       "label": "登录超时(ms)",
       "type": "number",
-      "default": "90000"
+      "default": "90000",
+      "help": "单步/登录等待超时（毫秒）。",
+      "section": "登录设置"
     }
   ],
   "capabilities": {
@@ -32,5 +36,7 @@
       "max_run_ms": 600000,
       "checkpoint_bytes": 4096
     }
-  }
+  },
+  "phase": "待校准",
+  "hint": "自动拉起游戏仅 ADB 设备生效；MuMu 高速通道需先手动开启游戏。"
 }

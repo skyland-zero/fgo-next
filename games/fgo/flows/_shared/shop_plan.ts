@@ -49,17 +49,18 @@ export interface PurchasePlan {
   readonly error?: string;
 }
 
-/** 解析 "key:数量, key2:数量" 形式的购买白名单；未知 key 由调用方校验。 */
+/** 解析 "key:数量, key2:数量" 形式的购买白名单；支持中文/Unicode 商品名与全角冒号/数字；未知 key 由调用方校验。 */
 export function parsePurchaseRules(text: string): { rules: PurchaseRule[]; errors: string[] } {
   const rules: PurchaseRule[] = [];
   const errors: string[] = [];
   const seen: Record<string, number> = {};
-  const parts = text
+  const normalized = text.replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xff10 + 48));
+  const parts = normalized
     .split(/[\s,，;；]+/)
     .map((s) => s.trim())
     .filter((s) => s.length > 0);
   for (const part of parts) {
-    const m = part.match(/^([A-Za-z0-9_\-]+)(?:[:=](\d+))?$/);
+    const m = part.match(/^([^\s,，;；:=：＝]+)(?:[:=：＝](\d+))?$/);
     if (!m) {
       errors.push(`非法条目: ${part}`);
       continue;
@@ -82,6 +83,24 @@ export function parsePurchaseRules(text: string): { rules: PurchaseRule[]; error
     rules.push({ key, maxQuantity: qty });
   }
   return { rules, errors };
+}
+
+/** 合并同 key 规则（取较大上限，保留首次出现顺序）；供别名归一化与防御性规划使用。 */
+export function mergePurchaseRules(rules: readonly PurchaseRule[]): PurchaseRule[] {
+  const order: string[] = [];
+  const maxByKey: Record<string, number> = {};
+  for (const rule of rules) {
+    const key = rule.key.trim().toLowerCase();
+    if (!key) continue;
+    const qty = Number.isFinite(rule.maxQuantity) ? Math.max(0, Math.trunc(rule.maxQuantity)) : 0;
+    if (maxByKey[key] === undefined) {
+      order.push(key);
+      maxByKey[key] = qty;
+    } else if (qty > maxByKey[key]) {
+      maxByKey[key] = qty;
+    }
+  }
+  return order.map((key) => ({ key, maxQuantity: maxByKey[key] }));
 }
 
 function nonNegInt(n: number | undefined | null, def: number): number {
@@ -110,7 +129,8 @@ export function planWhitelistPurchases(
   const items: PurchasePlanItem[] = [];
   let totalCost = 0;
 
-  for (const rule of rules) {
+  // 同 key 多条规则必须合并，否则每条都会按同一 alreadyPurchased 独立计算额度而突破月限。
+  for (const rule of mergePurchaseRules(rules)) {
     const maxQty = Math.max(0, Math.trunc(rule.maxQuantity));
     const already = nonNegInt(opts?.alreadyPurchased?.[rule.key], 0);
     const product = quote.products.find((p) => p.key === rule.key);

@@ -108,8 +108,33 @@ export function createDropTrackerGuard(opts: DropTrackerOptions): DropTracker {
     // 确认掉落网格锚点模板存在（预检已通过；仍在此强制校验一次，防漏配）。
     ctx.match(DROP_TRACKER_TMPL.gridAnchor, DROP_TRACKER_TH.anchor, DROP_TRACKER_ROI.full);
 
-    const rawLines = ctx.ocrLines(DROP_TRACKER_ROI.lootGrid).map((l) => l.text);
-    const items = parseDropLines(rawLines);
+    // 战利品页刚出现时网格可能有渐显动画：短时间内空 OCR 多次重试，避免把本轮永久记成 0 掉落。
+    let rawLines: string[] = [];
+    let items: DropEntry[] = [];
+    let titleGone = false;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      rawLines = ctx.ocrLines(DROP_TRACKER_ROI.lootGrid).map((l) => l.text);
+      items = parseDropLines(rawLines);
+      if (items.length > 0 || attempt >= 3) break;
+      if (ctx.cancelled()) return "continue";
+      ctx.sleep(250);
+      try {
+        ctx.refresh();
+      } catch (_e) {
+        break;
+      }
+      if (ctx.match(DROP_TRACKER_TMPL.lootTitle, DROP_TRACKER_TH.ui, DROP_TRACKER_ROI.lootTitle) === null) {
+        titleGone = true;
+        break;
+      }
+    }
+    if (items.length === 0 && titleGone) {
+      ctx.log("warn", "drop_tracker: 战利品页在 OCR 完成前已离开，本场跳过统计");
+      return "continue";
+    }
+    if (items.length === 0) {
+      ctx.log("warn", `drop_tracker: 战利品页 OCR 未解析出掉落条目（raw=${rawLines.length}），本场按空掉落记录`);
+    }
     lastItems = items;
     lastRecordedKey = key;
 

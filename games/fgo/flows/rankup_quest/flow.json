@@ -7,19 +7,25 @@
       "key": "max_challenges",
       "label": "挑战次数上限(0=不限)",
       "type": "number",
-      "default": "0"
+      "default": "0",
+      "help": "最多挑战次数（含纯剧情，0=不限）。",
+      "section": "挑战次数与限制"
     },
     {
       "key": "skip_story",
       "label": "跳过剧情",
       "type": "bool",
-      "default": "true"
+      "default": "true",
+      "help": "是否跳过纯剧情关卡并计次。",
+      "section": "挑战次数与限制"
     },
     {
       "key": "auto_handle_restrictions",
       "label": "自动处理编队限制",
       "type": "bool",
-      "default": "true"
+      "default": "true",
+      "help": "先发从者不足时是否允许自动编队处理限制。",
+      "section": "挑战次数与限制"
     },
     {
       "key": "strategy",
@@ -31,6 +37,14 @@
         "smart",
         "classic",
         "cards"
+      ],
+      "help": "回合策略：auto=全自动最优；smart=状态感知评分；classic=经典固定技能表；cards=仅智能选卡。",
+      "section": "战斗设置",
+      "choice_titles": [
+        "auto · 全自动最优",
+        "smart · 状态感知评分",
+        "classic · 经典固定技能表",
+        "cards · 仅智能选卡"
       ]
     },
     {
@@ -41,73 +55,107 @@
       "choices": [
         "fast",
         "safe"
+      ],
+      "help": "战斗风格：fast=极限省时（3T/速刷默认）；safe=稳健高难（防翻车）。",
+      "section": "战斗设置",
+      "choice_titles": [
+        "fast · 极速省时（3T/速刷）",
+        "safe · 稳健高难（防翻车）"
       ]
     },
     {
       "key": "max_turn",
       "label": "单场回合上限",
       "type": "number",
-      "default": "40"
+      "default": "40",
+      "help": "单场战斗最多允许的回合数，超过上限按失败/超时处理。",
+      "section": "战斗设置"
     },
     {
       "key": "settle_ms",
       "label": "进本/结算等待(ms)",
       "type": "number",
-      "default": "60000"
+      "default": "60000",
+      "help": "战后结算/进本等待超时（毫秒），过小可能误判；默认 60000。",
+      "section": "战斗设置"
     },
     {
       "key": "timeout_ms",
       "label": "单步超时(ms)",
       "type": "number",
-      "default": "90000"
+      "default": "90000",
+      "help": "单步/登录等待超时（毫秒）。",
+      "section": "高级配置"
     },
     {
       "key": "apples",
       "label": "苹果数量",
       "type": "number",
-      "default": "0"
+      "default": "0",
+      "help": "允许消耗的苹果数量上限；0 表示不吃苹果（默认最安全）。",
+      "section": "挑战次数与限制"
     },
     {
       "key": "apple_kind",
       "label": "苹果种类(0金 1银 2铜 3蓝 4彩)",
       "type": "number",
-      "default": "0"
+      "default": "0",
+      "help": "苹果种类：0=金（黄金果实）；1=银；2=铜；3=蓝（青铜树苗）；4=彩（圣晶石）。",
+      "section": "挑战次数与限制"
     },
     {
       "key": "preset",
       "label": "打法预设",
       "type": "text",
-      "default": ""
+      "default": "",
+      "help": "打法预设名；留空不指定预设。",
+      "section": "高级配置",
+      "advanced": true
     },
     {
       "key": "config",
       "label": "策略包目录(空=默认)",
       "type": "text",
-      "default": ""
+      "default": "",
+      "help": "自定义策略包目录；留空使用默认热加载策略目录 games/fgo/strategies/dist。",
+      "section": "高级配置",
+      "advanced": true
     },
     {
       "key": "plan",
       "label": "plan 文件",
       "type": "text",
-      "default": ""
+      "default": "",
+      "help": "操作序列 plan JSON 文件路径；留空走自动策略。",
+      "section": "高级配置",
+      "advanced": true
     },
     {
       "key": "support",
       "label": "助战筛选 JSON",
       "type": "text",
-      "default": ""
+      "default": "",
+      "help": "助战筛选配置 JSON；留空使用默认模板方式。",
+      "section": "高级配置",
+      "advanced": true
     },
     {
       "key": "support_template",
       "label": "助战模板名",
       "type": "text",
-      "default": ""
+      "default": "",
+      "help": "助战定向模板名；留空不指定特定从者/礼装模板。",
+      "section": "高级配置",
+      "advanced": true
     },
     {
       "key": "skills",
       "label": "技能配置 JSON",
       "type": "text",
-      "default": ""
+      "default": "",
+      "help": "classic 策略使用的技能/宝具配置 JSON（含换人服等）。",
+      "section": "高级配置",
+      "advanced": true
     },
     {
       "key": "formation_mode",
@@ -120,25 +168,40 @@
         "smart",
         "auto",
         "builtin"
+      ],
+      "help": "编队方式：空=沿用旧设置/当前编队；specified=指定编队；smart=攻略编队优先并按开关回退；auto=程序自动编队；builtin=第 10 栏游戏内置自动编队。",
+      "section": "编队设置",
+      "choice_titles": [
+        "沿用旧设置/当前编队",
+        "直接指定编队",
+        "智能编队（攻略优先）",
+        "程序自动编队",
+        "游戏内置自动编队"
       ]
     },
     {
       "key": "formation_id",
       "label": "指定/个人编队编号",
       "type": "text",
-      "default": "1"
+      "default": "1",
+      "help": "编队槽位号 1-9：指定编队直接使用；智能编队时作为回退指定编队。",
+      "section": "编队设置"
     },
     {
       "key": "formation_fallback_auto",
       "label": "编队失败回退自动",
       "type": "bool",
-      "default": "false"
+      "default": "false",
+      "help": "智能编队/回退指定编队失败后，是否尝试按库存自动编队。",
+      "section": "编队设置"
     },
     {
       "key": "formation_fallback_builtin",
       "label": "编队失败回退内置",
       "type": "bool",
-      "default": "false"
+      "default": "false",
+      "help": "前序编队失败后，是否切换到第 10 栏使用游戏内置自动编队。",
+      "section": "编队设置"
     }
   ],
   "capabilities": {
@@ -187,5 +250,7 @@
       "max_run_ms": 3600000,
       "checkpoint_bytes": 16384
     }
-  }
+  },
+  "phase": "已实机",
+  "hint": "从强化任务列表启动并循环挑战；支持回顶与滚动条定位，缺模板或限制无法处理时安全停机。"
 }

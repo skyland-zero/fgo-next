@@ -80,9 +80,10 @@ function parsePurchaseRules(text) {
   const rules = [];
   const errors = [];
   const seen = {};
-  const parts = text.split(/[\s,，;；]+/).map((s) => s.trim()).filter((s) => s.length > 0);
+  const normalized = text.replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 65296 + 48));
+  const parts = normalized.split(/[\s,，;；]+/).map((s) => s.trim()).filter((s) => s.length > 0);
   for (const part of parts) {
-    const m = part.match(/^([A-Za-z0-9_\-]+)(?:[:=](\d+))?$/);
+    const m = part.match(/^([^\s,，;；:=：＝]+)(?:[:=：＝](\d+))?$/);
     if (!m) {
       errors.push(`非法条目: ${part}`);
       continue;
@@ -106,6 +107,23 @@ function parsePurchaseRules(text) {
   }
   return { rules, errors };
 }
+function mergePurchaseRules(rules) {
+  const order = [];
+  const maxByKey = {};
+  for (const rule of rules) {
+    const key = rule.key.trim().toLowerCase();
+    if (!key)
+      continue;
+    const qty = Number.isFinite(rule.maxQuantity) ? Math.max(0, Math.trunc(rule.maxQuantity)) : 0;
+    if (maxByKey[key] === undefined) {
+      order.push(key);
+      maxByKey[key] = qty;
+    } else if (qty > maxByKey[key]) {
+      maxByKey[key] = qty;
+    }
+  }
+  return order.map((key) => ({ key, maxQuantity: maxByKey[key] }));
+}
 function nonNegInt(n, def) {
   if (n === undefined || n === null || !Number.isFinite(n))
     return def;
@@ -121,7 +139,7 @@ function planWhitelistPurchases(quote, rules, opts) {
   let spendableByTotal = maxTotal > 0 ? maxTotal : Number.POSITIVE_INFINITY;
   const items = [];
   let totalCost = 0;
-  for (const rule of rules) {
+  for (const rule of mergePurchaseRules(rules)) {
     const maxQty = Math.max(0, Math.trunc(rule.maxQuantity));
     const already = nonNegInt(opts?.alreadyPurchased?.[rule.key], 0);
     const product = quote.products.find((p) => p.key === rule.key);
@@ -267,7 +285,7 @@ function parsePrismShopOptions(raw) {
   }
   return {
     itemsText,
-    rules,
+    rules: mergePurchaseRules(rules),
     ruleErrors: errors,
     maxTotalPrism: Math.max(0, asInt(raw.max_total_prism, 0)),
     reservePrism: Math.max(0, asInt(raw.reserve_prism, 0)),

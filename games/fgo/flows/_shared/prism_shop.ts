@@ -3,6 +3,7 @@ import { asBool, asInt, asStr } from "./opts";
 import {
   createEmptyShopLedger,
   getMonthLedger,
+  mergePurchaseRules,
   monthKeyFromDate,
   normalizeShopLedger,
   parsePurchaseRules,
@@ -72,7 +73,7 @@ export function parsePrismShopOptions(raw: Record<string, unknown>): PrismShopOp
   }
   return {
     itemsText,
-    rules,
+    rules: mergePurchaseRules(rules),
     ruleErrors: errors,
     maxTotalPrism: Math.max(0, asInt(raw.max_total_prism, 0)),
     reservePrism: Math.max(0, asInt(raw.reserve_prism, 0)),

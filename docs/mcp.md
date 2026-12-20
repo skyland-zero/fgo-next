@@ -76,7 +76,7 @@ OpenCode（`opencode.json`）：
 | `set_formation` | `slot`（1-9），`slots`（按第 1/2/4/5/6 号位顺序最多 5 个 `{servant_id, equip_id}`），可选 `name` | 修改本地保存编队 1-9（第 3 号位自动固定为助战空位；**10 保留给智能/自动编队，不允许修改**）；只写 `formations.json`，不动游戏内编队；指定编队战斗时任务会按它应用到游戏 |
 | `start_task` | `task_id`，可选 `interval_ms`/`times`/`quest`/`chapter`/`preset`/`steps`/`config`/`paid_story`/`battle_times`/`timeout_ms`/`output`/`pkg`/`formation_mode`/`formation_id`/`formation_fallback_auto`/`formation_fallback_builtin`（编队默认 smart + 回退编队 1 + 关闭自动/内置回退），幕间另可传 `max_challenges`/`skip_story`/`auto_handle_restrictions`，礼物盒另可传 `mode`/`max_stack`/`max_select`/`star3`/`star4`/`star5`/`scrolls_per_batch`/`max_batches`，`flow:lottery` 另可传 `mode`/`max_taps`/`max_rounds`（仅活动奖池；搓丸子见 `flow:craft_essence` 骨架），从者库另可传 `max_pages`/`scope`/`equip_filter`（`output` 指定输出 JSON），强化类另可传 `servant_id`/`target_level`/`max_upgrades`/`unlock_skills`，羁绊补齐另可传 `replace_existing`/`max_fills`（`output` 指定本地库存 JSON） | 启动任务，语义同 `POST /api/tasks/start`；立即返回 `run_id` 与本次运行产物路径 |
 | `stop_task` | 可选 `run_id` | 带 `run_id` 时异步请求取消并立即返回 `stopping`（用 `run_status` 等终态）；不带则同步停止当前任务 |
-| `scheduler_list` | — | 列出引擎级定时排程（`%LOCALAPPDATA%\\automation\\scheduler.json`，同 `GET /api/scheduler`） |
+| `scheduler_list` | — | 列出引擎级定时排程（`%LOCALAPPDATA%\automation\scheduler.json`，同 `GET /api/scheduler`） |
 | `scheduler_upsert` | `task_id`，可选 `id`/`name`/`opts`/`opts_json`/`enabled`/`kind`(`interval`/`daily`)/`every_minutes`/`times`(`HH:MM,HH:MM`)/`utc_offset_minutes`(默认 480) | 新增/更新定时计划任务；`kind=daily` 的 `times` 非法会报错 |
 | `scheduler_delete` | `id` | 删除计划任务 |
 | `scheduler_set_enabled` | `id`、`enabled` | 启用/停用；重新启用从当前时间重算下次执行时刻 |

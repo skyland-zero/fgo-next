@@ -3,21 +3,163 @@
   "description": "TS 骨架：按章节顺序连清 0 AP 自由本（离线表来自 mission_data FREE_QUESTS），维护 first_clear_ledger.json 首通台账；进本前强制 0 AP 硬门控，非 0 跳过、连续 3 次非 0 暂停；战斗走 _shared/quest_prep.ts 调用 Zig fgo.battle-once，战后 _shared/settle.ts。缺 free_clear/ 模板或地图/0 AP 适配未校准时 fail-closed；dry_run=true 可只校验队列/台账不点击。",
   "group": "战斗相关",
   "options": [
-    { "key": "chapters", "label": "章节筛选(all 或逗号分隔键如 2-0,2-1)", "type": "text", "default": "all" },
-    { "key": "max_battles", "label": "最多完成关卡数(0=不限)", "type": "number", "default": "10" },
-    { "key": "max_consecutive_nonzero_ap", "label": "连续非0AP暂停阈值", "type": "number", "default": "3" },
-    { "key": "dry_run", "label": "仅规划不导航/不战斗", "type": "bool", "default": "false" },
-    { "key": "max_turn", "label": "单场回合上限", "type": "number", "default": "40" },
-    { "key": "settle_ms", "label": "结算等待(ms)", "type": "number", "default": "60000" },
-    { "key": "strategy", "label": "回合策略", "type": "select", "default": "auto", "choices": ["auto", "smart", "classic", "cards"] },
-    { "key": "battle_profile", "label": "战斗风格", "type": "select", "default": "fast", "choices": ["fast", "safe"] },
-    { "key": "config", "label": "策略包目录(空=默认)", "type": "text", "default": "" },
-    { "key": "plan", "label": "操作序列 plan 文件", "type": "text", "default": "" },
-    { "key": "battle_preset", "label": "打法预设", "type": "text", "default": "" },
-    { "key": "formation_mode", "label": "编队方式", "type": "select", "default": "smart", "choices": ["", "specified", "smart", "auto", "builtin"] },
-    { "key": "formation_id", "label": "指定/回退编队", "type": "text", "default": "1" },
-    { "key": "formation_fallback_auto", "label": "回退自动编队", "type": "bool", "default": "false" },
-    { "key": "formation_fallback_builtin", "label": "回退游戏内置自动编队", "type": "bool", "default": "false" }
+    {
+      "key": "chapters",
+      "label": "章节筛选(all 或逗号分隔键如 2-0,2-1)",
+      "type": "text",
+      "default": "all",
+      "help": "章节筛选：all 或逗号分隔章节键（如 2-0,2-1）；非法键在预检中报错。",
+      "section": "清理范围与门控"
+    },
+    {
+      "key": "max_battles",
+      "label": "最多完成关卡数(0=不限)",
+      "type": "number",
+      "default": "10",
+      "help": "本次最多清理的关卡场数；0=直到队列完成/取消。",
+      "section": "清理范围与门控"
+    },
+    {
+      "key": "max_consecutive_nonzero_ap",
+      "label": "连续非0AP暂停阈值",
+      "type": "number",
+      "default": "3",
+      "help": "连续检测到非 0 AP 关卡达到该次数即暂停，防止 AP 被误消耗。",
+      "section": "清理范围与门控"
+    },
+    {
+      "key": "dry_run",
+      "label": "仅规划不导航/不战斗",
+      "type": "bool",
+      "default": "false",
+      "help": "仅校验章节队列与首通台账并输出下一个目标，不导航、不进本、不领奖。",
+      "section": "清理范围与门控"
+    },
+    {
+      "key": "max_turn",
+      "label": "单场回合上限",
+      "type": "number",
+      "default": "40",
+      "help": "单场战斗最多允许的回合数，超过上限按失败/超时处理。",
+      "section": "战斗设置"
+    },
+    {
+      "key": "settle_ms",
+      "label": "结算等待(ms)",
+      "type": "number",
+      "default": "60000",
+      "help": "战后结算/进本等待超时（毫秒），过小可能误判；默认 60000。",
+      "section": "战斗设置"
+    },
+    {
+      "key": "strategy",
+      "label": "回合策略",
+      "type": "select",
+      "default": "auto",
+      "choices": [
+        "auto",
+        "smart",
+        "classic",
+        "cards"
+      ],
+      "help": "回合策略：auto=全自动最优；smart=状态感知评分；classic=经典固定技能表；cards=仅智能选卡。",
+      "section": "战斗设置",
+      "choice_titles": [
+        "auto · 全自动最优",
+        "smart · 状态感知评分",
+        "classic · 经典固定技能表",
+        "cards · 仅智能选卡"
+      ]
+    },
+    {
+      "key": "battle_profile",
+      "label": "战斗风格",
+      "type": "select",
+      "default": "fast",
+      "choices": [
+        "fast",
+        "safe"
+      ],
+      "help": "战斗风格：fast=极限省时（3T/速刷默认）；safe=稳健高难（防翻车）。",
+      "section": "战斗设置",
+      "choice_titles": [
+        "fast · 极速省时（3T/速刷）",
+        "safe · 稳健高难（防翻车）"
+      ]
+    },
+    {
+      "key": "config",
+      "label": "策略包目录(空=默认)",
+      "type": "text",
+      "default": "",
+      "help": "自定义策略包目录；留空使用默认热加载策略目录 games/fgo/strategies/dist。",
+      "section": "高级配置",
+      "advanced": true
+    },
+    {
+      "key": "plan",
+      "label": "操作序列 plan 文件",
+      "type": "text",
+      "default": "",
+      "help": "操作序列 plan JSON 文件路径；留空走自动策略。",
+      "section": "高级配置",
+      "advanced": true
+    },
+    {
+      "key": "battle_preset",
+      "label": "打法预设",
+      "type": "text",
+      "default": "",
+      "help": "打法预设名；可选 safe/burst/np-loop/charge 或自定义策略名。",
+      "section": "高级配置",
+      "advanced": true
+    },
+    {
+      "key": "formation_mode",
+      "label": "编队方式",
+      "type": "select",
+      "default": "smart",
+      "choices": [
+        "",
+        "specified",
+        "smart",
+        "auto",
+        "builtin"
+      ],
+      "help": "编队方式：空=沿用旧设置/当前编队；specified=指定编队；smart=攻略编队优先并按开关回退；auto=程序自动编队；builtin=第 10 栏游戏内置自动编队。",
+      "section": "编队设置",
+      "choice_titles": [
+        "沿用旧设置/当前编队",
+        "直接指定编队",
+        "智能编队（攻略优先）",
+        "程序自动编队",
+        "游戏内置自动编队"
+      ]
+    },
+    {
+      "key": "formation_id",
+      "label": "指定/回退编队",
+      "type": "text",
+      "default": "1",
+      "help": "编队槽位号 1-9：指定编队直接使用；智能编队时作为回退指定编队。",
+      "section": "编队设置"
+    },
+    {
+      "key": "formation_fallback_auto",
+      "label": "回退自动编队",
+      "type": "bool",
+      "default": "false",
+      "help": "智能编队/回退指定编队失败后，是否尝试按库存自动编队。",
+      "section": "编队设置"
+    },
+    {
+      "key": "formation_fallback_builtin",
+      "label": "回退游戏内置自动编队",
+      "type": "bool",
+      "default": "false",
+      "help": "前序编队失败后，是否切换到第 10 栏使用游戏内置自动编队。",
+      "section": "编队设置"
+    }
   ],
   "capabilities": {
     "templates": [
@@ -69,5 +211,7 @@
       "max_run_ms": 3600000,
       "checkpoint_bytes": 32768
     }
-  }
+  },
+  "phase": "骨架",
+  "hint": "仅处理 0 AP 自由本：进本前强制 0 AP 门控、连续非 0 熔断；AP 读取与首通奖励确认适配待实机校准，缺模板 fail-closed。"
 }

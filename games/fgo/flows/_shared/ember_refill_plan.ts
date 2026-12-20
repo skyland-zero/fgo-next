@@ -22,12 +22,16 @@ export interface EmberRefillPlan {
   readonly reason: string;
 }
 
-/** 从 OCR 文本解析 AP 数值（支持 "AP 123/140" / 全角数字）；失败返回 null。 */
+/** 从 OCR 文本解析 AP 数值（支持 "AP 123/140" / "行动力 5" / 纯数字行 / 全角数字与斜杠）；无法确认返回 null。 */
 export function parseApNumber(text: string): number | null {
   const s = text
     .replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xff10 + 48))
-    .replace(/\s+/g, " ");
-  const m = s.match(/(?:AP|行动力)?\s*[:：]?\s*(\d{1,4})(?:\s*\/\s*\d{1,4})?/i);
+    .replace(/／/g, "/")
+    .replace(/\s+/g, " ")
+    .trim();
+  // 仅在明确的 AP/行动力 标签后读取，避免把 Lv.162 / QP 123456 等任意数字误当 AP。
+  const labeled = s.match(/(?:^|[^A-Za-z])(?:AP|行动力)\s*[:：]?\s*(\d{1,4})(?:\s*\/\s*\d{1,4})?/i);
+  const m = labeled ?? s.match(/^(\d{1,4})(?:\s*\/\s*\d{1,4})?$/);
   if (!m) return null;
   const n = Number.parseInt(m[1], 10);
   return Number.isFinite(n) && n >= 0 ? n : null;

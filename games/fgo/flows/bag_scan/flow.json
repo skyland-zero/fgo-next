@@ -7,43 +7,59 @@
       "key": "scan_held",
       "label": "扫描所持（灵基一览从者+礼装）",
       "type": "bool",
-      "default": "true"
+      "default": "true",
+      "help": "扫描所持（灵基一览的从者与概念礼装）。",
+      "section": "扫描范围与断点"
     },
     {
       "key": "scan_archive",
       "label": "扫描灵基保管室（从者/礼装/种火总数）",
       "type": "bool",
-      "default": "true"
+      "default": "true",
+      "help": "扫描灵基保管室（从者/礼装/种火总数）。",
+      "section": "扫描范围与断点"
     },
     {
       "key": "scan_items",
       "label": "扫描背包道具一览（待标定）",
       "type": "bool",
-      "default": "true"
+      "default": "true",
+      "help": "扫描背包道具一览（待标定）。",
+      "section": "扫描范围与断点"
     },
     {
       "key": "include_detail",
       "label": "逐名读取从者详情（等级/宝具/技能）",
       "type": "bool",
-      "default": "true"
+      "default": "true",
+      "help": "逐名读取从者详情（等级/宝具/技能），更精确但耗时更长。",
+      "section": "扫描范围与断点"
     },
     {
       "key": "min_rarity",
       "label": "详情最低星级(1-5)",
       "type": "number",
-      "default": "1"
+      "default": "1",
+      "help": "读取详情的最低星级过滤（1-5）。",
+      "section": "扫描范围与断点"
     },
     {
       "key": "max_pages",
       "label": "每段最多扫描页数",
       "type": "number",
-      "default": "400"
+      "default": "400",
+      "help": "每段列表最多扫描的页数上限。",
+      "section": "扫描范围与断点",
+      "advanced": true
     },
     {
       "key": "resume",
       "label": "从检查点恢复已读详情（断点续扫）",
       "type": "bool",
-      "default": "true"
+      "default": "true",
+      "help": "从上次检查点恢复已读取详情，支持断点续扫。",
+      "section": "扫描范围与断点",
+      "advanced": true
     }
   ],
   "capabilities": {
@@ -79,5 +95,7 @@
       "max_run_ms": 3600000,
       "checkpoint_bytes": 16384
     }
-  }
+  },
+  "phase": "待校准",
+  "hint": "只读盘点，不点击取出/贩卖、不消耗任何道具；扫描前请停在可进入灵基一览的界面。"
 }

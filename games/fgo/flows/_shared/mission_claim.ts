@@ -141,17 +141,30 @@ export function openMissionPage(ctx: FlowContext): boolean {
 function switchTab(ctx: FlowContext, tab: MissionTab): boolean {
   const [onName, offName] = MISSION_TMPL.tab[tab];
   const roi = MISSION_ROI.tabByKey[tab];
-  ctx.refresh();
-  if (ctx.match(onName, MISSION_TH.tab, roi)) return true;
-  const offHit: Hit | null = ctx.match(offName, MISSION_TH.tab, roi);
-  if (!offHit) {
-    ctx.log("warn", `mission: 未识别到页签 ${tab}（${onName}/${offName}）`);
-    return false;
+  // 实机进入任务页后首次切页签可能仍在入场过渡，点击被吞或选中态尚未刷新；
+  // 仅在命中 off 模板时才点击，切后轮询 on 模板最多 1.8s，必要时最多重试 2 次。
+  for (let attempt = 0; attempt < 3 && !ctx.cancelled(); attempt++) {
+    ctx.refresh();
+    if (ctx.match(onName, MISSION_TH.tab, roi)) return true;
+    const offHit: Hit | null = ctx.match(offName, MISSION_TH.tab, roi);
+    if (!offHit) {
+      if (attempt === 2) {
+        ctx.log("warn", `mission: 未识别到页签 ${tab}（${onName}/${offName}）`);
+        return false;
+      }
+      ctx.sleep(300);
+      continue;
+    }
+    ctx.tapHit(offHit);
+    const deadline = Date.now() + 1800;
+    while (!ctx.cancelled() && Date.now() < deadline) {
+      ctx.sleep(220);
+      ctx.refresh();
+      if (handleNetworkError(ctx)) continue;
+      if (ctx.match(onName, MISSION_TH.tab, roi)) return true;
+    }
   }
-  ctx.tapHit(offHit);
-  ctx.sleep(750);
-  ctx.refresh();
-  return ctx.match(onName, MISSION_TH.tab, roi) !== null;
+  return false;
 }
 
 /**

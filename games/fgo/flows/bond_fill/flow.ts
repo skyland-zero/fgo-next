@@ -225,7 +225,7 @@ function chooseServant(ctx: FlowContext, candidates: readonly InvCandidate[], ma
         ctx.sleep(1000);
         return true;
       }
-      ctx.swipe(600, 560, 600, 560 - 324, 400, 120);
+      ctx.swipe(600 / 1280, 560 / 720, 600 / 1280, (560 - 324) / 720, 400, 120);
       ctx.sleep(500);
     }
   }
@@ -256,7 +256,7 @@ function chooseEquip(ctx: FlowContext, candidates: readonly InvCandidate[], maxS
         ctx.sleep(1000);
         return true;
       }
-      ctx.swipe(600, 560, 600, 560 - 156, 400, 120);
+      ctx.swipe(600 / 1280, 560 / 720, 600 / 1280, (560 - 156) / 720, 400, 120);
       ctx.sleep(500);
     }
   }

@@ -248,70 +248,6 @@ function dismissSafePopups(ctx, opts) {
   return acted;
 }
 
-// games/fgo/flows/_shared/scrollbar.ts
-var FGO_SCROLLBAR_TOP_TEMPLATE = "scrollbar/thumb_top";
-var FGO_SCROLLBAR_BOTTOM_TEMPLATE = "scrollbar/thumb_bottom";
-var FGO_SCROLLBAR_THRESHOLD = 0.02;
-var FGO_SCROLLBAR_ROI = {
-  track: { x: 1235, y: 84, w: 44, h: 520 },
-  topTip: { x: 1235, y: 84, w: 44, h: 34 },
-  bottomTip: { x: 1235, y: 550, w: 44, h: 54 }
-};
-function resolve(opts) {
-  return {
-    trackRoi: opts?.trackRoi ?? FGO_SCROLLBAR_ROI.track,
-    topTipRoi: opts?.topTipRoi ?? FGO_SCROLLBAR_ROI.topTip,
-    bottomTipRoi: opts?.bottomTipRoi ?? FGO_SCROLLBAR_ROI.bottomTip,
-    threshold: opts?.threshold ?? FGO_SCROLLBAR_THRESHOLD,
-    maxDrags: opts?.maxDrags ?? 4,
-    swipeMs: opts?.swipeMs ?? 500,
-    holdMs: opts?.holdMs ?? 120,
-    settleMs: opts?.settleMs ?? 500,
-    shouldContinue: opts?.shouldContinue
-  };
-}
-function isScrollbarAtTop(ctx, opts) {
-  const o = resolve(opts);
-  return ctx.match(FGO_SCROLLBAR_TOP_TEMPLATE, o.threshold, o.topTipRoi) !== null;
-}
-function isScrollbarAtBottom(ctx, opts) {
-  const o = resolve(opts);
-  return ctx.match(FGO_SCROLLBAR_BOTTOM_TEMPLATE, o.threshold, o.bottomTipRoi) !== null;
-}
-function findScrollbarThumb(ctx, opts, preferBottom = false) {
-  const o = resolve(opts);
-  const first = preferBottom ? FGO_SCROLLBAR_BOTTOM_TEMPLATE : FGO_SCROLLBAR_TOP_TEMPLATE;
-  const second = preferBottom ? FGO_SCROLLBAR_TOP_TEMPLATE : FGO_SCROLLBAR_BOTTOM_TEMPLATE;
-  return ctx.match(first, o.threshold, o.trackRoi) || ctx.match(second, o.threshold, o.trackRoi);
-}
-function scrollToTop(ctx, opts) {
-  const o = resolve(opts);
-  ctx.refresh();
-  if (o.shouldContinue && !o.shouldContinue())
-    return "left_page";
-  if (isScrollbarAtTop(ctx, o))
-    return "reached";
-  const targetY = o.topTipRoi.y / 720;
-  for (let i = 0;i < o.maxDrags; i++) {
-    if (ctx.cancelled())
-      throw new Error("flow cancelled");
-    const thumb = findScrollbarThumb(ctx, o, false);
-    if (!thumb) {
-      ctx.log("info", "未识别到 FGO 右侧滚动条滑块，回退内容滑动回顶");
-      return "fallback";
-    }
-    ctx.log("info", "识别到滚动条滑块 " + thumb.name + "=(" + thumb.x + "," + thumb.y + ") score=" + thumb.score.toFixed(4) + "，拖动回顶");
-    ctx.swipe(thumb.x / 1280, thumb.y / 720, thumb.x / 1280, targetY, o.swipeMs, o.holdMs);
-    ctx.sleep(o.settleMs);
-    ctx.refresh();
-    if (o.shouldContinue && !o.shouldContinue())
-      return "left_page";
-    if (isScrollbarAtTop(ctx, o))
-      return "reached";
-  }
-  return isScrollbarAtTop(ctx, o) ? "reached" : "fallback";
-}
-
 // games/fgo/flows/_shared/screen.ts
 var SCREEN_ROI = {
   mainMenu: { x: 1104, y: 613, w: 163, h: 63 },
@@ -434,6 +370,176 @@ function handleNetworkError(ctx, opts) {
   ctx.tapRoi(opts?.okRoi ?? SCREEN_ROI.networkOkCenter);
   ctx.sleep(opts?.waitMs ?? 2000);
   return true;
+}
+
+// games/fgo/flows/_shared/quest_list_select.ts
+var QUEST_LIST_TEMPLATE = "map/quest_enter";
+var QUEST_LIST_THRESHOLD = 0.04;
+var QUEST_LIST_ROI = { x: 600, y: 88, w: 640, h: 562 };
+var QUEST_LIST_VIEWPORT = QUEST_LIST_ROI;
+var QUEST_ROW = {
+  topOffset: 99,
+  bottomOffset: 42,
+  dedupeDy: 48,
+  stablePx: 12
+};
+function questRowBounds(centerY) {
+  return {
+    top: centerY - QUEST_ROW.topOffset,
+    bottom: centerY + QUEST_ROW.bottomOffset
+  };
+}
+function isCompleteVisibleQuestRow(hit, viewport = QUEST_LIST_VIEWPORT) {
+  const bounds = questRowBounds(hit.y);
+  return bounds.top >= viewport.y && bounds.bottom <= viewport.y + viewport.h && hit.x >= viewport.x && hit.x <= viewport.x + viewport.w;
+}
+function pickTopmostCompleteQuestRow(hits, viewport = QUEST_LIST_VIEWPORT) {
+  const complete = hits.filter((h) => isCompleteVisibleQuestRow(h, viewport));
+  if (complete.length === 0)
+    return null;
+  complete.sort((a, b) => a.y - b.y || a.score - b.score);
+  const rows = [];
+  for (const h of complete) {
+    const last = rows[rows.length - 1];
+    if (last && Math.abs(h.y - last.y) < QUEST_ROW.dedupeDy) {
+      if (h.score < last.score)
+        rows[rows.length - 1] = h;
+      continue;
+    }
+    rows.push(h);
+  }
+  return rows[0] ?? null;
+}
+function scanQuestList(ctx) {
+  try {
+    const hits = ctx.matchAll(QUEST_LIST_TEMPLATE, QUEST_LIST_THRESHOLD, QUEST_LIST_ROI, 16);
+    if (hits.length === 0)
+      return { status: "none", hit: null, total: 0 };
+    if (isMainInterface(ctx))
+      return { status: "none", hit: null, total: 0 };
+    const top = pickTopmostCompleteQuestRow(hits);
+    if (!top)
+      return { status: "clipped", hit: null, total: hits.length };
+    return { status: "ready", hit: top, total: hits.length };
+  } catch (err) {
+    return {
+      status: "error",
+      hit: null,
+      total: 0,
+      reason: err instanceof Error ? err.message : String(err)
+    };
+  }
+}
+function selectTopmostVisibleQuest(ctx, opts) {
+  const attempts = Math.max(1, Math.trunc(opts?.attempts ?? 3));
+  const intervalMs = Math.max(0, Math.trunc(opts?.intervalMs ?? 120));
+  let lastReady = null;
+  let lastStatus = "none";
+  let lastTotal = 0;
+  let lastReason;
+  for (let i = 0;i < attempts; i++) {
+    if (ctx.cancelled())
+      return { status: "cancelled", hit: null, total: lastTotal };
+    try {
+      ctx.refresh();
+    } catch (err) {
+      return {
+        status: "error",
+        hit: null,
+        total: 0,
+        reason: err instanceof Error ? err.message : String(err)
+      };
+    }
+    const scan = scanQuestList(ctx);
+    lastStatus = scan.status;
+    lastTotal = scan.total;
+    lastReason = scan.reason;
+    if (scan.status === "none")
+      return { status: "none", hit: null, total: 0 };
+    if (scan.status === "error") {
+      return { status: "error", hit: null, total: 0, reason: scan.reason };
+    }
+    if (scan.status === "ready" && scan.hit) {
+      if (lastReady && Math.abs(scan.hit.y - lastReady.y) <= QUEST_ROW.stablePx && Math.abs(scan.hit.x - lastReady.x) <= QUEST_ROW.stablePx) {
+        return { status: "selected", hit: scan.hit, total: scan.total };
+      }
+      lastReady = scan.hit;
+    } else {
+      lastReady = null;
+    }
+    if (i + 1 < attempts)
+      ctx.sleep(intervalMs);
+  }
+  if (lastStatus === "clipped")
+    return { status: "clipped", hit: null, total: lastTotal };
+  if (lastStatus === "error") {
+    return { status: "error", hit: null, total: 0, reason: lastReason };
+  }
+  return { status: "unstable", hit: null, total: lastTotal, reason: lastReason };
+}
+
+// games/fgo/flows/_shared/scrollbar.ts
+var FGO_SCROLLBAR_TOP_TEMPLATE = "scrollbar/thumb_top";
+var FGO_SCROLLBAR_BOTTOM_TEMPLATE = "scrollbar/thumb_bottom";
+var FGO_SCROLLBAR_THRESHOLD = 0.02;
+var FGO_SCROLLBAR_ROI = {
+  track: { x: 1235, y: 84, w: 44, h: 520 },
+  topTip: { x: 1235, y: 84, w: 44, h: 34 },
+  bottomTip: { x: 1235, y: 550, w: 44, h: 54 }
+};
+function resolve(opts) {
+  return {
+    trackRoi: opts?.trackRoi ?? FGO_SCROLLBAR_ROI.track,
+    topTipRoi: opts?.topTipRoi ?? FGO_SCROLLBAR_ROI.topTip,
+    bottomTipRoi: opts?.bottomTipRoi ?? FGO_SCROLLBAR_ROI.bottomTip,
+    threshold: opts?.threshold ?? FGO_SCROLLBAR_THRESHOLD,
+    maxDrags: opts?.maxDrags ?? 4,
+    swipeMs: opts?.swipeMs ?? 500,
+    holdMs: opts?.holdMs ?? 120,
+    settleMs: opts?.settleMs ?? 500,
+    shouldContinue: opts?.shouldContinue
+  };
+}
+function isScrollbarAtTop(ctx, opts) {
+  const o = resolve(opts);
+  return ctx.match(FGO_SCROLLBAR_TOP_TEMPLATE, o.threshold, o.topTipRoi) !== null;
+}
+function isScrollbarAtBottom(ctx, opts) {
+  const o = resolve(opts);
+  return ctx.match(FGO_SCROLLBAR_BOTTOM_TEMPLATE, o.threshold, o.bottomTipRoi) !== null;
+}
+function findScrollbarThumb(ctx, opts, preferBottom = false) {
+  const o = resolve(opts);
+  const first = preferBottom ? FGO_SCROLLBAR_BOTTOM_TEMPLATE : FGO_SCROLLBAR_TOP_TEMPLATE;
+  const second = preferBottom ? FGO_SCROLLBAR_TOP_TEMPLATE : FGO_SCROLLBAR_BOTTOM_TEMPLATE;
+  return ctx.match(first, o.threshold, o.trackRoi) || ctx.match(second, o.threshold, o.trackRoi);
+}
+function scrollToTop(ctx, opts) {
+  const o = resolve(opts);
+  ctx.refresh();
+  if (o.shouldContinue && !o.shouldContinue())
+    return "left_page";
+  if (isScrollbarAtTop(ctx, o))
+    return "reached";
+  const targetY = o.topTipRoi.y / 720;
+  for (let i = 0;i < o.maxDrags; i++) {
+    if (ctx.cancelled())
+      throw new Error("flow cancelled");
+    const thumb = findScrollbarThumb(ctx, o, false);
+    if (!thumb) {
+      ctx.log("info", "未识别到 FGO 右侧滚动条滑块，回退内容滑动回顶");
+      return "fallback";
+    }
+    ctx.log("info", "识别到滚动条滑块 " + thumb.name + "=(" + thumb.x + "," + thumb.y + ") score=" + thumb.score.toFixed(4) + "，拖动回顶");
+    ctx.swipe(thumb.x / 1280, thumb.y / 720, thumb.x / 1280, targetY, o.swipeMs, o.holdMs);
+    ctx.sleep(o.settleMs);
+    ctx.refresh();
+    if (o.shouldContinue && !o.shouldContinue())
+      return "left_page";
+    if (isScrollbarAtTop(ctx, o))
+      return "reached";
+  }
+  return isScrollbarAtTop(ctx, o) ? "reached" : "fallback";
 }
 
 // games/fgo/flows/_shared/special_nav.ts
@@ -782,7 +888,7 @@ function isQuestListVisible(ctx, part) {
   const iconPart = part === "4" || !part ? "3" : part;
   if (ctx.match(`map/${iconPart}`, NAV_TH.freeIcon, NAV_ROI.questFreeCol) !== null)
     return true;
-  return ctx.match("map/quest_enter", NAV_TH.questEnter, NAV_ROI.enterBtn) !== null;
+  return ctx.match("map/quest_enter", NAV_TH.questEnter, QUEST_LIST_ROI) !== null;
 }
 function median(values) {
   const sorted = [...values].sort((a, b) => a - b);
@@ -1153,7 +1259,6 @@ function navigateToQuest(ctx, opts) {
     ctx.log("warn", `map_nav: 点击地点 ${placeKey || atlasSpot?.name || ch} 后未识别到自由关卡列表，标记 unavailable`);
     return "unavailable";
   }
-  const enterHit = ctx.match("map/quest_enter", NAV_TH.questEnter, NAV_ROI.enterBtn);
   if (questName) {
     const lines = ctx.ocrLines(NAV_ROI.questListAp);
     const targetNorm = questName.replace(/\s+/g, "");
@@ -1178,24 +1283,39 @@ function navigateToQuest(ctx, opts) {
       h: Math.max(20, matchLine.h)
     });
     ctx.sleep(1500);
-  } else if (enterHit) {
+  } else {
+    const picked = selectTopmostVisibleQuest(ctx);
+    if (picked.status === "cancelled")
+      return "cancelled";
+    if (picked.status === "error") {
+      ctx.log("error", `map_nav: 关卡列表选关识别失败: ${picked.reason ?? "unknown"}，fail-closed`);
+      return "failed";
+    }
+    if (picked.status === "none") {
+      ctx.log("warn", "map_nav: 未识别到自由关卡进入按钮，标记 unavailable");
+      return "unavailable";
+    }
+    if (picked.status !== "selected") {
+      ctx.log("error", `map_nav: 关卡列表无完整可见行或布局未稳定 (status=${picked.status}, hits=${picked.total})，fail-closed（不滑动列表）`);
+      return "failed";
+    }
     if (expectedMaxAp !== undefined) {
       const lines = ctx.ocrLines(NAV_ROI.questListAp);
-      const ap = parseDisplayedAp(lines);
+      const row = questRowBounds(picked.hit.y);
+      const ap = parseDisplayedAp(lines, row.top);
       if (ap === null) {
-        ctx.log("error", "map_nav: 启用了 expectedMaxAp 但未能可靠读取画面 AP，fail-closed");
+        ctx.log("error", "map_nav: 启用了 expectedMaxAp 但未能可靠读取所选关卡 AP，fail-closed");
         return "failed";
       }
       if (ap > expectedMaxAp) {
-        ctx.log("error", `map_nav: 画面显示 AP=${ap} 超过上限 ${expectedMaxAp}，拒绝进本`);
+        ctx.log("error", `map_nav: 所选关卡显示 AP=${ap} 超过上限 ${expectedMaxAp}，拒绝进本`);
         return "failed";
       }
+      ctx.log("info", `map_nav: 最上方完整可见关卡 AP=${ap} <= ${expectedMaxAp}，点击进入`);
     }
-    ctx.tapHit(enterHit);
+    ctx.log("info", `map_nav: 关卡列表默认选择最上方完整可见关卡 @y=${picked.hit.y}（不滑动列表）`);
+    ctx.tapHit(picked.hit);
     ctx.sleep(1500);
-  } else {
-    ctx.log("warn", "map_nav: 未识别到自由关卡进入按钮，标记 unavailable");
-    return "unavailable";
   }
   const deadline = Date.now() + 8000;
   let retried = false;
@@ -1206,9 +1326,16 @@ function navigateToQuest(ctx, opts) {
     if (handleNetworkError(ctx))
       continue;
     if (!retried && Date.now() > deadline - 5500 && isQuestListVisible(ctx, part)) {
-      const again = ctx.match("map/quest_enter", NAV_TH.questEnter, NAV_ROI.enterBtn);
-      if (again && !questName) {
-        ctx.tapHit(again);
+      if (!questName) {
+        const again = selectTopmostVisibleQuest(ctx, { attempts: 2, intervalMs: 120 });
+        if (again.status === "selected" && again.hit) {
+          ctx.log("info", `map_nav: 复核点击最上方完整可见关卡 @y=${again.hit.y}`);
+          ctx.tapHit(again.hit);
+        } else if (again.status === "error") {
+          ctx.log("warn", `map_nav: 复核选关识别失败: ${again.reason ?? "unknown"}`);
+        }
+        retried = true;
+      } else {
         retried = true;
       }
     }

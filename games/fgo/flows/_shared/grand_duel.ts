@@ -332,12 +332,38 @@ function closeQuestPopup(ctx: FlowContext): void {
   }
 }
 
+/** 实机：AP 不足时点卡片会弹出「当前AP不足，无法开始该关卡」确认框（取消 / 回复AP），
+ *  不是正常的「取消 / 任务开始」弹窗，也不带树苗兑换面板模板；须识别后点取消，避免留弹窗或误点回复AP。 */
+function isApInsufficientConfirm(ctx: FlowContext): boolean {
+  if (ctx.match(GRAND_TMPL.popupEnter, GRAND_TH.ui, GRAND_ROI.popupEnter) !== null) return false;
+  const cancel =
+    ctx.match(GRAND_TMPL.popupCancel, GRAND_TH.ui, GRAND_ROI.popupCancel) ||
+    ctx.match(GRAND_TMPL.popupCancelText, 0.12, GRAND_ROI.popupCancel);
+  if (!cancel) return false;
+  // ctx.ocr(大 ROI) 可能只返回单段；AP 不足文案跨行，必须用 ocrLines 汇总。
+  const text = ctx
+    .ocrLines(GRAND_ROI.popup)
+    .map((ln) => ln.text)
+    .join("")
+    .replace(/\s+/g, "");
+  return (
+    text.indexOf("AP不足") >= 0 ||
+    text.indexOf("无法开始") >= 0 ||
+    text.indexOf("行动力不足") >= 0 ||
+    text.indexOf("回复AP") >= 0
+  );
+}
+
 /** 从冠位页面（含体力不足/礼装满/出击确认弹窗）安全退回主界面。 */
 export function returnFromGrandToMain(ctx: FlowContext, maxSteps = 5): boolean {
   for (let i = 0; i < maxSteps && !ctx.cancelled(); i++) {
     ctx.refresh();
     if (isApRecoveryOpen(ctx)) {
       closeApRecoveryPopup(ctx);
+      continue;
+    }
+    if (isApInsufficientConfirm(ctx)) {
+      closeQuestPopup(ctx);
       continue;
     }
     if (isCeStorageFull(ctx)) {
@@ -602,6 +628,11 @@ function openQuestPopup(
       if (isApRecoveryOpen(ctx)) {
         closeApRecoveryPopup(ctx);
         ctx.log("info", "grand_duel: AP 不足弹出「行动力恢复」，已安全关闭（不吃苹果/石头）");
+        return { ok: false, reason: "insufficient_ap", cardText: check.text, zeroPodCard: check.zeroPodCard };
+      }
+      if (isApInsufficientConfirm(ctx)) {
+        closeQuestPopup(ctx);
+        ctx.log("info", "grand_duel: 当前AP不足，已取消出击确认（不吃苹果/石头）");
         return { ok: false, reason: "insufficient_ap", cardText: check.text, zeroPodCard: check.zeroPodCard };
       }
       if (isCeStorageFull(ctx)) {

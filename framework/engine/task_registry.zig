@@ -26,6 +26,46 @@ pub const TaskEntry = struct {
     run: ?TaskRunFn = null,
 };
 
+/// 写单个任务定义 JSON 对象（不含前后逗号）；供引擎合并 native + flow 任务。
+pub fn writeEntry(w: *std.Io.Writer, def: api.TaskDef, phase: []const u8) !void {
+    try w.writeAll("{\"id\":\"");
+    try api.writeJsonStringContent(w, def.id);
+    try w.writeAll("\",\"name\":\"");
+    try api.writeJsonStringContent(w, def.name);
+    if (def.description.len > 0) {
+        try w.writeAll("\",\"description\":\"");
+        try api.writeJsonStringContent(w, def.description);
+    }
+    try w.writeAll("\",\"options\":[");
+    for (def.options, 0..) |*o, j| {
+        if (j > 0) try w.writeAll(",");
+        try writeOption(w, o);
+    }
+    try w.writeAll("]");
+    if (def.group.len > 0) {
+        try w.writeAll(",\"group\":\"");
+        try api.writeJsonStringContent(w, def.group);
+        try w.writeAll("\"");
+    }
+    const phase_out = if (def.phase.len > 0) def.phase else phase;
+    if (phase_out.len > 0) {
+        try w.writeAll(",\"phase\":\"");
+        try api.writeJsonStringContent(w, phase_out);
+        try w.writeAll("\"");
+    }
+    if (def.hint.len > 0) {
+        try w.writeAll(",\"hint\":\"");
+        try api.writeJsonStringContent(w, def.hint);
+        try w.writeAll("\"");
+    }
+    if (def.confirm_text.len > 0) {
+        try w.writeAll(",\"confirm_text\":\"");
+        try api.writeJsonStringContent(w, def.confirm_text);
+        try w.writeAll("\"");
+    }
+    try w.writeAll("}");
+}
+
 fn writeOption(w: *std.Io.Writer, o: *const api.OptionDef) !void {
     // 每个字段自己闭合，值永远带引号，末尾只由调用方补逗号/括号，避免引号错位。
     try w.writeAll("{\"key\":\"");
@@ -55,6 +95,24 @@ fn writeOption(w: *std.Io.Writer, o: *const api.OptionDef) !void {
         try api.writeJsonStringContent(w, o.help);
         try w.writeAll("\"");
     }
+    if (o.section.len > 0) {
+        try w.writeAll(",\"section\":\"");
+        try api.writeJsonStringContent(w, o.section);
+        try w.writeAll("\"");
+    }
+    if (o.advanced) {
+        try w.writeAll(",\"advanced\":true");
+    }
+    if (o.choice_titles.len > 0) {
+        try w.writeAll(",\"choice_titles\":[");
+        for (o.choice_titles, 0..) |c, i| {
+            if (i > 0) try w.writeAll(",");
+            try w.writeAll("\"");
+            try api.writeJsonStringContent(w, c);
+            try w.writeAll("\"");
+        }
+        try w.writeAll("]");
+    }
     try w.writeAll("}");
 }
 
@@ -63,26 +121,7 @@ pub fn writeAllJson(entries: []const TaskEntry, w: *std.Io.Writer) !void {
     try w.writeAll("[");
     for (entries, 0..) |*d, i| {
         if (i > 0) try w.writeAll(",");
-        try w.writeAll("{\"id\":\"");
-        try api.writeJsonStringContent(w, d.def.id);
-        try w.writeAll("\",\"name\":\"");
-        try api.writeJsonStringContent(w, d.def.name);
-        if (d.def.description.len > 0) {
-            try w.writeAll("\",\"description\":\"");
-            try api.writeJsonStringContent(w, d.def.description);
-        }
-        try w.writeAll("\",\"options\":[");
-        for (d.def.options, 0..) |*o, j| {
-            if (j > 0) try w.writeAll(",");
-            try writeOption(w, o);
-        }
-        try w.writeAll("]");
-        if (d.def.group.len > 0) {
-            try w.writeAll(",\"group\":\"");
-            try api.writeJsonStringContent(w, d.def.group);
-            try w.writeAll("\"");
-        }
-        try w.writeAll("}");
+        try writeEntry(w, d.def, d.phase);
     }
     try w.writeAll("]\n");
 }

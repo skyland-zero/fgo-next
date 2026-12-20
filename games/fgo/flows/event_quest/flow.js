@@ -85,9 +85,10 @@ function parsePurchaseRules(text) {
   const rules = [];
   const errors = [];
   const seen = {};
-  const parts = text.split(/[\s,，;；]+/).map((s) => s.trim()).filter((s) => s.length > 0);
+  const normalized = text.replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 65296 + 48));
+  const parts = normalized.split(/[\s,，;；]+/).map((s) => s.trim()).filter((s) => s.length > 0);
   for (const part of parts) {
-    const m = part.match(/^([A-Za-z0-9_\-]+)(?:[:=](\d+))?$/);
+    const m = part.match(/^([^\s,，;；:=：＝]+)(?:[:=：＝](\d+))?$/);
     if (!m) {
       errors.push(`非法条目: ${part}`);
       continue;

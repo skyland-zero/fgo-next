@@ -82,6 +82,11 @@ pub const OptionDef = struct {
     default: []const u8 = "",
     choices: []const []const u8 = &.{},
     help: []const u8 = "",
+    /// 可选 UI 元数据（追加字段，空/false 表示未提供）。
+    section: []const u8 = "",
+    advanced: bool = false,
+    /// 与 choices 一一对应的中文标题；缺省时由前端回退原值。
+    choice_titles: []const []const u8 = &.{},
 };
 
 pub const TaskDef = struct {
@@ -91,6 +96,10 @@ pub const TaskDef = struct {
     options: []const OptionDef = &.{},
     /// 分组（基础流程/战斗相关/日常行为/其他），附加字段，空=未分组。
     group: []const u8 = "",
+    /// 可选任务成熟度/阶段（如 骨架/待校准/已实机），追加字段。
+    phase: []const u8 = "",
+    hint: []const u8 = "",
+    confirm_text: []const u8 = "",
 };
 
 /// 通知渠道配置（kind 决定渠道实现，扩展字段由具体渠道解析）。

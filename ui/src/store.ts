@@ -20,6 +20,12 @@ import {
 import {
   buildMockScene,
   DEFAULT_ACCOUNT_PROFILE,
+  formatChoiceTitle,
+  formatOptionHelp,
+  formatOptionLabel,
+  formatTaskDescription,
+  formatTaskDisplayName,
+  formatTaskHint,
   GROUP_ORDER,
   MOCK_DEVICES,
   MOCK_TASKS,
@@ -40,6 +46,7 @@ import type {
   WsServerMessage,
 } from "./types";
 import { UiSocket, UiSocketCommandError, type UiSocketState } from "./ws";
+import { pushToast } from "./toast";
 
 export interface LogEntry {
   id: number;
@@ -50,7 +57,7 @@ export interface LogEntry {
   message: string;
 }
 
-export type NavPage = "home" | "task" | "formation";
+export type NavPage = "home" | "task" | "formation" | "settings";
 export type ColorSchemePref = "light" | "dark" | "system";
 export type TaskFilterMode = "all" | "ready";
 export type GroupFilterMode = "all" | "战斗相关" | "日常行为" | "基础流程" | "其他";
@@ -81,16 +88,41 @@ function buildDefaultCollapsedGroups(): Record<string, boolean> {
   return out;
 }
 
+function defaultsForTask(t: Pick<MockTaskMeta, "options">): Record<string, string> {
+  const opts: Record<string, string> = {};
+  for (const o of t.options ?? []) {
+    opts[o.key] = o.default ?? "";
+  }
+  return opts;
+}
+
 function buildDefaultOptsMap(): Record<string, Record<string, string>> {
   const map: Record<string, Record<string, string>> = {};
   for (const t of MOCK_TASKS) {
-    const opts: Record<string, string> = {};
-    for (const o of t.options ?? []) {
-      opts[o.key] = o.default ?? "";
-    }
-    map[t.id] = opts;
+    map[t.id] = defaultsForTask(t);
   }
   return map;
+}
+
+/** 用任务 schema 对齐选项缓存：新增选项补默认值、已删除选项清理，同时保留用户已有值。 */
+function syncTaskOptsWithDefs(taskList: MockTaskMeta[]): void {
+  const prev = taskOptsMap();
+  const next: Record<string, Record<string, string>> = {};
+  for (const t of taskList) {
+    const defaults = defaultsForTask(t);
+    const existing = prev[t.id] ?? {};
+    const merged: Record<string, string> = {};
+    for (const key of Object.keys(defaults)) {
+      merged[key] = Object.prototype.hasOwnProperty.call(existing, key)
+        ? existing[key]
+        : defaults[key];
+    }
+    next[t.id] = merged;
+  }
+  if (JSON.stringify(prev) !== JSON.stringify(next)) {
+    taskOptsMap.set(next);
+    saveOptsNow();
+  }
 }
 
 async function safeStorageGet(key: string): Promise<string | null> {
@@ -125,8 +157,8 @@ const DEFAULT_PREFS: PersistedPrefs = {
   colorScheme: "light",
   selectedTaskId: "farm",
   sidebarWidth: 154,
-  monitorWidth: 176,
-  previewHeight: 134,
+  monitorWidth: 296,
+  previewHeight: 194,
 };
 
 // ---------------------------------------------------------------------------
@@ -294,6 +326,142 @@ export const settingsOpen = signal<boolean>(false);
 export const devicePopoverOpen = signal<boolean>(false);
 export const compactTab = signal<"config" | "monitor">("config");
 export const taskProgressRatio = signal<number | null>(null);
+
+export interface RunMetrics {
+  startedAtMs: number | null;
+  finishedAtMs: number | null;
+  elapsedSec: number;
+  currentRun: number;
+  targetRuns: number;
+  defeatedCount: number;
+  taskName: string;
+  lastStage: string;
+  lastOutcome: string;
+}
+
+export const runMetrics = signal<RunMetrics>({
+  startedAtMs: null,
+  finishedAtMs: null,
+  elapsedSec: 0,
+  currentRun: 0,
+  targetRuns: 0,
+  defeatedCount: 0,
+  taskName: "",
+  lastStage: "",
+  lastOutcome: "",
+});
+
+let runClockTimer: ReturnType<typeof setInterval> | undefined;
+
+export function parseProgressPair(progress: string): { current: number; total: number } | null {
+  const m = progress.match(/^\s*(\d+)\s*\/\s*(\d+)\s*$/);
+  if (!m) return null;
+  const current = Number(m[1]);
+  const total = Number(m[2]);
+  if (!Number.isFinite(current) || !Number.isFinite(total) || total <= 0) return null;
+  return { current, total };
+}
+
+export function formatElapsed(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  const p = (n: number) => String(n).padStart(2, "0");
+  return h > 0 ? `${h}:${p(m)}:${p(r)}` : `${p(m)}:${p(r)}`;
+}
+
+function clearRunClock(): void {
+  if (runClockTimer !== undefined) {
+    clearInterval(runClockTimer);
+    runClockTimer = undefined;
+  }
+}
+
+function beginRunMetrics(taskName: string, targetRuns = 0): void {
+  clearRunClock();
+  const now = Date.now();
+  runMetrics.set({
+    startedAtMs: now,
+    finishedAtMs: null,
+    elapsedSec: 0,
+    currentRun: 0,
+    targetRuns,
+    defeatedCount: 0,
+    taskName,
+    lastStage: "启动中",
+    lastOutcome: "",
+  });
+  runClockTimer = setInterval(() => {
+    const start = runMetrics().startedAtMs;
+    if (start === null) return;
+    const elapsedSec = Math.max(0, Math.floor((Date.now() - start) / 1000));
+    runMetrics.update((prev) =>
+      prev.elapsedSec === elapsedSec ? prev : { ...prev, elapsedSec },
+    );
+  }, 1000);
+}
+
+function stopRunClock(outcome: string): void {
+  clearRunClock();
+  const now = Date.now();
+  runMetrics.update((prev) => ({
+    ...prev,
+    finishedAtMs: now,
+    elapsedSec:
+      prev.startedAtMs !== null
+        ? Math.max(prev.elapsedSec, Math.floor((now - prev.startedAtMs) / 1000))
+        : prev.elapsedSec,
+    lastOutcome: outcome,
+  }));
+}
+
+function ingestRunMetricsFromLog(message: string): void {
+  const summaryMatch = message.match(/完成\s*(\d+)\s*场，败北\s*(\d+)\s*场/);
+  if (summaryMatch) {
+    const done = Number(summaryMatch[1]);
+    const lost = Number(summaryMatch[2]);
+    if (Number.isFinite(done) && Number.isFinite(lost)) {
+      runMetrics.update((prev) => ({
+        ...prev,
+        currentRun: done,
+        defeatedCount: lost,
+      }));
+    }
+    return;
+  }
+  const pairMatch = message.match(/场次\s*(\d+)\s*\/\s*(\d+)/);
+  if (pairMatch) {
+    const cur = Number(pairMatch[1]);
+    const tot = Number(pairMatch[2]);
+    if (Number.isFinite(cur) && Number.isFinite(tot) && tot > 0) {
+      runMetrics.update((prev) => ({
+        ...prev,
+        currentRun: cur,
+        targetRuns: tot,
+      }));
+      taskProgressRatio.set(Math.min(1, cur / tot));
+    }
+    return;
+  }
+  const battleMatch = message.match(/第\s*(\d+)\s*场战斗/);
+  if (battleMatch) {
+    const n = Number(battleMatch[1]);
+    if (Number.isFinite(n) && n > 0) {
+      runMetrics.update((prev) => ({
+        ...prev,
+        currentRun: Math.max(prev.currentRun, n),
+      }));
+    }
+    return;
+  }
+  if (message.includes("本场败北")) {
+    runMetrics.update((prev) => ({
+      ...prev,
+      defeatedCount: prev.defeatedCount + 1,
+    }));
+  }
+}
 
 // ---------------------------------------------------------------------------
 // WebSocket 主通道（真实模式；失败保留 Mock，命令失败回退 REST）
@@ -591,16 +759,40 @@ let prevRealTaskName = "";
 
 function applyRealStatus(incoming: Status | undefined): void {
   if (!incoming || typeof incoming !== "object") return;
-  // 真实任务结束沿（task_id 由有到无）计入今日挂机与上次任务小结。
+  // 真实任务起止沿：驱动运行计时、场次统计、今日挂机与上次任务小结。
   if (incoming.task_id) {
+    const starting = !prevRealTaskId || prevRealTaskId !== incoming.task_id;
     prevRealTaskId = incoming.task_id;
     prevRealTaskName = incoming.task_name || incoming.task_id;
+    if (starting) {
+      const curMetrics = runMetrics();
+      const alreadyStarted = curMetrics.startedAtMs !== null && curMetrics.finishedAtMs === null;
+      if (!alreadyStarted) {
+        beginRunMetrics(prevRealTaskName, 0);
+      }
+    }
+    const parsed = parseProgressPair(incoming.progress || "");
+    if (parsed) {
+      taskProgressRatio.set(Math.min(1, parsed.current / parsed.total));
+      runMetrics.update((prev) => ({
+        ...prev,
+        currentRun: parsed.current,
+        targetRuns: parsed.total,
+        lastStage: incoming.stage || prev.lastStage,
+      }));
+    } else if (incoming.stage) {
+      runMetrics.update((prev) => ({
+        ...prev,
+        lastStage: incoming.stage,
+      }));
+    }
   } else if (prevRealTaskId) {
     const wasName = prevRealTaskName;
     prevRealTaskId = "";
     prevRealTaskName = "";
     todayRuns.update((n) => n + 1);
     const stopped = (incoming.stage || "").includes("停止");
+    stopRunClock(stopped ? "已停止" : "已完成");
     lastTaskSummary.set(`上次：${wasName} · ${stopped ? "已停止" : "已完成"}`);
     refreshCatalogOwned();
   }
@@ -616,15 +808,27 @@ function mergeRealTasks(remote: TaskDef[]): void {
     return {
       ...(local ?? {}),
       ...r,
-      options: r.options ?? local?.options,
+      name: formatTaskDisplayName(r.id, r.name || local?.name || r.id),
+      description: formatTaskDescription(r.id, r.description ?? local?.description),
+      options: (r.options ?? local?.options)?.map((o) => ({
+        ...o,
+        label: formatOptionLabel(o.key, o.label),
+        help: formatOptionHelp(o.help),
+        choice_titles: o.choice_titles?.map(formatChoiceTitle),
+      })),
       implemented: local?.implemented ?? true,
-      phase: local?.phase ?? "服务端",
+      phase: r.phase || local?.phase || "done",
       pinned: local?.pinned,
-      hint: local?.hint,
-      confirmText: local?.confirmText,
+      hint: formatTaskHint(r.id, r.hint || local?.hint) || undefined,
+      confirmText: r.confirm_text || local?.confirmText,
     };
   });
   tasks.set(next);
+  if (next.length > 0 && !next.some((t) => t.id === selectedTaskId())) {
+    selectedTaskId.set(next[0].id);
+    savePrefsNow();
+  }
+  syncTaskOptsWithDefs(next);
 }
 
 function appendServerLog(
@@ -665,6 +869,7 @@ function applyRealEvent(msg: WsEventMessage): void {
     return;
   }
   if (kind === "log") {
+    if (isRunning() && data?.message) ingestRunMetricsFromLog(data.message);
     appendServerLog(data, "info", msg.seq);
     return;
   }
@@ -803,6 +1008,7 @@ const BACKEND_EXE =
   process.env.AUTOMATION_BACKEND_EXE || "D:\\Coding\\fgo-next\\zig-out\\bin\\automation-server.exe";
 const BACKEND_REPO_ROOT = process.env.AUTOMATION_REPO_ROOT || "D:\\Coding\\fgo-next";
 const BACKEND_GAME_DIR = process.env.AUTOMATION_GAME_DIR || "games/fgo";
+const FORCE_MOCK_MODE = /^(1|true|yes)$/i.test((process.env.AUTOMATION_MOCK || "").trim());
 
 let backendSpawnAttempted = false;
 let backendChild: ChildProcess | null = null;
@@ -840,7 +1046,7 @@ function alignBackendPort(line: string): void {
 
 /** 探测后端不可达时拉起 automation-server（仅桌面运行时、仅尝试一次）。 */
 export function ensureBackendSpawned(): void {
-  if (!desktopAvailable || backendSpawnAttempted) return;
+  if (!desktopAvailable || backendSpawnAttempted || FORCE_MOCK_MODE) return;
   backendSpawnAttempted = true;
   void (async () => {
     if (await probeBackendReachable()) {
@@ -924,6 +1130,12 @@ export function probeAp(): void {
 export function initBackendConnection(): void {
   if (backendInitStarted) return;
   backendInitStarted = true;
+  if (FORCE_MOCK_MODE) {
+    wsConnectionState.set("idle");
+    wsLastError.set("");
+    appendLog("info", "已以 Mock 模式启动（AUTOMATION_MOCK=1，不连接或拉起后端）");
+    return;
+  }
   ensureBackendSpawned();
   void refreshRealData();
   const sock = new UiSocket(backendBaseUrl(), backendToken());
@@ -1092,9 +1304,10 @@ export const isPreviewRunning = computed<boolean>(
   () => status().task_id === "preview",
 );
 
-export const currentTaskOpts = computed<Record<string, string>>(
-  () => taskOptsMap()[selectedTaskId()] ?? {},
-);
+export const currentTaskOpts = computed<Record<string, string>>(() => {
+  const tid = currentTask()?.id ?? selectedTaskId();
+  return taskOptsMap()[tid] ?? {};
+});
 
 // ---------------------------------------------------------------------------
 // 内部定时器与持久化
@@ -1154,10 +1367,10 @@ export async function hydratePersistedState(): Promise<void> {
       if (typeof p.sidebarWidth === "number" && p.sidebarWidth >= 132 && p.sidebarWidth <= 260) {
         sidebarWidth.set(p.sidebarWidth);
       }
-      if (typeof p.monitorWidth === "number" && p.monitorWidth >= 160 && p.monitorWidth <= 420) {
+      if (typeof p.monitorWidth === "number" && p.monitorWidth >= 240 && p.monitorWidth <= 440) {
         monitorWidth.set(p.monitorWidth);
       }
-      if (typeof p.previewHeight === "number" && p.previewHeight >= 116 && p.previewHeight <= 320) {
+      if (typeof p.previewHeight === "number" && p.previewHeight >= 150 && p.previewHeight <= 420) {
         previewHeight.set(p.previewHeight);
       }
     } catch {
@@ -1169,9 +1382,15 @@ export async function hydratePersistedState(): Promise<void> {
       const saved = JSON.parse(rawOpts) as Record<string, Record<string, string>>;
       const merged = buildDefaultOptsMap();
       for (const tid of Object.keys(merged)) {
-        if (saved[tid] && typeof saved[tid] === "object") {
-          merged[tid] = { ...merged[tid], ...saved[tid] };
+        const prev = saved[tid];
+        if (!prev || typeof prev !== "object") continue;
+        const next = { ...merged[tid] };
+        for (const key of Object.keys(next)) {
+          if (Object.prototype.hasOwnProperty.call(prev, key)) {
+            next[key] = prev[key];
+          }
         }
+        merged[tid] = next;
       }
       taskOptsMap.set(merged);
     } catch {
@@ -1251,6 +1470,7 @@ export function applyServerLogBatch(items: unknown[]): void {
 export function clearLogs(): void {
   logs.set([]);
   appendLog("info", "日志已清空");
+  pushToast("日志已清空", "info", { id: "logs-clear" });
 }
 
 export async function copyLogsToClipboard(): Promise<void> {
@@ -1259,8 +1479,10 @@ export async function copyLogsToClipboard(): Promise<void> {
   try {
     await Clipboard.write({ text: text || "(空)" });
     appendLog("info", `已复制 ${list.length} 条日志到剪贴板`);
+    pushToast(`已复制 ${list.length} 条日志`, "ok", { id: "clipboard" });
   } catch (e) {
     appendLog("warn", `剪贴板不可用（Mock 环境）: ${String(e)}`);
+    pushToast("剪贴板不可用", "warn", { id: "clipboard" });
   }
 }
 
@@ -1297,8 +1519,14 @@ export function selectFormation(): void {
   selectPage("formation");
 }
 
+export function selectSettings(): void {
+  selectPage("settings");
+}
+
 export function selectTask(id: string): void {
-  selectedTaskId.set(id);
+  const list = tasks();
+  const tid = list.some((t) => t.id === id) ? id : (list[0]?.id ?? id);
+  selectedTaskId.set(tid);
   activePage.set("task");
   savePrefsNow();
 }
@@ -1311,19 +1539,23 @@ export function updateAccountProfile(next: Partial<AccountProfile>): void {
   saveProfileNow();
   const cur = accountProfile();
   appendLog("info", `已更新御主资料：${cur.masterName} (Lv.${cur.level})`);
+  pushToast(`已更新御主资料：${cur.masterName}`, "ok", { id: "profile" });
 }
 
 export async function copyUidToClipboard(): Promise<void> {
   const uid = accountProfile().uid.trim();
   if (!uid) {
     appendLog("warn", "当前未填写 UID");
+    pushToast("当前未填写 UID", "warn", { id: "clipboard" });
     return;
   }
   try {
     await Clipboard.write({ text: uid });
     appendLog("info", `已复制 UID：${uid}`);
+    pushToast(`已复制 UID：${uid}`, "ok", { id: "clipboard" });
   } catch (e) {
     appendLog("warn", `剪贴板不可用（Mock 环境）: ${String(e)}`);
+    pushToast("剪贴板不可用", "warn", { id: "clipboard" });
   }
 }
 
@@ -1358,6 +1590,7 @@ export function resetTaskOptions(taskId: string): void {
   }));
   saveOptsNow();
   appendLog("info", `已恢复「${def.name}」默认参数`);
+  pushToast(`已恢复「${def.name}」默认参数`, "ok", { id: "task-opts" });
 }
 
 export function resetAllCache(): void {
@@ -1375,6 +1608,7 @@ export function resetAllCache(): void {
   saveProfileNow();
   savePrefsNow();
   appendLog("info", "已重置所有本地缓存与窗口布局比例");
+  pushToast("已重置本地缓存与布局比例", "ok", { id: "cache-reset" });
   reconnectBackend();
 }
 
@@ -1402,6 +1636,7 @@ async function connectDeviceReal(serial: string): Promise<void> {
     wsLastError.set("");
     devicePopoverOpen.set(false);
     appendLog("info", `已请求连接设备 ${serial || "(自动选择)"}`);
+    pushToast(`已请求连接 ${serial || "(自动选择)"}`, "info", { id: "device" });
     try {
       const list = await apiFetchDevices(backendBaseUrl(), backendToken() || undefined);
       if (Array.isArray(list) && list.length > 0) devices.set(list);
@@ -1411,6 +1646,7 @@ async function connectDeviceReal(serial: string): Promise<void> {
   } catch (err) {
     wsLastError.set(errText(err));
     appendLog("error", `连接设备失败：${errText(err)}`);
+    pushToast(`连接设备失败：${errText(err)}`, "error", { id: "device" });
   }
 }
 
@@ -1427,6 +1663,7 @@ export function connectDevice(serial: string): void {
 
   if (!target) {
     appendLog("error", `连接失败：未找到设备 ${serial || "(自动选择)"}`);
+    pushToast(`未找到设备 ${serial || "(自动选择)"}`, "error", { id: "device" });
     return;
   }
   if (target.state === "unauthorized") {
@@ -1434,10 +1671,12 @@ export function connectDevice(serial: string): void {
       "error",
       `设备 ${target.serial} 未授权 (unauthorized)，请在手机屏幕点「允许 USB 调试」后重试`,
     );
+    pushToast(`设备 ${target.serial} 未授权，请允许 USB 调试`, "warn", { id: "device" });
     return;
   }
   if (target.state === "offline") {
     appendLog("error", `设备 ${target.serial} 离线 (offline)，请检查数据线或无线调试`);
+    pushToast(`设备 ${target.serial} 离线`, "error", { id: "device" });
     return;
   }
 
@@ -1454,6 +1693,7 @@ export function connectDevice(serial: string): void {
     "info",
     `已连接设备 ${target.serial}（${target.kind === "mumu" ? "MuMu 高速通道" : "ADB 通道"}）`,
   );
+  pushToast(`已连接 ${target.serial}`, "ok", { id: "device" });
 }
 
 export function captureFrame(withLog = true): void {
@@ -1499,11 +1739,13 @@ export function captureFrame(withLog = true): void {
           } catch (restErr) {
             wsLastError.set(errText(restErr));
             appendLog("warn", `抓帧失败：${errText(restErr)}`);
+            pushToast(`抓帧失败：${errText(restErr)}`, "warn", { id: "capture" });
             return;
           }
         }
         wsLastError.set(errText(err));
         appendLog("warn", `抓帧失败：${errText(err)}`);
+        pushToast(`抓帧失败：${errText(err)}`, "warn", { id: "capture" });
       }
     })();
     return;
@@ -1516,6 +1758,7 @@ export function captureFrame(withLog = true): void {
   );
   if (withLog) {
     appendLog("info", `已抓帧刷新预览（seq=${nextSeq}）`);
+    pushToast(`已抓帧刷新预览（#${nextSeq}）`, "info", { id: "capture", timeout: 1600 });
   }
 }
 
@@ -1537,20 +1780,22 @@ export function reloadTemplates(): void {
             : typeof obj?.count === "number"
               ? obj.count
               : null;
-        appendLog(
-          "info",
+        const msg =
           count !== null
             ? `模板热重载完成：重数 ${count} 个模板文件`
-            : "模板热重载完成",
-        );
+            : "模板热重载完成";
+        appendLog("info", msg);
+        pushToast(msg, "ok", { id: "reload-templates" });
       } catch (err) {
         wsLastError.set(errText(err));
         appendLog("error", `模板热重载失败：${errText(err)}`);
+        pushToast(`模板热重载失败：${errText(err)}`, "error", { id: "reload-templates" });
       }
     })();
     return;
   }
   appendLog("info", "模板热重载完成：清空缓存并重数 3813 个模板文件（Mock）");
+  pushToast("模板热重载完成（3813 个）", "ok", { id: "reload-templates" });
 }
 
 function clearRunnerTimer(): void {
@@ -1575,6 +1820,7 @@ export function stopTask(reason = "已请求停止任务"): void {
       updated_at: nowTimeStr(),
     }));
     taskProgressRatio.set(null);
+    stopRunClock("已停止");
     mockScene.set(buildMockScene("idle", "已停止", 0, shotSeq()));
     lastTaskSummary.set(`上次：${prevName} · 已停止`);
     appendLog("info", `${reason}：${prevName} 结束`);
@@ -1587,6 +1833,7 @@ export function stopTask(reason = "已请求停止任务"): void {
       } catch (err) {
         wsLastError.set(errText(err));
         appendLog("error", `停止任务失败：${errText(err)}`);
+      pushToast(`停止失败：${errText(err)}`, "error", { id: "task-error" });
       }
     })();
     return;
@@ -1603,6 +1850,7 @@ export function stopTask(reason = "已请求停止任务"): void {
     updated_at: nowTimeStr(),
   }));
   taskProgressRatio.set(null);
+  stopRunClock("已停止");
   mockScene.set(buildMockScene("idle", "已停止", 0, shotSeq()));
   lastTaskSummary.set(`上次：${prevName} · 已停止`);
   appendLog("info", `${reason}：${prevName} 结束`);
@@ -1614,12 +1862,13 @@ function finishTaskClean(taskName: string, detail: string): void {
     ...s,
     task_id: "",
     task_name: "",
-    stage: "已停止",
+    stage: "已完成",
     turn: 0,
     progress: "",
     updated_at: nowTimeStr(),
   }));
   taskProgressRatio.set(null);
+  stopRunClock("已完成");
   mockScene.set(buildMockScene("idle", "待命", 0, shotSeq()));
   if (taskName === "自动刷本") {
     todayRuns.update((n) => n + 1);
@@ -1636,7 +1885,9 @@ export async function startTask(taskIdOverride?: string): Promise<void> {
   if (!def) return;
 
   if (isRunning()) {
-    appendLog("warn", `当前正在执行「${status().task_name}」，请先停止后再启动新任务`);
+    const msg = `当前正在执行「${status().task_name}」，请先停止后再启动新任务`;
+    appendLog("warn", msg);
+    pushToast(msg, "warn", { id: "task-busy" });
     return;
   }
 
@@ -1645,12 +1896,54 @@ export async function startTask(taskIdOverride?: string): Promise<void> {
     connectDevice("");
   }
 
-  const opts = taskOptsMap()[tid] ?? {};
-  // 对高影响 / 消耗有偿资源任务弹原生 AlertDialog 确认。
-  let confirmMsg = def.confirmText;
-  if (tid === "daily" && opts.paid === "true") {
-    confirmMsg = "「一键日常」已开启「每日1石」，将会消耗 1 个有偿圣晶石，确认执行？";
+  const stored = taskOptsMap()[tid] ?? {};
+  const defaults = defaultsForTask(def);
+  const opts: Record<string, string> = {};
+  for (const key of Object.keys(defaults)) {
+    opts[key] = stored[key] ?? defaults[key];
   }
+  for (const key of Object.keys(stored)) {
+    if (!(key in opts)) opts[key] = stored[key];
+  }
+  // 对高影响 / 消耗资源任务弹原生 AlertDialog 确认（任务级 + 选项动态风险）。
+  const riskMsgs: string[] = [];
+  const val = (k: string) => opts[k] ?? "";
+  const dryOpt = def.options?.find((o) => o.key === "dry_run");
+  if (dryOpt?.default === "true" && val("dry_run") === "false") {
+    riskMsgs.push(`已关闭「${dryOpt.label}」：将实际执行资源/道具操作（骨架阶段仍可能因缺模板 fail-closed）。`);
+  }
+  if (val("paid_story") === "true") {
+    riskMsgs.push("将消耗 1 个有偿圣晶石进行每日 1 石单抽。");
+  }
+  if (val("confirm_paid_fp") === "true") {
+    riskMsgs.push("将允许消耗友情点进行付费友情召唤补给。");
+  }
+  if (val("confirm_tickets") === "true") {
+    riskMsgs.push("将消耗呼符抽取当前卡池。");
+  }
+  if (val("confirm_burn") === "true") {
+    riskMsgs.push("将允许执行灵基变还（白名单外与锁定资产仍硬性保留）。");
+  }
+  if (tid === "flow:prism_shop" && val("dry_run") === "false") {
+    riskMsgs.push("魔力棱镜商店将按白名单实际购买（非 dry_run）：余额、库存、价格或预算不明时会停手。");
+  }
+  if (
+    tid === "flow:event_quest" &&
+    (val("claim_event_shop") === "true" || val("shop_dry_run") === "false")
+  ) {
+    riskMsgs.push("活动商店白名单兑换已启用/关闭 dry_run：将按预算与保留余额消耗活动货币。");
+  }
+  if (
+    tid === "flow:bond_cycle" &&
+    val("bond_action") === "dreamfire" &&
+    val("bond_servants").trim() !== ""
+  ) {
+    riskMsgs.push("满羁绊时将对白名单从者消耗梦火续上限（资格/库存不明一律 fail-closed）。");
+  }
+  const confirmParts = [def.confirmText, ...riskMsgs].filter(
+    (v): v is string => typeof v === "string" && v.trim() !== "",
+  );
+  const confirmMsg = confirmParts.length > 0 ? Array.from(new Set(confirmParts)).join("\n") : undefined;
   if (confirmMsg) {
     try {
       const res = await AlertDialog.show({
@@ -1663,6 +1956,7 @@ export async function startTask(taskIdOverride?: string): Promise<void> {
       });
       if (res.action !== "ok") {
         appendLog("info", `已取消启动「${def.name}」`);
+        pushToast(`已取消启动「${def.name}」`, "info", { id: "task-cancel" });
         return;
       }
     } catch {
@@ -1675,7 +1969,10 @@ export async function startTask(taskIdOverride?: string): Promise<void> {
   }
 
   if (backendMode() === "real") {
+    const targetRuns = tid === "farm" ? Math.max(0, Number(opts.times || "0") || 0) : 0;
     taskProgressRatio.set(null);
+    beginRunMetrics(def.name, targetRuns);
+    if (tid !== "preview") compactTab.set("monitor");
     status.update((s) => ({
       ...s,
       task_id: def.id,
@@ -1694,6 +1991,8 @@ export async function startTask(taskIdOverride?: string): Promise<void> {
     } catch (err) {
       wsLastError.set(errText(err));
       appendLog("error", `启动任务失败：${errText(err)}`);
+      pushToast(`启动失败：${errText(err)}`, "error", { id: "task-error" });
+      stopRunClock("启动失败");
       status.update((s) =>
         s.task_id === def.id
           ? {
@@ -1711,6 +2010,10 @@ export async function startTask(taskIdOverride?: string): Promise<void> {
     return;
   }
 
+  const targetRuns =
+    tid === "farm" ? Math.max(1, Number(opts.times || "1") || 1) : 0;
+  beginRunMetrics(def.name, targetRuns);
+  if (tid !== "preview") compactTab.set("monitor");
   status.update((s) => ({
     ...s,
     task_id: def.id,
@@ -1787,6 +2090,12 @@ export async function startTask(taskIdOverride?: string): Promise<void> {
       const nextSeq = shotSeq() + 1;
       shotSeq.set(nextSeq);
       taskProgressRatio.set(Math.min(1, step / totalSteps));
+      runMetrics.update((prev) => ({
+        ...prev,
+        currentRun: battleIdx,
+        targetRuns: totalTimes,
+        lastStage: nextStage,
+      }));
       status.update((s) => ({
         ...s,
         stage: nextStage,
@@ -1827,6 +2136,12 @@ export async function startTask(taskIdOverride?: string): Promise<void> {
     const nextSeq = shotSeq() + 1;
     shotSeq.set(nextSeq);
     taskProgressRatio.set((idx + 1) / steps.length);
+    runMetrics.update((prev) => ({
+      ...prev,
+      currentRun: idx + 1,
+      targetRuns: steps.length,
+      lastStage: stText,
+    }));
     status.update((s) => ({
       ...s,
       stage: stText,

@@ -1668,6 +1668,13 @@ function planEmberRefill(input) {
 
 // games/fgo/flows/_shared/ember_farm.ts
 var EMBER_DIFFICULTIES = ["extreme", "super", "senior", "intermediate", "beginner"];
+var EMBER_DIFFICULTY_AP = {
+  extreme: 40,
+  super: 40,
+  senior: 30,
+  intermediate: 20,
+  beginner: 10
+};
 function parseEmberFarmOptions(raw) {
   return {
     difficulty: asEnum(raw.ember_difficulty, EMBER_DIFFICULTIES, "extreme"),
@@ -1731,7 +1738,7 @@ function runEmberFarm(ctx, opts, apNow = null) {
   }
   const plan = planEmberRefill({
     ap: apNow,
-    battleApCost: 40,
+    battleApCost: EMBER_DIFFICULTY_AP[opts.difficulty],
     applesLeft: opts.apples,
     maxRuns: opts.runsPerRefill,
     maxApBudget: opts.maxApBudget,

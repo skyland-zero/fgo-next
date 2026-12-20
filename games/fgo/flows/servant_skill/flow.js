@@ -283,9 +283,9 @@ function navigateToSkillLike(ctx, kind) {
         continue;
       }
       if (kind === "append")
-        ctx.swipe(950, 520, 950, 240, 800);
+        ctx.swipe(950 / 1280, 520 / 720, 950 / 1280, 240 / 720, 800);
       else
-        ctx.swipe(950, 240, 950, 520, 800);
+        ctx.swipe(950 / 1280, 240 / 720, 950 / 1280, 520 / 720, 800);
       ctx.sleep(600);
       continue;
     }
@@ -345,7 +345,7 @@ function selectServant(ctx, servantId, name, kind, expBonus) {
     return false;
   }
   for (let i = 0;i < 8 && !ctx.cancelled(); i++) {
-    ctx.swipe(600, 200, 600, 560, 800);
+    ctx.swipe(600 / 1280, 200 / 720, 600 / 1280, 560 / 720, 800);
     ctx.sleep(350);
   }
   const banned = [];
@@ -383,7 +383,7 @@ function selectServant(ctx, servantId, name, kind, expBonus) {
       }
       expPhase = 0;
     }
-    ctx.swipe(600, 560, 600, 200, 800);
+    ctx.swipe(600 / 1280, 560 / 720, 600 / 1280, 200 / 720, 800);
     ctx.sleep(400);
   }
   ctx.log("error", "列表翻页 80 轮仍未定位到目标从者，停机保留现场");

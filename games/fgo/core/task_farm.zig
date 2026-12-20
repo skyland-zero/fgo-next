@@ -22,6 +22,7 @@ const support_mod = @import("support.zig");
 const strategy_types = @import("strategy_types.zig");
 const strategy_runtime = @import("strategy_runtime.zig");
 const formation_mod = @import("formation.zig");
+const quest_list = @import("quest_list.zig");
 
 /// 战斗/关卡核心选项（历史非战斗跨任务字段已随 TS 迁移清理）。
 pub const FarmOptions = struct {
@@ -487,21 +488,64 @@ pub fn run(ctx: *context.Context, opts_in: FarmOptions, progress: Progress) void
                 entered = true;
                 break;
             }
-            if (detect.isMainInterface()) {
-                if (opts.times > 0 and battles_done >= opts.times) {
-                    ctx.log("info", "刷本完成（次数达成）");
-                    break :outer;
+            // 自由关卡列表：默认选当前可视最上方完整可见行（绝不滑动列表）。
+            // 必须在 isMainInterface 之前处理：列表页右下同样有「菜单」，旧逻辑会误点固定开始位。
+            var entered_via_quest_list = false;
+            if (!detect.isBattleContinue() and !detect.isBattleFormation() and
+                !detect.isTurnBegin() and !detect.isSkillCastFailed() and
+                !detect.isAddFriend() and !detect.isSpecialDropSuspended())
+            {
+                switch (quest_list.selectStable(ctx)) {
+                    .selected => |row| {
+                        if (opts.times > 0 and battles_done >= opts.times) {
+                            ctx.log("info", "刷本完成（次数达成）");
+                            break :outer;
+                        }
+                        ctx.logf("info", "关卡列表选最上方完整可见关卡 y={d}（score={d:.4}，不滑动列表）", .{ row.y, row.score });
+                        keys.tapCenter(ctx, .{ .x = row.x, .y = row.y, .w = 1, .h = 1 });
+                        _ = ctx.sleepMs(1200);
+                        _ = refreshOrLog(ctx);
+                        entered_via_quest_list = true;
+                    },
+                    .none => {},
+                    .cancelled => break :outer,
+                    .no_visible_row => |hits| {
+                        ctx.logf("error", "关卡列表命中 {d} 行但无完整可见关卡，停机保留现场（不滑动列表）", .{hits});
+                        break :outer;
+                    },
+                    .unstable => |hits| {
+                        ctx.logf("error", "关卡列表 {d} 行布局连续帧不稳定，停机保留现场（不滑动列表）", .{hits});
+                        break :outer;
+                    },
+                    .unavailable => {
+                        ctx.log("error", "关卡列表识别不可用（map/quest_enter 模板缺失或 OpenCV matchAll 不可用），fail-closed");
+                        break :outer;
+                    },
                 }
-                keys.tapCenter(ctx, keys.mainStartRect());
-                _ = ctx.sleepMs(500);
-                _ = refreshOrLog(ctx);
-                if (detect.isBattleContinue()) {
-                    keys.tapCenter(ctx, keys.continueRect());
-                    _ = ctx.sleepMs(220);
-                } else if (detect.isSkillCastFailed()) {
-                    keys.tapCenter(ctx, keys.cancelRect());
-                    ctx.log("warn", "体力罐不足，停止刷本");
-                    break :outer;
+            }
+            if (entered_via_quest_list or detect.isMainInterface()) {
+                if (entered_via_quest_list) {
+                    if (detect.isSkillCastFailed()) {
+                        keys.tapCenter(ctx, keys.cancelRect());
+                        ctx.log("warn", "体力罐不足，停止刷本");
+                        break :outer;
+                    }
+                } else {
+                    if (opts.times > 0 and battles_done >= opts.times) {
+                        ctx.log("info", "刷本完成（次数达成）");
+                        break :outer;
+                    }
+                    keys.tapCenter(ctx, keys.mainStartRect());
+                    _ = ctx.sleepMs(500);
+                    _ = refreshOrLog(ctx);
+                    if (detect.isBattleContinue()) {
+                        keys.tapCenter(ctx, keys.continueRect());
+                        _ = ctx.sleepMs(220);
+                    } else if (detect.isSkillCastFailed()) {
+                        keys.tapCenter(ctx, keys.cancelRect());
+                        ctx.log("warn", "体力罐不足，停止刷本");
+                        break :outer;
+                    }
                 }
                 if (detect.isApEmpty() and !eatApple(ctx, &apples_left, opts.apple_kind)) {
                     ctx.log("info", "AP 不足且无苹果，停止刷本");

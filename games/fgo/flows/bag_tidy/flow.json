@@ -7,19 +7,26 @@
       "key": "dry_run",
       "label": "仅生成计划不点击变还（安全默认）",
       "type": "bool",
-      "default": "true"
+      "default": "true",
+      "help": "仅生成 cleanup_plan.json 规划文件，不执行任何灵基变还/宝具强化；当前仅开放 dry_run=true。",
+      "section": "规划与安全"
     },
     {
       "key": "confirm_burn",
       "label": "显式确认允许执行变还（待标定，当前拒绝）",
       "type": "bool",
-      "default": "false"
+      "default": "false",
+      "help": "显式确认允许执行灵基变还；待实机标定，当前实现仍拒绝执行。",
+      "section": "规划与安全"
     },
     {
       "key": "max_per_run",
       "label": "覆盖单批最多变还数量（0=不覆盖策略值）",
       "type": "number",
-      "default": "0"
+      "default": "0",
+      "help": "覆盖单批最多变还数量；0 表示不覆盖策略默认值。",
+      "section": "规划与安全",
+      "advanced": true
     }
   ],
   "capabilities": {
@@ -37,5 +44,7 @@
       "max_run_ms": 60000,
       "checkpoint_bytes": 4096
     }
-  }
+  },
+  "phase": "待校准",
+  "hint": "严格白名单规划；当前仅开放 dry_run=true 只读规划，变还 execute 待实机标定后开放。"
 }

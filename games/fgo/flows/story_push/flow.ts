@@ -217,7 +217,7 @@ const flow: FlowModule = {
       }
       if (dec.kind === "scroll_down") {
         visited.push(scrollSignature(view));
-        ctx.swipe(920, 500, 920, 170, 450);
+        ctx.swipe(920 / 1280, 500 / 720, 920 / 1280, 170 / 720, 450);
         ctx.sleep(750);
         continue;
       }

@@ -299,7 +299,7 @@ export function runOrdealCallBattleLoop(
     }
 
     const br = runQuestBattleTS(ctx, {
-      questTitle: opts.questTitle,
+      questTitle: opts.questTitle || readiness.questName,
       strategy: opts.strategy,
       battleProfile: opts.battleProfile,
       maxTurn: opts.maxTurn,

@@ -33,6 +33,10 @@ pub const Manifest = struct {
     title: []u8,
     description: []u8,
     group: []u8,
+    /// 可选任务成熟度/阶段（UI 展示与筛选用，空=未标注）。
+    phase: []u8,
+    hint: []u8,
+    confirm_text: []u8,
     templates: [][]u8,
     native_tasks: [][]u8,
     /// 允许 ctx.readData/writeData 访问的数据文件名（顶层文件名，精确匹配）。
@@ -48,6 +52,9 @@ pub const Manifest = struct {
         allocator.free(self.title);
         allocator.free(self.description);
         allocator.free(self.group);
+        allocator.free(self.phase);
+        allocator.free(self.hint);
+        allocator.free(self.confirm_text);
         for (self.templates) |s| allocator.free(s);
         if (self.templates.len > 0) allocator.free(self.templates);
         for (self.native_tasks) |s| allocator.free(s);
@@ -90,6 +97,12 @@ pub const Manifest = struct {
         errdefer allocator.free(description);
         const group = try dupStr(allocator, self.group);
         errdefer allocator.free(group);
+        const phase = try dupStr(allocator, self.phase);
+        errdefer allocator.free(phase);
+        const hint = try dupStr(allocator, self.hint);
+        errdefer allocator.free(hint);
+        const confirm_text = try dupStr(allocator, self.confirm_text);
+        errdefer allocator.free(confirm_text);
         const templates = try cloneList(allocator, self.templates);
         errdefer freeList(allocator, templates);
         const native_tasks = try cloneList(allocator, self.native_tasks);
@@ -103,6 +116,9 @@ pub const Manifest = struct {
             .title = title,
             .description = description,
             .group = group,
+            .phase = phase,
+            .hint = hint,
+            .confirm_text = confirm_text,
             .templates = templates,
             .native_tasks = native_tasks,
             .data = data,
@@ -199,6 +215,71 @@ fn isSafeDataName(name: []const u8) bool {
     return true;
 }
 
+fn validateOptions(opts_v: std.json.Value) bool {
+    if (opts_v != .array) return false;
+    const items = opts_v.array.items;
+    if (items.len > 64) return false;
+    for (items, 0..) |item, idx| {
+        if (item != .object) return false;
+        const o = item.object;
+        var key: ?[]const u8 = null;
+        var label: ?[]const u8 = null;
+        var typ: ?[]const u8 = null;
+        var choices_len: usize = 0;
+        var titles_len: usize = 0;
+        var it = o.iterator();
+        while (it.next()) |e| {
+            const k = e.key_ptr.*;
+            const v = e.value_ptr.*;
+            if (std.mem.eql(u8, k, "key")) {
+                if (v != .string or v.string.len == 0 or v.string.len > 128) return false;
+                key = v.string;
+            } else if (std.mem.eql(u8, k, "label")) {
+                if (v != .string or v.string.len == 0 or v.string.len > 256) return false;
+                label = v.string;
+            } else if (std.mem.eql(u8, k, "type")) {
+                if (v != .string) return false;
+                const t = v.string;
+                if (!(std.mem.eql(u8, t, "text") or std.mem.eql(u8, t, "number") or
+                    std.mem.eql(u8, t, "bool") or std.mem.eql(u8, t, "select") or
+                    std.mem.eql(u8, t, "textarea"))) return false;
+                typ = t;
+            } else if (std.mem.eql(u8, k, "default")) {
+                if (v != .string or v.string.len > 1024) return false;
+            } else if (std.mem.eql(u8, k, "choices")) {
+                if (v != .array) return false;
+                choices_len = v.array.items.len;
+                if (choices_len > 64) return false;
+                for (v.array.items) |c| {
+                    if (c != .string or c.string.len > 128) return false;
+                }
+            } else if (std.mem.eql(u8, k, "help")) {
+                if (v != .string or v.string.len > 2048) return false;
+            } else if (std.mem.eql(u8, k, "section")) {
+                if (v != .string or v.string.len > 64) return false;
+            } else if (std.mem.eql(u8, k, "advanced")) {
+                if (v != .bool) return false;
+            } else if (std.mem.eql(u8, k, "choice_titles")) {
+                if (v != .array) return false;
+                titles_len = v.array.items.len;
+                if (titles_len > 64) return false;
+                for (v.array.items) |c| {
+                    if (c != .string or c.string.len == 0 or c.string.len > 256) return false;
+                }
+            } else {
+                return false;
+            }
+        }
+        if (key == null or label == null or typ == null) return false;
+        if (titles_len > 0 and titles_len != choices_len) return false;
+        if (std.mem.eql(u8, typ.?, "select") and choices_len == 0) return false;
+        for (items[0..idx]) |prev| {
+            if (std.mem.eql(u8, prev.object.get("key").?.string, key.?)) return false;
+        }
+    }
+    return true;
+}
+
 fn isSafeTemplatePrefix(prefix: []const u8) bool {
     if (prefix.len == 0) return true;
     if (prefix[0] == '/') return false;
@@ -232,6 +313,12 @@ pub fn parse(allocator: std.mem.Allocator, folder_id: []const u8, bytes: []const
     errdefer allocator.free(description);
     const group = try strField(allocator, obj, "group", "流程");
     errdefer allocator.free(group);
+    const phase = try strField(allocator, obj, "phase", "");
+    errdefer allocator.free(phase);
+    const hint = try strField(allocator, obj, "hint", "");
+    errdefer allocator.free(hint);
+    const confirm_text = try strField(allocator, obj, "confirm_text", "");
+    errdefer allocator.free(confirm_text);
 
     var templates: [][]u8 = &.{};
     errdefer {
@@ -253,8 +340,7 @@ pub fn parse(allocator: std.mem.Allocator, folder_id: []const u8, bytes: []const
     var options_json: []u8 = &.{};
     errdefer if (options_json.len > 0) allocator.free(options_json);
     if (obj.get("options")) |opts_v| {
-        if (opts_v != .array) return fail();
-        if (opts_v.array.items.len > 64) return fail();
+        if (!validateOptions(opts_v)) return fail();
         const text = std.json.Stringify.valueAlloc(allocator, opts_v, .{}) catch return fail();
         if (text.len > 16384) {
             allocator.free(text);
@@ -316,6 +402,9 @@ pub fn parse(allocator: std.mem.Allocator, folder_id: []const u8, bytes: []const
         .title = title,
         .description = description,
         .group = group,
+        .phase = phase,
+        .hint = hint,
+        .confirm_text = confirm_text,
         .templates = templates,
         .native_tasks = native_tasks,
         .data = data,

@@ -13,61 +13,90 @@
         "paid_story",
         "fp_paid",
         "talisman"
+      ],
+      "help": "抽卡模式：free=免费资源（免费友情10连+免费单抽）；paid_story=每日1石（须 paid_story=true）；fp_paid=付费友情点（须 confirm_paid_fp=true）；talisman=呼符（须 confirm_tickets=true）。",
+      "section": "模式与付费授权",
+      "choice_titles": [
+        "free · 免费资源",
+        "paid_story · 每日 1 石（需允许）",
+        "fp_paid · 付费友情点（需确认）",
+        "talisman · 呼符（需确认）"
       ]
     },
     {
       "key": "paid_story",
       "label": "显式允许消耗1个有偿石(仅 paid_story 模式)",
       "type": "bool",
-      "default": "false"
+      "default": "false",
+      "help": "显式允许消耗 1 个有偿圣晶石进行每日 1 石单抽；默认关闭，开启前二次确认。",
+      "section": "模式与付费授权"
     },
     {
       "key": "confirm_paid_fp",
       "label": "显式允许消耗友情点(仅 fp_paid 模式)",
       "type": "bool",
-      "default": "false"
+      "default": "false",
+      "help": "显式允许消耗友情点进行付费友情召唤（仅 fp_paid 模式）；默认关闭。",
+      "section": "模式与付费授权"
     },
     {
       "key": "confirm_tickets",
       "label": "显式允许消耗呼符(仅 talisman 模式)",
       "type": "bool",
-      "default": "false"
+      "default": "false",
+      "help": "显式允许消耗呼符抽取当前卡池（仅 talisman 模式）；默认关闭。",
+      "section": "模式与付费授权"
     },
     {
       "key": "times",
       "label": "循环次数(fp_paid/talisman)",
       "type": "number",
-      "default": "10"
+      "default": "10",
+      "help": "fp_paid / talisman 模式下执行的循环次数。",
+      "section": "模式与付费授权"
     },
     {
       "key": "draw_free_fp",
       "label": "抽取所有免费友情10连",
       "type": "bool",
-      "default": "true"
+      "default": "true",
+      "help": "是否抽取所有卡池的免费友情 10 连。",
+      "section": "抽卡范围"
     },
     {
       "key": "draw_free_single",
       "label": "抽取所有免费单抽",
       "type": "bool",
-      "default": "true"
+      "default": "true",
+      "help": "是否抽取所有卡池的免费单抽。",
+      "section": "抽卡范围"
     },
     {
       "key": "max_banners",
       "label": "最大巡检卡池数",
       "type": "number",
-      "default": "15"
+      "default": "15",
+      "help": "最多巡检的召唤卡池数量。",
+      "section": "抽卡范围",
+      "advanced": true
     },
     {
       "key": "max_draws_per_banner",
       "label": "单池最多连抽次数",
       "type": "number",
-      "default": "10"
+      "default": "10",
+      "help": "单个卡池最多连续抽卡次数。",
+      "section": "抽卡范围",
+      "advanced": true
     },
     {
       "key": "max_total_draws",
       "label": "总免费抽数上限",
       "type": "number",
-      "default": "30"
+      "default": "30",
+      "help": "整次任务免费抽数的总上限。",
+      "section": "抽卡范围",
+      "advanced": true
     }
   ],
   "capabilities": {
@@ -92,5 +121,7 @@
       "max_run_ms": 600000,
       "checkpoint_bytes": 16384
     }
-  }
+  },
+  "phase": "待校准",
+  "hint": "默认 mode=free 只使用免费资源；paid_story/confirm_paid_fp/confirm_tickets 需显式开启并二次确认。"
 }

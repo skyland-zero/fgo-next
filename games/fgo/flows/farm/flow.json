@@ -1,33 +1,247 @@
 {
   "title": "自动刷本（TS 外层）",
-  "description": "TS 编排连刷外层（AP/苹果、助战定位 fgo.support-locate、编队 _shared/formation.ts、结算 _shared/settle.ts），单场战斗热循环委托 Zig fgo.battle-once；与 native farm 并存待 16:00 开服实机验收后切换。",
+  "description": "TS 编排连刷外层（AP/苹果、助战定位 fgo.support-locate、编队 _shared/formation.ts、结算 _shared/settle.ts），单场战斗热循环委托 Zig fgo.battle-once；起手或结算回到自由关卡列表时默认选当前可视最上方完整可见关卡（不滑动列表）；与 native farm 并存待 16:00 开服实机验收后切换。",
   "group": "战斗相关",
   "options": [
-    { "key": "times", "label": "战斗次数(0=直到取消/AP空)", "type": "number", "default": "1" },
-    { "key": "max_turn", "label": "单场回合上限", "type": "number", "default": "40" },
-    { "key": "settle_ms", "label": "结算等待(ms)", "type": "number", "default": "60000" },
-    { "key": "quest_title", "label": "关卡标题(用于策略匹配)", "type": "text", "default": "" },
-    { "key": "strategy", "label": "回合策略", "type": "select", "default": "auto", "choices": ["auto", "smart", "classic", "cards"] },
-    { "key": "battle_profile", "label": "战斗风格", "type": "select", "default": "fast", "choices": ["fast", "safe"] },
-    { "key": "config", "label": "策略包目录(空=默认)", "type": "text", "default": "" },
-    { "key": "plan", "label": "操作序列 plan 文件", "type": "text", "default": "" },
-    { "key": "preset", "label": "打法预设", "type": "text", "default": "" },
-    { "key": "support_template", "label": "助战定向模板名", "type": "text", "default": "" },
-    { "key": "skills", "label": "技能配置 JSON", "type": "textarea", "default": "" },
-    { "key": "apples", "label": "苹果数量", "type": "number", "default": "0" },
-    { "key": "apple_kind", "label": "苹果种类(0金 1银 2铜 3蓝 4彩)", "type": "number", "default": "0" },
-    { "key": "formation_mode", "label": "编队方式", "type": "select", "default": "smart", "choices": ["", "specified", "smart", "auto", "builtin"] },
-    { "key": "formation_id", "label": "指定/回退编队", "type": "text", "default": "1" },
-    { "key": "formation_fallback_auto", "label": "回退自动编队", "type": "bool", "default": "false" },
-    { "key": "formation_fallback_builtin", "label": "回退游戏内置自动编队", "type": "bool", "default": "false" },
-    { "key": "teapot", "label": "茶壶开关(骨架待模板)", "type": "select", "default": "skip", "choices": ["skip", "use", "avoid"], "help": "skip=不检测维持现状；use=开启茶壶；avoid=关闭茶壶。启用需 teapot/ 模板，缺模板 fail-closed" },
-    { "key": "bond_stop", "label": "满羁绊停(骨架待模板)", "type": "select", "default": "off", "choices": ["off", "all", "slots"], "help": "off=关闭；all=任意 NON-助战从者结算 MAX 即停止；slots=指定号位（骨架待接入编队槽位映射）。启用需 bond_stop/ 模板，缺模板 fail-closed" },
-    { "key": "bond_stop_slots", "label": "满羁绊检查号位(slots 用)", "type": "text", "default": "", "help": "编队 1~6 号位，逗号分隔（如 1,2,3）；slots 模式骨架待实机校准" },
-    { "key": "record_stats", "label": "记录战后掉落统计(骨架待模板)", "type": "bool", "default": "false", "help": "写入 settlement_stats.json；需 drop_tracker/ 模板，缺模板开战前 fail-closed" },
-    { "key": "drop_stop_rules", "label": "掉落计数停规则(如 凶骨>=20,龙之牙>=10)", "type": "text", "default": "", "help": "任一规则达标即停止并保留战利品页现场；需 drop_tracker/ 模板" }
+    {
+      "key": "times",
+      "label": "战斗次数(0=直到取消/AP空)",
+      "type": "number",
+      "default": "1",
+      "help": "计划战斗场数；0=直到取消或 AP 空。",
+      "section": "基础战斗"
+    },
+    {
+      "key": "max_turn",
+      "label": "单场回合上限",
+      "type": "number",
+      "default": "40",
+      "help": "单场战斗最多允许的回合数，超过上限按失败/超时处理。",
+      "section": "基础战斗"
+    },
+    {
+      "key": "settle_ms",
+      "label": "结算等待(ms)",
+      "type": "number",
+      "default": "60000",
+      "help": "战后结算/进本等待超时（毫秒），过小可能误判；默认 60000。",
+      "section": "基础战斗"
+    },
+    {
+      "key": "quest_title",
+      "label": "关卡标题(用于策略匹配)",
+      "type": "text",
+      "default": "",
+      "help": "关卡标题，仅用于匹配关卡策略；不负责导航。",
+      "section": "基础战斗"
+    },
+    {
+      "key": "strategy",
+      "label": "回合策略",
+      "type": "select",
+      "default": "auto",
+      "choices": [
+        "auto",
+        "smart",
+        "classic",
+        "cards"
+      ],
+      "help": "回合策略：auto=全自动最优；smart=状态感知评分；classic=经典固定技能表；cards=仅智能选卡。",
+      "section": "基础战斗",
+      "choice_titles": [
+        "auto · 全自动最优",
+        "smart · 状态感知评分",
+        "classic · 经典固定技能表",
+        "cards · 仅智能选卡"
+      ]
+    },
+    {
+      "key": "battle_profile",
+      "label": "战斗风格",
+      "type": "select",
+      "default": "fast",
+      "choices": [
+        "fast",
+        "safe"
+      ],
+      "help": "战斗风格：fast=极限省时（3T/速刷默认）；safe=稳健高难（防翻车）。",
+      "section": "基础战斗",
+      "choice_titles": [
+        "fast · 极速省时（3T/速刷）",
+        "safe · 稳健高难（防翻车）"
+      ]
+    },
+    {
+      "key": "config",
+      "label": "策略包目录(空=默认)",
+      "type": "text",
+      "default": "",
+      "help": "自定义策略包目录；留空使用默认热加载策略目录 games/fgo/strategies/dist。",
+      "section": "高级配置",
+      "advanced": true
+    },
+    {
+      "key": "plan",
+      "label": "操作序列 plan 文件",
+      "type": "text",
+      "default": "",
+      "help": "操作序列 plan JSON 文件路径；留空走自动策略。",
+      "section": "高级配置",
+      "advanced": true
+    },
+    {
+      "key": "preset",
+      "label": "打法预设",
+      "type": "text",
+      "default": "",
+      "help": "打法预设名；留空不指定预设。",
+      "section": "基础战斗",
+      "advanced": true
+    },
+    {
+      "key": "support_template",
+      "label": "助战定向模板名",
+      "type": "text",
+      "default": "",
+      "help": "助战定向模板名；留空不指定特定从者/礼装模板。",
+      "section": "高级配置",
+      "advanced": true
+    },
+    {
+      "key": "skills",
+      "label": "技能配置 JSON",
+      "type": "textarea",
+      "default": "",
+      "help": "classic 策略使用的技能/宝具配置 JSON（含换人服等）。",
+      "section": "高级配置",
+      "advanced": true
+    },
+    {
+      "key": "apples",
+      "label": "苹果数量",
+      "type": "number",
+      "default": "0",
+      "help": "允许消耗的苹果数量上限；0 表示不吃苹果。",
+      "section": "基础战斗"
+    },
+    {
+      "key": "apple_kind",
+      "label": "苹果种类(0金 1银 2铜 3蓝 4彩)",
+      "type": "number",
+      "default": "0",
+      "help": "苹果种类：0=金（黄金果实）；1=银；2=铜；3=蓝（青铜树苗）；4=彩（圣晶石）。",
+      "section": "基础战斗"
+    },
+    {
+      "key": "formation_mode",
+      "label": "编队方式",
+      "type": "select",
+      "default": "smart",
+      "choices": [
+        "",
+        "specified",
+        "smart",
+        "auto",
+        "builtin"
+      ],
+      "help": "编队方式：空=沿用旧设置/当前编队；specified=指定编队；smart=攻略编队优先并按开关回退；auto=程序自动编队；builtin=第 10 栏游戏内置自动编队。",
+      "section": "编队设置",
+      "choice_titles": [
+        "沿用旧设置/当前编队",
+        "直接指定编队",
+        "智能编队（攻略优先）",
+        "程序自动编队",
+        "游戏内置自动编队"
+      ]
+    },
+    {
+      "key": "formation_id",
+      "label": "指定/回退编队",
+      "type": "text",
+      "default": "1",
+      "help": "编队槽位号 1-9：指定编队直接使用；智能编队时作为回退指定编队。",
+      "section": "编队设置"
+    },
+    {
+      "key": "formation_fallback_auto",
+      "label": "回退自动编队",
+      "type": "bool",
+      "default": "false",
+      "help": "智能编队/回退指定编队失败后，是否尝试按库存自动编队。",
+      "section": "编队设置"
+    },
+    {
+      "key": "formation_fallback_builtin",
+      "label": "回退游戏内置自动编队",
+      "type": "bool",
+      "default": "false",
+      "help": "前序编队失败后，是否切换到第 10 栏使用游戏内置自动编队。",
+      "section": "编队设置"
+    },
+    {
+      "key": "teapot",
+      "label": "茶壶开关(骨架待模板)",
+      "type": "select",
+      "default": "skip",
+      "choices": [
+        "skip",
+        "use",
+        "avoid"
+      ],
+      "help": "选择项「茶壶开关(骨架待模板)」；默认 skip。",
+      "section": "扩展守卫（骨架）",
+      "choice_titles": [
+        "skip · 不检测维持现状",
+        "use · 开启茶壶",
+        "avoid · 关闭茶壶"
+      ]
+    },
+    {
+      "key": "bond_stop",
+      "label": "满羁绊停(骨架待模板)",
+      "type": "select",
+      "default": "off",
+      "choices": [
+        "off",
+        "all",
+        "slots"
+      ],
+      "help": "选择项「满羁绊停(骨架待模板)」；默认 off。",
+      "section": "扩展守卫（骨架）",
+      "choice_titles": [
+        "off · 关闭",
+        "all · 任意非助战从者满羁绊停",
+        "slots · 指定号位满羁绊停"
+      ]
+    },
+    {
+      "key": "bond_stop_slots",
+      "label": "满羁绊检查号位(slots 用)",
+      "type": "text",
+      "default": "",
+      "help": "填写「满羁绊检查号位(slots 用)」；留空按默认/自动处理。",
+      "section": "扩展守卫（骨架）"
+    },
+    {
+      "key": "record_stats",
+      "label": "记录战后掉落统计(骨架待模板)",
+      "type": "bool",
+      "default": "false",
+      "help": "开关项「记录战后掉落统计(骨架待模板)」；默认 关闭。",
+      "section": "扩展守卫（骨架）"
+    },
+    {
+      "key": "drop_stop_rules",
+      "label": "掉落计数停规则(如 凶骨>=20,龙之牙>=10)",
+      "type": "text",
+      "default": "",
+      "help": "填写「掉落计数停规则(如 凶骨>=20,龙之牙>=10)」；留空按默认/自动处理。",
+      "section": "扩展守卫（骨架）"
+    }
   ],
   "capabilities": {
     "templates": [
+      "map/",
       "support/",
       "bond_fill/",
       "formation/",
@@ -74,5 +288,7 @@
       "max_run_ms": 3600000,
       "checkpoint_bytes": 16384
     }
-  }
+  },
+  "phase": "待校准",
+  "hint": "TS 外层与 native farm 并存待开服实机验收；起手或战后回到自由关卡列表时默认选可视区最上方完整可见关卡，绝不滑动列表；茶壶/满羁绊停/掉落统计默认关闭，启用需对应模板，缺模板 fail-closed。"
 }

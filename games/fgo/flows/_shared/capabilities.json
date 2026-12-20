@@ -122,6 +122,17 @@
     "native_tasks": [],
     "ocr": false
   },
+  "quest_list_select": {
+    "templates": [
+      "map/",
+      "menu",
+      "后退按钮",
+      "enhance/",
+      "networkerror"
+    ],
+    "native_tasks": [],
+    "ocr": false
+  },
   "map_nav": {
     "templates": [
       "map/",

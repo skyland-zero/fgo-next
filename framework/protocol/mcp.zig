@@ -827,6 +827,7 @@ const Server = struct {
             const body = std.json.Stringify.valueAlloc(a, args, .{}) catch return self.failText(a, "排程参数序列化失败");
             defer a.free(body);
             self.eng.schedulerUpsert(body) catch |err| {
+                if (err == error.PersistFailed) return self.failText(a, "排程保存失败");
                 const msg = try std.fmt.allocPrint(a, "排程配置无效: {s}", .{@errorName(err)});
                 return self.failText(a, msg);
             };
@@ -836,20 +837,23 @@ const Server = struct {
         }
         if (std.mem.eql(u8, name, "scheduler_delete")) {
             const id = getStr(args, "id") orelse return self.missing(a, "id");
-            if (!self.eng.schedulerDelete(id)) return self.failText(a, "未找到计划任务");
+            const deleted = self.eng.schedulerDelete(id) catch return self.failText(a, "排程保存失败");
+            if (!deleted) return self.failText(a, "未找到计划任务");
             return self.ok(a, "{\"deleted\":true}");
         }
         if (std.mem.eql(u8, name, "scheduler_set_enabled")) {
             const id = getStr(args, "id") orelse return self.missing(a, "id");
             const enabled = getBool(args, "enabled", true);
-            if (!self.eng.schedulerSetEnabled(id, enabled)) return self.failText(a, "未找到计划任务");
+            const updated = self.eng.schedulerSetEnabled(id, enabled) catch return self.failText(a, "排程保存失败");
+            if (!updated) return self.failText(a, "未找到计划任务");
             const data = self.eng.schedulerJson(self.alloc) catch return self.failEngine(a, "排程状态读取失败");
             defer self.alloc.free(data);
             return self.ok(a, data);
         }
         if (std.mem.eql(u8, name, "scheduler_run_now")) {
             const id = getStr(args, "id") orelse return self.missing(a, "id");
-            if (!self.eng.schedulerRunNow(id)) return self.failText(a, "未找到计划任务");
+            const queued = self.eng.schedulerRunNow(id) catch return self.failText(a, "排程保存失败");
+            if (!queued) return self.failText(a, "未找到计划任务");
             return self.ok(a, "{\"queued\":true}");
         }
         if (std.mem.eql(u8, name, "reload_templates")) {

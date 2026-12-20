@@ -7,19 +7,25 @@
       "key": "replace_existing",
       "label": "允许卸下并重配已有礼装",
       "type": "bool",
-      "default": "false"
+      "default": "false",
+      "help": "是否允许卸下并重新配置已装备的礼装；默认关闭只填空位。",
+      "section": "补齐设置"
     },
     {
       "key": "max_fills",
       "label": "最多补入空位数",
       "type": "number",
-      "default": "5"
+      "default": "5",
+      "help": "最多补入的空从者/礼装位数量。",
+      "section": "补齐设置"
     },
     {
       "key": "inventory_file",
       "label": "本地从者库存文件",
       "type": "text",
-      "default": "servant_inventory.json"
+      "default": "servant_inventory.json",
+      "help": "本地从者/礼装库存 JSON 文件名（默认 servant_inventory.json）。",
+      "section": "补齐设置"
     }
   ],
   "capabilities": {
@@ -47,5 +53,7 @@
       "max_run_ms": 600000,
       "checkpoint_bytes": 8192
     }
-  }
+  },
+  "phase": "待校准",
+  "hint": "只填空从者/礼装位，已有人选不替换（除非显式 replace_existing）；依赖本地从者礼装库。"
 }

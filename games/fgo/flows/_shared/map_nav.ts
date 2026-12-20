@@ -10,6 +10,7 @@ import {
   type NavSpot,
 } from "./nav_data";
 import { dismissSafePopups } from "./popup";
+import { QUEST_LIST_ROI, questRowBounds, selectTopmostVisibleQuest } from "./quest_list_select";
 import { isScrollbarAtBottom, scrollToTop } from "./scrollbar";
 import { handleNetworkError, isMainInterface, returnToMain } from "./screen";
 import {
@@ -365,7 +366,7 @@ function isQuestListVisible(ctx: FlowContext, part: string): boolean {
   if (isMainInterface(ctx)) return false;
   const iconPart = part === "4" || !part ? "3" : part;
   if (ctx.match(`map/${iconPart}`, NAV_TH.freeIcon, NAV_ROI.questFreeCol) !== null) return true;
-  return ctx.match("map/quest_enter", NAV_TH.questEnter, NAV_ROI.enterBtn) !== null;
+  return ctx.match("map/quest_enter", NAV_TH.questEnter, QUEST_LIST_ROI) !== null;
 }
 
 function median(values: number[]): number {
@@ -800,7 +801,6 @@ export function navigateToQuest(ctx: FlowContext, opts: NavigateQuestOptions): M
     return "unavailable";
   }
 
-  const enterHit = ctx.match("map/quest_enter", NAV_TH.questEnter, NAV_ROI.enterBtn);
   if (questName) {
     const lines = ctx.ocrLines(NAV_ROI.questListAp);
     const targetNorm = questName.replace(/\s+/g, "");
@@ -825,24 +825,41 @@ export function navigateToQuest(ctx: FlowContext, opts: NavigateQuestOptions): M
       h: Math.max(20, matchLine.h),
     });
     ctx.sleep(1500);
-  } else if (enterHit) {
+  } else {
+    const picked = selectTopmostVisibleQuest(ctx);
+    if (picked.status === "cancelled") return "cancelled";
+    if (picked.status === "error") {
+      ctx.log("error", `map_nav: 关卡列表选关识别失败: ${picked.reason ?? "unknown"}，fail-closed`);
+      return "failed";
+    }
+    if (picked.status === "none") {
+      ctx.log("warn", "map_nav: 未识别到自由关卡进入按钮，标记 unavailable");
+      return "unavailable";
+    }
+    if (picked.status !== "selected") {
+      ctx.log(
+        "error",
+        `map_nav: 关卡列表无完整可见行或布局未稳定 (status=${picked.status}, hits=${picked.total})，fail-closed（不滑动列表）`,
+      );
+      return "failed";
+    }
     if (expectedMaxAp !== undefined) {
       const lines = ctx.ocrLines(NAV_ROI.questListAp);
-      const ap = parseDisplayedAp(lines);
+      const row = questRowBounds(picked.hit.y);
+      const ap = parseDisplayedAp(lines, row.top);
       if (ap === null) {
-        ctx.log("error", "map_nav: 启用了 expectedMaxAp 但未能可靠读取画面 AP，fail-closed");
+        ctx.log("error", "map_nav: 启用了 expectedMaxAp 但未能可靠读取所选关卡 AP，fail-closed");
         return "failed";
       }
       if (ap > expectedMaxAp) {
-        ctx.log("error", `map_nav: 画面显示 AP=${ap} 超过上限 ${expectedMaxAp}，拒绝进本`);
+        ctx.log("error", `map_nav: 所选关卡显示 AP=${ap} 超过上限 ${expectedMaxAp}，拒绝进本`);
         return "failed";
       }
+      ctx.log("info", `map_nav: 最上方完整可见关卡 AP=${ap} <= ${expectedMaxAp}，点击进入`);
     }
-    ctx.tapHit(enterHit);
+    ctx.log("info", `map_nav: 关卡列表默认选择最上方完整可见关卡 @y=${picked.hit.y}（不滑动列表）`);
+    ctx.tapHit(picked.hit);
     ctx.sleep(1500);
-  } else {
-    ctx.log("warn", "map_nav: 未识别到自由关卡进入按钮，标记 unavailable");
-    return "unavailable";
   }
 
   // 5) 确认抵达助战选择界面（部分地点首次点击可能只高亮选中，必要时复核重试一次）。
@@ -853,9 +870,16 @@ export function navigateToQuest(ctx: FlowContext, opts: NavigateQuestOptions): M
     if (isAtSupport(ctx)) return "arrived";
     if (handleNetworkError(ctx)) continue;
     if (!retried && Date.now() > deadline - 5500 && isQuestListVisible(ctx, part)) {
-      const again = ctx.match("map/quest_enter", NAV_TH.questEnter, NAV_ROI.enterBtn);
-      if (again && !questName) {
-        ctx.tapHit(again);
+      if (!questName) {
+        const again = selectTopmostVisibleQuest(ctx, { attempts: 2, intervalMs: 120 });
+        if (again.status === "selected" && again.hit) {
+          ctx.log("info", `map_nav: 复核点击最上方完整可见关卡 @y=${again.hit.y}`);
+          ctx.tapHit(again.hit);
+        } else if (again.status === "error") {
+          ctx.log("warn", `map_nav: 复核选关识别失败: ${again.reason ?? "unknown"}`);
+        }
+        retried = true;
+      } else {
         retried = true;
       }
     }

@@ -117,7 +117,7 @@ export function ActionButton(props: {
 
 /** 紧凑设置卡片公共底板（Argus / Win11 设置项风格：纯白微边框浮于浅雾底之上）。 */
 export const SETTING_CARD_CLASS =
-  "px-3 py-1.5 rounded-[7px] bg-white/95 dark:bg-white/[0.06] border border-black/[0.05] dark:border-white/[0.08]";
+  "px-3 py-1.5 rounded-[7px] bg-white/68 dark:bg-white/[0.055] border border-black/[0.06] dark:border-white/[0.08]";
 
 /** Argus 风格内容分组容器：以分组标题与卡片间距区分模块。 */
 export function SectionBlock(props: { class?: string; children?: JSX.Element }) {
@@ -374,6 +374,28 @@ export function SafeImage(props: {
   );
 }
 
+function DialogPanelBody(props: {
+  panelTestID?: string;
+  children?: JSX.Element;
+}) {
+  const panelMotion = createMotion({
+    enter: {
+      keyframes: {
+        opacity: [0, 1],
+        scale: [0.96, 1],
+        translateY: [6, 0],
+      },
+      duration: 170,
+      easing: Easing.out(Easing.cubic),
+    },
+  });
+  return (
+    <View testID={props.panelTestID} style={panelMotion.style}>
+      {props.children}
+    </View>
+  );
+}
+
 /** 居中模态弹框基础壳：保证桌面/Web 所有自定义 Dialog 在视口正中显示并带点击遮罩关闭。 */
 export function CenteredDialog(props: {
   open: boolean;
@@ -385,24 +407,6 @@ export function CenteredDialog(props: {
   class?: string;
   children?: JSX.Element;
 }) {
-  const panelMotion = createMotion();
-  let wasOpen = false;
-  effect(() => {
-    const isOpen = props.open;
-    if (isOpen && !wasOpen) {
-      void panelMotion.play({
-        keyframes: {
-          opacity: [0, 1],
-          scale: [0.96, 1],
-          translateY: [6, 0],
-        },
-        duration: 170,
-        easing: Easing.out(Easing.cubic),
-      });
-    }
-    wasOpen = isOpen;
-  });
-
   return (
     <Dialog
       testID={props.testID}
@@ -414,9 +418,11 @@ export function CenteredDialog(props: {
       backdropClass="bg-black/25 transition-opacity duration-150 ease-out"
       class={`m-auto max-w-[92%] ${(props.class ?? "").includes("w-[") ? props.class : "w-[420px] " + (props.class ?? "")} bg-card border border-border rounded-[10px] shadow-xl overflow-hidden`}
     >
-      <View testID={props.panelTestID} style={panelMotion.style}>
-        {props.children}
-      </View>
+      <If when={props.open}>
+        <DialogPanelBody panelTestID={props.panelTestID}>
+          {props.children}
+        </DialogPanelBody>
+      </If>
     </Dialog>
   );
 }

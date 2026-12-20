@@ -1,8 +1,6 @@
 import {
   Canvas,
   createMotion,
-  Easing,
-  effect,
   Scroll,
   signal,
   Text,
@@ -271,7 +269,7 @@ function ProfileEditDialog(props: {
           <Text class="text-[15px] font-medium text-foreground">
             编辑御主资料
           </Text>
-          <StatusBadge text="Mock 暂存" tone="neutral" />
+          <StatusBadge text="本地保存" tone="neutral" />
         </View>
         <ActionButton
           label="关闭"
@@ -330,7 +328,7 @@ function ProfileEditDialog(props: {
         </View>
 
         <View class="gap-1">
-          <Text class="text-[12px] font-normal text-foreground">游戏包名（login / close-game 使用）</Text>
+          <Text class="text-[12px] font-normal text-foreground">游戏包名（登录 / 关闭游戏使用）</Text>
           <FieldInput
             testID="profile-pkg-input"
             accessibilityLabel="游戏包名"
@@ -439,14 +437,7 @@ export function HomeOverview() {
   const draft = signal<AccountProfile>({ ...accountProfile() });
   const narrow = () => (windowSize().width || 740) < 560;
 
-  const contentMotion = createMotion();
-  effect(() => {
-    void contentMotion.play({
-      keyframes: { opacity: [0.65, 1], translateY: [4, 0] },
-      duration: 160,
-      easing: Easing.out(Easing.cubic),
-    });
-  });
+  const contentMotion = createMotion({ enter: "fadeIn", duration: 180 });
 
   const openEdit = () => {
     draft.set({ ...accountProfile() });
@@ -492,7 +483,8 @@ export function HomeOverview() {
   const apRatio = () => Math.min(100, Math.round((curAp() / maxAp()) * 100));
 
   const farmSummary = () => {
-    const opts = taskOptsMap().farm ?? {};
+    const map = taskOptsMap();
+    const opts = map.farm ?? map["flow:farm"] ?? {};
     const times = opts.times || "1";
     const strat = opts.strategy || "auto";
     const prof = opts.battle_profile === "safe" ? "稳健高难" : "极限速刷";
@@ -504,7 +496,7 @@ export function HomeOverview() {
   return (
     <View
       testID="home-overview"
-      class="flex-1 h-full bg-[#F6F8FB]/75 dark:bg-white/[0.02] flex-col"
+      class="flex-1 h-full bg-transparent flex-col overflow-hidden"
     >
       <Scroll scrollbar={false} class="flex-1" contentClass="p-3.5 gap-2.5">
         <View style={contentMotion.style} class="gap-2.5">
@@ -535,11 +527,11 @@ export function HomeOverview() {
           </If>
 
           {/* 1. 门户 Hero 主视觉名片 */}
-          <View class="rounded-[12px] p-3.5 bg-linear-to-br from-[#EAF3FF] via-[#F5F9FF] to-white dark:from-[#1B273A] dark:via-[#1F2530] dark:to-[#222732] border border-[#D4E4FA] dark:border-white/[0.1] shadow-2xs gap-3">
+          <View class="rounded-[8px] p-3.5 bg-white/62 dark:bg-white/[0.055] border border-black/[0.06] dark:border-white/[0.08] gap-3">
             <View class="flex-row items-start justify-between gap-2">
               <View class="flex-1 min-w-0 gap-1.5">
                 <View class="flex-row flex-wrap items-center gap-1.5">
-                  <View class="px-1.5 py-0.5 rounded-[4px] bg-[#DCEBFF] dark:bg-[#1E3A5F]">
+                  <View class="px-1.5 py-0.5 rounded-[4px] bg-[#0067C0]/[0.1] dark:bg-[#1E3A5F]">
                     <Text class="text-[10px] font-medium text-[#005A9E] dark:text-[#93C5FD]">
                       CHALDEA PORTAL
                     </Text>
@@ -554,14 +546,14 @@ export function HomeOverview() {
                     <View class="flex-row items-center gap-2">
                       <Text
                         testID="home-master-name"
-                        class="text-[19px] font-medium text-[#111827] dark:text-foreground leading-[1.2]"
+                        class="text-[19px] font-medium text-foreground leading-[1.2]"
                         style={{ numberOfLines: 1 }}
                       >
                         {profile().masterName}
                       </Text>
-                      <View class="px-2 py-0.5 rounded-full bg-white/90 dark:bg-white/[0.12] border border-[#D7E3F4] dark:border-white/[0.1]">
+                      <View class="px-2 py-0.5 rounded-full bg-black/[0.05] dark:bg-white/[0.1]">
                         <Text
-                          class="text-[11px] font-normal text-[#005A9E] dark:text-[#93C5FD]"
+                          class="text-[11px] font-normal text-foreground/80 dark:text-[#93C5FD]"
                           style={{ fontVariant: ["tabular-nums"] }}
                         >
                           Lv.{(gameState().master_level ?? -1) >= 0 ? gameState().master_level : profile().level}
@@ -570,7 +562,7 @@ export function HomeOverview() {
                     </View>
                     <If when={Boolean(profile().note.trim())}>
                       <Text
-                        class="text-[11.5px] font-normal text-[#57606A] dark:text-muted-foreground"
+                        class="text-[11.5px] font-normal text-muted-foreground"
                         style={{ numberOfLines: 1 }}
                       >
                         {profile().note}
@@ -586,15 +578,14 @@ export function HomeOverview() {
                   testID="edit-profile-btn"
                   label="编辑资料"
                   size="xs"
-                  variant="outline"
-                  class="bg-white/90 border-[#CFE0F5]"
+                  variant="secondary"
                   onPress={openEdit}
                 />
               </View>
             </View>
 
             {/* 底部轻量元信息条 */}
-            <View class="pt-2 border-t border-[#D9E7FA]/80 dark:border-white/[0.08] flex-row flex-wrap items-center justify-between gap-2">
+            <View class="pt-2 border-t border-black/[0.06] dark:border-white/[0.08] flex-row flex-wrap items-center justify-between gap-2">
               <View class="flex-row items-center gap-1.5">
                 <Text class="text-[11.5px] font-normal text-muted-foreground">
                   UID
@@ -634,7 +625,7 @@ export function HomeOverview() {
           {/* 2. Bento 核心双卡：AP 环形仪表 + 运行环境 */}
           <View class={`${narrow() ? "flex-col" : "flex-row"} gap-2.5`}>
             {/* AP 体力环形仪表卡 */}
-            <View class="flex-[1.2] rounded-[10px] bg-white/95 dark:bg-white/[0.06] border border-black/[0.05] dark:border-white/[0.08] p-3 flex-row items-center gap-3 shadow-2xs">
+            <View class="flex-[1.2] rounded-[8px] bg-white/68 dark:bg-white/[0.055] border border-black/[0.06] dark:border-white/[0.08] p-3 flex-row items-center gap-3">
               <ApRingGauge ratio={apRatio()} />
               <View class="flex-1 min-w-0 gap-1">
                 <View class="flex-row items-center justify-between">
@@ -642,9 +633,16 @@ export function HomeOverview() {
                     当前体力 AP
                   </Text>
                   <View class="flex-row items-center gap-1">
-                    <Text class="text-[10.5px] font-normal text-[#949CA6]">
-                      {realAp() ? "实时" : backendMode() === "real" ? "手动资料" : "Mock"}
-                    </Text>
+                    <If when={realAp()}>
+                      <Text class="text-[10.5px] font-normal text-muted-foreground">
+                        实时
+                      </Text>
+                    </If>
+                    <If when={!realAp() && backendMode() === "real"}>
+                      <Text class="text-[10.5px] font-normal text-muted-foreground">
+                        手动资料
+                      </Text>
+                    </If>
                     <If when={backendMode() === "real"}>
                       <Button
                         accessibilityLabel="刷新体力与等级"
@@ -670,14 +668,14 @@ export function HomeOverview() {
                     / {maxAp()}
                   </Text>
                 </View>
-                <Text class="text-[11px] font-normal text-[#0067C0] dark:text-[#93C5FD]">
+                <Text class="text-[11px] font-normal text-primary dark:text-[#93C5FD]">
                   {formatApEta(curAp(), maxAp())}
                 </Text>
               </View>
             </View>
 
             {/* 连接设备与后端状态卡 */}
-            <View class="flex-1 rounded-[10px] bg-white/95 dark:bg-white/[0.06] border border-black/[0.05] dark:border-white/[0.08] p-3 justify-between gap-2 shadow-2xs">
+            <View class="flex-1 rounded-[8px] bg-white/68 dark:bg-white/[0.055] border border-black/[0.06] dark:border-white/[0.08] p-3 justify-between gap-2">
               <View class="flex-row items-center justify-between gap-2">
                 <Text class="text-[11.5px] font-normal text-muted-foreground">
                   设备通道
@@ -703,10 +701,10 @@ export function HomeOverview() {
 
               <View class="flex-row items-center justify-between gap-1 pt-0.5">
                 <Text
-                  class="text-[10.5px] font-normal text-[#8B949E] flex-1"
-                  style={{ numberOfLines: 1 }}
+                  class="text-[11px] font-normal text-muted-foreground flex-1"
+                  style={{ numberOfLines: 1, fontVariant: ["tabular-nums"] }}
                 >
-                  {backendMode() === "real" ? "后端" : "Mock"} · {backendBaseUrl().replace(/^https?:\/\//, "")}
+                  {backendBaseUrl().replace(/^https?:\/\//, "")}
                 </Text>
                 <Button
                   accessibilityLabel="切换设备"
@@ -724,10 +722,12 @@ export function HomeOverview() {
           {/* 3. Bento 三联轻量数据砖：果实 / 从者灵基 / 今日挂机 */}
           <View class={`${narrow() ? "flex-col" : "flex-row"} gap-2.5`}>
             {/* 果实库存 */}
-            <View class="flex-[1.3] rounded-[10px] bg-white/95 dark:bg-white/[0.06] border border-black/[0.05] dark:border-white/[0.08] p-3 justify-between gap-2 shadow-2xs">
-              <Text class="text-[11.5px] font-normal text-muted-foreground">
-                果实库存
-              </Text>
+            <View class="flex-[1.3] rounded-[8px] bg-white/68 dark:bg-white/[0.055] border border-black/[0.06] dark:border-white/[0.08] p-3 justify-between gap-2">
+              <View class="flex-row items-center justify-between gap-1">
+                <Text class="text-[11.5px] font-normal text-muted-foreground">
+                  果实库存
+                </Text>
+              </View>
               <View class="gap-1.5">
                 <View class="flex-row items-center justify-between gap-2">
                   <View class="flex-1 flex-row items-center gap-1.5">
@@ -773,7 +773,7 @@ export function HomeOverview() {
             </View>
 
             {/* 个人从者库 */}
-            <View class="flex-1 rounded-[10px] bg-white/95 dark:bg-white/[0.06] border border-black/[0.05] dark:border-white/[0.08] p-3 justify-between gap-1.5 shadow-2xs">
+            <View class="flex-1 rounded-[8px] bg-white/68 dark:bg-white/[0.055] border border-black/[0.06] dark:border-white/[0.08] p-3 justify-between gap-1.5">
               <View class="flex-row items-center justify-between gap-1">
                 <Text class="text-[11.5px] font-normal text-muted-foreground">
                   从者灵基
@@ -800,16 +800,18 @@ export function HomeOverview() {
                   骑
                 </Text>
               </View>
-              <Text class="text-[10.5px] font-normal text-[#949CA6]">
+              <Text class="text-[11px] font-normal text-muted-foreground">
                 {ownedInfo() ? `图鉴已拥有 · 共 ${ownedInfo()?.total} 骑` : "已收录图鉴档案"}
               </Text>
             </View>
 
             {/* 今日运行 */}
-            <View class="flex-1 rounded-[10px] bg-white/95 dark:bg-white/[0.06] border border-black/[0.05] dark:border-white/[0.08] p-3 justify-between gap-1.5 shadow-2xs">
-              <Text class="text-[11.5px] font-normal text-muted-foreground">
-                今日挂机
-              </Text>
+            <View class="flex-1 rounded-[8px] bg-white/68 dark:bg-white/[0.055] border border-black/[0.06] dark:border-white/[0.08] p-3 justify-between gap-1.5">
+              <View class="flex-row items-center justify-between gap-1">
+                <Text class="text-[11.5px] font-normal text-muted-foreground">
+                  今日挂机
+                </Text>
+              </View>
               <View class="flex-row items-baseline gap-1">
                 <Text
                   class="text-[21px] font-medium text-foreground leading-[1.1]"
@@ -822,7 +824,7 @@ export function HomeOverview() {
                 </Text>
               </View>
               <Text
-                class="text-[10.5px] font-normal text-[#949CA6]"
+                class="text-[11px] font-normal text-muted-foreground"
                 style={{ numberOfLines: 1 }}
               >
                 {lastTaskSummary()}
@@ -830,14 +832,14 @@ export function HomeOverview() {
             </View>
           </View>
 
-          {/* 4. 门户快捷启动台 */}
+          {/* 4. 门户快捷启动台（统一 Fluent 2 中性半透卡片，仅图标徽章轻点缀） */}
           <View class="gap-2 pt-0.5">
             <View class="flex-row items-center justify-between px-0.5">
               <Text class="text-[12px] font-medium text-foreground">
                 快捷启动台
               </Text>
-              <Text class="text-[11px] font-normal text-[#949CA6]">
-                查看画面或日志请进「实时预览」或任一任务
+              <Text class="text-[11px] font-normal text-muted-foreground">
+                点击直达
               </Text>
             </View>
 
@@ -846,14 +848,14 @@ export function HomeOverview() {
                 testID="home-goto-farm-btn"
                 accessibilityLabel="前往自动刷本"
                 onPress={() => selectTask("farm")}
-                class="flex-1 rounded-[10px] p-3 bg-linear-to-br from-white via-white to-[#EEF6FF] dark:from-white/[0.07] dark:to-[#18283E] border border-[#DCE8F8] dark:border-white/[0.08] hover:border-[#B8D4FA] transition-all duration-150 ease-out active:scale-[0.985] gap-2 shadow-2xs"
+                class="flex-1 rounded-[8px] p-3 bg-white/68 hover:bg-white/90 dark:bg-white/[0.055] dark:hover:bg-white/[0.09] border border-black/[0.06] hover:border-black/[0.1] dark:border-white/[0.08] transition-all duration-150 ease-out active:scale-[0.985] gap-2"
               >
                 <View class="flex-row items-center justify-between">
-                  <View class="w-7 h-7 rounded-[7px] bg-[#EBF3FC] dark:bg-[#1E3A5F] items-center justify-center">
+                  <View class="w-7 h-7 rounded-[6px] bg-[#0067C0]/[0.1] dark:bg-[#1E3A5F] items-center justify-center">
                     <PortalGlyph kind="farm" tint="#0067C0" />
                   </View>
-                  <Text class="text-[11.5px] font-normal text-primary">
-                    进入 →
+                  <Text class="text-[12px] font-normal text-muted-foreground">
+                    →
                   </Text>
                 </View>
                 <View class="gap-0.5">
@@ -873,14 +875,14 @@ export function HomeOverview() {
                 testID="home-goto-daily-btn"
                 accessibilityLabel="前往一键日常"
                 onPress={() => selectTask("flow:daily_routine")}
-                class="flex-1 rounded-[10px] p-3 bg-linear-to-br from-white via-white to-[#EEFBF3] dark:from-white/[0.07] dark:to-[#162D22] border border-[#D8F0E2] dark:border-white/[0.08] hover:border-[#A7DFC0] transition-all duration-150 ease-out active:scale-[0.985] gap-2 shadow-2xs"
+                class="flex-1 rounded-[8px] p-3 bg-white/68 hover:bg-white/90 dark:bg-white/[0.055] dark:hover:bg-white/[0.09] border border-black/[0.06] hover:border-black/[0.1] dark:border-white/[0.08] transition-all duration-150 ease-out active:scale-[0.985] gap-2"
               >
                 <View class="flex-row items-center justify-between">
-                  <View class="w-7 h-7 rounded-[7px] bg-[#E6F4EA] dark:bg-[#143523] items-center justify-center">
+                  <View class="w-7 h-7 rounded-[6px] bg-[#15803D]/[0.1] dark:bg-[#143523] items-center justify-center">
                     <PortalGlyph kind="daily" tint="#15803D" />
                   </View>
-                  <Text class="text-[11.5px] font-normal text-[#15803D]">
-                    进入 →
+                  <Text class="text-[12px] font-normal text-muted-foreground">
+                    →
                   </Text>
                 </View>
                 <View class="gap-0.5">
@@ -900,14 +902,14 @@ export function HomeOverview() {
                 testID="home-goto-preview-btn"
                 accessibilityLabel="前往实时预览"
                 onPress={() => selectTask("preview")}
-                class="flex-1 rounded-[10px] p-3 bg-linear-to-br from-white via-white to-[#F2F4FF] dark:from-white/[0.07] dark:to-[#1F2442] border border-[#DFE3F8] dark:border-white/[0.08] hover:border-[#C0C8F5] transition-all duration-150 ease-out active:scale-[0.985] gap-2 shadow-2xs"
+                class="flex-1 rounded-[8px] p-3 bg-white/68 hover:bg-white/90 dark:bg-white/[0.055] dark:hover:bg-white/[0.09] border border-black/[0.06] hover:border-black/[0.1] dark:border-white/[0.08] transition-all duration-150 ease-out active:scale-[0.985] gap-2"
               >
                 <View class="flex-row items-center justify-between">
-                  <View class="w-7 h-7 rounded-[7px] bg-[#EEF0FF] dark:bg-[#232A4A] items-center justify-center">
+                  <View class="w-7 h-7 rounded-[6px] bg-[#4338CA]/[0.1] dark:bg-[#232A4A] items-center justify-center">
                     <PortalGlyph kind="preview" tint="#4338CA" />
                   </View>
-                  <Text class="text-[11.5px] font-normal text-[#4338CA]">
-                    画面 →
+                  <Text class="text-[12px] font-normal text-muted-foreground">
+                    →
                   </Text>
                 </View>
                 <View class="gap-0.5">

@@ -627,6 +627,10 @@ fn handleRequest(
         };
         defer alloc.free(body);
         ctx.cfg.engine.schedulerUpsert(body) catch |err| {
+            if (err == error.PersistFailed) {
+                respondError(req, alloc, .internal_server_error, "排程保存失败", keep_alive);
+                return keep_alive;
+            }
             const msg = switch (err) {
                 error.InvalidTaskId => "task_id 不能为空",
                 error.InvalidJobId => "job id 非法（仅允许字母数字下划线连字符，最长 64）",
@@ -656,7 +660,11 @@ fn handleRequest(
             return keep_alive;
         };
         defer alloc.free(id);
-        if (!ctx.cfg.engine.schedulerDelete(id)) {
+        const deleted = ctx.cfg.engine.schedulerDelete(id) catch {
+            respondError(req, alloc, .internal_server_error, "排程保存失败", keep_alive);
+            return keep_alive;
+        };
+        if (!deleted) {
             respondError(req, alloc, .not_found, "未找到计划任务", keep_alive);
             return keep_alive;
         }
@@ -674,7 +682,11 @@ fn handleRequest(
         };
         defer alloc.free(id);
         const enabled = extractBoolField(alloc, body, "enabled", true);
-        if (!ctx.cfg.engine.schedulerSetEnabled(id, enabled)) {
+        const updated = ctx.cfg.engine.schedulerSetEnabled(id, enabled) catch {
+            respondError(req, alloc, .internal_server_error, "排程保存失败", keep_alive);
+            return keep_alive;
+        };
+        if (!updated) {
             respondError(req, alloc, .not_found, "未找到计划任务", keep_alive);
             return keep_alive;
         }
@@ -691,7 +703,11 @@ fn handleRequest(
             return keep_alive;
         };
         defer alloc.free(id);
-        if (!ctx.cfg.engine.schedulerRunNow(id)) {
+        const queued = ctx.cfg.engine.schedulerRunNow(id) catch {
+            respondError(req, alloc, .internal_server_error, "排程保存失败", keep_alive);
+            return keep_alive;
+        };
+        if (!queued) {
             respondError(req, alloc, .not_found, "未找到计划任务", keep_alive);
             return keep_alive;
         }

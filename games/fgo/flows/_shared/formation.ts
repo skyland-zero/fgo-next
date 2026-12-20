@@ -225,7 +225,7 @@ function chooseServantInList(ctx: FlowContext, servantId: string, maxSwipes = 18
       ctx.sleep(900);
       return true;
     }
-    ctx.swipe(600, 560, 600, 240, 400, 120);
+    ctx.swipe(600 / 1280, 560 / 720, 600 / 1280, 240 / 720, 400, 120);
     ctx.sleep(500);
   }
   return false;
@@ -244,7 +244,7 @@ function chooseEquipInList(ctx: FlowContext, equipId: string, maxSwipes = 20): b
       ctx.sleep(800);
       return true;
     }
-    ctx.swipe(600, 640, 600, 400, 300, 120);
+    ctx.swipe(600 / 1280, 640 / 720, 600 / 1280, 400 / 720, 300, 120);
     ctx.sleep(500);
   }
   return false;

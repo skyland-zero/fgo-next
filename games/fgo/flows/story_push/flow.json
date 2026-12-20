@@ -11,13 +11,21 @@
       "choices": [
         "story_push",
         "free_quest"
+      ],
+      "help": "推进模式：story_push=0 AP 主线/主线物语；free_quest=0 AP 自由本。",
+      "section": "推进设置",
+      "choice_titles": [
+        "story_push · 主线/主线物语",
+        "free_quest · 0 AP 自由本"
       ]
     },
     {
       "key": "max_battles",
       "label": "最多完成关卡数(0=不限)",
       "type": "number",
-      "default": "10"
+      "default": "10",
+      "help": "最多战斗场数；0 表示直到动作完成/取消。",
+      "section": "推进设置"
     },
     {
       "key": "battle_profile",
@@ -27,6 +35,12 @@
       "choices": [
         "fast",
         "safe"
+      ],
+      "help": "战斗风格：fast=极限省时（3T/速刷默认）；safe=稳健高难（防翻车）。",
+      "section": "推进设置",
+      "choice_titles": [
+        "fast · 极速省时（3T/速刷）",
+        "safe · 稳健高难（防翻车）"
       ]
     },
     {
@@ -39,19 +53,32 @@
         "smart",
         "classic",
         "cards"
+      ],
+      "help": "回合策略：auto=全自动最优；smart=状态感知评分；classic=经典固定技能表；cards=仅智能选卡。",
+      "section": "推进设置",
+      "choice_titles": [
+        "auto · 全自动最优",
+        "smart · 状态感知评分",
+        "classic · 经典固定技能表",
+        "cards · 仅智能选卡"
       ]
     },
     {
       "key": "max_turn",
       "label": "单场回合上限",
       "type": "number",
-      "default": "40"
+      "default": "40",
+      "help": "单场战斗最多允许的回合数，超过上限按失败/超时处理。",
+      "section": "推进设置"
     },
     {
       "key": "config",
       "label": "策略包目录(空=默认)",
       "type": "text",
-      "default": ""
+      "default": "",
+      "help": "自定义策略包目录；留空使用默认热加载策略目录 games/fgo/strategies/dist。",
+      "section": "推进设置",
+      "advanced": true
     },
     {
       "key": "formation_mode",
@@ -64,25 +91,40 @@
         "smart",
         "auto",
         "builtin"
+      ],
+      "help": "编队方式：空=沿用旧设置/当前编队；specified=指定编队；smart=攻略编队优先并按开关回退；auto=程序自动编队；builtin=第 10 栏游戏内置自动编队。",
+      "section": "编队设置",
+      "choice_titles": [
+        "沿用旧设置/当前编队",
+        "直接指定编队",
+        "智能编队（攻略优先）",
+        "程序自动编队",
+        "游戏内置自动编队"
       ]
     },
     {
       "key": "formation_id",
       "label": "指定/回退编队",
       "type": "text",
-      "default": "1"
+      "default": "1",
+      "help": "编队槽位号 1-9：指定编队直接使用；智能编队时作为回退指定编队。",
+      "section": "编队设置"
     },
     {
       "key": "formation_fallback_auto",
       "label": "回退自动编队",
       "type": "bool",
-      "default": "false"
+      "default": "false",
+      "help": "智能编队/回退指定编队失败后，是否尝试按库存自动编队。",
+      "section": "编队设置"
     },
     {
       "key": "formation_fallback_builtin",
       "label": "回退游戏内置自动编队",
       "type": "bool",
-      "default": "false"
+      "default": "false",
+      "help": "前序编队失败后，是否切换到第 10 栏使用游戏内置自动编队。",
+      "section": "编队设置"
     }
   ],
   "capabilities": {
@@ -124,5 +166,7 @@
       "max_run_ms": 3600000,
       "checkpoint_bytes": 16384
     }
-  }
+  },
+  "phase": "待校准",
+  "hint": "需先停在对应 0 AP 剧情/自由本列表页；缺 story/ 模板待维护后实拍补齐，默认严禁苹果。"
 }

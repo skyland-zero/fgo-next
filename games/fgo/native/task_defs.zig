@@ -34,6 +34,8 @@ pub const defs: []const Def = &.{
                 .{ .key = "pkg", .label = "游戏包名", .type = "text", .default = "com.bilibili.fatego" },
             },
             .group = "基础流程",
+            .hint = "当前连接为 MuMu 高速通道时无法执行强停，请先切换至 ADB 条目。",
+            .confirm_text = "确定强制停止游戏进程？未结算的战斗进度可能丢失。",
         },
         .phase = "Phase 4",
     },
@@ -147,6 +149,24 @@ fn writeOption(w: *std.Io.Writer, o: *const api.OptionDef) !void {
         try api.writeJsonStringContent(w, o.help);
         try w.writeAll("\"");
     }
+    if (o.section.len > 0) {
+        try w.writeAll(",\"section\":\"");
+        try api.writeJsonStringContent(w, o.section);
+        try w.writeAll("\"");
+    }
+    if (o.advanced) {
+        try w.writeAll(",\"advanced\":true");
+    }
+    if (o.choice_titles.len > 0) {
+        try w.writeAll(",\"choice_titles\":[");
+        for (o.choice_titles, 0..) |c, i| {
+            if (i > 0) try w.writeAll(",");
+            try w.writeAll("\"");
+            try api.writeJsonStringContent(w, c);
+            try w.writeAll("\"");
+        }
+        try w.writeAll("]");
+    }
     try w.writeAll("}");
 }
 
@@ -172,6 +192,22 @@ pub fn writeAllJson(w: *std.Io.Writer) !void {
         if (d.def.group.len > 0) {
             try w.writeAll(",\"group\":\"");
             try api.writeJsonStringContent(w, d.def.group);
+            try w.writeAll("\"");
+        }
+        const phase_out = if (d.def.phase.len > 0) d.def.phase else d.phase;
+        if (phase_out.len > 0) {
+            try w.writeAll(",\"phase\":\"");
+            try api.writeJsonStringContent(w, phase_out);
+            try w.writeAll("\"");
+        }
+        if (d.def.hint.len > 0) {
+            try w.writeAll(",\"hint\":\"");
+            try api.writeJsonStringContent(w, d.def.hint);
+            try w.writeAll("\"");
+        }
+        if (d.def.confirm_text.len > 0) {
+            try w.writeAll(",\"confirm_text\":\"");
+            try api.writeJsonStringContent(w, d.def.confirm_text);
             try w.writeAll("\"");
         }
         try w.writeAll("}");

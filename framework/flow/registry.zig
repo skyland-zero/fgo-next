@@ -267,20 +267,38 @@ pub const Registry = struct {
         return .{ .generation = self.gen, .manifest = manifest, .source = source, .bytecode = bytecode, .path = path };
     }
 
+    fn collectSortedLocked(self: *Registry, alloc: std.mem.Allocator) ![]*Entry {
+        const out = try alloc.alloc(*Entry, self.entries.count());
+        var it = self.entries.iterator();
+        var n: usize = 0;
+        while (it.next()) |e| {
+            out[n] = e.value_ptr.*;
+            n += 1;
+        }
+        var i: usize = 1;
+        while (i < out.len) : (i += 1) {
+            const cur = out[i];
+            var j = i;
+            while (j > 0 and std.mem.order(u8, out[j - 1].manifest.id, cur.manifest.id) == .gt) : (j -= 1) {
+                out[j] = out[j - 1];
+            }
+            out[j] = cur;
+        }
+        return out;
+    }
+
     /// 列出已注册流程（JSON 数组）。
     pub fn listJson(self: *Registry, alloc: std.mem.Allocator) ![]u8 {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
+        const sorted = try self.collectSortedLocked(alloc);
+        defer alloc.free(sorted);
         var aw = std.Io.Writer.Allocating.init(alloc);
         errdefer aw.deinit();
         const w = &aw.writer;
         try w.writeAll("[");
-        var it = self.entries.iterator();
-        var first = true;
-        while (it.next()) |e| {
-            const en = e.value_ptr.*;
-            if (!first) try w.writeAll(",");
-            first = false;
+        for (sorted, 0..) |en, idx| {
+            if (idx > 0) try w.writeAll(",");
             try w.writeAll("{\"id\":\"");
             try api.writeJsonStringContent(w, en.manifest.id);
             try w.writeAll("\",\"title\":\"");
@@ -289,7 +307,23 @@ pub const Registry = struct {
             try api.writeJsonStringContent(w, en.manifest.description);
             try w.writeAll("\",\"group\":\"");
             try api.writeJsonStringContent(w, en.manifest.group);
-            try w.print("\",\"ocr\":{},\"options\":{s},\"memory_mb\":{d},\"stack_kb\":{d},\"max_run_ms\":{d}}}", .{
+            try w.writeAll("\"");
+            if (en.manifest.phase.len > 0) {
+                try w.writeAll(",\"phase\":\"");
+                try api.writeJsonStringContent(w, en.manifest.phase);
+                try w.writeAll("\"");
+            }
+            if (en.manifest.hint.len > 0) {
+                try w.writeAll(",\"hint\":\"");
+                try api.writeJsonStringContent(w, en.manifest.hint);
+                try w.writeAll("\"");
+            }
+            if (en.manifest.confirm_text.len > 0) {
+                try w.writeAll(",\"confirm_text\":\"");
+                try api.writeJsonStringContent(w, en.manifest.confirm_text);
+                try w.writeAll("\"");
+            }
+            try w.print(",\"ocr\":{},\"options\":{s},\"memory_mb\":{d},\"stack_kb\":{d},\"max_run_ms\":{d}}}", .{
                 en.manifest.ocr,
                 en.manifest.options_json,
                 en.manifest.limits.memory_mb,
@@ -299,6 +333,44 @@ pub const Registry = struct {
         }
         try w.writeAll("]");
         return aw.toOwnedSlice();
+    }
+
+    /// 写入 TaskDef 形态的流程任务条目（不含数组括号）；调用方须持有 self.mutex。
+    /// 输出 id 带 "flow:" 前缀、name=title，供 /api/tasks 与 UI 统一消费。
+    pub fn writeTaskEntriesLocked(self: *Registry, w: *std.Io.Writer, first: *bool) !void {
+        const sorted = try self.collectSortedLocked(self.allocator);
+        defer self.allocator.free(sorted);
+        for (sorted) |en| {
+            if (!first.*) try w.writeAll(",");
+            first.* = false;
+            try w.writeAll("{\"id\":\"flow:");
+            try api.writeJsonStringContent(w, en.manifest.id);
+            try w.writeAll("\",\"name\":\"");
+            try api.writeJsonStringContent(w, en.manifest.title);
+            try w.writeAll("\",\"description\":\"");
+            try api.writeJsonStringContent(w, en.manifest.description);
+            try w.writeAll("\",\"options\":");
+            try w.writeAll(en.manifest.options_json);
+            try w.writeAll(",\"group\":\"");
+            try api.writeJsonStringContent(w, en.manifest.group);
+            try w.writeAll("\"");
+            if (en.manifest.phase.len > 0) {
+                try w.writeAll(",\"phase\":\"");
+                try api.writeJsonStringContent(w, en.manifest.phase);
+                try w.writeAll("\"");
+            }
+            if (en.manifest.hint.len > 0) {
+                try w.writeAll(",\"hint\":\"");
+                try api.writeJsonStringContent(w, en.manifest.hint);
+                try w.writeAll("\"");
+            }
+            if (en.manifest.confirm_text.len > 0) {
+                try w.writeAll(",\"confirm_text\":\"");
+                try api.writeJsonStringContent(w, en.manifest.confirm_text);
+                try w.writeAll("\"");
+            }
+            try w.writeAll("}");
+        }
     }
 };
 

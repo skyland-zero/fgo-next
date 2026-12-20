@@ -506,18 +506,31 @@ function openMissionPage(ctx) {
 function switchTab(ctx, tab) {
   const [onName, offName] = MISSION_TMPL.tab[tab];
   const roi = MISSION_ROI.tabByKey[tab];
-  ctx.refresh();
-  if (ctx.match(onName, MISSION_TH.tab, roi))
-    return true;
-  const offHit = ctx.match(offName, MISSION_TH.tab, roi);
-  if (!offHit) {
-    ctx.log("warn", `mission: 未识别到页签 ${tab}（${onName}/${offName}）`);
-    return false;
+  for (let attempt = 0;attempt < 3 && !ctx.cancelled(); attempt++) {
+    ctx.refresh();
+    if (ctx.match(onName, MISSION_TH.tab, roi))
+      return true;
+    const offHit = ctx.match(offName, MISSION_TH.tab, roi);
+    if (!offHit) {
+      if (attempt === 2) {
+        ctx.log("warn", `mission: 未识别到页签 ${tab}（${onName}/${offName}）`);
+        return false;
+      }
+      ctx.sleep(300);
+      continue;
+    }
+    ctx.tapHit(offHit);
+    const deadline = Date.now() + 1800;
+    while (!ctx.cancelled() && Date.now() < deadline) {
+      ctx.sleep(220);
+      ctx.refresh();
+      if (handleNetworkError(ctx))
+        continue;
+      if (ctx.match(onName, MISSION_TH.tab, roi))
+        return true;
+    }
   }
-  ctx.tapHit(offHit);
-  ctx.sleep(750);
-  ctx.refresh();
-  return ctx.match(onName, MISSION_TH.tab, roi) !== null;
+  return false;
 }
 function groupMissionLines(lines) {
   const sorted = lines.filter((ln) => ln.text.trim().length > 0 && ln.confidence >= 0.4).slice().sort((a, b) => a.y - b.y || a.x - b.x);

@@ -10,7 +10,7 @@ import { isSettleLike } from "./settle";
 const FULL: Rect = { x: 0, y: 0, w: 1280, h: 720 };
 const SUPPORT_HEADER_ROI: Rect = { x: 900, y: 0, w: 380, h: 95 };
 const SUPPORT_REFRESH_ROI: Rect = { x: 897, y: 111, w: 60, h: 40 };
-const START_RECT: Rect = { x: 1000, y: 580, w: 260, h: 120 };
+const START_RECT: Rect = { x: 1000, y: 580, w: 280, h: 140 };
 const ATTACK_ROI: Rect = { x: 1155, y: 635, w: 55, h: 47 };
 const APPLE_CONFIRM_ROI: Rect = { x: 851, y: 548, w: 80, h: 50 };
 const APPLE_BLUE_ROI: Rect = { x: 979, y: 478, w: 70, h: 44 };
@@ -76,6 +76,9 @@ interface SupportLocateResp {
 }
 
 function isSupportPage(ctx: FlowContext): boolean {
+  // 队伍确认页顶部「队伍确认」会被 support/header_select 误命中（实机 0.071~0.074 < 0.08）；
+  // 必须先排除编队确认页，否则会卡在助战分支反复选助战、永远不进编队/开战。
+  if (onFormationConfirmPage(ctx)) return false;
   return ctx.match("support/header_select", 0.08, SUPPORT_HEADER_ROI) !== null ||
     ctx.match("support/header_select", 0.08, { x: 0, y: 0, w: 450, h: 120 }) !== null;
 }
@@ -166,7 +169,7 @@ function pickSupportOnce(ctx: FlowContext, opts: QuestBattleOptions): { picked: 
         }
       }
       if (sw < maxSwipes) {
-        ctx.swipe(640, 560, 640, 216, 280);
+        ctx.swipe(640 / 1280, 560 / 720, 640 / 1280, 216 / 720, 280);
         ctx.sleep(280);
         ctx.refresh();
       }

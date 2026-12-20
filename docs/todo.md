@@ -26,7 +26,7 @@
 - [ ] **全面盘点 v2（`flow:bag_scan`）维护后复验与「免点详情」列表直读核实（2026-12-20，待 16:00 开服）**
   - 已落地并完成 `ReleaseFast` 全量编译与 11 流程打包：新采 `ce_filter/`、`inventory/filter_btn_blue.png`、`stock/`（含 `select_close.png`）；`fgo.collection-page-scan` 按 `kind` 懒加载并新增单格 `verify`；新增 `fgo.stock-sidebar-read`；重构 `flow:bag_scan`（侧边栏 3 页签直读 + 前置种类筛选 + 保管室互补减法 + 校验和）。
   - 维护前实机已确认：`从者强化 → 从者选择页` 左上 `持有从者=351` 排除种火/芙芙，右侧「所持栏位」`exp=228` / `atk=263` / `hp=157`（`351+228+263+157 == 999`，精确吻合 `灵基一览 999/1000`）；保管室无汇总栏，顶部 `从者=1100/1100`、`礼装=132/1100`（旧审计误差达 382/28 张）；灵基一览筛选 `servant` 17 页/33s、礼装 `real` 32 页/67s/487 副本。
-  - [ ] **复验修复项**：`hp` 页签 `6`/`8`（紧包双线性 3× 放大 + 触边连通域剔除）读回 `157` 且 `held_tab_ok=true`；零惯性 `300px/700ms/hold 220ms` 滑动下 `held_servant_copies == 351`（此前 `410px/500ms` 惯性跳行仅扫 277）；单格 `verify` 详情路径；保管室真从者/芙芙占位阈值/种火互补减法/真礼装扫描；`stock/select_close` 退出强化页。
+  - [~] **复验修复项**：`hp` 页签读回 `157` 且 `held_tab_ok=true`（run 13 已确认）；零惯性 `300px/700ms/hold 220ms` 滑动下 `held_servant_copies` 实扫 342 vs 351（差 9，仍待查，run 13）；单格 `verify` 详情路径未跑（`include_detail=false`）；保管室真从者/芙芙占位阈值/种火互补减法/真礼装扫描已跑但芙芙 `exact=false`（6 页 42）；`stock/select_close` 退出强化页失败（run 13 备注）。
   - [ ] **列表免点详情实机核查（目标：尽量不逐个点开详情页）**：
     - 已确认：小图标 `灵基一览` 卡片顶部可直接 OCR `等级 X/Y`（注意偶发 `新!` 遮挡）；默认 `等级顺序` 视图不显示宝具等级或技能。
     - [ ] 点开 `灵基一览` 右上「等级顺序」排序弹窗：确认是否有 `宝具等级` / `羁绊等级` / `技能等级` 排序项，以及切过去后卡片角标是否切换显示对应数值（若支持则切排序整页 OCR 直读）。
@@ -36,9 +36,32 @@
   - [ ] **仓库安全整理（`flow:bag_tidy`）**：已实现严格白名单规划器与 `dry_run` 流程（见 [cleanup-policy.md](cleanup-policy.md)，默认全空白名单零触碰、硬锁代码化，支持 `np_upgrade_allow_ids` 低星/0★自动升满宝与 `keep_counts`/`keep_lv1_ids` 精确留底）；待维护结束后实拍标定「从者宝具强化」与「灵基变还」页（锁态/编队角标/二次确认弹窗）再开放 `execute`。
   - [ ] **TS/Zig 架构大重构（2026-12-20，重构前备份 tag：`pre-ts-refactor-20261220`）**：删除死辅助 `daily.zig`/`nav_guard.zig`/`nav_route.zig`/`places.zig` 与 `task_login.zig`，清理 `FarmOptions` 废字段；新增 `fgo.launch-app`、`fgo.support-locate`、`fgo.formation-cache` 并升级 `fgo.battle-once`（支持 `quest_title`/`config`/`plan`/`preset`/`skills`/`forced_npc`）；移除胖黑盒 `fgo.quest-battle` 与 `task_defs.zig` 的 `login`；新增 `_shared/{login,formation,quest_prep}.ts` 与 `flows/{login,farm}/`，将 `rankup_quest`/`grand_duel`/`weekly_missions`/`story_push`/`daily_routine` 全部切到 `quest_prep.ts + fgo.battle-once`。`task_defs.zig` 现仅剩 5 条：`preview`/`close-game`/`screenshot`/`farm`/`interlude`（`interlude` 外层保留至 16:00 开服验证完新链路后再迁）。
 - [x] **UI 既有测试断言修复（2026-12-20）**：设置弹窗内容加 `Scroll` 限高滚动后居中布局测试通过，Mock 任务总数断言同步为 23；`nsh test` 5/5 通过。
+- [x] **UI 全量任务接入（2026-12-20）**：
+  - 后端 `GET /api/tasks`（及 MCP `list_tasks` / UI WS `snapshot.tasks`）合并 native 5 项 + 全部 26 个 flow 任务（`flow:<id>`、`name=title`），透传 description/group/options 与可选 `phase`/`hint`/`confirm_text`；`flow.json` 新增元数据校验（option 字段白名单/重复 key/select choices/choice_titles 等长，非法 manifest reload 失败保留旧版）。
+  - 26 个 flow.json 共 308 个选项全部补齐 `help`、`section`、`advanced`、`choice_titles`，并标注 `phase`（骨架/待校准/已实机/示例）与高风险流程 `hint`；新增 `dev/sync_ui_tasks.ts` 生成 `ui/src/taskCatalog.generated.ts`，Mock 任务目录同步为 31 项（5 native + 26 flow），删除过期旧任务 ID。
+  - UI：`mergeRealTasks` 保留后端 phase/hint/confirm_text 并按 schema 对齐选项默认值；任务工作台按选项 schema 分组/折叠高级配置并展示选项说明，编队块与从者选择器改为数据驱动（覆盖 flow:servant_enhance/flow:servant_skill 与所有带 formation_* 的流程）；`startTask` 对 `dry_run=false`、`paid_story`、`confirm_paid_fp`、`confirm_tickets`、`confirm_burn`、活动商店兑换、梦火白名单等动态二次确认；首页入口与 summary 修复 flow ID；`SchedulerSettings` 打开自动刷新，任务 ID 改为任务目录下拉，选项支持任务 schema 表单（保留 JSON 模式）与默认选项填充。
+  - 验证：`zig build -Doptimize=ReleaseFast` 通过；临时目录启动 `automation-server` 校验 `/api/tasks` 返回 31 项（26 flow + 5 native）、flow options help 缺失 0、无非法 group；`ui` 下 `nsh check`、`nsh build App.tsx`、`nsh test`（6/6）通过。模板采集/实机校准仍按下方 P2 项待维护后执行。
 
 ## 3. P2：待实机验证 / 校准
 
+- [x] **2026-12-20 维护后实机验证记录（MCP，mumu:0，ReleaseFast；未触碰 ui/）**
+  - 已跑通 / 修复后通过（run 号见 `debug/mcp/runs/`）：
+    - ✅ `flow:mission_claim` `read_only=true`：修复 `_shared/mission_claim.ts` 每日页签切换竞态（仅命中 off 态模板时重试、轮询 on 态模板 ≤1.8s、最多 3 次）后，读取每日 2 + 每周 8 条，无切换告警（run 14）。
+    - ✅ `flow:map_nav`（冬木 1-0-0，`expected_max_ap=3`）：部入口 → 地点 → 自由关卡列表默认选最上方完整可见关卡 `@y=220`（不滑动）→ 抵达助战页（run 21）；未消耗 AP。另本次重跑还验证：从章节地图返回可经 `popup/manage_room_text` 回到终端（`returnToMain` 需开启 `includeManageRoom`）。
+    - ✅ `flow:farm`（TS 外层）：冬木 3 AP 关实机 2 场，均 2 回合胜利（run 25）；起手与战后回列表均选最上方完整可见关卡（`@y=220` / `@y=214`）不滑动。修复 `_shared/quest_prep.ts` 的 `ctx.swipe` 未归一化、开战按钮 `START_RECT` 宽度不足（`battlebegin` 模板 196×74 超出原 260 宽 ROI）以及编队确认页被 `support/header_select` 误判为助战页（实机负样本 0.071~0.074 < 0.08，加入 `onFormationConfirmPage` 排除）的问题；同步修复 `_shared/formation.ts` 未归一化滑动。消耗 2×3 AP。
+    - ✅ native `farm`：实机 1 场，2 回合胜利（run 26）；起手识别最上方完整可见关卡 `y=214` 不滑动，消耗 3 AP。
+    - ✅ `flow:grand_duel` `probe_only=true`：命中首选 100★★★ 钻研战；AP 不足时识别「当前AP不足，无法开始该关卡」确认框并点「取消」，不点回复AP/不吃苹果，自动退回主界面（run 28）。修复 `_shared/grand_duel.ts` 未处理该 AP 不足确认弹窗（此前 run 15 会残留弹窗；OCR 须用 `ocrLines` 汇总跨行文案）。完整 40 AP 战斗未跑。
+    - ✅ `flow:login`：已登录主界面判定通过（run 29；MuMu 下 `fgo.launch-app` 返回 NotImplemented，按已打开游戏继续）。
+    - ✅ `flow:mail` `dry_run=true`：自动进入礼物盒并完成 1 批扫描，未勾选/未领取（run 36）；提示图标密排缩放按钮未确认（待校准）。
+    - ✅ `flow:servant_enhance` `stop_after=enter`：从主界面自动导航到合成页「从者强化」入口并停止（run 39；未选人、未消耗素材/QP）。
+    - ✅ `flow:servant_skill` `kind=skill` `check_only=true`（久远寺有珠 505500）：自动定位/选中并通过数值核验，只读读取技能 1/2/3 均 Lv.1，未升级（run 41）。注：对已满技能从者（摩根 704000，10/10/10）卡片不可选，流程会反复定位至 80 轮后失败（run 40），建议后续识别不可选卡并快速收敛。
+    - ⚠ `flow:servant_skill` `kind=append` `check_only=true`：导航实际进入「追加技能强化」页，但 `enhance/append_interface` 标题模板实机得分 0.148 > 0.02，无法识别界面，25s 后失败并停在页面（run 43/44）；未选人/未强化/未消耗，需重采或校准追加技能标题模板。
+    - ✅ `flow:daily_summon` 安全门控：`paid_story` 未开启、`fp_paid` 未确认、`talisman` 未确认均 `skipped` 0 抽；`free` 两开关关闭 `skipped`（run 30–33）。实际免费抽卡未执行（背包接近满，避免变更库存）。
+    - ✅ `flow:lottery` `single_pool` 非奖池页 fail-closed（run 34）；`flow:story_push` 非剧情/自由关列表页 fail-closed（run 35）；`flow:ordeal_call` 未解析 spotId（run 17）与 `spot_id=1` 未登记覆写（run 42）均 fail-closed；`flow:formation_import` / `flow:bond_fill` 非对应编队页 fail-closed 拒绝执行（run 37/38）。
+    - ✅ 骨架 dry_run / 模板预检：`prism_shop`（run 1）、`free_clear` dry_run（run 2）及非 dry_run 模板预检失败（run 18）、`craft_essence`（run 3）、`bag_tidy` dry_run 规划（run 4）、`event_quest` dummy 目标预检失败（run 16）、`bond_cycle` 模板预检失败（run 7）、`weekly_missions` dry_run（run 9）、`bronze_tree` dry_run 安全取消（run 10）、`daily_routine` dry_run（run 12）、`spike_demo`（run 45）。
+    - ⚠ `flow:bag_scan`（`include_detail=false, scan_items=false, resume=false`，run 13）：所持栏位直读精确（351/228/263/157，和=999）；灵基一览顶部从者 999/1000、礼装 916/1000；所持从者实扫 25 页/132 种/342 副本 vs 351（差 9，`scan_complete.held_servants=false`）；所持真礼装 27 页/122 种/280 副本，经验值礼装 3 页命中 0；保管室顶部 1100/1100、132/1100，真从者 3 种/8 副本，芙芙 42（`exact=false`，6 页），种火按互补减法 1050，真礼装 0/经验卡 132；`强化选择页退出失败`；道具段未标定。需继续排查所持从者少 9 与芙芙/种火精确计数，并问题修复后复跑 `include_detail=true` 单格 verify 路径。
+  - 资源与现场：本次实机消耗 `flow:farm` 2 场 6 AP + native `farm` 1 场 3 AP = 9 AP；无有偿石/苹果/素材消耗。收尾停在终端主界面，AP 28/140，御主等级 142。
+  - 代码修复补充：`bond_fill/flow.ts`、`servant_skill/flow.ts`、`story_push/flow.ts` 的未归一化 `ctx.swipe` 一并修正（`bun dev/build_flows.ts` 通过，MCP `reload_flows` generation 7）。
 - [ ] **2026-12-20 新增自动化骨架（TS，已打包，待维护后截图/实机校准）**
   - [ ] `flow:craft_essence`（搓丸子/概念礼装强化，P0）：纯规划器 `fast`/`qp_efficient`、安全白名单与 `dry_run` 已实现（`_shared/craft_essence.ts`）；待采集 `craft_essence/` 模板（强化菜单入口、概念礼装强化标题、目标行、1★/未强化筛选、排序、锁定角标、选择/推荐强化/确认/结果关闭），再补页面适配层并实机验证 1★ 满破底卡锁定、8 个 50 级丸子与素材耗尽停机。
   - [ ] `flow:ordeal_call`（白纸化地球日常 + 风暴罐预算，P1）：`_shared/storm_pod.ts` 纯预算已实现，`flow` 战斗循环已接 `_shared/quest_prep.ts` → Zig `fgo.battle-once` → `_shared/settle.ts`；待维护后实拍 `ordeal_call/`、`storm_pod/` 模板，登记 `ORDEAL_SPOT_OVERRIDES`（白纸化地球地标落点），替换 `ordeal_call/flow.ts` 中 `probePod` 探针适配器，并验证 dry_run → 单场 → 连续场次/防溢出。
@@ -48,7 +71,7 @@
   - [ ] 种火补给闭环（`flow:servant_enhance` 的 `refill_ember=farm/fp`、`refill_fou=fp`，P1）：`_shared/ember_refill_plan.ts`（AP 解析与补货规划）与 `_shared/ember_farm.ts`（迦勒底之门 → 种火本/友情池骨架）已接入；待采集 `chaldea_gate/` 与 `ember_loop/`（ember_category、difficulty_row、start_btn 等）模板，实现 AP 读取/难度选择/导航/结算返回强化页与友情池补给适配（`confirm_paid_fp=true` 才允许付费友情点）；缺模板或 AP 不明 fail-closed。
   - [ ] `flow:free_clear`（0 AP 自由本多章连清，P1）：`_shared/free_clear_plan.ts` 已实现离线 22 章/261 关队列（`data/mission_data.ts` 的 `FREE_QUESTS`）、章节筛选、首通台账 `first_clear_ledger.json` 幂等去重、0 AP 硬门控（AP 必须为 0）与连续非 0 熔断；`_shared/free_clear.ts` 已接 `map_nav` → `quest_prep`（严禁苹果）→ `settle` 循环并支持 `dry_run` 离线校验；待采集 `free_clear/`（关卡详情锚点、0 AP 标识、已通关标识、领取按钮）模板并实现 AP 读取/0 AP 标识复核/首通奖励确认适配。
   - [ ] `flow:bond_cycle`（梦火续杯 / 羁绊轮换，P1）：`_shared/bond_cycle.ts` 已实现 `dreamfire` / `rotate` 选择、显式从者白名单、每从者梦火上限、梦火库存保留、羁绊礼装未领停止、轮换候选顺序与账本 `bond_cycle_ledger.json`；复用 `bond_stop` 的 `onTargetMax`（每场只回调一次，结算后执行动作）；待采集 `bond_cycle/`（羁绊上限解放/梦火使用/确认/上限提升复核、编队编辑/选人/确认）与 `bond_stop/` 模板并实现从者 ID 解析、库存读取、梦火使用与轮换适配；任何资格不明 fail-closed。
-  - [ ] 引擎级定时排程（已实现，待 UI/实机冒烟）：`framework/engine/scheduler.zig`（`%LOCALAPPDATA%\\automation\\scheduler.json` 持久化，interval/daily(HH:MM) 触发，1 秒 tick，1MB 栈工作线程，仅任务空闲且设备就绪时启动）；REST `GET /api/scheduler`、`POST /api/scheduler/{job,delete,enable,run}`，MCP `scheduler_list/upsert/delete/set_enabled/run_now`，设置页 `SchedulerSettings`；仅 `automation-server` 调 `Engine.startScheduler()`，MCP 调试实例不启线程避免抢设备。待实机验证每日时刻/跨时区、设备未连接时保持排队、任务运行中跳过、重启后从 `scheduler.json` 恢复、删除/停用/立即运行与 UI 联调。
+  - [ ] 引擎级定时排程（已实现，待 UI/实机冒烟）：`framework/engine/scheduler.zig`（`%LOCALAPPDATA%\automation\scheduler.json` 持久化，interval/daily(HH:MM) 触发，1 秒 tick，1MB 栈工作线程，仅任务空闲且设备就绪时启动）；REST `GET /api/scheduler`、`POST /api/scheduler/{job,delete,enable,run}`，MCP `scheduler_list/upsert/delete/set_enabled/run_now`，设置页 `SchedulerSettings`；仅 `automation-server` 调 `Engine.startScheduler()`，MCP 调试实例不启线程避免抢设备。待实机验证每日时刻/跨时区、设备未连接时保持排队、任务运行中跳过、重启后从 `scheduler.json` 恢复、删除/停用/立即运行与 UI 联调。
   - [x] 离线验证记录（2026-12-20）：`bun dev/build_flows.ts` 已生成 26 个 flow.js（含 `prism_shop` / `free_clear` / `bond_cycle`）；`bun x tsc --noEmit -p games/fgo/flows/tsconfig.json` 对新增/修改模块无新增错误（仓库既有 `collection_count.ts`/`lottery.ts`/`stock_sidebar.ts`/`bag_scan`/`servant_enhance` touchUp/touchDown/touchMove 类型错误待另行修复）；纯规划/账本/停规则函数与 `bond_stop` 单次回调、`drop_tracker` 守卫已跑临时桩检查；`dev/devbuild.ps1 -Target server` / `-Target mcp` ReleaseFast 均编译通过；临时目录启动 server 验证 `/api/scheduler` 列表/新增/停用/立即运行/删除/非法 times 拒绝与 `scheduler.json` 持久化通过；`nsh check` / `nsh build App.tsx` / `nsh test`（5/5）通过。
 - [ ] **强化类三任务完整校准**（`enhance` / `skill-up` / `append-skill`）
   - [ ] `enhance`：密排网格几何、EXP 加成字样、手动选材格位/名字 OCR、link 模式星级/职介筛选点击、礼物盒补领后回强化页导航。
@@ -63,6 +86,7 @@
 - [ ] **主线 / Free / 地图导航**
   - [ ] `story-push` / `free-quest`：补充 `story/{start_confirm,skip,skip_yes,reward_continue}` 实拍模板，校准列表 ROI/阈值并验证 Free 本与主线差异。
   - [ ] `map-nav`：校准 atlas 匹配阈值（0.5）、章节入口阈值（0.05）、列表搜索预算，以及 Mictlan / Ordael 固定点序列。
+  - [~] 自由关卡列表「默认选可视最上方完整可见行、不滑动列表」（`_shared/quest_list_select.ts` + `core/quest_list.zig`，已接入 `flow:farm` / native `farm` / `map_nav`）：已用实拍帧 `nf-node-selected.jpg` / `after-quicklink.jpg` 校验模板几何与纯排序/裁剪过滤/两帧稳定逻辑；实机 `flow:map_nav`（冬木 1-0-0）确认默认选中 @y=220 不滑动（run 21）；实机 `flow:farm` 2 场确认起手 @y=220 与战后回列表 @y=214 连刷（run 25），native `farm` 1 场确认起手 y=214（run 26）。滚动到中/底部后的选择行为待复验。
 - [ ] **战斗策略 v3 与 `safe` 档校准**（详见 [quest-strategy-coverage.md](quest-strategy-coverage.md)）
   - [ ] 御主技能菜单展开态修复后的真实战斗复测、自动换人御主礼装编排。
   - [ ] 敌方单体选敌与 `enemy_target_probe` 复核、选项菜单自动选项（现为安全取消）。

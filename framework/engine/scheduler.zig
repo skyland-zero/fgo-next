@@ -8,6 +8,7 @@ const std = @import("std");
 const api = @import("../protocol/api.zig");
 
 pub const max_jobs: usize = 64;
+pub const max_every_minutes: i64 = 525_600; // 1 年，防止 i64 毫秒乘法溢出
 const max_times_len: usize = 256;
 
 pub const DueJob = struct {
@@ -74,6 +75,30 @@ pub fn parseDailyTimes(times_csv: []const u8, out: *[64]i32) usize {
     return count;
 }
 
+/// 严格校验 "04:05,12:30"：所有条目必须合法且非空，最多 64 个时点。
+pub fn validateDailyTimes(times_csv: []const u8, out: *[64]i32) bool {
+    var count: usize = 0;
+    var it = std.mem.splitScalar(u8, times_csv, ',');
+    while (it.next()) |raw| {
+        const s = std.mem.trim(u8, raw, " \t\r\n");
+        if (s.len == 0) return false;
+        const colon = std.mem.indexOfScalar(u8, s, ':') orelse return false;
+        if (colon == 0 or colon + 1 >= s.len) return false;
+        const hh_s = s[0..colon];
+        const mm_s = s[colon + 1 ..];
+        if (hh_s.len > 2 or mm_s.len > 2) return false;
+        for (hh_s) |c| if (c < '0' or c > '9') return false;
+        for (mm_s) |c| if (c < '0' or c > '9') return false;
+        const hh = std.fmt.parseInt(i32, hh_s, 10) catch return false;
+        const mm = std.fmt.parseInt(i32, mm_s, 10) catch return false;
+        if (hh < 0 or hh > 23 or mm < 0 or mm > 59) return false;
+        if (count >= out.len) return false;
+        out[count] = hh * 60 + mm;
+        count += 1;
+    }
+    return count > 0;
+}
+
 fn floorDiv(a: i64, b: i64) i64 {
     const q = @divTrunc(a, b);
     const r = @rem(a, b);
@@ -108,7 +133,7 @@ fn computeNextDue(kind: []const u8, every_minutes: i64, times_csv: []const u8, u
     if (std.mem.eql(u8, kind, "daily")) {
         return nextDailyDueMs(times_csv, utc_offset_minutes, now_ms);
     }
-    const mins = @max(@as(i64, 1), every_minutes);
+    const mins = std.math.clamp(every_minutes, 1, max_every_minutes);
     return now_ms + mins * 60_000;
 }
 
@@ -131,7 +156,12 @@ fn getObjString(obj: std.json.ObjectMap, key: []const u8, def: []const u8) []con
 fn getObjInt(obj: std.json.ObjectMap, key: []const u8, def: i64) i64 {
     if (obj.get(key)) |v| {
         if (v == .integer) return v.integer;
-        if (v == .float) return @intFromFloat(v.float);
+        if (v == .float) {
+            const f = v.float;
+            // 仅接受有限且在 2^53 安全整数范围内的浮点，避免 @intFromFloat 越界 UB。
+            if (!std.math.isFinite(f) or f < -9007199254740992.0 or f > 9007199254740992.0) return def;
+            return @intFromFloat(f);
+        }
         if (v == .string) return std.fmt.parseInt(i64, v.string, 10) catch def;
     }
     return def;
@@ -191,18 +221,26 @@ pub const Scheduler = struct {
         return views;
     }
 
-    fn saveLocked(self: *Scheduler) void {
-        if (self.path.len == 0) return;
+    fn saveLocked(self: *Scheduler) bool {
+        if (self.path.len == 0) return true;
         if (std.fs.path.dirname(self.path)) |dir| {
-            std.Io.Dir.cwd().createDirPath(self.io, dir) catch {};
+            std.Io.Dir.cwd().createDirPath(self.io, dir) catch return false;
         }
-        const views = self.buildViews(self.allocator) catch return;
+        const views = self.buildViews(self.allocator) catch return false;
         defer self.allocator.free(views);
-        const text = std.json.Stringify.valueAlloc(self.allocator, api.SchedulerState{ .running = false, .jobs = views }, .{}) catch return;
+        const text = std.json.Stringify.valueAlloc(self.allocator, api.SchedulerState{ .running = false, .jobs = views }, .{}) catch return false;
         defer self.allocator.free(text);
-        const f = std.Io.Dir.cwd().createFile(self.io, self.path, .{ .truncate = true }) catch return;
-        defer f.close(self.io);
-        f.writeStreamingAll(self.io, text) catch return;
+        const tmp = std.fmt.allocPrint(self.allocator, "{s}.tmp", .{self.path}) catch return false;
+        defer self.allocator.free(tmp);
+        var f = std.Io.Dir.cwd().createFile(self.io, tmp, .{ .truncate = true }) catch return false;
+        f.writeStreamingAll(self.io, text) catch {
+            f.close(self.io);
+            return false;
+        };
+        f.close(self.io);
+        const cwd = std.Io.Dir.cwd();
+        cwd.rename(tmp, cwd, self.path, self.io) catch return false;
+        return true;
     }
 
     fn load(self: *Scheduler) void {
@@ -222,6 +260,9 @@ pub const Scheduler = struct {
             const task_id = getObjString(o, "task_id", "");
             if (!validId(id) or task_id.len == 0) continue;
             const kind = getObjString(o, "kind", "interval");
+            var last_error: []u8 = &.{};
+            const le_raw = getObjString(o, "last_error", "");
+            if (le_raw.len > 0) last_error = self.allocator.dupe(u8, le_raw) catch &.{};
             const job = Job{
                 .id = self.allocator.dupe(u8, id) catch continue,
                 .name = self.allocator.dupe(u8, getObjString(o, "name", task_id)) catch continue,
@@ -229,12 +270,13 @@ pub const Scheduler = struct {
                 .opts_json = self.allocator.dupe(u8, getObjString(o, "opts_json", "{}")) catch continue,
                 .enabled = getObjBool(o, "enabled", true),
                 .kind = self.allocator.dupe(u8, if (std.mem.eql(u8, kind, "daily")) "daily" else "interval") catch continue,
-                .every_minutes = @max(@as(i64, 1), getObjInt(o, "every_minutes", 60)),
+                .every_minutes = std.math.clamp(getObjInt(o, "every_minutes", 60), 1, max_every_minutes),
                 .times = self.allocator.dupe(u8, getObjString(o, "times", "")) catch continue,
                 .utc_offset_minutes = @intCast(std.math.clamp(getObjInt(o, "utc_offset_minutes", 480), -840, 840)),
                 .next_due_ms = getObjInt(o, "next_due_ms", 0),
                 .last_run_ms = getObjInt(o, "last_run_ms", 0),
                 .last_run_id = @intCast(@max(@as(i64, 0), getObjInt(o, "last_run_id", 0))),
+                .last_error = last_error,
             };
             self.jobs.append(self.allocator, job) catch {
                 var tmp = job;
@@ -262,13 +304,13 @@ pub const Scheduler = struct {
         const task_id_in = std.mem.trim(u8, getObjString(o, "task_id", ""), " \t\r\n");
         if (task_id_in.len == 0 or task_id_in.len > 160) return error.InvalidTaskId;
         const kind_in = if (std.mem.eql(u8, getObjString(o, "kind", "interval"), "daily")) "daily" else "interval";
-        const every_in = @max(@as(i64, 1), getObjInt(o, "every_minutes", 60));
+        const every_in = std.math.clamp(getObjInt(o, "every_minutes", 60), 1, max_every_minutes);
         const times_in = std.mem.trim(u8, getObjString(o, "times", ""), " \t\r\n");
+        if (times_in.len > max_times_len) return error.InvalidDailyTimes;
         var check_slots: [64]i32 = undefined;
-        if (std.mem.eql(u8, kind_in, "daily") and parseDailyTimes(times_in, &check_slots) == 0) {
+        if (std.mem.eql(u8, kind_in, "daily") and !validateDailyTimes(times_in, &check_slots)) {
             return error.InvalidDailyTimes;
         }
-        if (times_in.len > max_times_len) return error.InvalidDailyTimes;
         const utc_in: i32 = @intCast(std.math.clamp(getObjInt(o, "utc_offset_minutes", 480), -840, 840));
         const enabled_in = getObjBool(o, "enabled", true);
         const name_in_raw = std.mem.trim(u8, getObjString(o, "name", ""), " \t\r\n");
@@ -276,11 +318,8 @@ pub const Scheduler = struct {
 
         var opts_buf: []u8 = undefined;
         if (o.get("opts")) |ov| {
-            if (ov == .object) {
-                opts_buf = try std.json.Stringify.valueAlloc(self.allocator, ov, .{});
-            } else {
-                opts_buf = try self.allocator.dupe(u8, "{}");
-            }
+            if (ov != .object) return error.InvalidOptsJson;
+            opts_buf = try std.json.Stringify.valueAlloc(self.allocator, ov, .{});
         } else {
             const raw_opts = std.mem.trim(u8, getObjString(o, "opts_json", "{}"), " \t\r\n");
             const candidate = if (raw_opts.len > 0) raw_opts else "{}";
@@ -289,7 +328,8 @@ pub const Scheduler = struct {
             if (check.value != .object) return error.InvalidOptsJson;
             opts_buf = try self.allocator.dupe(u8, candidate);
         }
-        errdefer self.allocator.free(opts_buf);
+        var opts_moved = false;
+        defer if (!opts_moved) self.allocator.free(opts_buf);
 
         var id_buf: [96]u8 = undefined;
         const id_in_raw = std.mem.trim(u8, getObjString(o, "id", ""), " \t\r\n");
@@ -310,6 +350,7 @@ pub const Scheduler = struct {
             const new_task = try self.allocator.dupe(u8, task_id_in);
             const new_kind = try self.allocator.dupe(u8, kind_in);
             const new_times = try self.allocator.dupe(u8, times_in);
+            opts_moved = true;
             self.allocator.free(j.name);
             self.allocator.free(j.task_id);
             self.allocator.free(j.opts_json);
@@ -328,13 +369,10 @@ pub const Scheduler = struct {
             j.next_due_ms = next_due;
             j.retry_after_ms = 0;
             j.force_run = false;
-            self.saveLocked();
+            if (!self.saveLocked()) return error.PersistFailed;
             return;
         }
-        if (self.jobs.items.len >= max_jobs) {
-            self.allocator.free(opts_buf);
-            return error.TooManyJobs;
-        }
+        if (self.jobs.items.len >= max_jobs) return error.TooManyJobs;
         const job = Job{
             .id = try self.allocator.dupe(u8, id_in),
             .name = try self.allocator.dupe(u8, name_in),
@@ -347,48 +385,59 @@ pub const Scheduler = struct {
             .utc_offset_minutes = utc_in,
             .next_due_ms = next_due,
         };
-        try self.jobs.append(self.allocator, job);
-        self.saveLocked();
+        self.jobs.append(self.allocator, job) catch |err| {
+            var tmp_job = job;
+            freeJobFields(self.allocator, &tmp_job);
+            opts_moved = true;
+            return err;
+        };
+        opts_moved = true;
+        if (!self.saveLocked()) {
+            var removed = self.jobs.orderedRemove(self.jobs.items.len - 1);
+            freeJobFields(self.allocator, &removed);
+            return error.PersistFailed;
+        }
     }
 
-    pub fn deleteById(self: *Scheduler, id: []const u8) bool {
+    pub fn deleteById(self: *Scheduler, id: []const u8) !bool {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         for (self.jobs.items, 0..) |*j, i| {
             if (!std.mem.eql(u8, j.id, id)) continue;
             freeJobFields(self.allocator, j);
             _ = self.jobs.orderedRemove(i);
-            self.saveLocked();
+            if (!self.saveLocked()) return error.PersistFailed;
             return true;
         }
         return false;
     }
 
-    pub fn setEnabled(self: *Scheduler, id: []const u8, enabled: bool, now_ms: i64) bool {
+    pub fn setEnabled(self: *Scheduler, id: []const u8, enabled: bool, now_ms: i64) !bool {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         for (self.jobs.items) |*j| {
             if (!std.mem.eql(u8, j.id, id)) continue;
             const was_enabled = j.enabled;
             j.enabled = enabled;
+            if (!enabled) j.force_run = false;
             if (enabled and (!was_enabled or j.next_due_ms <= 0 or j.next_due_ms <= now_ms)) {
                 j.next_due_ms = computeNextDue(j.kind, j.every_minutes, j.times, j.utc_offset_minutes, now_ms);
             }
             j.retry_after_ms = 0;
-            self.saveLocked();
+            if (!self.saveLocked()) return error.PersistFailed;
             return true;
         }
         return false;
     }
 
-    pub fn requestRunNow(self: *Scheduler, id: []const u8) bool {
+    pub fn requestRunNow(self: *Scheduler, id: []const u8) !bool {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         for (self.jobs.items) |*j| {
             if (!std.mem.eql(u8, j.id, id)) continue;
             j.force_run = true;
             j.retry_after_ms = 0;
-            self.saveLocked();
+            if (!self.saveLocked()) return error.PersistFailed;
             return true;
         }
         return false;
@@ -402,7 +451,7 @@ pub const Scheduler = struct {
             if (!j.enabled and !j.force_run) continue;
             if (j.enabled and j.next_due_ms <= 0) {
                 j.next_due_ms = computeNextDue(j.kind, j.every_minutes, j.times, j.utc_offset_minutes, now_ms);
-                self.saveLocked();
+                _ = self.saveLocked();
             }
             if (!j.force_run) {
                 if (j.next_due_ms <= 0 or j.next_due_ms > now_ms) continue;
@@ -432,9 +481,16 @@ pub const Scheduler = struct {
             j.force_run = false;
             j.retry_after_ms = 0;
             j.next_due_ms = computeNextDue(j.kind, j.every_minutes, j.times, j.utc_offset_minutes, now_ms);
-            self.saveLocked();
+            _ = self.saveLocked();
             return;
         }
+    }
+
+    fn truncateUtf8Bytes(s: []const u8, max_bytes: usize) []const u8 {
+        if (s.len <= max_bytes) return s;
+        var end = max_bytes;
+        while (end > 0 and (s[end] & 0xC0) == 0x80) end -= 1;
+        return s[0..end];
     }
 
     pub fn markFailed(self: *Scheduler, id: []const u8, now_ms: i64, err_text: []const u8) void {
@@ -442,14 +498,14 @@ pub const Scheduler = struct {
         defer self.mutex.unlock(self.io);
         for (self.jobs.items) |*j| {
             if (!std.mem.eql(u8, j.id, id)) continue;
-            const clipped = if (err_text.len > 200) err_text[0..200] else err_text;
+            const clipped = truncateUtf8Bytes(err_text, 200);
             if (j.last_error.len > 0) self.allocator.free(j.last_error);
             j.last_error = &.{};
             if (clipped.len > 0) {
                 j.last_error = self.allocator.dupe(u8, clipped) catch &.{};
             }
             j.retry_after_ms = now_ms + 30_000;
-            self.saveLocked();
+            _ = self.saveLocked();
             return;
         }
     }

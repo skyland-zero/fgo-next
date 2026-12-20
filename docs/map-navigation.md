@@ -108,6 +108,8 @@ const res = navigateToQuest(ctx, {
 
 ## 4. 路由分流与 6 类特例规则
 
+**自由关卡列表选关（阶段 4）**：未指定 `questName` 时，若当前画面已是自由关卡列表，默认调用 `_shared/quest_list_select.ts` 的 `selectTopmostVisibleQuest`，按 `map/quest_enter` 的 `matchAll` 结果选**当前可视区最上方完整可见行**；不滚动、不翻页、不滑动列表，只有裁切行/布局不稳/模板缺失时 fail-closed。指定 `questName` 时保持只对当前可视列表做 OCR 匹配，不在列表内滚动查找；`expectedMaxAp` 核验改为按所选行起的 `parseDisplayedAp` 窗口读取。
+
 `map_nav.ts` 按以下顺序自动分流（配置在 [special_nav.ts](file:///D:/Coding/fgo-next/games/fgo/flows/_shared/special_nav.ts)）：
 
 1. **未开放章节（`war.unreleasedCn`）**：当前为终章_序 `406`、终章 `407`（CN `spots=0`），直接返回 `"unavailable"`。等国服开放后重跑 `gen_world_nav.mjs` 即可自动转正，TS 无需改动。
@@ -135,7 +137,7 @@ const res = navigateToQuest(ctx, {
 
 - **禁止硬编码坐标点击**：所有点击必须经模板命中、`atlas` 反查或已核验的 `ocrLines` / 覆写表。
 - **防惯性滑动**：列表与地图拖动统一带 `holdMs`（当前列表 `260ms, holdMs=150ms`；地图平移 `260ms, holdMs=140ms`），松手前停驻消除惯性。
-- **HUD 禁区与误匹配**：地图点击必须过 `inMapPolygon` 避开左下御主栏和右下菜单；列表判定须先排除主界面（`!isMainInterface(ctx)`），防止 `map/quest_enter` 误匹配「主线物语」卡片。
+- **HUD 禁区与误匹配**：地图点击必须过 `inMapPolygon` 避开左下御主栏和右下菜单；列表判定须先排除主界面（`!isMainInterface(ctx)`），防止 `map/quest_enter` 误匹配「主线物语」卡片。自由关卡列表默认选最上方完整可见行且**禁止滑动列表**（列表判定区域 `{x:600,y:88,w:640,h:562}`，完整行几何来自实拍 `map/quest_enter` 中心距卡片顶 99px/底 42px）。
 - **AP 安全校核**：`parseDisplayedAp` 对黄字 `AP 0` 误读的 `APO/APQ/APD` 一律返回 `null`（fail-closed），禁止猜 0；`expectedMaxAp` 未通过即返回 `"failed"`。
 - **64 KB 响应上限**：QuickJS `call_native_fn` 缓冲为 `65536` 字节，查询全量 `spots` 请用 `getAllWarSpots` 自动分页，不要单次拉取超大章节（如大奥 623 格）。
 - **静态 UI 与动态文本**：章节入口（`map/entrance/*`）、`map/quest_enter`、`popup/manage_room_text`、`scrollbar/` 等固定外观一律走模板；无底图章节/关卡列表中的动态标题与 AP 走 `ocrLines`。

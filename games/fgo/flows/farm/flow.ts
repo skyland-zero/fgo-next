@@ -3,17 +3,17 @@ import { createBondStopGuard, parseBondStopMode, parseBondStopSlots, probeBondSt
 import { createDropTrackerGuard, probeDropTrackerTemplates } from "../_shared/drop_tracker";
 import { asBool, asInt, asStr } from "../_shared/opts";
 import { runQuestBattleTS } from "../_shared/quest_prep";
+import { isOnQuestList, selectTopmostVisibleQuest } from "../_shared/quest_list_select";
 import { isMainInterface } from "../_shared/screen";
 import { advanceSettlement, type SettlementGuard } from "../_shared/settle";
 import { parseDropStopRules } from "../_shared/settlement_report";
-import { ensureTeapotForBattle, parseTeapotMode } from "../_shared/teapot";
+import { ensureTeapotForBattle, parseTeapotMode, probeTeapotTemplates } from "../_shared/teapot";
 
 // 自动刷本（TS 外层 + Zig 纯战斗热循环 fgo.battle-once）。
 // 战前 AP/苹果、助战、编队、茶壶检查与战后结算/满羁绊停均在 TS 可热重载；战斗期间零 JS 开销。
 
 const SUPPORT_HEADER_ROI: Rect = { x: 900, y: 0, w: 380, h: 95 };
 const ATTACK_ROI: Rect = { x: 1155, y: 635, w: 55, h: 47 };
-const QUEST_ENTER_ROI: Rect = { x: 850, y: 120, w: 420, h: 180 };
 
 const flow: FlowModule = {
   run(ctx: FlowContext): void {
@@ -45,6 +45,14 @@ const flow: FlowModule = {
     }
     const dropRules = dropRuleParsed.rules;
     const dropTrackingEnabled = recordStats || dropRules.length > 0;
+
+    if (teapotMode !== "skip") {
+      // 开战前预检茶壶模板，避免走到编队确认页（可能已扣 AP）才失败。
+      const missingTeapot = probeTeapotTemplates(ctx);
+      if (missingTeapot) {
+        ctx.fail(`flow:farm teapot=${teapotMode} 模板未就绪（teapot/* 待实机采集，fail-closed）: ${missingTeapot}`);
+      }
+    }
 
     if (bondStopMode === "slots") {
       ctx.log(
@@ -106,7 +114,35 @@ const flow: FlowModule = {
       "info",
       `flow:farm 启动 times=${times} strategy=${strategy} profile=${battleProfile} apples=${applesLeft} teapot=${teapotMode} bond_stop=${bondStopMode} record_stats=${recordStats} drop_rules=${dropRules.map((r) => `${r.name}>=${r.minCount}`).join(",") || "(none)"}`,
     );
+    // 起手或战后回到自由关卡列表时：只选当前可视最上方完整可见关卡（绝不滑动列表）。
+    const enterTopVisibleQuestIfOnList = (): void => {
+      const sel = selectTopmostVisibleQuest(ctx);
+      if (sel.status === "selected") {
+        ctx.log(
+          "info",
+          `flow:farm 关卡列表选最上方完整可见关卡 @y=${sel.hit.y} (hits=${sel.total})，不滑动列表`,
+        );
+        ctx.tapHit(sel.hit);
+        ctx.sleep(1500);
+        return;
+      }
+      if (sel.status === "cancelled") return;
+      if (sel.status === "clipped" || sel.status === "unstable") {
+        ctx.fail(
+          `flow:farm 关卡列表无完整可见行或布局未稳定 (status=${sel.status}, hits=${sel.total})，停机保留现场（不滑动列表）`,
+        );
+      }
+      if (sel.status === "error") {
+        ctx.log(
+          "warn",
+          `flow:farm 关卡列表选关识别不可用: ${sel.reason ?? "unknown"}（继续按当前界面试探，缺模板会 fail-closed）`,
+        );
+      }
+    };
+
     while (!ctx.cancelled() && (times === 0 || done < times)) {
+      enterTopVisibleQuestIfOnList();
+      if (ctx.cancelled()) break;
       const br = runQuestBattleTS(ctx, {
         questTitle,
         strategy,
@@ -140,7 +176,7 @@ const flow: FlowModule = {
         doneLabel: "主界面/关卡界面/助战界面",
         isDonePage: (c) =>
           isMainInterface(c) ||
-          c.match("map/quest_enter", 0.04, QUEST_ENTER_ROI) !== null ||
+          isOnQuestList(c) ||
           c.match("support/header_select", 0.08, SUPPORT_HEADER_ROI) !== null,
         isNonSettlePage: (c) =>
           isMainInterface(c) ||

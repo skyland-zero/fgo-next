@@ -399,8 +399,34 @@ function createDropTrackerGuard(opts) {
     if (lastRecordedKey === key)
       return "continue";
     ctx.match(DROP_TRACKER_TMPL.gridAnchor, DROP_TRACKER_TH.anchor, DROP_TRACKER_ROI.full);
-    const rawLines = ctx.ocrLines(DROP_TRACKER_ROI.lootGrid).map((l) => l.text);
-    const items = parseDropLines(rawLines);
+    let rawLines = [];
+    let items = [];
+    let titleGone = false;
+    for (let attempt = 0;attempt < 4; attempt++) {
+      rawLines = ctx.ocrLines(DROP_TRACKER_ROI.lootGrid).map((l) => l.text);
+      items = parseDropLines(rawLines);
+      if (items.length > 0 || attempt >= 3)
+        break;
+      if (ctx.cancelled())
+        return "continue";
+      ctx.sleep(250);
+      try {
+        ctx.refresh();
+      } catch (_e) {
+        break;
+      }
+      if (ctx.match(DROP_TRACKER_TMPL.lootTitle, DROP_TRACKER_TH.ui, DROP_TRACKER_ROI.lootTitle) === null) {
+        titleGone = true;
+        break;
+      }
+    }
+    if (items.length === 0 && titleGone) {
+      ctx.log("warn", "drop_tracker: 战利品页在 OCR 完成前已离开，本场跳过统计");
+      return "continue";
+    }
+    if (items.length === 0) {
+      ctx.log("warn", `drop_tracker: 战利品页 OCR 未解析出掉落条目（raw=${rawLines.length}），本场按空掉落记录`);
+    }
     lastItems = items;
     lastRecordedKey = key;
     let stats = loadStats(ctx, statsFile);
@@ -751,7 +777,7 @@ function chooseServantInList(ctx, servantId, maxSwipes = 18) {
       ctx.sleep(900);
       return true;
     }
-    ctx.swipe(600, 560, 600, 240, 400, 120);
+    ctx.swipe(600 / 1280, 560 / 720, 600 / 1280, 240 / 720, 400, 120);
     ctx.sleep(500);
   }
   return false;
@@ -767,7 +793,7 @@ function chooseEquipInList(ctx, equipId, maxSwipes = 20) {
       ctx.sleep(800);
       return true;
     }
-    ctx.swipe(600, 640, 600, 400, 300, 120);
+    ctx.swipe(600 / 1280, 640 / 720, 600 / 1280, 400 / 720, 300, 120);
     ctx.sleep(500);
   }
   return false;
@@ -1245,7 +1271,7 @@ function advanceSettlement(ctx, opts) {
 var FULL2 = { x: 0, y: 0, w: 1280, h: 720 };
 var SUPPORT_HEADER_ROI = { x: 900, y: 0, w: 380, h: 95 };
 var SUPPORT_REFRESH_ROI = { x: 897, y: 111, w: 60, h: 40 };
-var START_RECT = { x: 1000, y: 580, w: 260, h: 120 };
+var START_RECT = { x: 1000, y: 580, w: 280, h: 140 };
 var ATTACK_ROI = { x: 1155, y: 635, w: 55, h: 47 };
 var APPLE_CONFIRM_ROI = { x: 851, y: 548, w: 80, h: 50 };
 var APPLE_BLUE_ROI = { x: 979, y: 478, w: 70, h: 44 };
@@ -1260,6 +1286,8 @@ var APPLE_PTS = [
 var TAB_X = [91, 159, 228, 296, 362, 434, 497, 565, 629, 698];
 var TAB_Y = 130;
 function isSupportPage(ctx) {
+  if (onFormationConfirmPage(ctx))
+    return false;
   return ctx.match("support/header_select", 0.08, SUPPORT_HEADER_ROI) !== null || ctx.match("support/header_select", 0.08, { x: 0, y: 0, w: 450, h: 120 }) !== null;
 }
 function isBattlePage(ctx) {
@@ -1339,7 +1367,7 @@ function pickSupportOnce(ctx, opts) {
         }
       }
       if (sw < maxSwipes) {
-        ctx.swipe(640, 560, 640, 216, 280);
+        ctx.swipe(640 / 1280, 560 / 720, 640 / 1280, 216 / 720, 280);
         ctx.sleep(280);
         ctx.refresh();
       }
@@ -1519,6 +1547,116 @@ function isMainInterface(ctx) {
   return true;
 }
 
+// games/fgo/flows/_shared/quest_list_select.ts
+var QUEST_LIST_TEMPLATE = "map/quest_enter";
+var QUEST_LIST_THRESHOLD = 0.04;
+var QUEST_LIST_ROI = { x: 600, y: 88, w: 640, h: 562 };
+var QUEST_LIST_VIEWPORT = QUEST_LIST_ROI;
+var QUEST_ROW = {
+  topOffset: 99,
+  bottomOffset: 42,
+  dedupeDy: 48,
+  stablePx: 12
+};
+function questRowBounds(centerY) {
+  return {
+    top: centerY - QUEST_ROW.topOffset,
+    bottom: centerY + QUEST_ROW.bottomOffset
+  };
+}
+function isCompleteVisibleQuestRow(hit, viewport = QUEST_LIST_VIEWPORT) {
+  const bounds = questRowBounds(hit.y);
+  return bounds.top >= viewport.y && bounds.bottom <= viewport.y + viewport.h && hit.x >= viewport.x && hit.x <= viewport.x + viewport.w;
+}
+function pickTopmostCompleteQuestRow(hits, viewport = QUEST_LIST_VIEWPORT) {
+  const complete = hits.filter((h) => isCompleteVisibleQuestRow(h, viewport));
+  if (complete.length === 0)
+    return null;
+  complete.sort((a, b) => a.y - b.y || a.score - b.score);
+  const rows = [];
+  for (const h of complete) {
+    const last = rows[rows.length - 1];
+    if (last && Math.abs(h.y - last.y) < QUEST_ROW.dedupeDy) {
+      if (h.score < last.score)
+        rows[rows.length - 1] = h;
+      continue;
+    }
+    rows.push(h);
+  }
+  return rows[0] ?? null;
+}
+function scanQuestList(ctx) {
+  try {
+    const hits = ctx.matchAll(QUEST_LIST_TEMPLATE, QUEST_LIST_THRESHOLD, QUEST_LIST_ROI, 16);
+    if (hits.length === 0)
+      return { status: "none", hit: null, total: 0 };
+    if (isMainInterface(ctx))
+      return { status: "none", hit: null, total: 0 };
+    const top = pickTopmostCompleteQuestRow(hits);
+    if (!top)
+      return { status: "clipped", hit: null, total: hits.length };
+    return { status: "ready", hit: top, total: hits.length };
+  } catch (err) {
+    return {
+      status: "error",
+      hit: null,
+      total: 0,
+      reason: err instanceof Error ? err.message : String(err)
+    };
+  }
+}
+function isOnQuestList(ctx) {
+  const scan = scanQuestList(ctx);
+  return scan.status === "ready" || scan.status === "clipped";
+}
+function selectTopmostVisibleQuest(ctx, opts) {
+  const attempts = Math.max(1, Math.trunc(opts?.attempts ?? 3));
+  const intervalMs = Math.max(0, Math.trunc(opts?.intervalMs ?? 120));
+  let lastReady = null;
+  let lastStatus = "none";
+  let lastTotal = 0;
+  let lastReason;
+  for (let i = 0;i < attempts; i++) {
+    if (ctx.cancelled())
+      return { status: "cancelled", hit: null, total: lastTotal };
+    try {
+      ctx.refresh();
+    } catch (err) {
+      return {
+        status: "error",
+        hit: null,
+        total: 0,
+        reason: err instanceof Error ? err.message : String(err)
+      };
+    }
+    const scan = scanQuestList(ctx);
+    lastStatus = scan.status;
+    lastTotal = scan.total;
+    lastReason = scan.reason;
+    if (scan.status === "none")
+      return { status: "none", hit: null, total: 0 };
+    if (scan.status === "error") {
+      return { status: "error", hit: null, total: 0, reason: scan.reason };
+    }
+    if (scan.status === "ready" && scan.hit) {
+      if (lastReady && Math.abs(scan.hit.y - lastReady.y) <= QUEST_ROW.stablePx && Math.abs(scan.hit.x - lastReady.x) <= QUEST_ROW.stablePx) {
+        return { status: "selected", hit: scan.hit, total: scan.total };
+      }
+      lastReady = scan.hit;
+    } else {
+      lastReady = null;
+    }
+    if (i + 1 < attempts)
+      ctx.sleep(intervalMs);
+  }
+  if (lastStatus === "clipped")
+    return { status: "clipped", hit: null, total: lastTotal };
+  if (lastStatus === "error") {
+    return { status: "error", hit: null, total: 0, reason: lastReason };
+  }
+  return { status: "unstable", hit: null, total: lastTotal, reason: lastReason };
+}
+
 // games/fgo/flows/_shared/teapot.ts
 var TEAPOT_MODES = ["skip", "use", "avoid"];
 function parseTeapotMode(v) {
@@ -1547,6 +1685,14 @@ function tryMatch(ctx, name, th, roi) {
   } catch (_e) {
     return { ok: false, hit: null };
   }
+}
+function probeTeapotTemplates(ctx) {
+  try {
+    ctx.refresh();
+  } catch (e) {
+    return `refresh_failed: ${String(e)}`;
+  }
+  return probeTemplates(ctx);
 }
 function probeTemplates(ctx) {
   const checks = [
@@ -1666,7 +1812,6 @@ function ensureTeapotForBattle(ctx, mode) {
 // games/fgo/flows/farm/flow.ts
 var SUPPORT_HEADER_ROI2 = { x: 900, y: 0, w: 380, h: 95 };
 var ATTACK_ROI2 = { x: 1155, y: 635, w: 55, h: 47 };
-var QUEST_ENTER_ROI = { x: 850, y: 120, w: 420, h: 180 };
 var flow = {
   run(ctx) {
     const times = Math.max(0, asInt(ctx.options.times, 1));
@@ -1697,6 +1842,12 @@ var flow = {
     }
     const dropRules = dropRuleParsed.rules;
     const dropTrackingEnabled = recordStats || dropRules.length > 0;
+    if (teapotMode !== "skip") {
+      const missingTeapot = probeTeapotTemplates(ctx);
+      if (missingTeapot) {
+        ctx.fail(`flow:farm teapot=${teapotMode} 模板未就绪（teapot/* 待实机采集，fail-closed）: ${missingTeapot}`);
+      }
+    }
     if (bondStopMode === "slots") {
       ctx.log("warn", `flow:farm bond_stop=slots 请求号位 [${bondStopSlots.join(",")}]，编队槽位采集/结算栏位几何待实机校准`);
       ctx.fail("flow:farm bond_stop=slots 骨架尚未接入编队槽位映射与结算栏位定位；当前请使用 bond_stop=all 或 off");
@@ -1737,7 +1888,27 @@ var flow = {
     const dropGuard = tracker.guard;
     const settleGuard = bondGuard && dropGuard ? (c) => bondGuard(c) === "stop" ? "stop" : dropGuard(c) : bondGuard ?? dropGuard;
     ctx.log("info", `flow:farm 启动 times=${times} strategy=${strategy} profile=${battleProfile} apples=${applesLeft} teapot=${teapotMode} bond_stop=${bondStopMode} record_stats=${recordStats} drop_rules=${dropRules.map((r) => `${r.name}>=${r.minCount}`).join(",") || "(none)"}`);
+    const enterTopVisibleQuestIfOnList = () => {
+      const sel = selectTopmostVisibleQuest(ctx);
+      if (sel.status === "selected") {
+        ctx.log("info", `flow:farm 关卡列表选最上方完整可见关卡 @y=${sel.hit.y} (hits=${sel.total})，不滑动列表`);
+        ctx.tapHit(sel.hit);
+        ctx.sleep(1500);
+        return;
+      }
+      if (sel.status === "cancelled")
+        return;
+      if (sel.status === "clipped" || sel.status === "unstable") {
+        ctx.fail(`flow:farm 关卡列表无完整可见行或布局未稳定 (status=${sel.status}, hits=${sel.total})，停机保留现场（不滑动列表）`);
+      }
+      if (sel.status === "error") {
+        ctx.log("warn", `flow:farm 关卡列表选关识别不可用: ${sel.reason ?? "unknown"}（继续按当前界面试探，缺模板会 fail-closed）`);
+      }
+    };
     while (!ctx.cancelled() && (times === 0 || done < times)) {
+      enterTopVisibleQuestIfOnList();
+      if (ctx.cancelled())
+        break;
       const br = runQuestBattleTS(ctx, {
         questTitle,
         strategy,
@@ -1770,7 +1941,7 @@ var flow = {
       const settleRes = advanceSettlement(ctx, {
         timeoutMs: settleMs,
         doneLabel: "主界面/关卡界面/助战界面",
-        isDonePage: (c) => isMainInterface(c) || c.match("map/quest_enter", 0.04, QUEST_ENTER_ROI) !== null || c.match("support/header_select", 0.08, SUPPORT_HEADER_ROI2) !== null,
+        isDonePage: (c) => isMainInterface(c) || isOnQuestList(c) || c.match("support/header_select", 0.08, SUPPORT_HEADER_ROI2) !== null,
         isNonSettlePage: (c) => isMainInterface(c) || c.match("support/header_select", 0.08, SUPPORT_HEADER_ROI2) !== null || c.match("attack", 0.05, ATTACK_ROI2) !== null,
         beforeAdvance: settleGuard
       });

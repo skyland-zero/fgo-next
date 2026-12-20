@@ -404,6 +404,112 @@ function dismissSafePopups(ctx, opts) {
   return acted;
 }
 
+// games/fgo/flows/_shared/quest_list_select.ts
+var QUEST_LIST_TEMPLATE = "map/quest_enter";
+var QUEST_LIST_THRESHOLD = 0.04;
+var QUEST_LIST_ROI = { x: 600, y: 88, w: 640, h: 562 };
+var QUEST_LIST_VIEWPORT = QUEST_LIST_ROI;
+var QUEST_ROW = {
+  topOffset: 99,
+  bottomOffset: 42,
+  dedupeDy: 48,
+  stablePx: 12
+};
+function questRowBounds(centerY) {
+  return {
+    top: centerY - QUEST_ROW.topOffset,
+    bottom: centerY + QUEST_ROW.bottomOffset
+  };
+}
+function isCompleteVisibleQuestRow(hit, viewport = QUEST_LIST_VIEWPORT) {
+  const bounds = questRowBounds(hit.y);
+  return bounds.top >= viewport.y && bounds.bottom <= viewport.y + viewport.h && hit.x >= viewport.x && hit.x <= viewport.x + viewport.w;
+}
+function pickTopmostCompleteQuestRow(hits, viewport = QUEST_LIST_VIEWPORT) {
+  const complete = hits.filter((h) => isCompleteVisibleQuestRow(h, viewport));
+  if (complete.length === 0)
+    return null;
+  complete.sort((a, b) => a.y - b.y || a.score - b.score);
+  const rows = [];
+  for (const h of complete) {
+    const last = rows[rows.length - 1];
+    if (last && Math.abs(h.y - last.y) < QUEST_ROW.dedupeDy) {
+      if (h.score < last.score)
+        rows[rows.length - 1] = h;
+      continue;
+    }
+    rows.push(h);
+  }
+  return rows[0] ?? null;
+}
+function scanQuestList(ctx) {
+  try {
+    const hits = ctx.matchAll(QUEST_LIST_TEMPLATE, QUEST_LIST_THRESHOLD, QUEST_LIST_ROI, 16);
+    if (hits.length === 0)
+      return { status: "none", hit: null, total: 0 };
+    if (isMainInterface(ctx))
+      return { status: "none", hit: null, total: 0 };
+    const top = pickTopmostCompleteQuestRow(hits);
+    if (!top)
+      return { status: "clipped", hit: null, total: hits.length };
+    return { status: "ready", hit: top, total: hits.length };
+  } catch (err) {
+    return {
+      status: "error",
+      hit: null,
+      total: 0,
+      reason: err instanceof Error ? err.message : String(err)
+    };
+  }
+}
+function selectTopmostVisibleQuest(ctx, opts) {
+  const attempts = Math.max(1, Math.trunc(opts?.attempts ?? 3));
+  const intervalMs = Math.max(0, Math.trunc(opts?.intervalMs ?? 120));
+  let lastReady = null;
+  let lastStatus = "none";
+  let lastTotal = 0;
+  let lastReason;
+  for (let i = 0;i < attempts; i++) {
+    if (ctx.cancelled())
+      return { status: "cancelled", hit: null, total: lastTotal };
+    try {
+      ctx.refresh();
+    } catch (err) {
+      return {
+        status: "error",
+        hit: null,
+        total: 0,
+        reason: err instanceof Error ? err.message : String(err)
+      };
+    }
+    const scan = scanQuestList(ctx);
+    lastStatus = scan.status;
+    lastTotal = scan.total;
+    lastReason = scan.reason;
+    if (scan.status === "none")
+      return { status: "none", hit: null, total: 0 };
+    if (scan.status === "error") {
+      return { status: "error", hit: null, total: 0, reason: scan.reason };
+    }
+    if (scan.status === "ready" && scan.hit) {
+      if (lastReady && Math.abs(scan.hit.y - lastReady.y) <= QUEST_ROW.stablePx && Math.abs(scan.hit.x - lastReady.x) <= QUEST_ROW.stablePx) {
+        return { status: "selected", hit: scan.hit, total: scan.total };
+      }
+      lastReady = scan.hit;
+    } else {
+      lastReady = null;
+    }
+    if (i + 1 < attempts)
+      ctx.sleep(intervalMs);
+  }
+  if (lastStatus === "clipped")
+    return { status: "clipped", hit: null, total: lastTotal };
+  if (lastStatus === "error") {
+    return { status: "error", hit: null, total: 0, reason: lastReason };
+  }
+  return { status: "unstable", hit: null, total: lastTotal, reason: lastReason };
+}
+
 // games/fgo/flows/_shared/scrollbar.ts
 var FGO_SCROLLBAR_TOP_TEMPLATE = "scrollbar/thumb_top";
 var FGO_SCROLLBAR_BOTTOM_TEMPLATE = "scrollbar/thumb_bottom";
@@ -814,7 +920,7 @@ function isQuestListVisible(ctx, part) {
   const iconPart = part === "4" || !part ? "3" : part;
   if (ctx.match(`map/${iconPart}`, NAV_TH.freeIcon, NAV_ROI.questFreeCol) !== null)
     return true;
-  return ctx.match("map/quest_enter", NAV_TH.questEnter, NAV_ROI.enterBtn) !== null;
+  return ctx.match("map/quest_enter", NAV_TH.questEnter, QUEST_LIST_ROI) !== null;
 }
 function median(values) {
   const sorted = [...values].sort((a, b) => a - b);
@@ -1185,7 +1291,6 @@ function navigateToQuest(ctx, opts) {
     ctx.log("warn", `map_nav: 点击地点 ${placeKey || atlasSpot?.name || ch} 后未识别到自由关卡列表，标记 unavailable`);
     return "unavailable";
   }
-  const enterHit = ctx.match("map/quest_enter", NAV_TH.questEnter, NAV_ROI.enterBtn);
   if (questName) {
     const lines = ctx.ocrLines(NAV_ROI.questListAp);
     const targetNorm = questName.replace(/\s+/g, "");
@@ -1210,24 +1315,39 @@ function navigateToQuest(ctx, opts) {
       h: Math.max(20, matchLine.h)
     });
     ctx.sleep(1500);
-  } else if (enterHit) {
+  } else {
+    const picked = selectTopmostVisibleQuest(ctx);
+    if (picked.status === "cancelled")
+      return "cancelled";
+    if (picked.status === "error") {
+      ctx.log("error", `map_nav: 关卡列表选关识别失败: ${picked.reason ?? "unknown"}，fail-closed`);
+      return "failed";
+    }
+    if (picked.status === "none") {
+      ctx.log("warn", "map_nav: 未识别到自由关卡进入按钮，标记 unavailable");
+      return "unavailable";
+    }
+    if (picked.status !== "selected") {
+      ctx.log("error", `map_nav: 关卡列表无完整可见行或布局未稳定 (status=${picked.status}, hits=${picked.total})，fail-closed（不滑动列表）`);
+      return "failed";
+    }
     if (expectedMaxAp !== undefined) {
       const lines = ctx.ocrLines(NAV_ROI.questListAp);
-      const ap = parseDisplayedAp(lines);
+      const row = questRowBounds(picked.hit.y);
+      const ap = parseDisplayedAp(lines, row.top);
       if (ap === null) {
-        ctx.log("error", "map_nav: 启用了 expectedMaxAp 但未能可靠读取画面 AP，fail-closed");
+        ctx.log("error", "map_nav: 启用了 expectedMaxAp 但未能可靠读取所选关卡 AP，fail-closed");
         return "failed";
       }
       if (ap > expectedMaxAp) {
-        ctx.log("error", `map_nav: 画面显示 AP=${ap} 超过上限 ${expectedMaxAp}，拒绝进本`);
+        ctx.log("error", `map_nav: 所选关卡显示 AP=${ap} 超过上限 ${expectedMaxAp}，拒绝进本`);
         return "failed";
       }
+      ctx.log("info", `map_nav: 最上方完整可见关卡 AP=${ap} <= ${expectedMaxAp}，点击进入`);
     }
-    ctx.tapHit(enterHit);
+    ctx.log("info", `map_nav: 关卡列表默认选择最上方完整可见关卡 @y=${picked.hit.y}（不滑动列表）`);
+    ctx.tapHit(picked.hit);
     ctx.sleep(1500);
-  } else {
-    ctx.log("warn", "map_nav: 未识别到自由关卡进入按钮，标记 unavailable");
-    return "unavailable";
   }
   const deadline = Date.now() + 8000;
   let retried = false;
@@ -1238,9 +1358,16 @@ function navigateToQuest(ctx, opts) {
     if (handleNetworkError(ctx))
       continue;
     if (!retried && Date.now() > deadline - 5500 && isQuestListVisible(ctx, part)) {
-      const again = ctx.match("map/quest_enter", NAV_TH.questEnter, NAV_ROI.enterBtn);
-      if (again && !questName) {
-        ctx.tapHit(again);
+      if (!questName) {
+        const again = selectTopmostVisibleQuest(ctx, { attempts: 2, intervalMs: 120 });
+        if (again.status === "selected" && again.hit) {
+          ctx.log("info", `map_nav: 复核点击最上方完整可见关卡 @y=${again.hit.y}`);
+          ctx.tapHit(again.hit);
+        } else if (again.status === "error") {
+          ctx.log("warn", `map_nav: 复核选关识别失败: ${again.reason ?? "unknown"}`);
+        }
+        retried = true;
+      } else {
         retried = true;
       }
     }
@@ -1941,18 +2068,31 @@ function openMissionPage(ctx) {
 function switchTab(ctx, tab) {
   const [onName, offName] = MISSION_TMPL.tab[tab];
   const roi = MISSION_ROI.tabByKey[tab];
-  ctx.refresh();
-  if (ctx.match(onName, MISSION_TH.tab, roi))
-    return true;
-  const offHit = ctx.match(offName, MISSION_TH.tab, roi);
-  if (!offHit) {
-    ctx.log("warn", `mission: 未识别到页签 ${tab}（${onName}/${offName}）`);
-    return false;
+  for (let attempt = 0;attempt < 3 && !ctx.cancelled(); attempt++) {
+    ctx.refresh();
+    if (ctx.match(onName, MISSION_TH.tab, roi))
+      return true;
+    const offHit = ctx.match(offName, MISSION_TH.tab, roi);
+    if (!offHit) {
+      if (attempt === 2) {
+        ctx.log("warn", `mission: 未识别到页签 ${tab}（${onName}/${offName}）`);
+        return false;
+      }
+      ctx.sleep(300);
+      continue;
+    }
+    ctx.tapHit(offHit);
+    const deadline = Date.now() + 1800;
+    while (!ctx.cancelled() && Date.now() < deadline) {
+      ctx.sleep(220);
+      ctx.refresh();
+      if (handleNetworkError(ctx))
+        continue;
+      if (ctx.match(onName, MISSION_TH.tab, roi))
+        return true;
+    }
   }
-  ctx.tapHit(offHit);
-  ctx.sleep(750);
-  ctx.refresh();
-  return ctx.match(onName, MISSION_TH.tab, roi) !== null;
+  return false;
 }
 function groupMissionLines(lines) {
   const sorted = lines.filter((ln) => ln.text.trim().length > 0 && ln.confidence >= 0.4).slice().sort((a, b) => a.y - b.y || a.x - b.x);
@@ -2262,7 +2402,7 @@ function chooseServantInList(ctx, servantId, maxSwipes = 18) {
       ctx.sleep(900);
       return true;
     }
-    ctx.swipe(600, 560, 600, 240, 400, 120);
+    ctx.swipe(600 / 1280, 560 / 720, 600 / 1280, 240 / 720, 400, 120);
     ctx.sleep(500);
   }
   return false;
@@ -2278,7 +2418,7 @@ function chooseEquipInList(ctx, equipId, maxSwipes = 20) {
       ctx.sleep(800);
       return true;
     }
-    ctx.swipe(600, 640, 600, 400, 300, 120);
+    ctx.swipe(600 / 1280, 640 / 720, 600 / 1280, 400 / 720, 300, 120);
     ctx.sleep(500);
   }
   return false;
@@ -2476,7 +2616,7 @@ function prepareFormation(ctx, opts) {
 var FULL2 = { x: 0, y: 0, w: 1280, h: 720 };
 var SUPPORT_HEADER_ROI = { x: 900, y: 0, w: 380, h: 95 };
 var SUPPORT_REFRESH_ROI = { x: 897, y: 111, w: 60, h: 40 };
-var START_RECT = { x: 1000, y: 580, w: 260, h: 120 };
+var START_RECT = { x: 1000, y: 580, w: 280, h: 140 };
 var ATTACK_ROI = { x: 1155, y: 635, w: 55, h: 47 };
 var APPLE_CONFIRM_ROI = { x: 851, y: 548, w: 80, h: 50 };
 var APPLE_BLUE_ROI = { x: 979, y: 478, w: 70, h: 44 };
@@ -2491,6 +2631,8 @@ var APPLE_PTS = [
 var TAB_X = [91, 159, 228, 296, 362, 434, 497, 565, 629, 698];
 var TAB_Y = 130;
 function isSupportPage(ctx) {
+  if (onFormationConfirmPage(ctx))
+    return false;
   return ctx.match("support/header_select", 0.08, SUPPORT_HEADER_ROI) !== null || ctx.match("support/header_select", 0.08, { x: 0, y: 0, w: 450, h: 120 }) !== null;
 }
 function isBattlePage(ctx) {
@@ -2570,7 +2712,7 @@ function pickSupportOnce(ctx, opts) {
         }
       }
       if (sw < maxSwipes) {
-        ctx.swipe(640, 560, 640, 216, 280);
+        ctx.swipe(640 / 1280, 560 / 720, 640 / 1280, 216 / 720, 280);
         ctx.sleep(280);
         ctx.refresh();
       }

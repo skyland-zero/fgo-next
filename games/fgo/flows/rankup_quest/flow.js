@@ -728,7 +728,7 @@ function chooseServantInList(ctx, servantId, maxSwipes = 18) {
       ctx.sleep(900);
       return true;
     }
-    ctx.swipe(600, 560, 600, 240, 400, 120);
+    ctx.swipe(600 / 1280, 560 / 720, 600 / 1280, 240 / 720, 400, 120);
     ctx.sleep(500);
   }
   return false;
@@ -744,7 +744,7 @@ function chooseEquipInList(ctx, equipId, maxSwipes = 20) {
       ctx.sleep(800);
       return true;
     }
-    ctx.swipe(600, 640, 600, 400, 300, 120);
+    ctx.swipe(600 / 1280, 640 / 720, 600 / 1280, 400 / 720, 300, 120);
     ctx.sleep(500);
   }
   return false;
@@ -942,7 +942,7 @@ function prepareFormation(ctx, opts) {
 var FULL2 = { x: 0, y: 0, w: 1280, h: 720 };
 var SUPPORT_HEADER_ROI = { x: 900, y: 0, w: 380, h: 95 };
 var SUPPORT_REFRESH_ROI = { x: 897, y: 111, w: 60, h: 40 };
-var START_RECT = { x: 1000, y: 580, w: 260, h: 120 };
+var START_RECT = { x: 1000, y: 580, w: 280, h: 140 };
 var ATTACK_ROI = { x: 1155, y: 635, w: 55, h: 47 };
 var APPLE_CONFIRM_ROI = { x: 851, y: 548, w: 80, h: 50 };
 var APPLE_BLUE_ROI = { x: 979, y: 478, w: 70, h: 44 };
@@ -957,6 +957,8 @@ var APPLE_PTS = [
 var TAB_X = [91, 159, 228, 296, 362, 434, 497, 565, 629, 698];
 var TAB_Y = 130;
 function isSupportPage(ctx) {
+  if (onFormationConfirmPage(ctx))
+    return false;
   return ctx.match("support/header_select", 0.08, SUPPORT_HEADER_ROI) !== null || ctx.match("support/header_select", 0.08, { x: 0, y: 0, w: 450, h: 120 }) !== null;
 }
 function isBattlePage(ctx) {
@@ -1036,7 +1038,7 @@ function pickSupportOnce(ctx, opts) {
         }
       }
       if (sw < maxSwipes) {
-        ctx.swipe(640, 560, 640, 216, 280);
+        ctx.swipe(640 / 1280, 560 / 720, 640 / 1280, 216 / 720, 280);
         ctx.sleep(280);
         ctx.refresh();
       }

@@ -5,19 +5,29 @@
 import { signal, Text, View } from "nsh";
 import { fetchFormations } from "../api";
 import { backendBaseUrl, backendToken, setTaskOption } from "../store";
-import type { Formation } from "../types";
+import type { Formation, OptionDef } from "../types";
 import { FieldInput, SelectBox, SettingRow, SwitchRow } from "./ui";
 
-const FORMATION_TASK_IDS = [
-  "farm",
-  "flow:farm",
-  "interlude",
-  "flow:story_push",
-  "flow:daily_routine",
-];
+/** 判断任务是否声明了通用编队选项（以选项 schema 为准，不再维护任务 ID 白名单）。 */
+export function hasFormationOptions(task: { options?: OptionDef[] }): boolean {
+  const opts = task.options ?? [];
+  return opts.some((o) => o.key === "formation_mode") && opts.some((o) => o.key === "formation_id");
+}
 
 export function isFormationTask(taskId: string): boolean {
-  return FORMATION_TASK_IDS.includes(taskId);
+  return [
+    "farm",
+    "flow:farm",
+    "interlude",
+    "flow:story_push",
+    "flow:event_quest",
+    "flow:free_clear",
+    "flow:grand_duel",
+    "flow:ordeal_call",
+    "flow:rankup_quest",
+    "flow:bond_cycle",
+    "flow:weekly_missions",
+  ].includes(taskId);
 }
 
 export const FORMATION_MODE_CHOICES = [
@@ -30,6 +40,7 @@ export const FORMATION_MODE_CHOICES = [
 
 export function FormationSettingsBlock(props: {
   taskId: string;
+  options?: OptionDef[];
   opts: () => Record<string, string>;
   disabled: () => boolean;
 }) {
@@ -37,15 +48,18 @@ export function FormationSettingsBlock(props: {
   const loaded = signal(false);
   const loadError = signal("");
 
-  const mode = () => props.opts().formation_mode ?? "smart";
-  const formationId = () => props.opts().formation_id ?? "1";
+  const byKey = (k: string) => props.options?.find((o) => o.key === k);
+  const hasOpt = (k: string) => !props.options || Boolean(byKey(k));
+  const mode = () => props.opts().formation_mode ?? byKey("formation_mode")?.default ?? "smart";
+  const formationId = () => props.opts().formation_id ?? byKey("formation_id")?.default ?? "1";
   const fallbackAuto = () =>
     (props.opts().formation_fallback_auto ?? "false") === "true";
   const fallbackBuiltin = () =>
     (props.opts().formation_fallback_builtin ?? "false") === "true";
-  const showFormationId = () => mode() === "specified" || mode() === "smart";
-  const showAutoFallback = () => mode() === "smart";
-  const showBuiltinFallback = () => mode() === "smart" || mode() === "auto";
+  const showFormationId = () => hasOpt("formation_id") && (mode() === "specified" || mode() === "smart");
+  const showAutoFallback = () => hasOpt("formation_fallback_auto") && mode() === "smart";
+  const showBuiltinFallback = () =>
+    hasOpt("formation_fallback_builtin") && (mode() === "smart" || mode() === "auto");
   const hasList = () => formations().length > 0;
   const selectItems = () =>
     formations().map((f) => ({

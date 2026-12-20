@@ -74,6 +74,12 @@ export interface OptionDef {
   default?: string;
   choices?: string[];
   help?: string;
+  /** 可选 UI 元数据：表单分组标题。 */
+  section?: string;
+  /** 可选 UI 元数据：归入可折叠的高级配置。 */
+  advanced?: boolean;
+  /** 与 choices 一一对应的中文标题；缺省时回退原始值。 */
+  choice_titles?: string[];
 }
 
 export interface TaskDef {
@@ -82,6 +88,10 @@ export interface TaskDef {
   description?: string;
   options?: OptionDef[];
   group?: string;
+  /** 可选任务成熟度/阶段（如 骨架/待校准/已实机）。 */
+  phase?: string;
+  hint?: string;
+  confirm_text?: string;
 }
 
 /** SSE 事件的 data 负荷（kind 未知时 UI 忽略）。 */

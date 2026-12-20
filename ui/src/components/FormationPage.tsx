@@ -1,7 +1,7 @@
 // 编队（Formation）确认页：1..9 用户编队可编辑，10 为智能编队保留只读。
 // 数据契约见 src/types.ts / games/fgo/core/formations.zig；所有编辑先写本地草稿，点击「保存编队」才落盘。
 
-import { computed, Scroll, signal, Text, View } from "nsh";
+import { computed, createMotion, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import {
   fetchEquipCatalog,
@@ -12,6 +12,7 @@ import {
   startFormationImport,
 } from "../api";
 import { appendLog, backendBaseUrl, backendToken } from "../store";
+import { pushToast } from "../toast";
 import type {
   EquipCatalogItem,
   Formation,
@@ -64,6 +65,8 @@ export function FormationPage() {
     const inv = inventory();
     return Boolean(inv && inv.servants_ready && inv.equips_ready);
   };
+  const contentMotion = createMotion({ enter: "fadeIn", duration: 180 });
+
   const inventorySummary = () => {
     const inv = inventory();
     if (!inv) return "库存状态未知";
@@ -232,7 +235,9 @@ export function FormationPage() {
       }),
     );
     pickerIndex.set(null);
-    appendLog("info", `已将「${selectedFormationTitle()}」${POSITION_LABELS[idx] ?? `第${idx + 1}`}卡位设为助战位`);
+    const tip = `已将「${selectedFormationTitle()}」${POSITION_LABELS[idx] ?? `第${idx + 1}`}卡位设为助战位`;
+    appendLog("info", tip);
+    pushToast(tip, "ok", { id: "formation-support" });
   }
 
   async function importFromGame(): Promise<void> {
@@ -242,7 +247,7 @@ export function FormationPage() {
     setMessage("正在从游戏读取编队…", "info");
     const base = backendBaseUrl();
     const token = backendToken() || undefined;
-    appendLog("info", "开始从游戏读取编队（flow:formation_import）");
+    appendLog("info", "开始从游戏读取编队");
     try {
       await startFormationImport(base, token);
       await sleep(350);
@@ -268,9 +273,11 @@ export function FormationPage() {
       loadError.set("");
       setMessage("读取任务已结束并刷新编队（若识别失败请查看日志）", "ok");
       appendLog("info", "读取任务已结束并刷新编队");
+      pushToast("编队读取完成并已刷新", "ok", { id: "formation-import" });
     } catch (e) {
       setMessage(`读取失败: ${errText(e)}`, "error");
       appendLog("error", `从游戏读取编队失败：${errText(e)}`);
+      pushToast(`读取编队失败：${errText(e)}`, "error", { id: "formation-import" });
     } finally {
       importing.set(false);
       importStage.set("");
@@ -283,6 +290,7 @@ export function FormationPage() {
     const invalid = validateFormations(draft);
     if (invalid) {
       setMessage(invalid, "error");
+      pushToast(invalid, "warn", { id: "formation-save" });
       return;
     }
     saving.set(true);
@@ -295,9 +303,11 @@ export function FormationPage() {
       baseline.set(JSON.stringify(draft));
       setMessage("编队已保存", "ok");
       appendLog("info", "编队配置已保存");
+      pushToast("编队已保存", "ok", { id: "formation-save" });
     } catch (e) {
       setMessage(`保存失败: ${errText(e)}`, "error");
       appendLog("error", `保存编队失败：${errText(e)}`);
+      pushToast(`保存编队失败：${errText(e)}`, "error", { id: "formation-save" });
     } finally {
       saving.set(false);
     }
@@ -319,8 +329,9 @@ export function FormationPage() {
   return (
     <View
       testID="formation-page"
-      class="flex-1 h-full bg-[#F6F8FB]/75 dark:bg-white/[0.02] flex-col"
+      class="flex-1 h-full bg-transparent flex-col overflow-hidden"
     >
+      <View style={contentMotion.style} class="flex-1 flex-col min-h-0">
       {/* 顶部蓝色标题栏 + 1..10 圆形编队页签 */}
       <View class="px-4 pt-3 pb-2.5 bg-[#0B4C8C] dark:bg-[#123A63] gap-2">
         <View class="flex-row items-center justify-between gap-2 flex-wrap">
@@ -559,6 +570,8 @@ export function FormationPage() {
             </Text>
           </Button>
         </View>
+      </View>
+
       </View>
 
       <FormationPicker
