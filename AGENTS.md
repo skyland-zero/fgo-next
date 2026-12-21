@@ -42,6 +42,7 @@ zig build flow-types                                    # 生成 games/fgo/types
 zig build test -Doptimize=ReleaseFast                   # 单测（仅用户明确指定时运行）
 zig build run -- -addr 127.0.0.1:60715 -game games/fgo
 pwsh -File dev/smoke.ps1                                # 开发实例(60716)冒烟：version/status/tasks/SSE
+pwsh -NoProfile -File start.ps1                         # 一键在当前终端启动前后端（不弹新窗口；可加 -BackendOnly/-FrontendOnly/-Build）
 
 # TS 热重载（无需重编 exe）
 bun dev/build_flows.ts                                  # → MCP reload_flows（docs/flows.md）
@@ -60,7 +61,7 @@ cd ui; nsh check; nsh test; nsh build App.tsx; nsh run .
 - **协议 v3**：`protocol_version = 3`（性能监控周期/阶段字段已泛化为 `CyclePerf` / `PhaseSample`）；`GET /api/game` 返回能力/事件目录；`Status` 为通用核心字段 + `game:{id,state}`；WS `invoke` 调用命名能力；reload 返回 `game` 扩展对象。
 - **DTO**：只许**附加**新字段/新类型，不许改名改语义；`framework/protocol/api.zig` 与 `ui/src/types.ts` 必须同步修改并互相对拍。
 - **SSE**：`GET /api/events`，`id` = 事件序号（环形缓冲 512），断线带 `Last-Event-ID` 补发；`frame` 带 `seq`，截图走 `GET /api/screenshot` 按 seq 去重、~4fps 节流、Blob URL 及时 revoke。
-- **数据目录与模块名**：数据目录 `%LOCALAPPDATA%\automation\`，旧目录由 `game.json` 的 `legacyDataDirs` 一次性迁移。模块名按历史约定保持 `fgo_next` / `fgo_game`，对外产物/配置统一使用 `automation-*`。
+- **数据目录与模块名**：便携式数据目录 = 安装目录（exe 同目录），运行时配置、flow 数据、库存、日志与 debug 产物默认全部落在 exe 同目录；旧 `%LOCALAPPDATA%\automation\`、`game.json` 的 `legacyDataDirs` 与旧 CWD 库存文件启动时一次性 copy-if-missing 迁移。UI 设置由后端 `<安装目录>\ui_settings.json` 持久化（`GET/PUT /api/ui-settings`）。模块名按历史约定保持 `fgo_next` / `fgo_game`，对外产物/配置统一使用 `automation-*`。
 
 ## 5. 移植与代码风格
 
@@ -73,13 +74,14 @@ cd ui; nsh check; nsh test; nsh build App.tsx; nsh run .
 framework/root.zig               模块根：聚合导出通用领域与扩展层（不导出游戏模块）
 framework/extension/             registry.zig（Capability/Event/Status/Context/Lifecycle）、host.zig（GameHost）
 framework/host.zig               通用 host 辅助：参数/清单解析、game pack 应用、shrinkStdIoStack
-framework/app_paths.zig          数据目录 %LOCALAPPDATA%\automation\ + legacy 目录迁移
+framework/app_paths.zig          数据目录 <安装目录>\ + legacy 目录迁移
 framework/env.zig                无 libc 跨平台环境变量读取（Windows 走 GetEnvironmentVariableW）
 framework/protocol/              api.zig（协议 v3 DTO/路由）、http_server、http_extension、sse、ui_ws、mcp、mcp_extension
 framework/engine/                engine、context（+ user_data）、task_registry、game_pack、perf_monitor、perf_store
 framework/device/                device + device_adb / device_mumu / device_mumu_win / device_replay
 framework/vision/                vision、templates、ocr、ort、ort_c_api、stb、jpeg、png、opencv_shim
 framework/notify/                notify、notify_feishu、feishu_ws
+framework/updater/               安装/自更新：package/manifest/config/core（独立 updater_core）+ service/http_routes（后端 /api/update/*）
 framework/flow/                  QuickJS 流程运行时：vm、strategy_vm、runner、registry、manifest、native_registry、bindings、quickjs_lib、quickjs_bridge.c、types_gen
 games/fgo/core/                  FGO 核心逻辑：detect/turn/battle/task_*/tables/formations/battle_tests + team/scrollbar/list_scale
 games/fgo/native/                module、runtime、tasks、task_defs、http_routes、mcp_tools
@@ -88,9 +90,9 @@ games/fgo/{game.json,root.zig,templates,cards,tables,assets,flows,strategies,too
 games/demo_game/                 第二游戏包（TSX-only 示例）
 assets/                          仅共享 OCR 模型与运行时（assets/ocr）
 third_party/                     vendored 单头文件/DLL/quickjs（清单见其 README）
-tools/                           通用工具（template_tool.{zig,ps1}）
+tools/                           通用工具（template_tool.{zig,ps1}）、release_tool.zig、installer/updater/launcher/common（原生 Win32 安装/更新/启动器）
 ui/                              NSH 前端（App.tsx + src/api.ts + src/types.ts）
-dev/                             通用开发脚本（devbuild.ps1、build_flows.ts、smoke.ps1、bench_ocr/perf、gen_flow_types、mcp-config.json）
+dev/                             通用开发脚本（devbuild.ps1、package_portable.ps1、package_release.ps1、build_flows.ts、smoke.ps1、bench_ocr/perf、gen_flow_types、mcp-config.json）
 .github/workflows/               release-safe.yml（push/PR 自动编译并跑单测）
 LICENSE / THIRD_PARTY_NOTICES.md AGPL-3.0 许可证与第三方素材声明
 ```

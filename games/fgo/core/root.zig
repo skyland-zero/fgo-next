@@ -1,5 +1,6 @@
 //! FGO 游戏逻辑模块根：供 FGO native 注册/扩展与开发工具引用。
 
+pub const asset_pack = @import("asset_pack.zig");
 pub const battle = @import("battle.zig");
 pub const battle_belief = @import("battle_belief.zig");
 pub const battle_planner = @import("battle_planner.zig");
@@ -8,6 +9,7 @@ pub const card = @import("card.zig");
 pub const detect = @import("detect.zig");
 pub const detect_interlude = @import("detect_interlude.zig");
 pub const equip_face = @import("equip_face.zig");
+pub const feature_pack = @import("feature_pack.zig");
 pub const formation = @import("formation.zig");
 pub const formation_presets = @import("formation_presets.zig");
 pub const formation_ui = @import("formation_ui.zig");

@@ -1,0 +1,66 @@
+{
+  "format": "hybrid_v2",
+  "generatedAt": 1797854021,
+  "packs": [
+    {
+      "file": "equipfaces_list_48x20.bin",
+      "format": "AGFEAT01",
+      "sourceDir": "EquipFaces/list",
+      "dtype": "i8_scaled",
+      "dim": 2880,
+      "count": 1248,
+      "sourceBytes": 6458264,
+      "binBytes": 3614888,
+      "payloadHash": "0x74d2438c882a6ca9",
+      "maxCosineErr": 0.000131002
+    },
+    {
+      "file": "equipfaces_cn_48x20.bin",
+      "format": "AGFEAT01",
+      "sourceDir": "equipfaces_cn",
+      "dtype": "i8_scaled",
+      "dim": 2880,
+      "count": 2546,
+      "sourceBytes": 54240741,
+      "binBytes": 7373259,
+      "payloadHash": "0xb6882bbe289ef83e",
+      "maxCosineErr": 0.000305805
+    },
+    {
+      "file": "narrow_figures_48x20.bin",
+      "format": "AGFEAT01",
+      "sourceDir": "NarrowFigures",
+      "dtype": "i8_scaled",
+      "dim": 2880,
+      "count": 2070,
+      "sourceBytes": 31413708,
+      "binBytes": 5993083,
+      "payloadHash": "0xa7615a2d02dbb8e3",
+      "maxCosineErr": 0.000130364
+    },
+    {
+      "file": "servant_face_coarse.bin",
+      "format": "AGFEAT01",
+      "sourceDir": "servant_face_cn",
+      "dtype": "i8_scaled",
+      "dim": 576,
+      "count": 1953,
+      "sourceBytes": 65204771,
+      "binBytes": 1154610,
+      "payloadHash": "0x9468bdde3156a7f6",
+      "maxCosineErr": 0.000165024
+    },
+    {
+      "file": "servant_eye_strip_68x28.bin",
+      "format": "AGPAK01",
+      "sourceDir": "servant_face_cn",
+      "dtype": "jpeg_q98_444",
+      "dim": 5712,
+      "count": 1953,
+      "sourceBytes": 65204771,
+      "binBytes": 7316894,
+      "payloadHash": "0x431164ac9b98bf97",
+      "maxCosineErr": 0.001985161
+    }
+  ]
+}

@@ -7,7 +7,7 @@
 //! - 样本按行追加，崩溃/强杀最多丢最后一行，已有数据可回看。
 //! - 历史读取只读"已完成"（meta.json 存在）的历史 run，不接触当前正在写的样本文件。
 //!
-//! 目录：默认 logs/perf（cwd 相对）；可用 -perf-dir 覆盖。
+//! 目录：默认 <安装目录>/logs/perf；可用 -perf-dir 覆盖。
 //! 文件名：perf-<run_id>-<YYYYMMDD-HHMMSS>.jsonl / .meta.json。
 //! 保留：最近 keep_runs（默认 30）个任务。
 

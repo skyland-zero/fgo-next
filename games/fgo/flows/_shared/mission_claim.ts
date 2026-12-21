@@ -1,6 +1,6 @@
 import type { FlowContext, Hit, OcrLine, Rect } from "../../types/fgo";
 import { swipePoints } from "./list_nav";
-import { parseProgressText, type RawMissionEntry } from "./mission_planner";
+import { normalizeMissionText, parseProgressText, type RawMissionEntry } from "./mission_planner";
 import { dismissSafePopups } from "./popup";
 import { isScrollbarAtBottom, scrollToTop } from "./scrollbar";
 import { handleNetworkError, isMainInterface, returnToMain } from "./screen";
@@ -28,6 +28,9 @@ export const MISSION_TMPL = {
   /** 统一领取弹出的「领取确认」弹窗标题与右侧「领取」确认按钮。 */
   claimConfirmTitle: "mission/claim_confirm_title",
   claimConfirmBtn: "mission/claim_confirm_btn",
+  /** 「领取结果」弹窗标题与右半「闭」按钮（防左下玛修对话气泡遮挡左侧「关」字）。 */
+  claimResultTitle: "mission/claim_result_title",
+  claimResultCloseR: "mission/claim_result_close_r",
   /** 页签模板（选中态与未选中态）；日常/周常/特殊/限定。 */
   tab: {
     daily: ["mission/tab_daily_on", "mission/tab_daily_off"],
@@ -54,6 +57,8 @@ export const MISSION_ROI = {
   claimAll: { x: 1090, y: 175, w: 170, h: 68 } as Rect,
   claimConfirmTitle: { x: 400, y: 10, w: 220, h: 80 } as Rect,
   claimConfirmBtn: { x: 700, y: 580, w: 280, h: 95 } as Rect,
+  claimResultTitle: { x: 500, y: 60, w: 280, h: 95 } as Rect,
+  claimResultCloseR: { x: 600, y: 500, w: 220, h: 120 } as Rect,
   // 实机：进度 x/y 位于卡片左下角，与任务文案同列，一次 ocrLines 全拿到。
   listText: { x: 588, y: 215, w: 530, h: 495 } as Rect,
   headerSummary: { x: 575, y: 175, w: 365, h: 48 } as Rect,
@@ -66,7 +71,8 @@ export const MISSION_ROI = {
 export const MISSION_SCROLLBAR_OPTS = {
   trackRoi: { x: 1235, y: 245, w: 44, h: 465 } as Rect,
   topTipRoi: { x: 1235, y: 245, w: 44, h: 40 } as Rect,
-  bottomTipRoi: { x: 1235, y: 650, w: 44, h: 55 } as Rect,
+  // 实测底部 thumb_bottom tl.y=651，上沿放宽至 635 留足 16px 余量（覆盖到底沿 710）。
+  bottomTipRoi: { x: 1235, y: 635, w: 44, h: 75 } as Rect,
   maxDrags: 4,
 } as const;
 
@@ -138,11 +144,24 @@ export function openMissionPage(ctx: FlowContext): boolean {
   return false;
 }
 
+/** 切页签后等待卡片与右侧滚动条过渡动画落定，避免半透明帧误导 OCR 与滚动条识别。 */
+function waitTabSettled(ctx: FlowContext): void {
+  ctx.sleep(450);
+  const deadline = Date.now() + 1200;
+  let prev = ctx.snapshot(MISSION_ROI.listText);
+  while (!ctx.cancelled() && Date.now() < deadline) {
+    ctx.sleep(180);
+    ctx.refresh();
+    if (ctx.diffRatio(prev, MISSION_ROI.listText) < 0.008) return;
+    prev = ctx.snapshot(MISSION_ROI.listText);
+  }
+}
+
 function switchTab(ctx: FlowContext, tab: MissionTab): boolean {
   const [onName, offName] = MISSION_TMPL.tab[tab];
   const roi = MISSION_ROI.tabByKey[tab];
   // 实机进入任务页后首次切页签可能仍在入场过渡，点击被吞或选中态尚未刷新；
-  // 仅在命中 off 模板时才点击，切后轮询 on 模板最多 1.8s，必要时最多重试 2 次。
+  // 仅在命中 off 模板时才点击，切后轮询 on 模板最多 1.8s 并等待列表/滚动条动画落定，必要时最多重试 2 次。
   for (let attempt = 0; attempt < 3 && !ctx.cancelled(); attempt++) {
     ctx.refresh();
     if (ctx.match(onName, MISSION_TH.tab, roi)) return true;
@@ -161,7 +180,10 @@ function switchTab(ctx: FlowContext, tab: MissionTab): boolean {
       ctx.sleep(220);
       ctx.refresh();
       if (handleNetworkError(ctx)) continue;
-      if (ctx.match(onName, MISSION_TH.tab, roi)) return true;
+      if (ctx.match(onName, MISSION_TH.tab, roi)) {
+        waitTabSettled(ctx);
+        return true;
+      }
     }
   }
   return false;
@@ -190,9 +212,9 @@ export function groupMissionLines(lines: readonly OcrLine[]): RawMissionEntry[] 
     for (let j = 0; j < sorted.length; j++) {
       if (used[j]) continue;
       const cy = sorted[j].y + sorted[j].h / 2;
-      // 实机卡片：描述位于进度 x/y 上方约 40~115px（同一张卡片宽列内，跳过「目标进行度/已完成/-完成-」标签）。
+      // 实机卡片：描述位于进度 x/y 上方约 40~115px（同一张卡片宽列内，跳过「目标进行度/已完成/-完成-」及举办期间标签）。
       const t = sorted[j].text.replace(/\s+/g, "");
-      if (/^(目标进行度|已完成|已获取|已自动领取|可领取|-?完成-?|Mission)$/.test(t)) continue;
+      if (/^([目自]标进行度?|已完成|已获取|已自动领取|可领取|-?完成-?|Mission|举办期间.*)$/i.test(t)) continue;
       if (cy >= py - 115 && cy <= py - 12 && sorted[j].x < 1080) {
         descParts.push(sorted[j]);
         used[j] = 1;
@@ -200,30 +222,40 @@ export function groupMissionLines(lines: readonly OcrLine[]): RawMissionEntry[] 
     }
     descParts.sort((a, b) => a.y - b.y || a.x - b.x);
     const desc = descParts.map((p) => p.text.trim()).join("");
-    if (desc.length > 0) {
+    const cjkCount = (desc.match(/[\u4e00-\u9fff]/g) ?? []).length;
+    if (desc.length >= 4 && cjkCount >= 2) {
       entries.push({ desc, current: prog.current, target: prog.target });
     }
   }
   return entries;
 }
 
-/** 扫描当前页签所有可见+滚动任务条目（按归一化文案去重）。 */
+/** 扫描当前页签所有可见+滚动任务条目（按归一化文案去重，带静止帧触底兜底）。 */
 export function scanCurrentTabMissions(ctx: FlowContext, maxScrolls = 6): RawMissionEntry[] {
   const seen = new Map<string, RawMissionEntry>();
   scrollToTop(ctx, MISSION_SCROLLBAR_OPTS);
+  let stillCount = 0;
   for (let i = 0; i <= maxScrolls && !ctx.cancelled(); i++) {
     ctx.refresh();
     const lines = ctx.ocrLines(MISSION_ROI.listText);
     const batch = groupMissionLines(lines);
     for (const item of batch) {
-      const key = item.desc.replace(/\s+/g, "");
+      const key = normalizeMissionText(item.desc);
       const prev = seen.get(key);
       if (!prev || item.current > prev.current) seen.set(key, item);
     }
     if (isScrollbarAtBottom(ctx, MISSION_SCROLLBAR_OPTS)) break;
     if (i < maxScrolls) {
-      swipePoints(ctx, MISSION_ROI.swipeFrom, MISSION_ROI.swipeTo, 380);
-      ctx.sleep(650);
+      const before = ctx.snapshot(MISSION_ROI.listText);
+      swipePoints(ctx, MISSION_ROI.swipeFrom, MISSION_ROI.swipeTo, 380, 140);
+      ctx.sleep(750);
+      ctx.refresh();
+      if (ctx.diffRatio(before, MISSION_ROI.listText) < 0.01) {
+        stillCount++;
+        if (stillCount >= 2) break;
+      } else {
+        stillCount = 0;
+      }
     }
   }
   return Array.from(seen.values());
@@ -286,6 +318,24 @@ function claimCurrentTab(ctx: FlowContext): "claimed" | "none" | "storage_full" 
         if (hint) {
           c.tapHit(hint);
           c.sleep(1000);
+          return true;
+        }
+        // 「领取结果」弹窗出现时，左下角玛修对话气泡可能暂时遮住「关闭」左半字；
+        // 先走常规关闭，若未命中再匹配右半「闭」模板（仅在 claim_result_title 确认在场时）。
+        if (c.match(MISSION_TMPL.claimResultTitle, MISSION_TH.ui, MISSION_ROI.claimResultTitle)) {
+          const fullClose = c.match("enhance/close_btn", 0.08, { x: 450, y: 480, w: 380, h: 200 });
+          if (fullClose) {
+            c.tapHit(fullClose);
+            c.sleep(600);
+            return true;
+          }
+          const rightClose = c.match(MISSION_TMPL.claimResultCloseR, 0.03, MISSION_ROI.claimResultCloseR);
+          if (rightClose) {
+            c.tapHit(rightClose);
+            c.sleep(600);
+            return true;
+          }
+          c.sleep(450);
           return true;
         }
         return false;

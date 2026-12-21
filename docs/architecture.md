@@ -29,11 +29,11 @@ Host（games/fgo/host/automation-server / automation-mcp）
   - `Lifecycle`（on_connected/on_task_finished/on_shutdown）、`LogObserver`、`ContextInit`：通用生命周期/日志/上下文扩展回调。
 - `framework/extension/host.zig`：`GameHost` 薄门面，游戏包在 `install(host)` 中注册任务/能力/事件/状态/上下文/生命周期/日志观察者/预载模板。
 - `framework/engine/engine.zig`：只保存通用核心状态 + 扩展注册表；`statusJson` 输出核心字段 + `game:{id,state}`；`gameJson` 输出能力与事件目录；不再含 AP/体力/编队画像/预载模板/区域/日志嗅探逻辑。
-- `framework/engine/scheduler.zig` + Engine 集成（引擎级定时排程）：`%LOCALAPPDATA%\automation\scheduler.json` 持久化（最多 64 条），支持 `interval`（每 N 分钟）与 `daily`（本地 `HH:MM,HH:MM`，按 `utc_offset_minutes` 换算，默认 UTC+8）；`automation-server` 启动 1 秒 tick、1MB 栈工作线程（`Engine.startScheduler()`，仅此进程启动，MCP 调试实例不启线程避免抢设备）；仅当 `!isTaskRunning()` 且设备已连接就绪时取到期任务调用 `startTaskJson`，启动失败记录 `last_error` 并 30 秒后重试，同一时刻只运行一个任务；任务运行中/设备未就绪时保持到期排队。
+- `framework/engine/scheduler.zig` + Engine 集成（引擎级定时排程）：`<安装目录>\scheduler.json` 持久化（最多 64 条），支持 `interval`（每 N 分钟）与 `daily`（本地 `HH:MM,HH:MM`，按 `utc_offset_minutes` 换算，默认 UTC+8）；`automation-server` 启动 1 秒 tick、1MB 栈工作线程（`Engine.startScheduler()`，仅此进程启动，MCP 调试实例不启线程避免抢设备）；仅当 `!isTaskRunning()` 且设备已连接就绪时取到期任务调用 `startTaskJson`，启动失败记录 `last_error` 并 30 秒后重试，同一时刻只运行一个任务；任务运行中/设备未就绪时保持到期排队。
 - `framework/engine/context.zig`：仅通用 Context/CancelToken；通过 `user_data` + `user_data_deinit_fn` 挂载游戏任务扩展（FGO 的 `TaskState` 保存编队画像与上报 hooks）。
 - `framework/engine/game_pack.zig`：解析 `game.json`（id/displayName/apiVersion/templates/flows/ocr/tables/region/preloadTemplates/legacyDataDirs/flowTypes）。
 - `framework/host.zig`：通用 host 辅助（`shrinkStdIoStack`、`resolveGame` 解析 game pack、`applyGamePack` 应用身份/区域/预载/旧配置迁移）。
-- `framework/app_paths.zig`：数据目录 `%LOCALAPPDATA%\automation\`；根据清单 `legacyDataDirs` 一次性迁移旧目录顶层文件。
+- `framework/app_paths.zig`：便携式数据目录 = 安装目录（exe 同目录）；启动时从旧 `%LOCALAPPDATA%\automation\`（含 `features/`）、清单 `legacyDataDirs` 与旧 CWD 的 `servant_inventory*.json` / `servant_details*.json` 一次性 copy-if-missing 迁移。`ui_settings.json` 由 `framework/engine/ui_settings.zig` 管理，`GET/PUT /api/ui-settings` 供 UI 持久化主题/后端地址/任务默认项/最近关卡等。
 
 ### 协议与扩展接口（v2）
 
@@ -56,7 +56,7 @@ Host（games/fgo/host/automation-server / automation-mcp）
   - `runtime.zig`：FGO 运行时状态（AP/等级/苹果/编队画像，独立 mutex）、状态 provider、上下文初始化/释放、日志观察者、`probe_ap` 能力、终端 HUD 探测线程（由 Engine 通用后台门控协调）、连接/任务结束/关闭生命周期。
   - `module.zig`：`install(host)` 创建 Runtime 并注册 native 任务与任务表；`tasks.zig` 注册任务 runner 与策略重载回调（返回 `StrategyReload{count,extra_json}`）。
   - `http_routes.zig`（编队/图鉴 API）、`mcp_tools.zig`（编队/攻略/识别探针 + templates 文档 skill）、`task_defs.zig`。
-- `games/fgo/host/`：`server_main.zig` / `mcp_main.zig` 薄组合根；默认 game dir `games/fgo`，通过 `GameHost` 接入；旧 `%LOCALAPPDATA%\fgo-next\{notify.json,formations.json}` 由清单 legacyDataDirs 迁移到 `%LOCALAPPDATA%\automation\`。
+- `games/fgo/host/`：`server_main.zig` / `mcp_main.zig` 薄组合根；默认 game dir 优先 `<exe目录>/games/fgo`（开发布局回退 `<exe目录>/../../games/fgo`），通过 `GameHost` 接入；旧 `%LOCALAPPDATA%\fgo-next\{notify.json,formations.json}` 由清单 legacyDataDirs 迁移到安装目录。
 - `games/fgo/game.json`：templates/flows/ocr/tables/types 相对路径 + `region="cn"` + `preloadTemplates` + `flowTypes` + `legacyDataDirs`。
 - 资源仍自包含：`templates/`（16661 文件）、`cards/`（476 立绘卡图）、`tables/`、`assets/`、`flows/`、`types/`；顶层 `assets/` 仅保留共享 OCR（`assets/ocr/`）。
 - 命名：exe `automation-server.exe` / `automation-mcp.exe`；DLL `automation_stb.dll` / `automation_opencv_shim.dll` / `flow_quickjs.dll`；环境变量 `AUTOMATION_*`。

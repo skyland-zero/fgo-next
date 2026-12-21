@@ -1,12 +1,12 @@
 // 生成可读的 4/5★ 从者详情清单（Markdown）。
 // 用法：node games/fgo/tools/roster_report.mjs [servant_details.json] [out.md]
-// 默认读取仓库根 servant_details.json，写出 docs/servant-details.md。
+// 默认读取开发便携目录 zig-out/bin/servant_details.json，写出 docs/servant-details.md。
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
-const inPath = path.resolve(process.argv[2] || path.join(root, 'servant_details.json'));
+const inPath = path.resolve(process.argv[2] || path.join(root, 'zig-out', 'bin', 'servant_details.json'));
 const outPath = path.resolve(process.argv[3] || path.join(root, 'docs', 'servant-details.md'));
 const data = JSON.parse(fs.readFileSync(inPath, 'utf8'));
 const servants = Array.isArray(data.servants) ? data.servants.slice() : [];

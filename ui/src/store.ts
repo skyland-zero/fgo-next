@@ -15,8 +15,10 @@ import {
   fetchServantCatalog,
   fetchStatus as apiFetchStatus,
   fetchTasks as apiFetchTasks,
+  fetchUiSettings,
   fetchVersion as apiFetchVersion,
   reloadTemplates as apiReloadTemplates,
+  saveUiSettings,
   screenshotUrl,
   startTask as apiStartTask,
   stopTask as apiStopTask,
@@ -51,6 +53,7 @@ import type {
   PerfStats,
   Status,
   TaskDef,
+  UiSettings,
   VersionInfo,
   WsEventMessage,
   WsServerMessage,
@@ -77,6 +80,8 @@ const STORAGE_OPTS_KEY = "automation_mock_task_opts_v1";
 const STORAGE_PREFS_KEY = "automation_ui_prefs_v9";
 const STORAGE_PROFILE_KEY = "automation_account_profile_v1";
 const STORAGE_NOTIFY_KEY = "automation_notify_draft_v1";
+const RECENT_QUESTS_KEY = "automation.recent_quests.v1";
+const MAX_RECENT_QUESTS = 6;
 const LEGACY_STORAGE_KEYS: Record<string, string> = {
   [STORAGE_OPTS_KEY]: "fgo_next_mock_task_opts_v1",
   [STORAGE_PREFS_KEY]: "fgo_next_ui_prefs_v8",
@@ -162,6 +167,18 @@ export interface PersistedPrefs {
   autoConnectLastDevice: boolean;
   lastDeviceSerial: string;
 }
+
+export interface RecentQuestEntry {
+  war_id: number;
+  war_name: string;
+  spot_id: number;
+  spot_name: string;
+  quest_id: number;
+  quest_name: string;
+  consume: number;
+}
+
+export const recentQuests = signal<RecentQuestEntry[]>([]);
 
 /**
  * 仅在 UI 导航菜单 / 下拉列表中隐藏的旧版任务 ID（Zig 后端与 tasks() 仍保留注册，
@@ -274,8 +291,8 @@ export const gameShortTag = computed(() => {
 export const shotSeq = signal<number>(1);
 /** 真实 JPEG 预览的 Blob URL（或 REST 兜底 URL）；Mock 模式保持 null。 */
 export const frameUrl = signal<string | null>(null);
-/** 用户手动开启的实时画面开关（默认关闭）；需同时满足界面可见/WS 已连接才订阅。 */
-export const livePreviewEnabled = signal<boolean>(false);
+/** 实时画面开关（默认开启）；仅当前监控视图可见期间生效，切走停止取帧、切回自动恢复开启。 */
+export const livePreviewEnabled = signal<boolean>(true);
 /** 当前后端是否已订阅实时画面（供 UI 显示状态）。 */
 export const livePreviewActive = signal<boolean>(false);
 /** 用户手动开启的日志订阅开关（默认开启）；与窗口/页面可见性共同决定是否推送。 */
@@ -509,9 +526,11 @@ let logSynced = false;
 let logEnableTimer: ReturnType<typeof setTimeout> | undefined;
 let serverLogSeen = new Set<number>();
 let previewDesired = false;
-let previewSubscribed = false;
-let previewSubscribing = false;
-let previewEnableTimer: ReturnType<typeof setTimeout> | undefined;
+/** 当前连接最近一次发给服务端的订阅状态；null 表示尚未同步/断线后未知。 */
+let previewRequested: boolean | null = null;
+let previewSyncSeq = 0;
+let previewRetryTimer: ReturnType<typeof setTimeout> | undefined;
+let lastPreviewVisible = false;
 let manualCapturePending = false;
 let manualCaptureTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -527,107 +546,76 @@ function clearPreviewFrame(): void {
   }
 }
 
-function sendPreviewCommand(enabled: boolean): void {
-  const sock = uiSocket;
-  if (!sock || sock.state() !== "connected") return;
-  void sock
-    .sendCommand("set_preview", {
-      enabled,
-      interval_ms: LIVE_PREVIEW_INTERVAL_MS,
-    })
-    .catch(() => {});
-}
-
-function resetLivePreviewOnDisconnect(): void {
-  previewDesired = false;
-  previewSubscribed = false;
-  previewSubscribing = false;
-  if (previewEnableTimer !== undefined) {
-    clearTimeout(previewEnableTimer);
-    previewEnableTimer = undefined;
+function clearPreviewRetryTimer(): void {
+  if (previewRetryTimer !== undefined) {
+    clearTimeout(previewRetryTimer);
+    previewRetryTimer = undefined;
   }
-  livePreviewActive.set(false);
-  clearPreviewFrame();
 }
 
-async function doSubscribeLivePreview(): Promise<void> {
-  if (previewSubscribing || !previewDesired) return;
+/** 让服务端订阅状态追赶 previewDesired；命令按发送顺序串行生效，旧结果按序号丢弃。 */
+function syncPreviewSubscription(): void {
   const sock = uiSocket;
   if (!sock || sock.state() !== "connected") {
     livePreviewActive.set(false);
     return;
   }
-  previewSubscribing = true;
-  try {
-    sock.resetFrameSeq();
-    await sock.sendCommand("set_preview", {
-      enabled: true,
+  const want = previewDesired;
+  if (previewRequested === want) return;
+  clearPreviewRetryTimer();
+  previewRequested = want;
+  const seq = ++previewSyncSeq;
+  if (want) sock.resetFrameSeq();
+  void sock
+    .sendCommand("set_preview", {
+      enabled: want,
       interval_ms: LIVE_PREVIEW_INTERVAL_MS,
+    })
+    .then(() => {
+      if (seq !== previewSyncSeq) return;
+      livePreviewActive.set(want && previewDesired);
+      if (!want) clearPreviewFrame();
+    })
+    .catch(() => {
+      if (seq !== previewSyncSeq) return;
+      previewRequested = null;
+      livePreviewActive.set(false);
+      if (previewDesired && uiSocket && uiSocket.state() === "connected") {
+        clearPreviewRetryTimer();
+        previewRetryTimer = setTimeout(() => {
+          previewRetryTimer = undefined;
+          if (previewDesired) syncPreviewSubscription();
+        }, 500);
+      }
     });
-    previewSubscribed = true;
-  } catch {
-    previewSubscribed = false;
-  } finally {
-    previewSubscribing = false;
-  }
-  if (!previewDesired) {
-    if (previewSubscribed) {
-      previewSubscribed = false;
-      sendPreviewCommand(false);
-    }
-    livePreviewActive.set(false);
-    clearPreviewFrame();
-  } else if (previewSubscribed) {
-    livePreviewActive.set(true);
-  } else {
-    livePreviewActive.set(false);
-  }
 }
 
-/** 按“手动开关 && 界面可见 && WS 已连接”的和值，对齐服务端实时画面订阅。 */
+function resetLivePreviewOnDisconnect(): void {
+  previewSyncSeq += 1;
+  previewDesired = false;
+  previewRequested = null;
+  clearPreviewRetryTimer();
+  livePreviewActive.set(false);
+  clearPreviewFrame();
+}
+
+/** 监控视图可见性变化：从不可见变为可见时恢复默认开启；不可见则立即退订并清帧。 */
+export function applyLivePreviewVisibility(visible: boolean, realReady: boolean): void {
+  if (visible && !lastPreviewVisible) {
+    livePreviewEnabled.set(true);
+  }
+  lastPreviewVisible = visible;
+  applyLivePreviewWant(livePreviewEnabled() && realReady && visible);
+}
+
+/** 按“开关 && 界面可见 && WS 已连接”的和值，对齐服务端实时画面订阅。 */
 export function applyLivePreviewWant(want: boolean): void {
-  if (want === previewDesired) {
-    if (
-      want &&
-      !previewSubscribed &&
-      !previewSubscribing &&
-      previewEnableTimer === undefined &&
-      uiSocket &&
-      uiSocket.state() === "connected"
-    ) {
-      previewEnableTimer = setTimeout(() => {
-        previewEnableTimer = undefined;
-        void doSubscribeLivePreview();
-      }, 200);
-    }
-    return;
+  if (want !== previewDesired) {
+    previewDesired = want;
+    if (!want) clearPreviewFrame();
   }
-  previewDesired = want;
-  if (!want) {
-    if (previewEnableTimer !== undefined) {
-      clearTimeout(previewEnableTimer);
-      previewEnableTimer = undefined;
-    }
-    if (previewSubscribed) {
-      previewSubscribed = false;
-      sendPreviewCommand(false);
-    }
-    livePreviewActive.set(false);
-    clearPreviewFrame();
-    return;
-  }
-  if (previewSubscribed) {
-    livePreviewActive.set(true);
-    return;
-  }
-  if (previewSubscribing) return;
-  if (previewEnableTimer === undefined) {
-    previewEnableTimer = setTimeout(() => {
-      previewEnableTimer = undefined;
-      if (!previewDesired) return;
-      void doSubscribeLivePreview();
-    }, 200);
-  }
+  if (!want) livePreviewActive.set(false);
+  syncPreviewSubscription();
 }
 
 export function setLivePreviewEnabled(next: boolean): void {
@@ -974,6 +962,7 @@ function enterRealMode(reason: string): void {
     probeAp();
   }
   appendLog("info", reason);
+  void syncUiSettingsFromBackend();
 }
 
 async function refreshRealData(): Promise<void> {
@@ -1059,10 +1048,49 @@ async function runRealCommand(
 // capabilities.process.execute 中有同路径授权。
 // ---------------------------------------------------------------------------
 
-const BACKEND_EXE =
-  process.env.AUTOMATION_BACKEND_EXE || "D:\\Coding\\fgo-next\\zig-out\\bin\\automation-server.exe";
-const BACKEND_REPO_ROOT = process.env.AUTOMATION_REPO_ROOT || "D:\\Coding\\fgo-next";
-const BACKEND_GAME_DIR = process.env.AUTOMATION_GAME_DIR || "games/fgo";
+function fileUrlToPath(url: URL): string | null {
+  if (url.protocol !== "file:") return null;
+  try {
+    let p = decodeURIComponent(url.pathname);
+    if (process.platform === "windows") {
+      if (/^\/[A-Za-z]:/.test(p)) p = p.slice(1);
+      p = p.replace(/\//g, "\\");
+    }
+    return p;
+  } catch {
+    return null;
+  }
+}
+
+function resolveModuleRelative(rel: string): string | null {
+  try {
+    return fileUrlToPath(new URL(rel, import.meta.url));
+  } catch {
+    return null;
+  }
+}
+
+/** 后端 exe 候选：环境变量优先；其次按 NSH 应用目录/开发仓库布局解析（无硬编码盘符路径）。 */
+const BACKEND_EXE_CANDIDATES: string[] = (() => {
+  const list: string[] = [];
+  const add = (p: string | null) => {
+    if (p && !list.includes(p)) list.push(p);
+  };
+  const envExe = (process.env.AUTOMATION_BACKEND_EXE || "").trim();
+  if (envExe) add(envExe);
+  // exact executable name：PATH/同目录布局下可直接拉起
+  add("automation-server.exe");
+  // 便携打包布局：automation-server.exe 与 UI 应用同在安装目录（或其 bin/）
+  add(resolveModuleRelative("./automation-server.exe"));
+  add(resolveModuleRelative("./bin/automation-server.exe"));
+  add(resolveModuleRelative("../automation-server.exe"));
+  add(resolveModuleRelative("../bin/automation-server.exe"));
+  // 开发布局：ui/src/store.ts 或 ui/.nsh/out/bundle.js -> 仓库根 zig-out/bin
+  add(resolveModuleRelative("../../zig-out/bin/automation-server.exe"));
+  add(resolveModuleRelative("../../../zig-out/bin/automation-server.exe"));
+  return list;
+})();
+const BACKEND_GAME_DIR = (process.env.AUTOMATION_GAME_DIR || "").trim();
 const FORCE_MOCK_MODE = /^(1|true|yes)$/i.test((process.env.AUTOMATION_MOCK || "").trim());
 
 let backendSpawnAttempted = false;
@@ -1115,15 +1143,24 @@ export function ensureBackendSpawned(): void {
     } catch {
       // 地址不可解析时沿用默认正式端口。
     }
-    const args = ["-addr", addr, "-game", BACKEND_GAME_DIR];
-    let child: ChildProcess;
-    try {
-      const spawnOpts = BACKEND_REPO_ROOT
-        ? { cwd: BACKEND_REPO_ROOT, lines: true }
-        : { lines: true };
-      child = spawnProcess(BACKEND_EXE, args, spawnOpts);
-    } catch (err) {
-      appendLog("warn", "未能自动拉起后端（可手动启动 automation-server 后重连）：" + (err instanceof Error ? err.message : String(err)));
+    const args = ["-addr", addr];
+    if (BACKEND_GAME_DIR) args.push("-game", BACKEND_GAME_DIR);
+    let child: ChildProcess | null = null;
+    let lastErr: unknown = null;
+    for (const exe of BACKEND_EXE_CANDIDATES) {
+      try {
+        child = spawnProcess(exe, args, { lines: true });
+        break;
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    if (!child) {
+      appendLog(
+        "warn",
+        "未能自动拉起后端（可手动启动 automation-server 或设置 AUTOMATION_BACKEND_EXE 后重连）：" +
+          (lastErr instanceof Error ? lastErr.message : String(lastErr ?? "未找到 automation-server.exe")),
+      );
       return;
     }
     backendChild = child;
@@ -1231,17 +1268,16 @@ export function initBackendConnection(): void {
     },
     onMessage: (msg) => applyServerMessage(msg),
     onFrame: (frame) => {
-      if (!livePreviewActive()) {
-        if (manualCapturePending) {
-          manualCapturePending = false;
-          if (manualCaptureTimer !== undefined) {
-            clearTimeout(manualCaptureTimer);
-            manualCaptureTimer = undefined;
-          }
-          setBlobFrame(frame.jpeg, frame.seq);
+      const manual = manualCapturePending;
+      if (manual) {
+        manualCapturePending = false;
+        if (manualCaptureTimer !== undefined) {
+          clearTimeout(manualCaptureTimer);
+          manualCaptureTimer = undefined;
         }
-        return;
       }
+      // 订阅握手完成前也可能先收到首帧（服务端结果与二进制帧走不同写序），不能按 active 丢弃。
+      if (!previewDesired && !manual) return;
       setBlobFrame(frame.jpeg, frame.seq);
     },
   });
@@ -1262,6 +1298,11 @@ export function reconnectBackend(): void {
     }
     backendInitStarted = false;
     wsEverConnected = false;
+    uiSettingsSynced = false;
+    if (uiSettingsPutTimer !== undefined) {
+      clearTimeout(uiSettingsPutTimer);
+      uiSettingsPutTimer = undefined;
+    }
     wsLastError.set("");
     wsConnectionState.set("connecting");
     initBackendConnection();
@@ -1312,8 +1353,8 @@ export function blankNotifyConfig(cfg: NotifyConfig): NotifyConfig {
 
 export function setNotifyChannels(channels: NotifyConfig["channels"]): void {
   notifyConfig.set({ version: 1, channels });
-  // 草稿只存非敏感字段；Secret 永不落入 localStorage。
-  void safeStorageSet(STORAGE_NOTIFY_KEY, JSON.stringify(blankNotifyConfig(notifyConfig())));
+  // 草稿只存非敏感字段；Secret 永不落入持久化配置。
+  persistUiSettingsNow();
 }
 
 export async function hydrateNotify(): Promise<void> {
@@ -1389,10 +1430,21 @@ export const currentTaskOpts = computed<Record<string, string>>(() => {
 let runnerTimer: ReturnType<typeof setInterval> | undefined;
 let prefsHydrated = false;
 let startupAutoConnectDone = false;
+let uiSettingsApplying = false;
+let uiSettingsSynced = false;
+let uiSettingsPutTimer: ReturnType<typeof setTimeout> | undefined;
 
-function savePrefsNow(): void {
-  if (!prefsHydrated) return;
-  const payload: PersistedPrefs = {
+interface UiSettingsPayload {
+  version: number;
+  prefs?: PersistedPrefs;
+  task_opts?: Record<string, Record<string, string>>;
+  profile?: AccountProfile;
+  notify_draft?: NotifyConfig;
+  recent_quests?: RecentQuestEntry[];
+}
+
+function buildPrefsPayload(): PersistedPrefs {
+  return {
     baseUrl: backendBaseUrl(),
     token: backendToken(),
     colorScheme: colorSchemePref(),
@@ -1403,7 +1455,51 @@ function savePrefsNow(): void {
     autoConnectLastDevice: autoConnectLastDevice(),
     lastDeviceSerial: lastDeviceSerial(),
   };
-  void safeStorageSet(STORAGE_PREFS_KEY, JSON.stringify(payload));
+}
+
+function collectUiSettings(): UiSettingsPayload {
+  return {
+    version: 1,
+    prefs: buildPrefsPayload(),
+    task_opts: taskOptsMap(),
+    profile: accountProfile(),
+    notify_draft: blankNotifyConfig(notifyConfig()),
+    recent_quests: recentQuests(),
+  };
+}
+
+function writeUiSettingsLocal(payload: UiSettingsPayload): void {
+  if (payload.prefs) void safeStorageSet(STORAGE_PREFS_KEY, JSON.stringify(payload.prefs));
+  if (payload.task_opts) void safeStorageSet(STORAGE_OPTS_KEY, JSON.stringify(payload.task_opts));
+  if (payload.profile) void safeStorageSet(STORAGE_PROFILE_KEY, JSON.stringify(payload.profile));
+  if (payload.notify_draft) void safeStorageSet(STORAGE_NOTIFY_KEY, JSON.stringify(payload.notify_draft));
+  if (payload.recent_quests) void safeStorageSet(RECENT_QUESTS_KEY, JSON.stringify(payload.recent_quests));
+}
+
+function scheduleUiSettingsPut(): void {
+  if (uiSettingsPutTimer !== undefined) clearTimeout(uiSettingsPutTimer);
+  uiSettingsPutTimer = setTimeout(() => {
+    uiSettingsPutTimer = undefined;
+    const payload = collectUiSettings();
+    void saveUiSettings(payload as unknown as UiSettings, backendBaseUrl(), backendToken() || undefined).catch((err) => {
+      appendLog("warn", `写入 ui_settings.json 失败：${errText(err)}`);
+    });
+  }, 250) as unknown as ReturnType<typeof setTimeout>;
+}
+
+/** 持久化入口：真实模式写 <安装目录>\ui_settings.json，Mock/离线模式回退 NSH Storage。 */
+function persistUiSettingsNow(): void {
+  if (!prefsHydrated || uiSettingsApplying) return;
+  const payload = collectUiSettings();
+  if (backendMode() === "real") {
+    scheduleUiSettingsPut();
+  } else {
+    writeUiSettingsLocal(payload);
+  }
+}
+
+function savePrefsNow(): void {
+  persistUiSettingsNow();
 }
 
 function rememberLastDevice(serial: string): void {
@@ -1419,13 +1515,11 @@ export function setAutoConnectLastDevice(enabled: boolean): void {
 }
 
 function saveOptsNow(): void {
-  if (!prefsHydrated) return;
-  void safeStorageSet(STORAGE_OPTS_KEY, JSON.stringify(taskOptsMap()));
+  persistUiSettingsNow();
 }
 
 function saveProfileNow(): void {
-  if (!prefsHydrated) return;
-  void safeStorageSet(STORAGE_PROFILE_KEY, JSON.stringify(accountProfile()));
+  persistUiSettingsNow();
 }
 
 async function readStorageWithLegacy(key: string): Promise<string | null> {
@@ -1435,70 +1529,155 @@ async function readStorageWithLegacy(key: string): Promise<string | null> {
   return legacy ? await safeStorageGet(legacy) : null;
 }
 
+function applyStoredPrefs(p: Partial<PersistedPrefs>): void {
+  if (p.baseUrl) backendBaseUrl.set(p.baseUrl);
+  if (typeof p.token === "string") backendToken.set(p.token);
+  if (p.colorScheme === "light" || p.colorScheme === "dark" || p.colorScheme === "system") {
+    applyColorScheme(p.colorScheme, false);
+  }
+  if (p.selectedTaskId && tasks().some((t) => t.id === p.selectedTaskId)) {
+    selectedTaskId.set(p.selectedTaskId);
+  }
+  if (typeof p.sidebarWidth === "number" && p.sidebarWidth >= 132 && p.sidebarWidth <= 260) {
+    sidebarWidth.set(p.sidebarWidth);
+  }
+  if (typeof p.monitorWidth === "number" && p.monitorWidth >= 240 && p.monitorWidth <= 440) {
+    monitorWidth.set(p.monitorWidth);
+  }
+  if (typeof p.previewHeight === "number" && p.previewHeight >= 150 && p.previewHeight <= 420) {
+    previewHeight.set(p.previewHeight);
+  }
+  if (typeof p.autoConnectLastDevice === "boolean") {
+    autoConnectLastDevice.set(p.autoConnectLastDevice);
+  }
+  if (typeof p.lastDeviceSerial === "string") {
+    lastDeviceSerial.set(p.lastDeviceSerial.trim());
+  }
+}
+
+function applyStoredOpts(saved: Record<string, Record<string, string>>): void {
+  const merged = buildDefaultOptsMap();
+  for (const tid of Object.keys(merged)) {
+    const prev = saved[tid];
+    if (!prev || typeof prev !== "object") continue;
+    const next = { ...merged[tid] };
+    for (const key of Object.keys(next)) {
+      if (Object.prototype.hasOwnProperty.call(prev, key)) {
+        next[key] = prev[key];
+      }
+    }
+    merged[tid] = next;
+  }
+  taskOptsMap.set(merged);
+}
+
+function applyStoredProfile(savedProfile: Partial<AccountProfile>): void {
+  if (savedProfile && typeof savedProfile === "object") {
+    accountProfile.set({ ...DEFAULT_ACCOUNT_PROFILE, ...savedProfile });
+  }
+}
+
+function normalizeRecentQuests(raw: unknown): RecentQuestEntry[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter(
+      (x): x is RecentQuestEntry =>
+        !!x && typeof x === "object" && typeof (x as { quest_id?: unknown }).quest_id === "number",
+    )
+    .slice(0, MAX_RECENT_QUESTS);
+}
+
+export function addRecentQuest(entry: RecentQuestEntry): RecentQuestEntry[] {
+  const next = [entry, ...recentQuests().filter((x) => x.quest_id !== entry.quest_id)].slice(
+    0,
+    MAX_RECENT_QUESTS,
+  );
+  recentQuests.set(next);
+  persistUiSettingsNow();
+  return next;
+}
+
+function applyUiSettingsPayload(raw: UiSettingsPayload): void {
+  uiSettingsApplying = true;
+  try {
+    if (raw.prefs && typeof raw.prefs === "object") applyStoredPrefs(raw.prefs);
+    if (raw.task_opts && typeof raw.task_opts === "object") applyStoredOpts(raw.task_opts);
+    if (raw.profile && typeof raw.profile === "object") applyStoredProfile(raw.profile);
+    if (raw.recent_quests !== undefined) recentQuests.set(normalizeRecentQuests(raw.recent_quests));
+    if (raw.notify_draft && Array.isArray(raw.notify_draft.channels) && notifyConfig().channels.length === 0) {
+      notifyConfig.set(blankNotifyConfig(raw.notify_draft));
+    }
+  } finally {
+    uiSettingsApplying = false;
+  }
+}
+
+function hasUiSettingsPayload(raw: UiSettings | null | undefined): boolean {
+  return (
+    !!raw &&
+    typeof raw === "object" &&
+    (raw.prefs !== undefined ||
+      raw.task_opts !== undefined ||
+      raw.profile !== undefined ||
+      raw.notify_draft !== undefined ||
+      raw.recent_quests !== undefined)
+  );
+}
+
+/** 真实模式首次连上后端后同步 ui_settings.json：有内容则覆盖本地状态，空文件则把现有本地状态迁入后端。 */
+async function syncUiSettingsFromBackend(): Promise<void> {
+  if (uiSettingsSynced || backendMode() !== "real") return;
+  uiSettingsSynced = true;
+  try {
+    const raw = await fetchUiSettings(backendBaseUrl(), backendToken() || undefined);
+    if (hasUiSettingsPayload(raw)) {
+      applyUiSettingsPayload(raw as unknown as UiSettingsPayload);
+    } else {
+      await saveUiSettings(
+        collectUiSettings() as unknown as UiSettings,
+        backendBaseUrl(),
+        backendToken() || undefined,
+      );
+    }
+  } catch (err) {
+    uiSettingsSynced = false;
+    appendLog("warn", `同步 ui_settings.json 失败：${errText(err)}`);
+  }
+}
+
 export async function hydratePersistedState(): Promise<void> {
-  const [rawPrefs, rawOpts, rawProfile] = await Promise.all([
+  const [rawPrefs, rawOpts, rawProfile, rawRecent] = await Promise.all([
     readStorageWithLegacy(STORAGE_PREFS_KEY),
     readStorageWithLegacy(STORAGE_OPTS_KEY),
     readStorageWithLegacy(STORAGE_PROFILE_KEY),
+    safeStorageGet(RECENT_QUESTS_KEY),
   ]);
   if (rawPrefs) {
     try {
-      const p = JSON.parse(rawPrefs) as Partial<PersistedPrefs>;
-      if (p.baseUrl) backendBaseUrl.set(p.baseUrl);
-      if (typeof p.token === "string") backendToken.set(p.token);
-      if (p.colorScheme === "light" || p.colorScheme === "dark" || p.colorScheme === "system") {
-        applyColorScheme(p.colorScheme, false);
-      }
-      if (p.selectedTaskId && tasks().some((t) => t.id === p.selectedTaskId)) {
-        selectedTaskId.set(p.selectedTaskId);
-      }
-      if (typeof p.sidebarWidth === "number" && p.sidebarWidth >= 132 && p.sidebarWidth <= 260) {
-        sidebarWidth.set(p.sidebarWidth);
-      }
-      if (typeof p.monitorWidth === "number" && p.monitorWidth >= 240 && p.monitorWidth <= 440) {
-        monitorWidth.set(p.monitorWidth);
-      }
-      if (typeof p.previewHeight === "number" && p.previewHeight >= 150 && p.previewHeight <= 420) {
-        previewHeight.set(p.previewHeight);
-      }
-      if (typeof p.autoConnectLastDevice === "boolean") {
-        autoConnectLastDevice.set(p.autoConnectLastDevice);
-      }
-      if (typeof p.lastDeviceSerial === "string") {
-        lastDeviceSerial.set(p.lastDeviceSerial.trim());
-      }
+      applyStoredPrefs(JSON.parse(rawPrefs) as Partial<PersistedPrefs>);
     } catch {
       // 忽略损坏的持久化项。
     }
   }
   if (rawOpts) {
     try {
-      const saved = JSON.parse(rawOpts) as Record<string, Record<string, string>>;
-      const merged = buildDefaultOptsMap();
-      for (const tid of Object.keys(merged)) {
-        const prev = saved[tid];
-        if (!prev || typeof prev !== "object") continue;
-        const next = { ...merged[tid] };
-        for (const key of Object.keys(next)) {
-          if (Object.prototype.hasOwnProperty.call(prev, key)) {
-            next[key] = prev[key];
-          }
-        }
-        merged[tid] = next;
-      }
-      taskOptsMap.set(merged);
+      applyStoredOpts(JSON.parse(rawOpts) as Record<string, Record<string, string>>);
     } catch {
       // 忽略损坏的选项缓存。
     }
   }
   if (rawProfile) {
     try {
-      const savedProfile = JSON.parse(rawProfile) as Partial<AccountProfile>;
-      if (savedProfile && typeof savedProfile === "object") {
-        accountProfile.set({ ...DEFAULT_ACCOUNT_PROFILE, ...savedProfile });
-      }
+      applyStoredProfile(JSON.parse(rawProfile) as Partial<AccountProfile>);
     } catch {
       // 忽略损坏的账号资料缓存。
+    }
+  }
+  if (rawRecent) {
+    try {
+      recentQuests.set(normalizeRecentQuests(JSON.parse(rawRecent)));
+    } catch {
+      // 忽略损坏的最近关卡缓存。
     }
   }
   prefsHydrated = true;
@@ -2080,9 +2259,7 @@ export function resetAllCache(): void {
   autoConnectLastDevice.set(DEFAULT_PREFS.autoConnectLastDevice);
   lastDeviceSerial.set("");
   applyColorScheme("light");
-  void safeStorageSet(STORAGE_OPTS_KEY, JSON.stringify(taskOptsMap()));
-  saveProfileNow();
-  savePrefsNow();
+  persistUiSettingsNow();
   appendLog("info", "已重置所有本地缓存与窗口布局比例");
   pushToast("已重置本地缓存与布局比例", "ok", { id: "cache-reset" });
   reconnectBackend();

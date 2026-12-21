@@ -312,8 +312,9 @@ function advanceSettlement(ctx, opts) {
         continue;
       }
     }
-    if (ctx.match("settle/loot_title", SETTLE_TH.loot, SETTLE_ROI.lootTitle)) {
-      if (tapMatch(ctx, "settle/next_step_text", SETTLE_TH.settleHint, SETTLE_ROI.nextStep) || tapMatch(ctx, "settle/next_step_text2", SETTLE_TH.settleHint, SETTLE_ROI.nextStep) || tapMatch(ctx, "settle/next_step", SETTLE_TH.nextStep, SETTLE_ROI.nextStep)) {
+    const lootMatched = ctx.match("settle/loot_title", SETTLE_TH.loot, SETTLE_ROI.lootTitle) !== null;
+    if (lootMatched || !opts.isNonSettlePage(ctx)) {
+      if (tapMatch(ctx, "settle/next_step_text", SETTLE_TH.settleHint, SETTLE_ROI.nextStep) || tapMatch(ctx, "settle/next_step_text2", SETTLE_TH.settleHint, SETTLE_ROI.nextStep) || lootMatched && tapMatch(ctx, "settle/next_step", SETTLE_TH.nextStep, SETTLE_ROI.nextStep)) {
         ctx.sleep(180);
         continue;
       }
@@ -832,7 +833,7 @@ function useBuiltinAutoFormation(ctx) {
   }
   ctx.sleep(700);
   ctx.refresh();
-  tapHit(ctx, "bond_fill/equip_confirm", FULL, BTN_TH);
+  tapHit(ctx, "bond_fill/equip_confirm", FORMATION_ROI.equipConfirm, BTN_TH);
   ctx.sleep(900);
   ctx.refresh();
   if (!tapHit(ctx, "bond_fill/formation_confirm", FORMATION_ROI.decideBtn, BTN_TH)) {
@@ -948,8 +949,36 @@ function prepareFormation(ctx, opts) {
   return true;
 }
 
+// games/fgo/flows/_shared/screen.ts
+var SCREEN_ROI = {
+  mainMenu: { x: 1104, y: 613, w: 163, h: 63 },
+  backBtn: { x: 0, y: 0, w: 230, h: 100 },
+  backMenu: { x: 0, y: 0, w: 260, h: 110 },
+  networkError: { x: 703, y: 529, w: 271, h: 68 },
+  networkOkCenter: { x: 835, y: 557, w: 1, h: 1 }
+};
+var SCREEN_TH = {
+  menu: 0.05,
+  backExclude: 0.03,
+  back: 0.04,
+  backMenu: 0.03,
+  manageRoom: 0.1,
+  networkError: 0.05
+};
+function isMainInterface(ctx) {
+  const menu = ctx.match("menu", SCREEN_TH.menu, SCREEN_ROI.mainMenu) !== null || ctx.match("menu_cn", SCREEN_TH.menu, SCREEN_ROI.mainMenu) !== null;
+  if (!menu)
+    return false;
+  if (ctx.match("后退按钮", SCREEN_TH.backExclude, SCREEN_ROI.backBtn) !== null)
+    return false;
+  if (ctx.match("enhance/back_menu_btn", SCREEN_TH.backExclude, SCREEN_ROI.backMenu) !== null)
+    return false;
+  return true;
+}
+
 // games/fgo/flows/_shared/quest_prep.ts
-var FULL2 = { x: 0, y: 0, w: 1280, h: 720 };
+var AP_EMPTY_ROI = { x: 522, y: 582, w: 236, h: 70 };
+var NO_FRIEND_ROI = { x: 245, y: 362, w: 29, h: 30 };
 var SUPPORT_HEADER_ROI = { x: 900, y: 0, w: 380, h: 95 };
 var SUPPORT_REFRESH_ROI = { x: 897, y: 111, w: 60, h: 40 };
 var START_RECT = { x: 1000, y: 580, w: 280, h: 140 };
@@ -967,18 +996,18 @@ var APPLE_PTS = [
 var TAB_X = [91, 159, 228, 296, 362, 434, 497, 565, 629, 698];
 var TAB_Y = 130;
 function isSupportPage(ctx) {
-  if (onFormationConfirmPage(ctx))
+  if (isMainInterface(ctx) || onFormationConfirmPage(ctx))
     return false;
-  return ctx.match("support/header_select", 0.08, SUPPORT_HEADER_ROI) !== null || ctx.match("support/header_select", 0.08, { x: 0, y: 0, w: 450, h: 120 }) !== null;
+  return ctx.match("support/header_select", 0.05, SUPPORT_HEADER_ROI) !== null || ctx.match("support/header_select", 0.05, { x: 0, y: 0, w: 450, h: 120 }) !== null;
 }
 function isBattlePage(ctx) {
   return ctx.match("attack", 0.05, ATTACK_ROI) !== null;
 }
 function isApEmptyPopup(ctx) {
-  return ctx.match("apempty", 0.08, FULL2) !== null;
+  return ctx.match("apempty", 0.08, AP_EMPTY_ROI) !== null;
 }
 function isNoFriend(ctx) {
-  return ctx.match("nofriend", 0.08, FULL2) !== null;
+  return ctx.match("nofriend", 0.08, NO_FRIEND_ROI) !== null;
 }
 function eatApple(ctx, appleKind) {
   const k = Math.max(0, Math.min(4, Math.trunc(appleKind)));
@@ -1538,7 +1567,7 @@ function phaseNext(route, obs) {
 }
 
 // games/fgo/flows/story_push/flow.ts
-var FULL3 = { x: 0, y: 0, w: 1280, h: 720 };
+var FULL2 = { x: 0, y: 0, w: 1280, h: 720 };
 var LIST_HEADER_ROI = { x: 0, y: 0, w: 400, h: 110 };
 var LIST_BODY = { x: 600, y: 95, w: 640, h: 470 };
 var LIST_BOTTOM_ROI = { x: 0, y: 600, w: 1280, h: 120 };
@@ -1637,7 +1666,7 @@ function observe(ctx) {
     rewardContinueOnly: null,
     listVisible: false
   };
-  const fullText = ctx.ocr(FULL3);
+  const fullText = ctx.ocr(FULL2);
   if (classifyDangerText(fullText) !== null || hasAny(fullText, ["续关", "复活"])) {
     obs.defeatPrompt = true;
     return obs;

@@ -2,52 +2,24 @@
 //   - 默认：当前页面第一个（不滑动列表）
 //   - 指定关卡：居中弹框（左章节 / 右关卡 + 搜索 + 仅自由关卡 + 最近使用），选中后自动填充定位字段与策略标题。
 
-import { computed, effect, Scroll, signal, Storage, Text, View, windowSize } from "nsh";
+import { computed, effect, Scroll, signal, Text, View, windowSize } from "nsh";
 import { Button, Toggle } from "nsh/base";
 import { fetchNavQuests, fetchNavWars } from "../api";
-import { backendBaseUrl, backendToken, setTaskOption } from "../store";
+import {
+  addRecentQuest,
+  backendBaseUrl,
+  backendToken,
+  recentQuests,
+  setTaskOption,
+  type RecentQuestEntry,
+} from "../store";
 import type { NavQuestCatalogItem, NavWarCatalogItem } from "../types";
 import { ActionButton, CenteredDialog, FieldInput, SectionBlock, SelectBox, SettingRow, StatusBadge } from "./ui";
-
-const RECENT_QUESTS_KEY = "automation.recent_quests.v1";
-const MAX_RECENT = 6;
 
 const QUEST_MODE_ITEMS = [
   { value: "topmost", title: "当前页面第一个" },
   { value: "specific", title: "指定关卡" },
 ] as const;
-
-interface RecentQuestEntry {
-  war_id: number;
-  war_name: string;
-  spot_id: number;
-  spot_name: string;
-  quest_id: number;
-  quest_name: string;
-  consume: number;
-}
-
-async function loadRecentQuests(): Promise<RecentQuestEntry[]> {
-  try {
-    const raw = await Storage.getItem(RECENT_QUESTS_KEY);
-    if (!raw) return [];
-    const arr = JSON.parse(raw);
-    return Array.isArray(arr) ? arr.slice(0, MAX_RECENT) : [];
-  } catch {
-    return [];
-  }
-}
-
-async function saveRecentQuest(entry: RecentQuestEntry): Promise<RecentQuestEntry[]> {
-  const prev = await loadRecentQuests();
-  const next = [entry, ...prev.filter((x) => x.quest_id !== entry.quest_id)].slice(0, MAX_RECENT);
-  try {
-    await Storage.setItem(RECENT_QUESTS_KEY, JSON.stringify(next));
-  } catch {
-    // 存储不可用时仅跳过记忆
-  }
-  return next;
-}
 
 function warTag(w: NavWarCatalogItem): string {
   if (w.blank_earth) return "白纸";
@@ -73,7 +45,6 @@ export function QuestTargetControl(props: {
   const query = signal("");
   const selectedWarId = signal(0);
   const narrowStep = signal<"wars" | "quests">("wars");
-  const recent = signal<RecentQuestEntry[]>([]);
 
   const splitView = () => (windowSize().width || 740) >= 780;
   const mode = () => (props.opts().quest_mode ?? "topmost") || "topmost";
@@ -143,7 +114,6 @@ export function QuestTargetControl(props: {
     if (pickerOpen()) {
       query.set("");
       narrowStep.set("wars");
-      void loadRecentQuests().then((r) => recent.set(r));
       void loadWars();
     }
   });
@@ -176,15 +146,7 @@ export function QuestTargetControl(props: {
     return hits;
   });
 
-  const pickQuest = (entry: {
-    war_id: number;
-    war_name: string;
-    spot_id: number;
-    spot_name: string;
-    quest_id: number;
-    quest_name: string;
-    consume: number;
-  }) => {
+  const pickQuest = (entry: RecentQuestEntry) => {
     setTaskOption(props.taskId, "quest_mode", "specific");
     setTaskOption(props.taskId, "war_id", String(entry.war_id));
     setTaskOption(props.taskId, "spot_id", String(entry.spot_id));
@@ -194,7 +156,7 @@ export function QuestTargetControl(props: {
     if (entry.quest_name || entry.spot_name) {
       setTaskOption(props.taskId, "quest_title", entry.quest_name || entry.spot_name);
     }
-    void saveRecentQuest(entry).then((r) => recent.set(r));
+    addRecentQuest(entry);
     pickerOpen.set(false);
   };
 
@@ -464,12 +426,12 @@ export function QuestTargetControl(props: {
             </Toggle>
           </View>
 
-          <If when={recent().length > 0}>
+          <If when={recentQuests().length > 0}>
             <Scroll horizontal scrollbar={false} class="w-full" contentClass="flex-row items-center gap-1.5 pr-2">
               <Text class="text-[11px] leading-[15px] text-muted-foreground shrink-0">
                 最近：
               </Text>
-              <Each of={recent()} key={(r) => String(r.quest_id)}>
+              <Each of={recentQuests()} key={(r) => String(r.quest_id)}>
                 {(item) => (
                   <Button
                     testID={`quest-recent-${item().quest_id}`}

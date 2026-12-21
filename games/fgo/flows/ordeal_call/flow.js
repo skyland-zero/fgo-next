@@ -759,15 +759,64 @@ function parseDisplayedAp(lines, targetY) {
 function findEntranceOnScreen(ctx, templateName) {
   return ctx.match(templateName, NAV_TH.chapterEntrance, NAV_ROI.chapterSearch) || ctx.match(templateName, NAV_TH.chapterEntrance, NAV_ROI.chapterFallback);
 }
-function tryTapChapter(ctx, templateName, maxScrolls) {
+function waitChapterAreaSettled(ctx, initialMs = 350) {
+  if (initialMs > 0)
+    ctx.sleep(initialMs);
+  const deadline = Date.now() + 1800;
   ctx.refresh();
-  if (handleNetworkError(ctx))
+  let prev = ctx.snapshot(NAV_ROI.chapterSearch);
+  while (!ctx.cancelled() && Date.now() < deadline) {
+    ctx.sleep(200);
     ctx.refresh();
-  const immediate = findEntranceOnScreen(ctx, templateName);
-  if (immediate) {
-    ctx.tapHit(immediate);
-    ctx.sleep(1600);
-    return "tapped";
+    if (ctx.diffRatio(prev, NAV_ROI.chapterSearch) < 0.008)
+      return;
+    prev = ctx.snapshot(NAV_ROI.chapterSearch);
+  }
+}
+function tapEntranceConfirmed(ctx, templateName, initialHit) {
+  let hit = initialHit;
+  for (let attempt = 0;attempt < 3 && !ctx.cancelled(); attempt++) {
+    waitChapterAreaSettled(ctx, attempt === 0 ? 350 : 150);
+    ctx.refresh();
+    const cur = findEntranceOnScreen(ctx, templateName);
+    if (!cur && attempt > 0)
+      return true;
+    if (cur)
+      hit = cur;
+    if (!hit)
+      return true;
+    ctx.tapHit(hit);
+    const deadline = Date.now() + 2600;
+    while (!ctx.cancelled() && Date.now() < deadline) {
+      ctx.sleep(260);
+      ctx.refresh();
+      if (handleNetworkError(ctx))
+        continue;
+      if (!findEntranceOnScreen(ctx, templateName)) {
+        waitChapterAreaSettled(ctx, 500);
+        return true;
+      }
+    }
+  }
+  return findEntranceOnScreen(ctx, templateName) === null;
+}
+function tryTapChapter(ctx, templateName, maxScrolls) {
+  waitChapterAreaSettled(ctx, 200);
+  const pollEnd = Date.now() + 1000;
+  while (!ctx.cancelled()) {
+    ctx.refresh();
+    if (handleNetworkError(ctx))
+      continue;
+    const immediate = findEntranceOnScreen(ctx, templateName);
+    if (immediate) {
+      if (tapEntranceConfirmed(ctx, templateName, immediate))
+        return "tapped";
+      ctx.log("warn", `map_nav: 点击入口 ${templateName} 后未确认进入，继续重试`);
+      return "missing";
+    }
+    if (Date.now() >= pollEnd)
+      break;
+    ctx.sleep(250);
   }
   scrollToTop(ctx);
   let lastFp = "";
@@ -782,9 +831,10 @@ function tryTapChapter(ctx, templateName, maxScrolls) {
     }
     const hit = findEntranceOnScreen(ctx, templateName);
     if (hit) {
-      ctx.tapHit(hit);
-      ctx.sleep(1600);
-      return "tapped";
+      if (tapEntranceConfirmed(ctx, templateName, hit))
+        return "tapped";
+      ctx.log("warn", `map_nav: 点击入口 ${templateName} 后原入口仍在屏幕上`);
+      return "missing";
     }
     if (isScrollbarAtBottom(ctx))
       return "missing";
@@ -799,12 +849,12 @@ function tryTapChapter(ctx, templateName, maxScrolls) {
     }
     if (i < maxScrolls) {
       ctx.swipe(NAV_ROI.listSwipeFrom.x / 1280, NAV_ROI.listSwipeFrom.y / 720, NAV_ROI.listSwipeTo.x / 1280, NAV_ROI.listSwipeTo.y / 720, 260, 150);
-      ctx.sleep(450);
+      ctx.sleep(550);
     }
   }
   return "missing";
 }
-function panAndTapPlace(ctx, atlasKey, targetX, targetY, placeKey) {
+function panAndTapPlace(ctx, atlasKey, targetX, targetY, placeKey, allowAnchorFallback = false) {
   let maxPans = 16;
   let pans = 0;
   let locateFailures = 0;
@@ -826,7 +876,7 @@ function panAndTapPlace(ctx, atlasKey, targetX, targetY, placeKey) {
       }
       locateFailures++;
       if (locateFailures >= 6) {
-        ctx.log("error", `map_nav: atlas(${atlasKey}) 连续定位失败（score=${loc?.score.toFixed(3) ?? "err"}），fail-closed`);
+        ctx.log(allowAnchorFallback ? "warn" : "error", `map_nav: atlas(${atlasKey}) 连续定位失败（score=${loc?.score.toFixed(3) ?? "err"}）${allowAnchorFallback ? "，尝试地名锚点回退" : "，fail-closed"}`);
         return "failed";
       }
       ctx.sleep(400);
@@ -1135,7 +1185,7 @@ function navigateToQuest(ctx, opts) {
     ctx.log("warn", `map_nav: war=${warId} 为迷宫/机关常驻物语（list_only），请先手动停在目标房间/列表`);
     return "unavailable";
   }
-  const alreadyOnQuestList = isQuestListVisible(ctx, part);
+  const alreadyOnQuestList = !opts._skipExistingQuestList && isQuestListVisible(ctx, part);
   const onMapHeader = !alreadyOnQuestList && ctx.match("popup/manage_room_text", NAV_TH.manageRoom, NAV_ROI.manageRoom) !== null;
   let alreadyOnTargetMap = false;
   if (onMapHeader && navMode === "mictlan") {
@@ -1166,9 +1216,9 @@ function navigateToQuest(ctx, opts) {
       ctx.tapHit(directCh);
       ctx.sleep(1800);
     } else {
-      if (!isMainInterface(ctx)) {
+      if (!isMainInterface(ctx) || onMapHeader) {
         dismissSafePopups(ctx, { maxSteps: 3, allowConfirmYes: false });
-        if (!returnToMain(ctx, { maxSteps: 4 })) {
+        if (!returnToMain(ctx, { maxSteps: 4, includeManageRoom: true })) {
           ctx.log("error", "map_nav: 未回到主界面，中止导航");
           return "failed";
         }
@@ -1223,9 +1273,14 @@ function navigateToQuest(ctx, opts) {
         return micRes;
     } else if (binding && ch && atlasSpot && atlasSpot.mapId === binding.mapId) {
       const pt = atlasToPlaceCoord(binding, atlasSpot.x, atlasSpot.y);
-      const panRes = panAndTapPlace(ctx, ch, pt.x, pt.y, `${atlasSpot.id}:${atlasSpot.name}`);
-      if (panRes !== "tapped")
+      const panRes = panAndTapPlace(ctx, ch, pt.x, pt.y, `${atlasSpot.id}:${atlasSpot.name}`, warId !== undefined);
+      if (panRes === "failed" && warId !== undefined) {
+        const anchorRes = panWithLabelAnchors(ctx, warId, atlasSpot);
+        if (anchorRes !== "tapped")
+          return anchorRes;
+      } else if (panRes !== "tapped") {
         return panRes;
+      }
     } else if (placeEntry && placeEntry.k === "map" && placeEntry.x !== undefined && placeEntry.y !== undefined && ch) {
       const panRes = panAndTapPlace(ctx, ch, placeEntry.x, placeEntry.y, placeKey);
       if (panRes !== "tapped")
@@ -1264,6 +1319,11 @@ function navigateToQuest(ctx, opts) {
     const targetNorm = questName.replace(/\s+/g, "");
     const matchLine = lines.find((ln) => ln.text.replace(/\s+/g, "").indexOf(targetNorm) >= 0);
     if (!matchLine) {
+      if (alreadyOnQuestList && !opts._skipExistingQuestList) {
+        ctx.log("info", `map_nav: 当前关卡列表未识别到「${questName}」，退出残留列表后重新导航`);
+        returnToMain(ctx, { maxSteps: 4, includeManageRoom: true, includeSupportBack: true });
+        return navigateToQuest(ctx, { ...opts, _skipExistingQuestList: true });
+      }
       ctx.log("warn", `map_nav: 关卡列表未识别到「${questName}」（可能未开放），标记 unavailable`);
       return "unavailable";
     }
@@ -1784,7 +1844,7 @@ function useBuiltinAutoFormation(ctx) {
   }
   ctx.sleep(700);
   ctx.refresh();
-  tapHit(ctx, "bond_fill/equip_confirm", FULL, BTN_TH);
+  tapHit(ctx, "bond_fill/equip_confirm", FORMATION_ROI.equipConfirm, BTN_TH);
   ctx.sleep(900);
   ctx.refresh();
   if (!tapHit(ctx, "bond_fill/formation_confirm", FORMATION_ROI.decideBtn, BTN_TH)) {
@@ -2025,8 +2085,9 @@ function advanceSettlement(ctx, opts) {
         continue;
       }
     }
-    if (ctx.match("settle/loot_title", SETTLE_TH.loot, SETTLE_ROI.lootTitle)) {
-      if (tapMatch(ctx, "settle/next_step_text", SETTLE_TH.settleHint, SETTLE_ROI.nextStep) || tapMatch(ctx, "settle/next_step_text2", SETTLE_TH.settleHint, SETTLE_ROI.nextStep) || tapMatch(ctx, "settle/next_step", SETTLE_TH.nextStep, SETTLE_ROI.nextStep)) {
+    const lootMatched = ctx.match("settle/loot_title", SETTLE_TH.loot, SETTLE_ROI.lootTitle) !== null;
+    if (lootMatched || !opts.isNonSettlePage(ctx)) {
+      if (tapMatch(ctx, "settle/next_step_text", SETTLE_TH.settleHint, SETTLE_ROI.nextStep) || tapMatch(ctx, "settle/next_step_text2", SETTLE_TH.settleHint, SETTLE_ROI.nextStep) || lootMatched && tapMatch(ctx, "settle/next_step", SETTLE_TH.nextStep, SETTLE_ROI.nextStep)) {
         ctx.sleep(180);
         continue;
       }
@@ -2088,7 +2149,8 @@ function advanceSettlement(ctx, opts) {
 }
 
 // games/fgo/flows/_shared/quest_prep.ts
-var FULL2 = { x: 0, y: 0, w: 1280, h: 720 };
+var AP_EMPTY_ROI = { x: 522, y: 582, w: 236, h: 70 };
+var NO_FRIEND_ROI = { x: 245, y: 362, w: 29, h: 30 };
 var SUPPORT_HEADER_ROI = { x: 900, y: 0, w: 380, h: 95 };
 var SUPPORT_REFRESH_ROI = { x: 897, y: 111, w: 60, h: 40 };
 var START_RECT = { x: 1000, y: 580, w: 280, h: 140 };
@@ -2106,18 +2168,18 @@ var APPLE_PTS = [
 var TAB_X = [91, 159, 228, 296, 362, 434, 497, 565, 629, 698];
 var TAB_Y = 130;
 function isSupportPage(ctx) {
-  if (onFormationConfirmPage(ctx))
+  if (isMainInterface(ctx) || onFormationConfirmPage(ctx))
     return false;
-  return ctx.match("support/header_select", 0.08, SUPPORT_HEADER_ROI) !== null || ctx.match("support/header_select", 0.08, { x: 0, y: 0, w: 450, h: 120 }) !== null;
+  return ctx.match("support/header_select", 0.05, SUPPORT_HEADER_ROI) !== null || ctx.match("support/header_select", 0.05, { x: 0, y: 0, w: 450, h: 120 }) !== null;
 }
 function isBattlePage(ctx) {
   return ctx.match("attack", 0.05, ATTACK_ROI) !== null;
 }
 function isApEmptyPopup(ctx) {
-  return ctx.match("apempty", 0.08, FULL2) !== null;
+  return ctx.match("apempty", 0.08, AP_EMPTY_ROI) !== null;
 }
 function isNoFriend(ctx) {
-  return ctx.match("nofriend", 0.08, FULL2) !== null;
+  return ctx.match("nofriend", 0.08, NO_FRIEND_ROI) !== null;
 }
 function eatApple(ctx, appleKind) {
   const k = Math.max(0, Math.min(4, Math.trunc(appleKind)));

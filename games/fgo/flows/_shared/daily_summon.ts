@@ -164,13 +164,16 @@ export function openSummonPage(ctx: FlowContext): boolean {
     return false;
   }
   ctx.tapHit(entry);
-  ctx.sleep(1800);
-  ctx.refresh();
-  if (!isSummonPage(ctx)) {
-    ctx.log("error", "daily_summon: 点击召唤入口后未确认到召唤页");
-    return false;
+  const summonDeadline = Date.now() + 8000;
+  while (!ctx.cancelled()) {
+    ctx.sleep(500);
+    ctx.refresh();
+    if (isSummonPage(ctx)) return true;
+    if (handleNetworkError(ctx)) continue;
+    if (Date.now() >= summonDeadline) break;
   }
-  return true;
+  ctx.log("error", "daily_summon: 点击召唤入口后未确认到召唤页");
+  return false;
 }
 
 /** 抽完一次后回到当前卡池按钮页（点左上「关闭」退回本池；严禁点 fpcontinue 以免误耗 20000 友情点进行 100 连！）。 */

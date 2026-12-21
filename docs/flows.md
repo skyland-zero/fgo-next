@@ -91,7 +91,7 @@ export default {
 
 - `capabilities.templates`：模板名前缀白名单；包含 `""` 表示允许全部；空数组表示不允许任何模板（fail-closed）。
 - `capabilities.native_tasks`：允许 `ctx.runNative` / `ctx.callNative` 调用的 native 任务/操作 id 列表（精确匹配）。
-- `capabilities.data`（可选）：允许 `ctx.readData` / `ctx.writeData` 访问的顶层数据文件名白名单（精确匹配，禁止路径分隔符；落盘到 `%LOCALAPPDATA%\automation\<name>`，原子写）。
+- `capabilities.data`（可选）：允许 `ctx.readData` / `ctx.writeData` 访问的顶层数据文件名白名单（精确匹配，禁止路径分隔符；落盘到 `<安装目录>\<name>`，原子写）。
 - `capabilities.ocr`（可选，默认 `false`）：是否允许 `ctx.ocr`；未显式开启时调用会报 `ocr not allowed by flow capabilities`。静态 UI 禁止用 OCR，仅动态内容（关卡/从者名、数值等）在开启后才可读。
 - 顶层 `options`：给 UI/MCP 展示的选项元数据（`key/label/type/default/choices/help`，可选 UI 字段 `section`、`advanced`、`choice_titles`，其中 `choice_titles` 必须与 `choices` 等长）；未知字段、重复 key、非法 type、select 空 choices 直接让整个 reload 失败。实际值由 `start_task` 的 opts JSON 经 `ctx.options` 注入，默认值由流程自行合并。
 - 顶层可选 `phase`（骨架/待校准/已实机/示例，UI 阶段徽标）、`hint`（运行前安全提示）、`confirm_text`（任务级二次确认）；缺失时按空处理。
@@ -124,7 +124,7 @@ export default {
 | `fail(message)` | 抛出错误终止流程 |
 | `runNative(taskId, argsJson?)` | 调用 native 任务/操作（需白名单）；当前已注册 `fgo.launch-app`（启动包名）、`fgo.battle-once`（从当前战斗界面打完一场；argsJson 可选 `{strategy,max_turns,profile,skip_story,quest_title,config,plan,preset,skills,forced_npc}`）。`fgo.quest-battle` 已移除，战前准备由 `_shared/quest_prep.ts` 在 TS 编排（AP/苹果、`fgo.support-locate`、编队），战后由 `_shared/settle.ts` 推进 |
 | `callNative(taskId, argsJson?)` | 只读 native 查询（需白名单），返回解析后的 JSON；当前已注册 `fgo.servant-locate`（`{servant_id,banned?,layout?}` → `{found,score,second,margin,stem,region,center,rect,rows_detected,hitId?}`）、`fgo.servant-verify`（`{servant_id}` → `{ok,level,level_ok,plus_present,stats_ok,expected_hp?,expected_atk?}`）、`fgo.servant-info`（`{servant_id}` → `{id,name,class,rarity}`）；查询期间 native 可把识别中心注册为帧绑定 Hit token（`hitId`） |
-| `readData(name)` / `writeData(name, content)` | 读写 `capabilities.data` 白名单内的流程数据文件（`%LOCALAPPDATA%\automation\<name>`，原子写）；`readData` 文件不存在返回 null |
+| `readData(name)` / `writeData(name, content)` | 读写 `capabilities.data` 白名单内的流程数据文件（`<安装目录>\<name>`，原子写）；`readData` 文件不存在返回 null |
 | `checkpoint(state)` | JSON 序列化保存状态（上限 `checkpoint_bytes`）；若无新版本继续，若已有新版本则中止旧脚本并迁移 |
 
 当前所有原生调用为同步绑定；TS 中 `await` 调用普通返回值合法。`sleep/waitFor` 内部阻塞当前任务线程但按取消令牌中断；`max_run_ms` 通过 QuickJS 中断回调强制终止死循环。点击约束由 API 强制：没有绝对坐标 `tap(x,y)`。

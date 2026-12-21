@@ -41,12 +41,22 @@ pub const notify_register_begin_route = "/api/notify/register/begin";
 pub const notify_register_poll_route = "/api/notify/register/poll";
 pub const notify_register_cancel_route = "/api/notify/register/cancel";
 
+/// 便携式 UI 设置（GET/PUT，落盘 <安装目录>\ui_settings.json；后端按 JSON 对象透传）。
+pub const ui_settings_route = "/api/ui-settings";
+
 // 引擎级定时排程（automation-server 内工作线程按到期时间启动任务）。
 pub const scheduler_route = "/api/scheduler";
 pub const scheduler_job_route = "/api/scheduler/job";
 pub const scheduler_delete_route = "/api/scheduler/delete";
 pub const scheduler_enable_route = "/api/scheduler/enable";
 pub const scheduler_run_route = "/api/scheduler/run";
+
+/// In-app self update (framework-owned): status/check/download/cancel/apply.
+pub const update_status_route = "/api/update/status";
+pub const update_check_route = "/api/update/check";
+pub const update_download_route = "/api/update/download";
+pub const update_cancel_route = "/api/update/cancel";
+pub const update_apply_route = "/api/update/apply";
 
 pub const Status = struct {
     connected: bool = false,
@@ -63,6 +73,8 @@ pub const VersionInfo = struct {
     impl: []const u8 = "zig",
     protocol: u32 = protocol_version,
     version: []const u8 = server_version,
+    /// Installed build number from version.json (0 when unknown/dev).
+    build: u64 = 0,
 };
 
 pub const DeviceInfo = struct {
@@ -136,6 +148,13 @@ pub const NotifyConfig = struct {
     channels: []const NotifyChannelConfig = &.{},
 };
 
+/// 便携式 UI 设置（GET/PUT /api/ui-settings，落盘 <安装目录>\ui_settings.json）。
+/// 后端按 opaque JSON 对象透传，具体载荷字段由前端持久化层定义并向后兼容扩展：
+/// { version, prefs, task_opts, profile, notify_draft, recent_quests }。
+pub const UiSettings = struct {
+    version: u32 = 1,
+};
+
 pub const NotifyStatus = struct {
     configured: bool = false,
     channels: []const NotifyChannelConfig = &.{},
@@ -182,6 +201,29 @@ pub const SchedulerState = struct {
     version: u32 = 1,
     running: bool = false,
     jobs: []const SchedulerJob = &.{},
+};
+
+pub const UpdateProgress = struct {
+    received: u64 = 0,
+    total: u64 = 0,
+};
+
+/// Self-update status: GET /api/update/status (and replies of check/download/cancel/apply).
+/// state: idle | checking | up_to_date | available | downloading | ready | applying | error
+pub const UpdateStatus = struct {
+    installed: bool = false,
+    can_update: bool = false,
+    current_version: []const u8 = server_version,
+    current_build: u64 = 0,
+    state: []const u8 = "idle",
+    version: []const u8 = "",
+    notes: []const u8 = "",
+    is_delta: bool = false,
+    progress: UpdateProgress = .{},
+    @"error": []const u8 = "",
+    last_update_ok: bool = true,
+    last_update_version: []const u8 = "",
+    last_update_error: []const u8 = "",
 };
 
 pub const Event = struct {

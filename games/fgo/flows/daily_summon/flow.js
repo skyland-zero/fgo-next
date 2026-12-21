@@ -208,13 +208,19 @@ function openSummonPage(ctx) {
     return false;
   }
   ctx.tapHit(entry);
-  ctx.sleep(1800);
-  ctx.refresh();
-  if (!isSummonPage(ctx)) {
-    ctx.log("error", "daily_summon: 点击召唤入口后未确认到召唤页");
-    return false;
+  const summonDeadline = Date.now() + 8000;
+  while (!ctx.cancelled()) {
+    ctx.sleep(500);
+    ctx.refresh();
+    if (isSummonPage(ctx))
+      return true;
+    if (handleNetworkError(ctx))
+      continue;
+    if (Date.now() >= summonDeadline)
+      break;
   }
-  return true;
+  ctx.log("error", "daily_summon: 点击召唤入口后未确认到召唤页");
+  return false;
 }
 function returnToCurrentBanner(ctx) {
   for (let i = 0;i < 8 && !ctx.cancelled(); i++) {

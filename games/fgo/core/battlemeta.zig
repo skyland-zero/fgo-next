@@ -82,6 +82,8 @@ pub const SkillBattleMeta = struct {
     /// 分号分隔的选项分类码；无菜单时为空切片。
     opt_kinds: []const u8 = "",
     turns: u8 = 0,
+    /// 发动所需最低 NP（%），如 U-奥尔加玛丽 S3=100、岸波白野 S1=10、伊丽莎白〔勇者〕S3=50。
+    min_np: u16 = 0,
 
     pub fn has(self: SkillBattleMeta, mask: u32) bool {
         return (self.tags & mask) != 0;
@@ -151,6 +153,8 @@ fn parseSkillMeta(fields: anytype, comptime include_options: bool) !SkillBattleM
         skill.opt_kinds = if (std.mem.eql(u8, kinds, "-")) "" else kinds;
         const turns_raw = try parseIntField(i32, fields);
         skill.turns = @intCast(std.math.clamp(turns_raw, 0, 255));
+        const min_np_raw = try parseIntField(i32, fields);
+        skill.min_np = @intCast(std.math.clamp(min_np_raw, 0, 1000));
     }
     return skill;
 }

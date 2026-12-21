@@ -12,3 +12,11 @@ games/fgo/assets/cards-missing.txt
 games/fgo/assets/atlas_cn_manifest.tsv
 servant_inventory.json
 servant_inventory_equips.json
+servant_details.json
+*.checkpoint.json
+games/fgo/features/*.bin
+games/fgo/features/*.tmp
+games/fgo/features/.cache.tsv
+games/fgo/features/.asset_cache.tsv
+keys/
+release/

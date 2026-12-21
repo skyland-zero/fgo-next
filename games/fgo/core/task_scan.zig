@@ -23,6 +23,7 @@ const templates_mod = @import("fgo_next").templates;
 const ocr_mod = @import("fgo_next").ocr;
 const task_farm = @import("task_farm.zig");
 const servant_detail = @import("servant_detail.zig");
+const app_paths = @import("fgo_next").app_paths;
 
 pub const task_id = "inventory-scan";
 
@@ -1723,6 +1724,12 @@ fn equipOutputPath(alloc: std.mem.Allocator, path: []const u8) ![]u8 {
     return std.fmt.allocPrint(alloc, "{s}_equips.json", .{stem});
 }
 
+/// 默认输出落安装目录（便携式数据目录）；显式 opts.output 仍按用户给定路径。
+fn resolveOutputPath(alloc: std.mem.Allocator, io: std.Io, opts_output: []const u8, default_name: []const u8) ![]u8 {
+    if (opts_output.len > 0) return alloc.dupe(u8, opts_output);
+    return app_paths.dataPathAlloc(io, alloc, default_name);
+}
+
 fn writeEquipOutput(ctx: *context.Context, path: []const u8, observed: *const std.StringHashMap(EquipObserved), pages: i64, complete: bool) bool {
     const alloc = ctx.deps.allocator;
     const io = ctx.deps.io;
@@ -1785,7 +1792,8 @@ fn scanEquips(ctx: *context.Context, db: *const EquipDb, anchor: *const Anchor, 
     var observed: std.StringHashMap(EquipObserved) = .init(alloc);
     defer observed.deinit();
     const max_pages: i64 = @max(1, opts.inventory_max_pages);
-    const servant_path = if (opts.output.len > 0) opts.output else "servant_inventory.json";
+    const servant_path = resolveOutputPath(alloc, ctx.deps.io, opts.output, "servant_inventory.json") catch return false;
+    defer alloc.free(servant_path);
     const path = equipOutputPath(alloc, servant_path) catch return false;
     defer alloc.free(path);
     var pages: i64 = 0;
@@ -1932,7 +1940,8 @@ fn scanServants(ctx: *context.Context, db: *const Db, anchor: *const Anchor, opt
     var observed: std.StringHashMap(Observed) = .init(alloc);
     defer observed.deinit();
     const max_pages: i64 = @max(1, opts.inventory_max_pages);
-    const path = if (opts.output.len > 0) opts.output else "servant_inventory.json";
+    const path = resolveOutputPath(alloc, ctx.deps.io, opts.output, "servant_inventory.json") catch return false;
+    defer alloc.free(path);
     var pages: i64 = 0;
     var bottom_streak: usize = 0;
     var content_streak: usize = 0;
@@ -2745,7 +2754,8 @@ fn scanVisibleRosterTargets(ctx: *context.Context, db: *const Db, anchor: *const
 
 fn scanRosterServants(ctx: *context.Context, db: *const Db, anchor: *const Anchor, opts: task_farm.FarmOptions, progress: task_farm.Progress) bool {
     const alloc = ctx.deps.allocator;
-    const path = if (opts.output.len > 0) opts.output else "servant_details.json";
+    const path = resolveOutputPath(alloc, ctx.deps.io, opts.output, "servant_details.json") catch return false;
+    defer alloc.free(path);
     const max_pages: i64 = @max(1, opts.inventory_max_pages);
 
     // 列表是否「等级顺序 / 降序」：真实从者（等级上限>=30）排在 1/1 强化素材之前，

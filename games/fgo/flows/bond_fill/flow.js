@@ -185,6 +185,7 @@ function scrollToTop(ctx, opts) {
 
 // games/fgo/flows/bond_fill/flow.ts
 var FULL = { x: 0, y: 0, w: 1280, h: 720 };
+var FILTER_BOTTOM_ROI = { x: 0, y: 580, w: 1280, h: 130 };
 var TH2 = 0.14;
 var FILTER_TH = 0.14;
 var CONFIRM_BTN_ROI = { x: 160, y: 640, w: 125, h: 75 };
@@ -324,7 +325,7 @@ function ensureListReady(ctx, categoryNeeded) {
     ctx.sleep(1000);
     ctx.tapRoi(FILTER_PANEL_TOP);
     ctx.sleep(500);
-    tapHit(ctx, "inventory/filter_confirm", FULL);
+    tapHit(ctx, "inventory/filter_confirm", FILTER_BOTTOM_ROI);
     ctx.sleep(800);
   }
   ctx.sleep(300);
@@ -339,7 +340,7 @@ function applyEquipFilter(ctx, rarity, filterTag) {
   let opened = false;
   for (let i = 0;i < 2; i++) {
     ctx.refresh();
-    if (ctx.match("inventory/filter_reset", FILTER_TH, FULL) !== null) {
+    if (ctx.match("inventory/filter_reset", FILTER_TH, FILTER_BOTTOM_ROI) !== null) {
       opened = true;
       break;
     }
@@ -351,7 +352,7 @@ function applyEquipFilter(ctx, rarity, filterTag) {
   ctx.tapRoi(FILTER_PANEL_TOP);
   ctx.sleep(500);
   ctx.refresh();
-  if (!tapHit(ctx, "inventory/filter_reset", FULL, FILTER_TH))
+  if (!tapHit(ctx, "inventory/filter_reset", FILTER_BOTTOM_ROI, FILTER_TH))
     return false;
   ctx.sleep(700);
   ctx.refresh();
@@ -363,7 +364,7 @@ function applyEquipFilter(ctx, rarity, filterTag) {
     return false;
   ctx.sleep(500);
   ctx.refresh();
-  if (!tapHit(ctx, "inventory/filter_confirm", FULL, FILTER_TH) && !tapHit(ctx, "giftbox/筛选面板决定按钮", FULL, FILTER_TH)) {
+  if (!tapHit(ctx, "inventory/filter_confirm", FILTER_BOTTOM_ROI, FILTER_TH) && !tapHit(ctx, "giftbox/筛选面板决定按钮", FILTER_BOTTOM_ROI, FILTER_TH)) {
     return false;
   }
   ctx.sleep(1000);

@@ -1,5 +1,5 @@
 //! 通用定时排程器（引擎级，游戏无关）。
-//! - 持久化 %LOCALAPPDATA%\automation\scheduler.json；
+//! - 持久化 <安装目录>\scheduler.json；
 //! - 支持 interval（每 N 分钟）与 daily（本地日时刻 HH:MM，按 utc_offset_minutes 换算）；
 //! - 同一时刻只启动一个任务；任务运行中/设备不可用时跳过并稍后重试；
 //! - 提供 engine 线程 tick 所需的 takeDueJob / markStarted / markFailed 以及 REST/MCP 所需的增删改查序列化。

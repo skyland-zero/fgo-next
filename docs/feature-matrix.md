@@ -47,7 +47,7 @@ MaaFgo 按用途分四组：基础流程 / 战斗相关 / 日常行为 / 其他�
 | 种树 | 日常 | `flow:bronze_tree` | flows/bronze_tree + _shared/bronze_tree.ts | 🛠 剩余自然 AP 兑换青铜果实；`tree/` 8 张模板待维护后校准 |
 | 茶壶开关 / 满羁绊停（扩展） | 战斗选项 | `flow:farm` 选项 `teapot` / `bond_stop` | _shared/{teapot,bond_stop}.ts + quest_prep/settle 钩子 | ⚪ 骨架：默认 skip/off 完全不影响现有行为；启用时缺 `teapot/`、`bond_stop/` 模板 fail-closed；slots 模式待编队槽位映射实机校准 |
 | 打开编队与战斗编辑器 | 其他 | — | 非目标 | 桌面编辑器；先以 plan JSON 文件替代 |
-| 截图 | 其他 | `screenshot` | task_misc.zig | 🛠 已实现（PNG 落盘 `debug/screencap/`） |
+| 截图 | 其他 | `screenshot` | task_misc.zig | 🛠 已实现（PNG 落盘 `<安装目录>\debug\screencap\`） |
 | BBC配置转Chaldea本地队伍 | 其他 | — | 非目标 | 不解析 BBC 闭源配置格式 |
 | Chaldea自动编队 | 其他 | `flow:farm` 子流程 | _shared/formation.ts（Zig 只读查询） | 🧪 智能/指定编队写入已在幕间验证，TS 版待开服验收 |
 | 自动补齐从者礼装（羁绊最大化） | 其他 | `flow:bond_fill` | flows/bond_fill | 🛠 旧 Zig `task_bond_fill.zig` 已移除，依赖只读查询，待真机校准 |
@@ -67,14 +67,14 @@ MaaFgo 按用途分四组：基础流程 / 战斗相关 / 日常行为 / 其他�
 | 搓丸子联动（卖纹章/自动喂从者/每 10 循环调度） | `flow:craft_essence`（TS 骨架） | 破坏性消耗默认 `dry_run=true`、显式关闭才执行；跨任务联动（卖纹章/每 10 循环）暂不做 |
 | 抽友情池 / 无限池 / 邮箱整理 | `flow:daily_summon` / `flow:lottery(mode=infinity_pool)` / `flow:mail` | 盒满识别停机共用礼物盒逻辑；友情池补给入口在 `servant_enhance` 的 `refill_*=fp`（需 `confirm_paid_fp=true`，骨架待校准） |
 | 梦火续杯 / 羁绊轮换（扩展） | `flow:bond_cycle` | 复用 `bond_stop` 的 `onTargetMax` 每场仅回调一次；显式从者白名单/轮换候选、梦火库存与保留、每从者上限、羁绊礼装未领停止；账本 `bond_cycle_ledger.json`；`bond_cycle/` 模板与页面适配待实机校准 |
-| 引擎级定时排程（扩展） | `framework/engine/scheduler.zig` + REST `/api/scheduler*` + MCP `scheduler_*` + 设置页 `SchedulerSettings` | `%LOCALAPPDATA%\automation\scheduler.json`；interval/daily(HH:MM) 触发，仅任务空闲且设备就绪时启动，同一时刻只跑一个任务；仅 `automation-server` 启 1MB 栈工作线程（MCP 调试实例不抢设备） |
+| 引擎级定时排程（扩展） | `framework/engine/scheduler.zig` + REST `/api/scheduler*` + MCP `scheduler_*` + 设置页 `SchedulerSettings` | `<安装目录>\scheduler.json`；interval/daily(HH:MM) 触发，仅任务空闲且设备就绪时启动，同一时刻只跑一个任务；仅 `automation-server` 启 1MB 栈工作线程（MCP 调试实例不抢设备） |
 | 闪退重启 / 自动关机 | 非任务，引擎层后置 | 守护脚本当前仅覆盖监控层 |
 | 从助战界面启动的入口约定 | farm/interlude/rankup 默认入口 | 自动导航进本由 map-nav / 各任务入口承接 |
 
 ## 3. 本项目任务状态总览（2026-12-20 实际工作树）
 
 Native（`games/fgo/native/task_defs.zig`，5 条）：`preview`、`close-game`、`screenshot`、`farm`、`interlude`。
-TS 流程（`games/fgo/flows/<id>/`，26 个）：如下表。
+TS 流程（`games/fgo/flows/<id>/`，27 个）：如下表。
 
 | 任务 id | 类别 | 状态 | 说明 |
 |---|---|---|---|
@@ -96,6 +96,7 @@ TS 流程（`games/fgo/flows/<id>/`，26 个）：如下表。
 | `flow:mail` / `flow:lottery` | 日常 | 🛠 | 礼物盒整理；活动奖池单箱/无限池连抽（**仅活动池，不含搓丸子**） |
 | `flow:craft_essence` | 日常 | ⚪ 骨架 | 搓丸子/概念礼装强化：纯规划器 fast/qp_efficient 与安全约束已实现；`craft_essence/` 模板与页面适配待实机采集；默认 `dry_run=true` |
 | `flow:bag_scan` / `flow:bag_tidy` | 基础 | 🧪/✅ | 2026-12-21 `bag_scan` 改为三排序列表直读等级/牵绊/宝具；`bag_tidy` 实机完成 NP 强化 + 灵基变还（从者 918→850 页签、369→196 副本，变还 68 份，保留 4★/5★ 95 副本完整）；最终审计校验和通过、dry_run 计划 BURN=0/FEED_NP=0；真礼装/保管室/道具段为既有遗留项 |
+| `flow:equip_scan` | 基础 | 🧪 | 2026-12-21 只读礼装全量盘点：所持真礼装 **928 份 / 275 种**（按图鉴 ID 合并，卡面签名 307 组；5★112 / 4★540 / 3★226 / 2★24 / 1★26），逐卡满破/锁定/装备中状态；未收录低星卡面经卡面签名分组 + 详情页只读 OCR 名称（184 次），报告 `equip_checklist_enriched.md`；经验值礼装已扫 51 份，页签 987 表明仍有 8 张（疑为一整行 4★ 经验卡漏扫）；保管室段未扫。不强化/不变还/不解锁 |
 | `flow:formation_import` / `flow:bond_fill` | 其他 | 🛠 | 游戏编队只读导入、空槽羁绊礼装补齐 |
 | `flow:map_nav` | 基础 | 🧪 | 章节/地点/关卡导航；2026-12-20 冬木 1-0-0 实机通过（run 21）并验证最上方完整可见关卡 `@y=220` 不滑动；Atlas 分流与白纸化地球待复验 |
 | `flow:spike_demo` | 其他 | 🧪 | Flow 运行时烟测示例 |

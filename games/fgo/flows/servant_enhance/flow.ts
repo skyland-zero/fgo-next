@@ -18,7 +18,9 @@ const ROI = {
   synthTitle: { x: 1100, y: 0, w: 180, h: 110 },
   skillTitle: { x: 900, y: 0, w: 380, h: 120 },
   enhanceMark: { x: 77, y: 293, w: 240, h: 216 },
+  enhanceJudge: { x: 40, y: 85, w: 170, h: 90 },
   bars: { x: 620, y: 80, w: 620, h: 620 },
+  filterPanel: { x: 150, y: 130, w: 980, h: 480 },
   menuIcon: { x: 300, y: 500, w: 400, h: 220 },
   noticeClose: { x: 1180, y: 0, w: 100, h: 110 },
   closeBtn: { x: 0, y: 0, w: 260, h: 110 },
@@ -64,7 +66,7 @@ const ROI = {
   previewAtkLeft: { x: 1050, y: 598, w: 110, h: 24 },
   filterDecide: { x: 900, y: 580, w: 350, h: 120 },
   mainDecide: { x: 1010, y: 615, w: 250, h: 95 },
-  starRow: { x: 0, y: 0, w: 1280, h: 720 },
+  starRow: { x: 180, y: 130, w: 940, h: 200 },
   filterCancel: { x: 650, y: 580, w: 600, h: 130 },
 } as const;
 
@@ -229,8 +231,8 @@ function isMaterialScreen(ctx: FlowContext): boolean {
 function isEnhancePage(ctx: FlowContext): boolean {
   return (
     hit(ctx, "enhance/interface_mark", TH.enhanceMark, ROI.enhanceMark) !== null ||
-    hit(ctx, "enhance/interface_judge", TH.enhanceJudge, ROI.full) !== null ||
-    hit(ctx, "enhance/page_title_servant", TH.pageTitleServant, ROI.full) !== null
+    hit(ctx, "enhance/interface_judge", TH.enhanceJudge, ROI.enhanceJudge) !== null ||
+    hit(ctx, "enhance/page_title_servant", TH.pageTitleServant, ROI.skillTitle) !== null
   );
 }
 
@@ -385,7 +387,7 @@ function navigateToEnhancePage(ctx: FlowContext): boolean {
       continue;
     }
     if (isSynthPage(ctx)) {
-      const bar = hit(ctx, "enhance/servant_up_bar", TH.bar, ROI.full);
+      const bar = hit(ctx, "enhance/servant_up_bar", TH.bar, ROI.bars);
       if (bar) {
         ctx.tapHit(bar);
         ctx.sleep(1200);
@@ -527,7 +529,7 @@ function applyServantSelectFilter(ctx: FlowContext, info: ServantInfo): void {
   // 弹窗刚入场时重置点击偶发被动画吞掉，未命中蓝底模板时重试一次重置。
   let starHit: Hit | null = null;
   for (let pass = 0; pass < 2; pass++) {
-    starHit = hit(ctx, starTpl, 0.02, ROI.full);
+    starHit = hit(ctx, starTpl, 0.02, ROI.starRow);
     if (starHit && !hitIsLight(ctx, starHit)) break;
     if (pass === 0) {
       ctx.log("warn", "选人筛选重置后 " + starTpl + " 仍为选中/不可见态，重试一次重置");
@@ -540,7 +542,7 @@ function applyServantSelectFilter(ctx: FlowContext, info: ServantInfo): void {
   if (!starHit) ctx.fail("选人筛选面板未找到星级按钮 " + starTpl + "（重试重置后仍未复位），停机保留现场");
   if (hitIsLight(ctx, starHit)) ctx.fail("选人筛选重置后星级按钮仍为选中态 " + starTpl + "，停机保留现场");
   ctx.tapHit(starHit);
-  if (!waitUntil(ctx, () => hit(ctx, starTpl, 0.02, ROI.full) === null, 900, 70)) {
+  if (!waitUntil(ctx, () => hit(ctx, starTpl, 0.02, ROI.starRow) === null, 900, 70)) {
     ctx.fail("选人筛选星级按钮未确认切换为选中态 " + starTpl + "，停机保留现场");
   }
   if (!waitUntil(ctx, () => hitIsLight(ctx, starHit), 600, 70)) {
@@ -548,11 +550,11 @@ function applyServantSelectFilter(ctx: FlowContext, info: ServantInfo): void {
   }
 
   // 选目标职阶（当前视图内全部职阶按钮可见；仍直接状态校验）
-  const clsHit = hit(ctx, classTpl, 0.015, ROI.full);
+  const clsHit = hit(ctx, classTpl, 0.015, ROI.filterPanel);
   if (!clsHit) ctx.fail("选人筛选面板未找到职阶按钮 " + classTpl + "，停机保留现场");
   if (hitIsLight(ctx, clsHit)) ctx.fail("选人筛选重置后职阶按钮仍为选中态 " + classTpl + "，停机保留现场");
   ctx.tapHit(clsHit);
-  if (!waitUntil(ctx, () => hit(ctx, classTpl, 0.015, ROI.full) === null, 900, 70)) {
+  if (!waitUntil(ctx, () => hit(ctx, classTpl, 0.015, ROI.filterPanel) === null, 900, 70)) {
     ctx.fail("选人筛选职阶按钮未确认切换为选中态 " + classTpl + "，停机保留现场");
   }
   if (!waitUntil(ctx, () => hitIsLight(ctx, clsHit), 600, 70)) {
@@ -935,7 +937,7 @@ function clearPreselected(ctx: FlowContext): boolean {
     return false;
   }
   // slot_mark 匹配的是空槽位「+」，回到强化页必然命中，不能用作已清空判据；以强化页标题命中为准。
-  return hit(ctx, "enhance/page_title_servant", TH.pageTitleServant, ROI.full) !== null;
+  return hit(ctx, "enhance/page_title_servant", TH.pageTitleServant, ROI.skillTitle) !== null;
 }
 
 // (selectMaterialsManual uses FeedOutcome; plan/budget helpers appended below)
@@ -1359,7 +1361,7 @@ function scrollFilterPanelTop(ctx: FlowContext): boolean {
 /// 把筛选面板滚动条拖到「种类」区位置（thumb_top 约 y=212），并轮询等芙芙按钮可见。
 function scrollFilterPanelToKinds(ctx: FlowContext): boolean {
   if (!refreshOk(ctx)) return false;
-  if (hit(ctx, "archive/fou_btn", KIND_BLUE_TH, ROI.full) !== null) return true;
+  if (hit(ctx, "archive/fou_btn", KIND_BLUE_TH, ROI.filterPanel) !== null) return true;
   for (let attempt = 0; attempt < 3; attempt++) {
     const thumb = hit(ctx, "scrollbar/thumb_top", 0.02, PANEL_SCROLL_OPTS.trackRoi);
     if (!thumb) {
@@ -1369,7 +1371,7 @@ function scrollFilterPanelToKinds(ctx: FlowContext): boolean {
     const targetY = 243 + attempt * 8;
     ctx.log("info", "筛选面板滚动到种类：滑块中心=(" + thumb.x + "," + thumb.y + ") 目标 y=" + targetY);
     ctx.swipe(thumb.x / 1280, thumb.y / 720, thumb.x / 1280, targetY / 720, 320, 70);
-    if (waitUntil(ctx, () => hit(ctx, "archive/fou_btn", KIND_BLUE_TH, ROI.full) !== null, 600, 60)) return true;
+    if (waitUntil(ctx, () => hit(ctx, "archive/fou_btn", KIND_BLUE_TH, ROI.filterPanel) !== null, 600, 60)) return true;
     const t2 = hit(ctx, "scrollbar/thumb_top", 0.02, PANEL_SCROLL_OPTS.trackRoi);
     ctx.log("info", "筛选面板滚动到种类：拖动后滑块中心=" + (t2 ? "(" + t2.x + "," + t2.y + ")" : "null"));
   }
@@ -1499,9 +1501,9 @@ function applyFou3Filter(ctx: FlowContext): boolean {
     return false;
   }
   if (!refreshOk(ctx)) return false;
-  const expHit = hit(ctx, "archive/exp_btn", KIND_BLUE_TH, ROI.full);
-  const svtHit = hit(ctx, "archive/servant_btn", KIND_BLUE_TH, ROI.full);
-  const fouHit = hit(ctx, "archive/fou_btn", KIND_BLUE_TH, ROI.full);
+  const expHit = hit(ctx, "archive/exp_btn", KIND_BLUE_TH, ROI.filterPanel);
+  const svtHit = hit(ctx, "archive/servant_btn", KIND_BLUE_TH, ROI.filterPanel);
+  const fouHit = hit(ctx, "archive/fou_btn", KIND_BLUE_TH, ROI.filterPanel);
   if (!expHit || !svtHit || !fouHit) {
     ctx.log("error", "1~3★芙芙：未定位到未选中态从者/经验值/芙芙种类按钮，拒绝继续");
     return false;
@@ -1511,7 +1513,7 @@ function applyFou3Filter(ctx: FlowContext): boolean {
     return false;
   }
   ctx.tapHit(fouHit);
-  if (!waitUntil(ctx, () => hit(ctx, "archive/fou_btn", KIND_BLUE_TH, ROI.full) === null, 900, 70)) {
+  if (!waitUntil(ctx, () => hit(ctx, "archive/fou_btn", KIND_BLUE_TH, ROI.filterPanel) === null, 900, 70)) {
     ctx.log("error", "1~3★芙芙：芙芙种类未确认切换为选中态，拒绝继续");
     return false;
   }
@@ -1519,7 +1521,7 @@ function applyFou3Filter(ctx: FlowContext): boolean {
     ctx.log("error", "1~3★芙芙：芙芙种类按钮颜色未变亮，拒绝继续");
     return false;
   }
-  if (hit(ctx, "archive/exp_btn", KIND_BLUE_TH, ROI.full) === null || hit(ctx, "archive/servant_btn", KIND_BLUE_TH, ROI.full) === null) {
+  if (hit(ctx, "archive/exp_btn", KIND_BLUE_TH, ROI.filterPanel) === null || hit(ctx, "archive/servant_btn", KIND_BLUE_TH, ROI.filterPanel) === null) {
     ctx.log("error", "1~3★芙芙：从者/经验值状态发生异常，立即中止");
     return false;
   }
@@ -1777,7 +1779,7 @@ function skipResult(ctx: FlowContext): void {
     if (
       i >= 8 &&
       hit(ctx, "enhance/slot_mark", TH.default, ROI.slot) !== null &&
-      hit(ctx, "enhance/page_title_servant", TH.pageTitleServant, ROI.full) !== null &&
+      hit(ctx, "enhance/page_title_servant", TH.pageTitleServant, ROI.skillTitle) !== null &&
       !onTapHint(ctx)
     ) {
       return;

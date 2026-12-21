@@ -3,7 +3,7 @@
 `flow:bag_tidy` 采用**严格白名单制（Allowlist-only）+ 硬锁（Fail-closed）**：
 
 - **不在任何白名单内的从者 / 种火 / 礼装，一律判定为 `KEEP`，绝不触碰。**
-- 策略文件位置：`%LOCALAPPDATA%\automation\cleanup_policy.json`（与 `collection_audit.json`、`cleanup_plan.json` 同目录）。
+- 策略文件位置：`<安装目录>\cleanup_policy.json`（与 `collection_audit.json`、`cleanup_plan.json` 同目录）。
 - 策略文件缺失或 JSON 解析失败时，自动退回**全空白名单默认策略**（规划结果为 0 项变还 / 0 项搓丸子）。
 - 即使手动修改策略 JSON 试图切到黑名单模式或把 5★ 种火写进列表，代码层也会强制拉回 `allowlist` 并剔除硬锁项。
 
@@ -92,8 +92,8 @@
 ## 4. 使用流程与实机执行顺序（2026-12-21 实机验证）
 
 1. 运行 `flow:bag_scan` 生成通过校验和的 `collection_audit.json`。
-2. 在 `%LOCALAPPDATA%\automation\cleanup_policy.json` 中手动填入确认过的白名单 ID / `keep_counts` / 种火星级。
-3. 运行 `flow:bag_tidy`（默认 `dry_run: true`），人工审阅 `%LOCALAPPDATA%\automation\cleanup_plan.json`。
+2. 在 `<安装目录>\cleanup_policy.json` 中手动填入确认过的白名单 ID / `keep_counts` / 种火星级。
+3. 运行 `flow:bag_tidy`（默认 `dry_run: true`），人工审阅 `<安装目录>\cleanup_plan.json`。
 4. **实机执行顺序**（`dry_run: false` + `confirm_burn: true` + `phase: np|burn`，缺一 fail-closed）：
    - **Step A：自动化宝具强化（`phase=np`，`强化 → 从者宝具强化`）**：
      - 进入从者/素材选择列表先切最密档（`ensureFinestList`）；回顶统一拖动右侧滚动条（`_shared/scrollbar.ts` 的 `scrollToTop`，实测基底/素材列表滚动条 x≈1000、顶部 thumb_top tl≈(1000,204)）；翻页用慢拖 360px + 末端停顿（避免惯性跳页）。

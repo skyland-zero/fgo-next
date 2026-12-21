@@ -9,7 +9,7 @@ const flow: FlowModule = {
       dryRun: asBool(ctx.options.dry_run, false),
       maxApBudget: Math.max(0, asInt(ctx.options.max_ap_budget, 0)),
       maxReplanSkips: Math.max(0, asInt(ctx.options.max_replan_skips, 20)),
-      formationMode: asStr(ctx.options.formation_mode, "specified"),
+      formationMode: asStr(ctx.options.formation_mode, "smart"),
       formationId: asNonEmptyStr(ctx.options.formation_id, "1"),
       strategy: asNonEmptyStr(ctx.options.strategy, "auto"),
       maxTurn: asInt(ctx.options.max_turn, 40),

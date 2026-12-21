@@ -10,23 +10,23 @@ import {
   type CanvasRenderingContext2D,
 } from "nsh";
 import { Button } from "nsh/base";
-import heroBannerAnniv8 from "../assets/hero_banner_anniv8.png";
-import heroBannerAnniv9 from "../assets/hero_banner_anniv9.png";
-import heroBannerArctic from "../assets/hero_banner_arctic.png";
-import heroBannerCastoria from "../assets/hero_banner_castoria.png";
-import heroBannerLostroom from "../assets/hero_banner_lostroom.png";
-import heroBannerMash from "../assets/hero_banner_mash.png";
-import heroBannerMorgan from "../assets/hero_banner_morgan.png";
-import heroBannerOberon from "../assets/hero_banner_oberon.png";
-import heroBannerSaber from "../assets/hero_banner_saber.png";
-import heroBannerStarCastoria from "../assets/hero_banner_star_castoria.png";
-import heroBannerStarEresh from "../assets/hero_banner_star_eresh.png";
-import heroBannerStarIshtar from "../assets/hero_banner_star_ishtar.png";
-import heroBannerStarJalter from "../assets/hero_banner_star_jalter.png";
-import heroBannerStarMash from "../assets/hero_banner_star_mash.png";
-import heroBannerStarVoyager from "../assets/hero_banner_star_voyager.png";
-import heroBannerTravelHokusai from "../assets/hero_banner_travel_hokusai.png";
-import heroBannerTravelSaber from "../assets/hero_banner_travel_saber.png";
+import heroBannerAnniv8 from "../assets/hero_banner_anniv8.webp";
+import heroBannerAnniv9 from "../assets/hero_banner_anniv9.webp";
+import heroBannerArctic from "../assets/hero_banner_arctic.webp";
+import heroBannerCastoria from "../assets/hero_banner_castoria.webp";
+import heroBannerLostroom from "../assets/hero_banner_lostroom.webp";
+import heroBannerMash from "../assets/hero_banner_mash.webp";
+import heroBannerMorgan from "../assets/hero_banner_morgan.webp";
+import heroBannerOberon from "../assets/hero_banner_oberon.webp";
+import heroBannerSaber from "../assets/hero_banner_saber.webp";
+import heroBannerStarCastoria from "../assets/hero_banner_star_castoria.webp";
+import heroBannerStarEresh from "../assets/hero_banner_star_eresh.webp";
+import heroBannerStarIshtar from "../assets/hero_banner_star_ishtar.webp";
+import heroBannerStarJalter from "../assets/hero_banner_star_jalter.webp";
+import heroBannerStarMash from "../assets/hero_banner_star_mash.webp";
+import heroBannerStarVoyager from "../assets/hero_banner_star_voyager.webp";
+import heroBannerTravelHokusai from "../assets/hero_banner_travel_hokusai.webp";
+import heroBannerTravelSaber from "../assets/hero_banner_travel_saber.webp";
 import masterFaceM from "../assets/master_face_m.png";
 
 const HERO_BANNERS = [

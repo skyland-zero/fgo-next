@@ -816,45 +816,13 @@ class InstanceCounter {
   prev = null;
   prevOrigins = [];
   cumScroll = 0;
-  addedThisFrame = [];
   id;
   pitchPx;
-  originAnchor;
-  constructor(idKey, pitchPx = ROW_PITCH_PX, originAnchor = false) {
+  positionDedupe;
+  constructor(idKey, pitchPx = ROW_PITCH_PX, positionDedupe = false) {
     this.id = idKey;
     this.pitchPx = pitchPx;
-    this.originAnchor = originAnchor;
-  }
-  originShift(prev, cur) {
-    if (prev.length < 2 || cur.length < 2)
-      return null;
-    let bestScore = 0;
-    let bestErr = 1e9;
-    let bestS = null;
-    const minS = -this.pitchPx * 4;
-    const maxS = Math.round(this.pitchPx / 2);
-    for (let s = minS;s <= maxS; s++) {
-      let matches = 0;
-      let err = 0;
-      for (const c of cur) {
-        let nearest = 1e9;
-        for (const p of prev) {
-          const d = Math.abs(p + s - c);
-          if (d < nearest)
-            nearest = d;
-        }
-        if (nearest <= 4) {
-          matches++;
-          err += nearest;
-        }
-      }
-      if (matches >= 2 && (matches > bestScore || matches === bestScore && err < bestErr)) {
-        bestScore = matches;
-        bestErr = err;
-        bestS = s;
-      }
-    }
-    return bestS;
+    this.positionDedupe = positionDedupe;
   }
   estimateShift(prev, cur, prevOrigins, curOrigins) {
     if (cur.length > 0) {
@@ -935,17 +903,15 @@ class InstanceCounter {
     if (this.prev !== null && this.prev.length > 0 && hits.length > 0) {
       if (this.isSamePage(this.prev, hits))
         return 0;
-      const anchored = this.originAnchor ? this.originShift(this.prevOrigins, origins) : null;
-      const dy = anchored !== null ? anchored : this.estimateShift(this.prev, hits, this.prevOrigins, origins);
+      const dy = this.estimateShift(this.prev, hits, this.prevOrigins, origins);
       this.cumScroll += -dy;
     }
     this.prevOrigins = origins.slice();
     let added = 0;
-    const addedHits = [];
-    const tolerance = this.pitchPx * 0.5;
+    const tolerance = this.pitchPx * (this.positionDedupe ? 0.5 : 0.4);
     for (const h of hits) {
       const globalY = h.cy + this.cumScroll;
-      const base = "col" + h.col;
+      const base = this.positionDedupe ? "col" + h.col : h.id + "|" + h.col;
       const list = this.byCell.get(base) ?? [];
       let matchedKey = null;
       for (const e of list) {
@@ -960,12 +926,11 @@ class InstanceCounter {
         this.byCell.set(base, list);
         const copy = { ...h, globalY };
         this.seen.set(key, copy);
-        addedHits.push(copy);
         added++;
       } else {
         const old = this.seen.get(matchedKey);
         if (old) {
-          if (old.unknownArt && !h.unknownArt) {
+          if (this.positionDedupe && old.unknownArt && !h.unknownArt) {
             old.id = h.id;
             old.name = h.name || old.name;
             old.rarity = h.rarity || old.rarity;
@@ -974,7 +939,7 @@ class InstanceCounter {
             old.score = Math.max(old.score ?? 0, h.score ?? 0);
             old.unknownArt = false;
             old.fingerprint = "";
-          } else if (!old.unknownArt && !h.unknownArt && old.id !== h.id) {
+          } else if (this.positionDedupe && !old.unknownArt && !h.unknownArt && old.id !== h.id) {
             old.statusConflict = true;
           } else if (!old.name && h.name) {
             old.name = h.name;
@@ -1002,11 +967,7 @@ class InstanceCounter {
       }
     }
     this.prev = hits.slice();
-    this.addedThisFrame = addedHits;
     return added;
-  }
-  get lastAdded() {
-    return this.addedThisFrame;
   }
   get total() {
     return this.seen.size;
@@ -1060,9 +1021,9 @@ var SCAN_SWIPE = { y1: 575, y2: 275, ms: 700, holdMs: 220, sleepMs: 650 };
 var AUDIT_FILE = "equip_audit.json";
 var CHECKLIST_FILE = "equip_checklist.md";
 var HELD_SCROLL_OPTS = {
-  trackRoi: { x: 1216, y: 190, w: 64, h: 520 },
-  topTipRoi: { x: 1216, y: 190, w: 64, h: 45 },
-  bottomTipRoi: { x: 1216, y: 650, w: 64, h: 60 },
+  trackRoi: { x: 1216, y: 150, w: 64, h: 560 },
+  topTipRoi: { x: 1216, y: 150, w: 64, h: 90 },
+  bottomTipRoi: { x: 1216, y: 675, w: 64, h: 35 },
   threshold: 0.03,
   maxDrags: 4,
   swipeMs: 420,
@@ -1087,7 +1048,7 @@ var LOCK_TH = 0.04;
 var EQUIP_TH = 0.03;
 var MLB_TH = 0.03;
 var DETAIL_TH = 0.03;
-var SIG_MATCH_L1 = 10;
+var SIG_MATCH_L1 = 8;
 
 class SignatureBank {
   groups = [];
@@ -1159,6 +1120,7 @@ function readTabCount(ctx, roi) {
     try {
       const txt = ctx.ocr(roi);
       const pair = parseFractionPair(txt);
+      ctx.log("info", "页签 OCR 原文: " + JSON.stringify(txt) + " => " + (pair ? pair.count + "/" + pair.cap : "未解析"));
       if (pair)
         return pair;
     } catch (e) {}
@@ -1261,10 +1223,10 @@ function starTemplateForRarity(rarity) {
   return null;
 }
 function artSignature(ctx, cardLeft, starY) {
-  const x0 = cardLeft + 22;
-  const y0 = starY - 62;
-  const cw = 23;
-  const ch = 15;
+  const x0 = cardLeft + 46;
+  const y0 = starY - 105;
+  const cw = 17;
+  const ch = 22;
   const cells = [];
   let lumMean = 0;
   for (let gy = 0;gy < 2; gy++) {
@@ -1530,7 +1492,6 @@ function buildFrameHits(ctx, slots, nativeHits, opts) {
   const { location, category } = opts;
   const statusMatches = frameStatusMatches(ctx, opts.region, location === "held");
   const out = [];
-  const unknownNew = [];
   const rowPitch = location === "held" ? HELD_PITCH : ARCHIVE_PITCH;
   const minStarY = slots.length > 0 ? Math.min(...slots.map((s) => s.starY)) : 0;
   let unmatchedNative = 0;
@@ -1616,9 +1577,6 @@ function buildFrameHits(ctx, slots, nativeHits, opts) {
       mlbKnown: status.mlbKnown
     };
     out.push(hit);
-    if (unknownArt && category === "real" && opts.resolveUnknown && !opts.unknownNames.has(id)) {
-      unknownNew.push({ id, star: s, hit });
-    }
   }
   if (opts.hasNative) {
     for (const h of nativeHits) {
@@ -1659,14 +1617,14 @@ function buildFrameHits(ctx, slots, nativeHits, opts) {
       unmatchedNative++;
     }
   }
-  return { hits: out, unknownNew, unmatchedNative, fingerprintMiss, partialSkipped };
+  return { hits: out, unmatchedNative, fingerprintMiss, partialSkipped };
 }
 function readDetailName(ctx) {
   const clean = (s) => s.replace(/概念礼装/g, "").replace(/^\s+|\s+$/g, "");
   for (const roi of [
+    { x: 340, y: 4, w: 920, h: 72 },
     { x: 590, y: 4, w: 680, h: 72 },
-    { x: 820, y: 4, w: 450, h: 66 },
-    { x: 980, y: 4, w: 290, h: 60 }
+    { x: 820, y: 4, w: 450, h: 66 }
   ]) {
     try {
       const lines = ctx.ocrLines(roi);
@@ -1722,13 +1680,19 @@ function tryResolveUnknown(ctx, u, opts, guard) {
     return false;
   ctx.tapRoi({ x: tapX - 18, y: tapY - 18, w: 36, h: 36 });
   let detailOpen = false;
-  for (let i = 0;i < 4; i++) {
-    ctx.sleep(260);
-    if (!refreshOk3(ctx))
-      return false;
-    if (ctx.match("equip_ui/detail_ability", DETAIL_TH) !== null) {
-      detailOpen = true;
-      break;
+  for (let attempt = 0;attempt < 2 && !detailOpen; attempt++) {
+    if (attempt > 0) {
+      const retryY = Math.max(opts.region.y + 20, tapY - 30);
+      ctx.tapRoi({ x: tapX - 18, y: retryY - 18, w: 36, h: 36 });
+    }
+    for (let i = 0;i < 4; i++) {
+      ctx.sleep(260);
+      if (!refreshOk3(ctx))
+        return false;
+      if (ctx.match("equip_ui/detail_ability", DETAIL_TH) !== null) {
+        detailOpen = true;
+        break;
+      }
     }
   }
   if (!detailOpen) {
@@ -1797,7 +1761,7 @@ function thumbNearBottom(ctx, location) {
 }
 function scanCategory(ctx, o) {
   const cols = colsFor(o.location);
-  const counter = new InstanceCounter(o.location + "_" + o.category, o.location === "held" ? HELD_PITCH : ARCHIVE_PITCH);
+  const counter = new InstanceCounter(o.location + "_" + o.category, o.location === "held" ? HELD_PITCH : ARCHIVE_PITCH, true);
   const sigBank = new SignatureBank;
   const label = "[" + o.location + "/" + o.category + "] ";
   const guard = o.location === "held" ? () => smallIconsVisible(ctx) && !filterModalOpen(ctx) : () => archiveTitleVisible(ctx) && !filterModalOpen(ctx);
@@ -1872,11 +1836,8 @@ function scanCategory(ctx, o) {
       location: o.location,
       category: o.category,
       hasNative: useNative,
-      unknownNames: o.unknownNames,
-      tapBudget: o.tapBudget,
-      resolveUnknown: o.resolveUnknown,
       region: o.region,
-      layout: o.layout,
+      unknownNames: o.unknownNames,
       sigBank
     });
     fingerprintMiss += built.fingerprintMiss;
@@ -1918,24 +1879,23 @@ function scanCategory(ctx, o) {
       } catch (e) {}
     }
     ctx.log("info", label + "page=" + pages + " slots=" + slots.length + " hits=" + built.hits.length + " native=" + nativeHits.length + " origins=" + JSON.stringify(page?.origins ?? []) + " thumb=" + thumbTopY + "/" + thumbBotY + " added=" + added + " total=" + counter.total + " scrollY=" + Math.round(counter.scrollY));
-    for (const u of counter.lastAdded) {
+    const triedIds = new Set;
+    for (const u of built.hits) {
       if (o.category !== "real" || !u.unknownArt)
         continue;
       if (o.tapBudget.used >= o.tapBudget.max)
         break;
-      if (o.unknownNames.has(u.id))
+      if (o.unknownNames.has(u.id) || triedIds.has(u.id))
         continue;
+      const tapY = u.cy - 55;
+      if (tapY < o.region.y + 20 || tapY > 700 || u.cx < 20 || u.cx > 1260)
+        continue;
+      triedIds.add(u.id);
       try {
         if (!tryResolveUnknown(ctx, u, {
-          location: o.location,
-          category: o.category,
-          hasNative: useNative,
-          unknownNames: o.unknownNames,
-          tapBudget: o.tapBudget,
-          resolveUnknown: o.resolveUnknown,
           region: o.region,
-          layout: o.layout,
-          sigBank
+          unknownNames: o.unknownNames,
+          tapBudget: o.tapBudget
         }, guard)) {}
       } catch (e) {
         ctx.log("warn", label + "未收录礼装识别异常: " + String(e));
@@ -2003,6 +1963,11 @@ function scanCategory(ctx, o) {
     warnings
   };
 }
+function kindName(e, unknownNames) {
+  if (e.name && e.name.length > 0)
+    return e.name;
+  return e.unknownArt ? unknownNames.get(e.id) ?? "" : e.name ?? "";
+}
 function summarize(result, unknownNames) {
   const byId = new Map;
   for (const e of result.entries) {
@@ -2012,7 +1977,7 @@ function summarize(result, unknownNames) {
     if (!row) {
       row = {
         id: e.id,
-        name: e.name ?? (e.unknownArt ? unknownNames.get(e.id) ?? "" : ""),
+        name: kindName(e, unknownNames),
         rarity: e.rarity ?? 0,
         copies: 0,
         unknownArt: false,
@@ -2035,7 +2000,7 @@ function summarize(result, unknownNames) {
     if (e.unknownArt)
       row.unknownArt = true;
     if (!row.name)
-      row.name = e.name ?? unknownNames.get(e.id) ?? "";
+      row.name = kindName(e, unknownNames);
     if (e.rarity && e.rarity > row.rarity)
       row.rarity = e.rarity;
     if (e.score && e.score > row.score)

@@ -1159,45 +1159,13 @@ class InstanceCounter {
   prev = null;
   prevOrigins = [];
   cumScroll = 0;
-  addedThisFrame = [];
   id;
   pitchPx;
-  originAnchor;
-  constructor(idKey, pitchPx = ROW_PITCH_PX, originAnchor = false) {
+  positionDedupe;
+  constructor(idKey, pitchPx = ROW_PITCH_PX, positionDedupe = false) {
     this.id = idKey;
     this.pitchPx = pitchPx;
-    this.originAnchor = originAnchor;
-  }
-  originShift(prev, cur) {
-    if (prev.length < 2 || cur.length < 2)
-      return null;
-    let bestScore = 0;
-    let bestErr = 1e9;
-    let bestS = null;
-    const minS = -this.pitchPx * 4;
-    const maxS = Math.round(this.pitchPx / 2);
-    for (let s = minS;s <= maxS; s++) {
-      let matches = 0;
-      let err = 0;
-      for (const c of cur) {
-        let nearest = 1e9;
-        for (const p of prev) {
-          const d = Math.abs(p + s - c);
-          if (d < nearest)
-            nearest = d;
-        }
-        if (nearest <= 4) {
-          matches++;
-          err += nearest;
-        }
-      }
-      if (matches >= 2 && (matches > bestScore || matches === bestScore && err < bestErr)) {
-        bestScore = matches;
-        bestErr = err;
-        bestS = s;
-      }
-    }
-    return bestS;
+    this.positionDedupe = positionDedupe;
   }
   estimateShift(prev, cur, prevOrigins, curOrigins) {
     if (cur.length > 0) {
@@ -1278,17 +1246,15 @@ class InstanceCounter {
     if (this.prev !== null && this.prev.length > 0 && hits.length > 0) {
       if (this.isSamePage(this.prev, hits))
         return 0;
-      const anchored = this.originAnchor ? this.originShift(this.prevOrigins, origins) : null;
-      const dy = anchored !== null ? anchored : this.estimateShift(this.prev, hits, this.prevOrigins, origins);
+      const dy = this.estimateShift(this.prev, hits, this.prevOrigins, origins);
       this.cumScroll += -dy;
     }
     this.prevOrigins = origins.slice();
     let added = 0;
-    const addedHits = [];
-    const tolerance = this.pitchPx * 0.5;
+    const tolerance = this.pitchPx * (this.positionDedupe ? 0.5 : 0.4);
     for (const h of hits) {
       const globalY = h.cy + this.cumScroll;
-      const base = "col" + h.col;
+      const base = this.positionDedupe ? "col" + h.col : h.id + "|" + h.col;
       const list = this.byCell.get(base) ?? [];
       let matchedKey = null;
       for (const e of list) {
@@ -1303,12 +1269,11 @@ class InstanceCounter {
         this.byCell.set(base, list);
         const copy = { ...h, globalY };
         this.seen.set(key, copy);
-        addedHits.push(copy);
         added++;
       } else {
         const old = this.seen.get(matchedKey);
         if (old) {
-          if (old.unknownArt && !h.unknownArt) {
+          if (this.positionDedupe && old.unknownArt && !h.unknownArt) {
             old.id = h.id;
             old.name = h.name || old.name;
             old.rarity = h.rarity || old.rarity;
@@ -1317,7 +1282,7 @@ class InstanceCounter {
             old.score = Math.max(old.score ?? 0, h.score ?? 0);
             old.unknownArt = false;
             old.fingerprint = "";
-          } else if (!old.unknownArt && !h.unknownArt && old.id !== h.id) {
+          } else if (this.positionDedupe && !old.unknownArt && !h.unknownArt && old.id !== h.id) {
             old.statusConflict = true;
           } else if (!old.name && h.name) {
             old.name = h.name;
@@ -1345,11 +1310,7 @@ class InstanceCounter {
       }
     }
     this.prev = hits.slice();
-    this.addedThisFrame = addedHits;
     return added;
-  }
-  get lastAdded() {
-    return this.addedThisFrame;
   }
   get total() {
     return this.seen.size;

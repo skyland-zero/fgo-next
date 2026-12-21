@@ -23,6 +23,7 @@ const std = @import("std");
 const context = @import("fgo_next").context;
 const vision = @import("fgo_next").vision;
 const tables = @import("tables.zig");
+const feature_pack = @import("feature_pack.zig");
 
 const Rect = vision.Rect;
 pub const Allocator = std.mem.Allocator;
@@ -276,8 +277,21 @@ pub fn fillTemplateEyeFeature(
     name: []const u8,
     out: []f32,
 ) bool {
-    _ = alloc;
     const store = ctx.deps.templates orelse return false;
+    if (out.len >= color_feature_len) {
+        if (feature_pack.stripServantFacePrefix(name)) |raw_stem| {
+            const stem = feature_pack.normalizeStem(raw_stem);
+            if (feature_pack.loadEyeStrip(alloc, ctx.deps.io, store.dir, stem)) |strip0| {
+                var strip = strip0;
+                defer strip.deinit();
+                const rel = maafgo_eye_region;
+                const r = feature_pack.eyeStripRect(rel.x0, rel.y0, rel.x1, rel.y1);
+                if (fillColorFeatureRect(&strip.img, r.rx, r.ry, r.rw, r.rh, out[0..color_feature_len])) {
+                    return true;
+                }
+            }
+        }
+    }
     var img = store.loadImage(name) catch return false;
     defer img.deinit(store.allocator);
     const iw: f64 = @floatFromInt(img.width);
@@ -364,6 +378,19 @@ pub fn templateFeature(
         out.* = try alloc.alloc(f32, dim);
     }
     const store = ctx.deps.templates orelse return false;
+    if (std.meta.eql(rel, maafgo_eye_region)) {
+        if (feature_pack.stripServantFacePrefix(name)) |raw_stem| {
+            const stem = feature_pack.normalizeStem(raw_stem);
+            if (feature_pack.loadEyeStrip(alloc, ctx.deps.io, store.dir, stem)) |strip0| {
+                var strip = strip0;
+                defer strip.deinit();
+                const r = feature_pack.eyeStripRect(rel.x0, rel.y0, rel.x1, rel.y1);
+                if (fillColorFeatureRect(&strip.img, r.rx, r.ry, r.rw, r.rh, out.*[0..dim])) {
+                    return true;
+                }
+            }
+        }
+    }
     var img = store.loadImage(name) catch return false;
     defer img.deinit(store.allocator);
     const iw: f64 = @floatFromInt(img.width);

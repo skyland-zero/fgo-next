@@ -109,10 +109,69 @@ fn handleCatalogNavQuests(ctx: *http_ext.RouteContext, req: *const http_ext.Requ
     res.json(.ok, buf.items);
 }
 
+fn isSafeStageStem(s: []const u8) bool {
+    if (s.len == 0 or s.len > 64) return false;
+    for (s) |c| {
+        const ok = (c >= '0' and c <= '9') or (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or c == '_';
+        if (!ok) return false;
+    }
+    return true;
+}
+
 fn handleCatalogImage(ctx: *http_ext.RouteContext, req: *const http_ext.Request, res: *http_ext.ResponseWriter) void {
     const kind = req.queryParam("kind") orelse "";
     const id = req.queryParam("id") orelse "";
+    var key_buf: [192]u8 = undefined;
     if (std.mem.eql(u8, kind, "servant_card")) {
+        const stage = req.queryParam("stage") orelse "";
+        if (stage.len > 0) {
+            const norm = core.feature_pack.normalizeStem(stage);
+            if (!isSafeStageStem(norm)) {
+                res.fail(ctx.alloc, .bad_request, "无效的 stage 参数");
+                return;
+            }
+            if (std.fmt.bufPrint(&key_buf, "card/{s}", .{norm})) |key| {
+                if (core.asset_pack.lookupOwned(ctx.alloc, ctx.io, ctx.engine.templates.dir, .servant_cards_extra, key)) |asset| {
+                    defer ctx.alloc.free(asset.bytes);
+                    res.binary(asset.bytes, asset.mime);
+                    return;
+                }
+            } else |_| {}
+            // 差分包去掉了已收录在 catalog_images.bin 的首阶默认卡面 f_<id>0，这里无缝回查基础包。
+            if (std.mem.startsWith(u8, norm, "f_") and std.mem.endsWith(u8, norm, "0") and norm.len > 3) {
+                const base_id = norm[2 .. norm.len - 1];
+                if (id.len > 0 and !std.mem.eql(u8, id, base_id)) {
+                    res.fail(ctx.alloc, .bad_request, "stage 与 id 不匹配");
+                    return;
+                }
+                if (std.fmt.bufPrint(&key_buf, "servant_card/{s}", .{base_id})) |key| {
+                    if (core.asset_pack.lookupOwned(ctx.alloc, ctx.io, ctx.engine.templates.dir, .catalog_images, key)) |asset| {
+                        defer ctx.alloc.free(asset.bytes);
+                        res.binary(asset.bytes, asset.mime);
+                        return;
+                    }
+                } else |_| {}
+            }
+            const path = std.fmt.allocPrint(ctx.alloc, "{s}/servant_card_cn/{s}.jpg", .{ ctx.engine.templates.dir, norm }) catch {
+                res.fail(ctx.alloc, .internal_server_error, "内存不足");
+                return;
+            };
+            defer ctx.alloc.free(path);
+            const bytes = std.Io.Dir.cwd().readFileAlloc(ctx.io, path, ctx.alloc, .limited(4 << 20)) catch {
+                res.fail(ctx.alloc, .not_found, "立绘未下载");
+                return;
+            };
+            defer ctx.alloc.free(bytes);
+            res.binary(bytes, "image/jpeg");
+            return;
+        }
+        if (std.fmt.bufPrint(&key_buf, "servant_card/{s}", .{id})) |key| {
+            if (core.asset_pack.lookupOwned(ctx.alloc, ctx.io, ctx.engine.templates.dir, .catalog_images, key)) |asset| {
+                defer ctx.alloc.free(asset.bytes);
+                res.binary(asset.bytes, asset.mime);
+                return;
+            }
+        } else |_| {}
         const bytes = core.formations.servantCardBytes(ctx.alloc, ctx.io, ctx.engine.templates.dir, id) catch {
             res.fail(ctx.alloc, .not_found, "立绘未下载");
             return;
@@ -128,6 +187,16 @@ fn handleCatalogImage(ctx: *http_ext.RouteContext, req: *const http_ext.Request,
             return;
         };
         defer ctx.alloc.free(mc_tmpl);
+        const prefix = "mystic_codes_cn/";
+        if (std.mem.startsWith(u8, mc_tmpl, prefix)) {
+            if (std.fmt.bufPrint(&key_buf, "mystic_code/{s}", .{core.feature_pack.normalizeStem(mc_tmpl[prefix.len..])})) |key| {
+                if (core.asset_pack.lookupOwned(ctx.alloc, ctx.io, ctx.engine.templates.dir, .catalog_images, key)) |asset| {
+                    defer ctx.alloc.free(asset.bytes);
+                    res.binary(asset.bytes, asset.mime);
+                    return;
+                }
+            } else |_| {}
+        }
         const bytes = ctx.engine.templates.readRaw(mc_tmpl) catch {
             res.fail(ctx.alloc, .not_found, "图标文件缺失");
             return;
@@ -135,6 +204,15 @@ fn handleCatalogImage(ctx: *http_ext.RouteContext, req: *const http_ext.Request,
         defer ctx.alloc.free(bytes);
         res.binary(bytes, "image/png");
         return;
+    }
+    if (std.mem.eql(u8, kind, "servant") or std.mem.eql(u8, kind, "equip")) {
+        if (std.fmt.bufPrint(&key_buf, "{s}/{s}", .{ kind, id })) |key| {
+            if (core.asset_pack.lookupOwned(ctx.alloc, ctx.io, ctx.engine.templates.dir, .catalog_images, key)) |asset| {
+                defer ctx.alloc.free(asset.bytes);
+                res.binary(asset.bytes, asset.mime);
+                return;
+            }
+        } else |_| {}
     }
     const tmpl_name = core.formations.templateNameForCatalogId(ctx.alloc, kind, id) orelse {
         res.fail(ctx.alloc, .not_found, "未找到图像");

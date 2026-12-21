@@ -111,6 +111,8 @@ export interface NavigateQuestOptions {
   readonly expectedMaxAp?: number;
   /** 章节列表最大滚动步数（默认 12）。 */
   readonly maxChapterScrolls?: number;
+  /** 内部守卫：已从残留关卡列表退出重试时置 true，避免重复复用未知列表。 */
+  readonly _skipExistingQuestList?: boolean;
 }
 
 interface AtlasLocateResult {
@@ -223,15 +225,59 @@ function findEntranceOnScreen(ctx: FlowContext, templateName: string): Hit | nul
   );
 }
 
-function tryTapChapter(ctx: FlowContext, templateName: string, maxScrolls: number): "tapped" | "missing" | "cancelled" {
-  // 先查当前可视屏（命中免滚动），未命中再用右侧滚动条回顶后逐屏下滑。
+function waitChapterAreaSettled(ctx: FlowContext, initialMs = 350): void {
+  if (initialMs > 0) ctx.sleep(initialMs);
+  const deadline = Date.now() + 1800;
   ctx.refresh();
-  if (handleNetworkError(ctx)) ctx.refresh();
-  const immediate = findEntranceOnScreen(ctx, templateName);
-  if (immediate) {
-    ctx.tapHit(immediate);
-    ctx.sleep(1600);
-    return "tapped";
+  let prev = ctx.snapshot(NAV_ROI.chapterSearch);
+  while (!ctx.cancelled() && Date.now() < deadline) {
+    ctx.sleep(200);
+    ctx.refresh();
+    if (ctx.diffRatio(prev, NAV_ROI.chapterSearch) < 0.008) return;
+    prev = ctx.snapshot(NAV_ROI.chapterSearch);
+  }
+}
+
+/** 确认点击入口后原入口已消失且目标列表动画落定（防滑动惯性吞点击）。 */
+function tapEntranceConfirmed(ctx: FlowContext, templateName: string, initialHit: Hit): boolean {
+  let hit: Hit | null = initialHit;
+  for (let attempt = 0; attempt < 3 && !ctx.cancelled(); attempt++) {
+    waitChapterAreaSettled(ctx, attempt === 0 ? 350 : 150);
+    ctx.refresh();
+    const cur = findEntranceOnScreen(ctx, templateName);
+    if (!cur && attempt > 0) return true;
+    if (cur) hit = cur;
+    if (!hit) return true;
+    ctx.tapHit(hit);
+    const deadline = Date.now() + 2600;
+    while (!ctx.cancelled() && Date.now() < deadline) {
+      ctx.sleep(260);
+      ctx.refresh();
+      if (handleNetworkError(ctx)) continue;
+      if (!findEntranceOnScreen(ctx, templateName)) {
+        waitChapterAreaSettled(ctx, 500);
+        return true;
+      }
+    }
+  }
+  return findEntranceOnScreen(ctx, templateName) === null;
+}
+
+function tryTapChapter(ctx: FlowContext, templateName: string, maxScrolls: number): "tapped" | "missing" | "cancelled" {
+  // 先等展开动画落定并在当前可视屏检索（命中免滚动），未命中再用右侧滚动条回顶后逐屏下滑。
+  waitChapterAreaSettled(ctx, 200);
+  const pollEnd = Date.now() + 1000;
+  while (!ctx.cancelled()) {
+    ctx.refresh();
+    if (handleNetworkError(ctx)) continue;
+    const immediate = findEntranceOnScreen(ctx, templateName);
+    if (immediate) {
+      if (tapEntranceConfirmed(ctx, templateName, immediate)) return "tapped";
+      ctx.log("warn", `map_nav: 点击入口 ${templateName} 后未确认进入，继续重试`);
+      return "missing";
+    }
+    if (Date.now() >= pollEnd) break;
+    ctx.sleep(250);
   }
 
   scrollToTop(ctx);
@@ -246,9 +292,9 @@ function tryTapChapter(ctx: FlowContext, templateName: string, maxScrolls: numbe
     }
     const hit = findEntranceOnScreen(ctx, templateName);
     if (hit) {
-      ctx.tapHit(hit);
-      ctx.sleep(1600);
-      return "tapped";
+      if (tapEntranceConfirmed(ctx, templateName, hit)) return "tapped";
+      ctx.log("warn", `map_nav: 点击入口 ${templateName} 后原入口仍在屏幕上`);
+      return "missing";
     }
     if (isScrollbarAtBottom(ctx)) return "missing";
     const fp = ctx.imageFingerprint(NAV_ROI.chapterSearch);
@@ -268,7 +314,7 @@ function tryTapChapter(ctx: FlowContext, templateName: string, maxScrolls: numbe
         260,
         150,
       );
-      ctx.sleep(450);
+      ctx.sleep(550);
     }
   }
   return "missing";
@@ -280,6 +326,7 @@ function panAndTapPlace(
   targetX: number,
   targetY: number,
   placeKey: string,
+  allowAnchorFallback = false,
 ): "tapped" | "unavailable" | "cancelled" | "failed" {
   let maxPans = 16;
   let pans = 0;
@@ -302,7 +349,10 @@ function panAndTapPlace(
       }
       locateFailures++;
       if (locateFailures >= 6) {
-        ctx.log("error", `map_nav: atlas(${atlasKey}) 连续定位失败（score=${loc?.score.toFixed(3) ?? "err"}），fail-closed`);
+        ctx.log(
+          allowAnchorFallback ? "warn" : "error",
+          `map_nav: atlas(${atlasKey}) 连续定位失败（score=${loc?.score.toFixed(3) ?? "err"}）${allowAnchorFallback ? "，尝试地名锚点回退" : "，fail-closed"}`,
+        );
         return "failed";
       }
       ctx.sleep(400);
@@ -658,7 +708,7 @@ export function navigateToQuest(ctx: FlowContext, opts: NavigateQuestOptions): M
   }
 
   // 若已在目标关卡列表或目标地图内，直接跳过前置导航。
-  const alreadyOnQuestList = isQuestListVisible(ctx, part);
+  const alreadyOnQuestList = !opts._skipExistingQuestList && isQuestListVisible(ctx, part);
   const onMapHeader =
     !alreadyOnQuestList &&
     ctx.match("popup/manage_room_text", NAV_TH.manageRoom, NAV_ROI.manageRoom) !== null;
@@ -697,9 +747,9 @@ export function navigateToQuest(ctx: FlowContext, opts: NavigateQuestOptions): M
       ctx.tapHit(directCh);
       ctx.sleep(1800);
     } else {
-      if (!isMainInterface(ctx)) {
+      if (!isMainInterface(ctx) || onMapHeader) {
         dismissSafePopups(ctx, { maxSteps: 3, allowConfirmYes: false });
-        if (!returnToMain(ctx, { maxSteps: 4 })) {
+        if (!returnToMain(ctx, { maxSteps: 4, includeManageRoom: true })) {
           ctx.log("error", "map_nav: 未回到主界面，中止导航");
           return "failed";
         }
@@ -758,8 +808,13 @@ export function navigateToQuest(ctx: FlowContext, opts: NavigateQuestOptions): M
       atlasSpot.mapId === binding.mapId
     ) {
       const pt = atlasToPlaceCoord(binding, atlasSpot.x, atlasSpot.y);
-      const panRes = panAndTapPlace(ctx, ch, pt.x, pt.y, `${atlasSpot.id}:${atlasSpot.name}`);
-      if (panRes !== "tapped") return panRes;
+      const panRes = panAndTapPlace(ctx, ch, pt.x, pt.y, `${atlasSpot.id}:${atlasSpot.name}`, warId !== undefined);
+      if (panRes === "failed" && warId !== undefined) {
+        const anchorRes = panWithLabelAnchors(ctx, warId, atlasSpot);
+        if (anchorRes !== "tapped") return anchorRes;
+      } else if (panRes !== "tapped") {
+        return panRes;
+      }
     } else if (
       placeEntry &&
       placeEntry.k === "map" &&
@@ -806,6 +861,11 @@ export function navigateToQuest(ctx: FlowContext, opts: NavigateQuestOptions): M
     const targetNorm = questName.replace(/\s+/g, "");
     const matchLine = lines.find((ln) => ln.text.replace(/\s+/g, "").indexOf(targetNorm) >= 0);
     if (!matchLine) {
+      if (alreadyOnQuestList && !opts._skipExistingQuestList) {
+        ctx.log("info", `map_nav: 当前关卡列表未识别到「${questName}」，退出残留列表后重新导航`);
+        returnToMain(ctx, { maxSteps: 4, includeManageRoom: true, includeSupportBack: true });
+        return navigateToQuest(ctx, { ...opts, _skipExistingQuestList: true });
+      }
       ctx.log("warn", `map_nav: 关卡列表未识别到「${questName}」（可能未开放），标记 unavailable`);
       return "unavailable";
     }

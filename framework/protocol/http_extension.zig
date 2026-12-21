@@ -6,6 +6,7 @@
 const std = @import("std");
 const api = @import("api.zig");
 const engine_mod = @import("../engine/engine.zig");
+const updater_mod = @import("../updater/service.zig");
 
 pub const Request = struct {
     method: std.http.Method,
@@ -41,6 +42,7 @@ pub const RouteContext = struct {
     alloc: std.mem.Allocator,
     io: std.Io,
     engine: *engine_mod.Engine,
+    updater: ?*updater_mod.Service = null,
 };
 
 pub const ResponseWriter = struct {

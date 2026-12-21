@@ -162,12 +162,15 @@ export function advanceSettlement(ctx: FlowContext, opts: AdvanceSettlementOptio
         continue;
       }
     }
-    // 5) 战利品页 -> 下一步
-    if (ctx.match("settle/loot_title", SETTLE_TH.loot, SETTLE_ROI.lootTitle)) {
+    // 5) 战利品页 -> 下一步（顶栏「御主任务完成」浮条会遮挡 loot_title，
+    //    故在非结算页已排除的前提下直接用带掩膜文字模板 next_step_text/text2 判定，
+    //    仅较宽松的 next_step 保留 loot_title 前置守卫）
+    const lootMatched = ctx.match("settle/loot_title", SETTLE_TH.loot, SETTLE_ROI.lootTitle) !== null;
+    if (lootMatched || !opts.isNonSettlePage(ctx)) {
       if (
         tapMatch(ctx, "settle/next_step_text", SETTLE_TH.settleHint, SETTLE_ROI.nextStep) ||
         tapMatch(ctx, "settle/next_step_text2", SETTLE_TH.settleHint, SETTLE_ROI.nextStep) ||
-        tapMatch(ctx, "settle/next_step", SETTLE_TH.nextStep, SETTLE_ROI.nextStep)
+        (lootMatched && tapMatch(ctx, "settle/next_step", SETTLE_TH.nextStep, SETTLE_ROI.nextStep))
       ) {
         ctx.sleep(180);
         continue;

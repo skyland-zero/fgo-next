@@ -149,7 +149,11 @@
       "enhance/",
       "battle/是",
       "cross",
-      "lottery/draw100_help_close_cn"
+      "lottery/draw100_help_close_cn",
+      "menu",
+      "menu_cn",
+      "后退按钮",
+      "networkerror"
     ],
     "native_tasks": [
       "fgo.support-locate",

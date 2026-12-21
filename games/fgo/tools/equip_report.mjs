@@ -1,13 +1,15 @@
 // 生成可核对的概念礼装清单（按 图鉴ID/名称/星级/份数/满破/锁定/装备中 汇总）。
 // 用法：node games/fgo/tools/equip_report.mjs [equip_audit.json] [out.md]
-// 默认读取 %LOCALAPPDATA%\automation\equip_audit.json，写出同目录 equip_checklist_enriched.md。
+// 默认读取 <仓库>/zig-out/bin/equip_audit.json（开发环境便携数据目录 = exe 同目录），
+// 写出同目录 equip_checklist_enriched.md；可用参数或 AUTOMATION_DATA_DIR 覆盖。
 // 未收录（EquipFaces 未覆盖）的卡面由盘点流程点击详情页 OCR 名称；本脚本用 MaaFgo catalog
 // 反查图鉴 ID/collectionNo/星级（只读参考数据，不修改参考克隆）。
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const dataDir = path.join(os.homedir(), 'AppData', 'Local', 'automation');
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+const dataDir = process.env.AUTOMATION_DATA_DIR || path.join(root, 'zig-out', 'bin');
 const inPath = path.resolve(process.argv[2] || path.join(dataDir, 'equip_audit.json'));
 const outPath = path.resolve(process.argv[3] || path.join(path.dirname(inPath), 'equip_checklist_enriched.md'));
 const catalogPath = process.env.FGO_EQUIP_CATALOG || 'D:/Coding/fgo-refs/MaaFgo/agent/battle_editor/data/catalog.json';
@@ -24,12 +26,21 @@ const norm = (s) => String(s ?? '')
   .replace(/[\s\u3000]+/g, '')
   .replace(/[「」『』"“”]/g, '')
   .replace(/^[・·]+|[・·]+$/g, '');
+const cjkOnly = (s) => String(s ?? '').replace(/[^\u3400-\u9fff]+/g, '');
 const byName = new Map();
+const byCjk = new Map();
 for (const e of catalog) {
+  if (!e.name) continue;
   const k = norm(e.name);
-  if (!k) continue;
-  if (!byName.has(k)) byName.set(k, []);
-  byName.get(k).push(e);
+  if (k) {
+    if (!byName.has(k)) byName.set(k, []);
+    byName.get(k).push(e);
+  }
+  const c = cjkOnly(e.name);
+  if (c.length >= 3) {
+    if (!byCjk.has(c)) byCjk.set(c, []);
+    byCjk.get(c).push(e);
+  }
 }
 
 function editDistance(a, b) {
@@ -55,19 +66,38 @@ function resolveName(name, rarity) {
   if (exact) {
     const same = exact.filter((e) => e.rarity === rarity);
     if (same.length === 1) return { kind: 'id', entry: same[0] };
+    if (same.length > 1) {
+      // 图鉴里同一中文名有多个 ID（日服/国服两套编号，如 9311000 / 90086011）：
+      // 稀有度一致时取最小 ID 作为清单图鉴 ID，并在备注里列出全部候选。
+      const entry = same.reduce((a, b) => (a.id < b.id ? a : b));
+      return { kind: 'id', entry, dupeIds: same.map((e) => e.id) };
+    }
     if (exact.length === 1) return { kind: 'id', entry: exact[0], rarityMismatch: exact[0].rarity !== rarity };
     return { kind: 'ambiguous', candidates: exact };
+  }
+  // OCR 常吞掉/误读拉丁前缀（FGO→GC 等）：用 CJK 主体唯一匹配兜底。
+  const ck = cjkOnly(k);
+  if (ck.length >= 3) {
+    const cjkHits = byCjk.get(ck);
+    if (cjkHits && cjkHits.length === 1) {
+      return { kind: 'fuzzy', entry: cjkHits[0], distance: 0, rarityMismatch: cjkHits[0].rarity !== rarity };
+    }
+    if (cjkHits && cjkHits.length > 1) {
+      const same = cjkHits.filter((e) => e.rarity === rarity);
+      if (same.length === 1) return { kind: 'fuzzy', entry: same[0], distance: 0, rarityMismatch: false };
+    }
   }
   let best = null;
   for (const e of catalog) {
     const ck = norm(e.name);
     if (!ck) continue;
     let d = editDistance(k, ck);
-    if (ck.includes(k) || k.includes(ck)) d = Math.min(d, Math.abs(k.length - ck.length));
+    if (ck.includes(k) || k.includes(ck)) d = 0;
     if (e.rarity !== rarity) d += 1;
     if (best === null || d < best.d) best = { d, entry: e };
   }
-  if (best && best.d <= (k.length <= 4 ? 1 : 2)) {
+  const limit = k.length <= 4 ? 1 : Math.max(2, Math.floor(k.length * 0.25));
+  if (best && best.d <= limit) {
     return { kind: 'fuzzy', entry: best.entry, distance: best.d, rarityMismatch: best.entry.rarity !== rarity };
   }
   return { kind: 'unknown' };
@@ -76,7 +106,7 @@ function resolveName(name, rarity) {
 const esc = (s) => String(s ?? '').replace(/\|/g, '／');
 const fmtStatus = (yes, no, unknown) => (unknown > 0 ? `${yes}/${no}/?${unknown}` : `${yes}/${no}`);
 
-function summaryTable(cat, label) {
+function summaryTable(cat, label, isExp = false) {
   const lines = [];
   const rows = [];
   const notes = [];
@@ -88,7 +118,9 @@ function summaryTable(cat, label) {
     let name = k.name || '';
     let resolved = null;
     let resolvedName = '';
-    if (k.unknownArt) {
+    if (isExp) {
+      name = '礼装经验卡';
+    } else if (k.unknownArt) {
       resolved = resolveName(name, rarity);
       if (resolved.kind === 'id' || resolved.kind === 'fuzzy') {
         const e = resolved.entry;
@@ -100,14 +132,26 @@ function summaryTable(cat, label) {
         } else {
           rarity = e.rarity;
         }
+        if (resolved.kind === 'fuzzy' && resolved.distance > 0) {
+          notes.push(`名称「${name}」近似匹配到 ${e.id}「${e.name}」（编辑距离 ${resolved.distance}），请核对。`);
+        }
+        if (resolved.dupeIds) {
+          notes.push(`名称「${name}」在图鉴中有多个同星级 ID（${resolved.dupeIds.join(', ')}），清单取最小 ID ${e.id}。`);
+        }
       } else if (resolved.kind === 'ambiguous') {
         notes.push(`名称「${name}」在图鉴中对应多个 ID（${resolved.candidates.map((e) => e.id).join(', ')}），保留分组行。`);
+      } else if (resolved.kind === 'fuzzy' && resolved.distance > 0) {
+        notes.push(`名称「${name}」近似匹配到 ${resolved.entry.id}「${resolved.entry.name}」（编辑距离 ${resolved.distance}），请核对。`);
       } else if (resolved.kind === 'unnamed') {
         notes.push(`未识别卡面组 ${k.id}（${rarity}★，${k.copies} 份）：详情页 OCR 名称未回填。`);
       } else {
         notes.push(`名称「${name}」未能匹配图鉴（${rarity}★，${k.copies} 份），保留分组行。`);
       }
       if (!name) name = '未识别名称';
+    }
+    if (isExp) {
+      displayId = 'exp-r' + rarity;
+      name = '礼装经验卡 ' + rarity + '★';
     }
     const key = displayId;
     let row = byKey.get(key);
@@ -121,6 +165,7 @@ function summaryTable(cat, label) {
         signatureGroup: k.unknownArt ? k.id : '',
       };
       byKey.set(key, row);
+      rows.push(row);
     }
     row.copies += k.copies;
     row.mlb += k.mlb; row.notMlb += k.notMlb; row.mlbUnknown += k.mlbUnknown;
@@ -128,21 +173,8 @@ function summaryTable(cat, label) {
     row.equipped += k.equipped; row.unequipped += k.unequipped; row.equipUnknown += k.equipUnknown;
     row.conflicts += k.conflicts || 0;
     if (!row.name && (k.name || resolvedName)) row.name = resolvedName || k.name;
-    rows.push(row);
   }
-  // 同一图鉴 ID 的多个分组行合并到一行：上面 byKey 已聚合字段，这里按 key 去重。
-  const merged = new Map();
-  for (const r of rows) {
-    const old = merged.get(r.id);
-    if (!old) { merged.set(r.id, { ...r }); continue; }
-    old.copies += r.copies; old.mlb += r.mlb; old.notMlb += r.notMlb; old.mlbUnknown += r.mlbUnknown;
-    old.locked += r.locked; old.unlocked += r.unlocked; old.lockUnknown += r.lockUnknown;
-    old.equipped += r.equipped; old.unequipped += r.unequipped; old.equipUnknown += r.equipUnknown;
-    old.conflicts += r.conflicts; old.unresolved += r.unresolved;
-    if (!old.name && r.name) old.name = r.name;
-    if (!old.signatureGroup && r.signatureGroup) old.signatureGroup = r.signatureGroup;
-  }
-  const list = [...merged.values()].sort((a, b) =>
+  const list = [...rows].sort((a, b) =>
     b.rarity - a.rarity || b.copies - a.copies || String(a.name).localeCompare(String(b.name)) || String(a.id).localeCompare(String(b.id)),
   );
   lines.push(`## ${label}`);
@@ -197,11 +229,7 @@ for (const [key, label] of [
 ]) {
   const cat = audit[key];
   if (!cat) continue;
-  if (key.endsWith('_exp')) {
-    sections.push(...summaryTable(cat, label).lines);
-  } else {
-    sections.push(...summaryTable(cat, label).lines);
-  }
+  sections.push(...summaryTable(cat, label, key.endsWith('_exp')).lines);
 }
 
 const out = [...header, ...sections].join('\n');

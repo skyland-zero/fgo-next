@@ -920,7 +920,7 @@ export const GENERATED_FLOW_TASKS: MockTaskMeta[] = [
     "description": "只读盘点概念礼装：所持/保管室分「真礼装（含 1~4★ 低星）」与「礼装经验卡」两段扫描；逐卡识别锁定、装备中、满破状态并按卡面指纹按种归类，未收录在 EquipFaces 图鉴的卡会打开详情页只读 OCR 名称（不点击强化/解除/变还，不消耗任何道具）。产物 equip_audit.json + equip_checklist.md；扫描前后以顶部页签总数做校验和。",
     "group": "基础流程",
     "implemented": true,
-    "phase": "待校准",
+    "phase": "已实机",
     "options": [
       {
         "key": "scan_held",
@@ -959,7 +959,7 @@ export const GENERATED_FLOW_TASKS: MockTaskMeta[] = [
         "key": "max_unknown_taps",
         "label": "未收录礼装最多只读详情次数",
         "type": "number",
-        "default": "80",
+        "default": "300",
         "help": "限制自动打开详情页的次数；超过后只在清单标记「未识别名称」，不再点击。",
         "section": "识别",
         "advanced": true

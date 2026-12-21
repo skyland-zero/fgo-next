@@ -47,14 +47,22 @@ __export(exports_flow, {
 module.exports = __toCommonJS(exports_flow);
 
 // games/fgo/flows/_shared/login.ts
-var FULL = { x: 0, y: 0, w: 1280, h: 720 };
 var MENU_ROI = { x: 1104, y: 613, w: 163, h: 63 };
 var START_ROI = { x: 291, y: 568, w: 684, h: 152 };
-var ENTER_ROI = { x: 382, y: 569, w: 523, h: 98 };
-var NOVIEW_ROI = { x: 382, y: 545, w: 117, h: 40 };
-var UPDATE_START_ROI = { x: 400, y: 500, w: 500, h: 200 };
+var TAP_HINT_ROI = { x: 450, y: 600, w: 380, h: 110 };
+var NOTICE_TITLE_ROI = { x: 500, y: 0, w: 280, h: 80 };
+var NOTICE_CLOSE_ROI = { x: 1190, y: 0, w: 90, h: 80 };
+var GUIDE_CLOSE_ROI = { x: 1180, y: 0, w: 100, h: 90 };
 var NETWORK_ROI = { x: 703, y: 529, w: 271, h: 68 };
-var NOTICE_CLOSE_ROI = { x: 1230, y: 22, w: 30, h: 30 };
+var LOGIN_TH = {
+  menu: 0.05,
+  start: 0.02,
+  tapHint: 0.04,
+  notice: 0.04,
+  noticeClose: 0.05,
+  guideClose: 0.05,
+  network: 0.05
+};
 function tapMatch(ctx, name, roi, threshold) {
   const hit = ctx.match(name, threshold, roi);
   if (!hit)
@@ -65,7 +73,7 @@ function tapMatch(ctx, name, roi, threshold) {
 }
 function runLogin(ctx, opts) {
   const pkg = opts?.pkg?.trim() || "com.bilibili.fatego";
-  const timeoutMs = opts?.timeoutMs && opts.timeoutMs > 0 ? opts.timeoutMs : 90000;
+  const timeoutMs = opts?.timeoutMs && opts.timeoutMs > 0 ? opts.timeoutMs : 150000;
   try {
     const res = ctx.callNative("fgo.launch-app", JSON.stringify({ pkg }));
     if (res?.ok) {
@@ -83,32 +91,29 @@ function runLogin(ctx, opts) {
       return false;
     }
     ctx.refresh();
-    if (ctx.match("menu", 0.05, MENU_ROI) !== null) {
+    if (ctx.match("menu", LOGIN_TH.menu, MENU_ROI) !== null) {
       ctx.log("info", "login: 已登录到主界面");
       return true;
     }
-    if (ctx.match("login/notice", 0.1, FULL) !== null) {
-      ctx.tapRoi(NOTICE_CLOSE_ROI);
-      ctx.sleep(1800);
+    if (ctx.match("login/notice", LOGIN_TH.notice, NOTICE_TITLE_ROI) !== null) {
+      if (tapMatch(ctx, "login/notice_close", NOTICE_CLOSE_ROI, LOGIN_TH.noticeClose)) {
+        ctx.sleep(1500);
+        continue;
+      }
+    }
+    if (tapMatch(ctx, "login/guide_close", GUIDE_CLOSE_ROI, LOGIN_TH.guideClose)) {
+      ctx.sleep(1500);
       continue;
     }
-    if (tapMatch(ctx, "login/start", START_ROI, 0.1)) {
-      ctx.sleep(1800);
+    if (tapMatch(ctx, "login/start", START_ROI, LOGIN_TH.start)) {
+      ctx.sleep(2000);
       continue;
     }
-    if (tapMatch(ctx, "login/enter", ENTER_ROI, 0.1)) {
-      ctx.sleep(1800);
+    if (tapMatch(ctx, "login/tap_hint", TAP_HINT_ROI, LOGIN_TH.tapHint)) {
+      ctx.sleep(1500);
       continue;
     }
-    if (tapMatch(ctx, "login/updatestart", UPDATE_START_ROI, 0.1)) {
-      ctx.sleep(1800);
-      continue;
-    }
-    if (tapMatch(ctx, "login/noview", NOVIEW_ROI, 0.1)) {
-      ctx.sleep(1200);
-      continue;
-    }
-    if (tapMatch(ctx, "networkerror", NETWORK_ROI, 0.05)) {
+    if (tapMatch(ctx, "networkerror", NETWORK_ROI, LOGIN_TH.network)) {
       ctx.sleep(1200);
       continue;
     }
@@ -137,7 +142,7 @@ var flow = {
   run(ctx) {
     const ok = runLogin(ctx, {
       pkg: asStr(ctx.options.pkg, "com.bilibili.fatego"),
-      timeoutMs: asInt(ctx.options.timeout_ms, 90000)
+      timeoutMs: asInt(ctx.options.timeout_ms, 150000)
     });
     if (!ok) {
       ctx.fail("登录超时或未抵达主界面");

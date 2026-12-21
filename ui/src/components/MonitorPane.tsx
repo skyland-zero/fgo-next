@@ -404,7 +404,7 @@ function LogsSection(props: {
   );
 }
 
-function RunStatusPanel(props: { compact?: boolean; withPreview?: boolean; hideActions?: boolean }) {
+function RunStatusBar(props: { compact?: boolean; hideActions?: boolean }) {
   const m = () => runMetrics();
   const s = () => status();
   const curTask = () => currentTask();
@@ -440,6 +440,106 @@ function RunStatusPanel(props: { compact?: boolean; withPreview?: boolean; hideA
     if (m().lastOutcome === "已完成") return "ok";
     if (m().lastOutcome === "已停止") return "warn";
     return "neutral";
+  };
+
+  return (
+    <View
+      testID="run-status-bar"
+      class={`h-[24px] shrink-0 bg-white/40 dark:bg-white/[0.03] border-t border-black/[0.06] dark:border-white/[0.08] flex-row items-center justify-end gap-2 ${
+        props.compact ? "px-2.5" : "px-3"
+      }`}
+    >
+      <If when={ratio() !== null}>
+        <View class="flex-1 min-w-0 flex-row items-center gap-1.5 mr-1">
+          <Progress
+            value={(ratio() ?? 0) * 100}
+            class="flex-1"
+            trackClass="h-[3px] w-full rounded-full bg-[#DCE8F6] dark:bg-white/[0.1]"
+            indicatorClass={`h-full rounded-full transition-all duration-300 ease-out ${
+              !isRunning() && m().lastOutcome === "已完成"
+                ? "bg-[#16A34A]"
+                : "bg-primary"
+            }`}
+          />
+          <Text
+            class="text-[10px] leading-[12px] font-normal text-muted-foreground shrink-0 w-[28px] text-right"
+            style={{ fontVariant: ["tabular-nums"] }}
+          >
+            {Math.round((ratio() ?? 0) * 100)}%
+          </Text>
+        </View>
+      </If>
+
+      <View class="flex-row items-center gap-1.5 shrink-0">
+        <View
+          class={`size-1.5 rounded-full shrink-0 ${
+            !s().connected
+              ? "bg-[#DC2626]"
+              : isRunning()
+                ? "bg-[#16A34A]"
+                : "bg-[#94A3B8]"
+          }`}
+        />
+        <Text
+          class="text-[11px] leading-[14px] font-medium text-foreground shrink-0"
+          style={{ numberOfLines: 1 }}
+        >
+          {headline()}
+        </Text>
+        <StatusBadge
+          text={badgeText()}
+          tone={badgeTone()}
+          class="px-1.5 py-0"
+          textClass="text-[10px] leading-[12px]"
+        />
+
+        <If when={!props.compact && !props.hideActions}>
+          <View class="flex-row items-center gap-1 pl-1 shrink-0">
+            <ActionButton
+              testID="monitor-stop-task-btn"
+              label="停止任务"
+              size="xs"
+              variant={isRunning() ? "destructive" : "outline"}
+              class="h-[18px] px-1.5 rounded-[4px]"
+              textClass="text-[10px] leading-[12px]"
+              disabled={!isRunning()}
+              onPress={() => stopTask()}
+            />
+            <ActionButton
+              testID="monitor-start-task-btn"
+              label={isRunning() ? "执行中…" : "▶ 开始执行"}
+              size="xs"
+              variant="primary"
+              class="h-[18px] px-1.5 rounded-[4px]"
+              textClass="text-[10px] leading-[12px]"
+              disabled={isRunning() || !curTask()}
+              onPress={() => {
+                const t = curTask();
+                if (t) void startTask(t.id);
+              }}
+            />
+          </View>
+        </If>
+      </View>
+    </View>
+  );
+}
+
+function RunStatusPanel(props: { compact?: boolean; withPreview?: boolean }) {
+  const m = () => runMetrics();
+  const s = () => status();
+
+  const ratio = () => {
+    const r = taskProgressRatio();
+    if (r !== null) return Math.max(0, Math.min(1, r));
+    const cur = m();
+    if (cur.targetRuns > 0 && cur.currentRun > 0) {
+      return Math.max(0, Math.min(1, cur.currentRun / cur.targetRuns));
+    }
+    if (!isRunning() && cur.lastOutcome === "已完成" && cur.currentRun > 0) {
+      return 1;
+    }
+    return null;
   };
 
   const runValue = () => {
@@ -491,7 +591,6 @@ function RunStatusPanel(props: { compact?: boolean; withPreview?: boolean; hideA
   const fourthSub = () =>
     realAp() ? `今日已完成 ${todayRuns()} 次` : lastTaskSummary();
 
-  const padClass = () => (props.compact ? "px-2.5 py-2" : "px-4 py-2.5");
   const metricGrid = () => (
     <View class="flex-1 min-w-0 gap-2 justify-between">
       <View class="flex-1 flex-row items-stretch gap-2">
@@ -511,89 +610,19 @@ function RunStatusPanel(props: { compact?: boolean; withPreview?: boolean; hideA
   );
 
   return (
-    <View testID="run-status-panel" class="shrink-0">
-      {/* 统一顶栏：状态 + 阶段 + 启停操作 + 细进度条 */}
-      <View class={`${padClass()} bg-white/25 dark:bg-white/[0.02] border-b border-black/[0.06] dark:border-white/[0.08] gap-2`}>
-        <View class="flex-row items-center justify-between gap-2">
-          <View class="flex-1 min-w-0 flex-row items-center gap-1.5">
-            <View
-              class={`size-2 rounded-full shrink-0 ${
-                !s().connected
-                  ? "bg-[#DC2626]"
-                  : isRunning()
-                    ? "bg-[#16A34A]"
-                    : "bg-[#94A3B8]"
-              }`}
-            />
-            <Text
-              class="font-semibold text-foreground shrink-0 text-[14px] leading-[20px]"
-              style={{ numberOfLines: 1 }}
-            >
-              {headline()}
-            </Text>
-            <StatusBadge text={badgeText()} tone={badgeTone()} class="px-1.5" />
-          </View>
-
-          <If when={!props.compact && !props.hideActions}>
-            <View class="flex-row items-center gap-1.5 shrink-0">
-              <ActionButton
-                testID="monitor-stop-task-btn"
-                label="停止任务"
-                size="xs"
-                variant={isRunning() ? "destructive" : "outline"}
-                disabled={!isRunning()}
-                onPress={() => stopTask()}
-              />
-              <ActionButton
-                testID="monitor-start-task-btn"
-                label={isRunning() ? "执行中…" : "▶ 开始执行"}
-                size="xs"
-                variant="primary"
-                disabled={isRunning() || !curTask()}
-                onPress={() => {
-                  const t = curTask();
-                  if (t) void startTask(t.id);
-                }}
-              />
-            </View>
-          </If>
-        </View>
-
-        <If when={ratio() !== null}>
-          <View class="flex-row items-center gap-2">
-            <Progress
-              value={(ratio() ?? 0) * 100}
-              class="flex-1"
-              trackClass="h-1.5 w-full rounded-full bg-[#DCE8F6] dark:bg-white/[0.1]"
-              indicatorClass={`h-full rounded-full transition-all duration-300 ease-out ${
-                !isRunning() && m().lastOutcome === "已完成"
-                  ? "bg-[#16A34A]"
-                  : "bg-primary"
-              }`}
-            />
-            <Text
-              class="text-[12px] leading-[16px] font-normal text-muted-foreground shrink-0 w-[38px] text-right"
-              style={{ fontVariant: ["tabular-nums"] }}
-            >
-              {Math.round((ratio() ?? 0) * 100)}%
-            </Text>
-          </View>
-        </If>
-
-        {/* 宽屏三栏右栏（compact）：保持纵向紧凑 2×2 指标 */}
-        <If when={Boolean(props.compact)}>
-          <View class="pt-0.5">{metricGrid()}</View>
-        </If>
-      </View>
-
-      {/* 方案 1 默认运行监控：左 2×2 指标卡 ｜ 右 228px 小预览，底边齐平无死留白 */}
+    <View
+      testID="run-status-panel"
+      class={
+        props.withPreview
+          ? "shrink-0 px-4 py-2.5 bg-transparent border-b border-black/[0.06] dark:border-white/[0.08] flex-row items-stretch gap-3"
+          : "shrink-0 px-2.5 py-2 bg-white/25 dark:bg-white/[0.02] border-b border-black/[0.06] dark:border-white/[0.08]"
+      }
+    >
+      {metricGrid()}
       <If when={Boolean(props.withPreview)}>
-        <View class="px-4 py-2.5 bg-transparent border-b border-black/[0.06] dark:border-white/[0.08] flex-row items-stretch gap-3">
-          {metricGrid()}
-          <View class="w-[228px] shrink-0 gap-1.5 justify-between">
-            <PreviewToolbar dense />
-            <GamePreview compact />
-          </View>
+        <View class="w-[228px] shrink-0 gap-1.5 justify-between">
+          <PreviewToolbar dense />
+          <GamePreview compact />
         </View>
       </If>
     </View>
@@ -623,15 +652,16 @@ export function MonitorPane(props: {
 
   return (
     <View testID="monitor-pane" class="h-full bg-transparent flex-col">
-      {/* 方案 1 默认运行监控：顶栏进度 + 中排「左 2×2 指标 ｜ 右小预览」+ 下排全宽日志 */}
+      {/* 方案 1 默认运行监控：上排「左 2×2 指标 ｜ 右小预览」+ 中排全宽日志 + 底部紧凑状态栏（靠右） */}
       <If when={!isPreviewTask() && !compact()}>
         <View class="flex-1 min-h-0 flex-col">
-          <RunStatusPanel withPreview hideActions={Boolean(props.hideActions?.())} />
+          <RunStatusPanel withPreview />
           <LogsSection
             setScrollRef={(r) => {
               scrollRef = r;
             }}
           />
+          <RunStatusBar hideActions={Boolean(props.hideActions?.())} />
         </View>
       </If>
 
@@ -671,43 +701,47 @@ export function MonitorPane(props: {
         </ResizablePanelGroup>
       </If>
 
-      {/* 宽屏三栏右栏（compact）：纵向紧凑 2×2 指标 + 预览 + 日志 */}
+      {/* 宽屏三栏右栏（compact）：纵向紧凑 2×2 指标 + 预览 + 日志 + 底部紧凑状态栏（靠右） */}
       <If when={!isPreviewTask() && compact()}>
-        <RunStatusPanel compact />
-        <ResizablePanelGroup
-          axis="vertical"
-          handleClass="h-[5px] bg-transparent group-hover:bg-primary/25 transition-colors"
-          onResize={(e) => {
-            if (e.sizes.length >= 1) {
-              updatePanelSizes(undefined, undefined, e.sizes[0]);
-            }
-          }}
-        >
-          <ResizablePanel
-            size={previewHeight()}
-            minSize={132}
-            maxSize={300}
-            class="bg-transparent flex-col"
+        <View class="flex-1 min-h-0 flex-col">
+          <RunStatusPanel compact />
+          <ResizablePanelGroup
+            axis="vertical"
+            class="flex-1 min-h-0"
+            handleClass="h-[5px] bg-transparent group-hover:bg-primary/25 transition-colors"
+            onResize={(e) => {
+              if (e.sizes.length >= 1) {
+                updatePanelSizes(undefined, undefined, e.sizes[0]);
+              }
+            }}
           >
-            <View class="px-2.5 pt-2.5 pb-1.5">
-              <PreviewToolbar dense />
-            </View>
-            <Scroll scrollbar={false} class="flex-1" contentClass="px-2.5 pb-1.5 items-center">
-              <View class="w-full">
-                <GamePreview compact />
+            <ResizablePanel
+              size={previewHeight()}
+              minSize={132}
+              maxSize={300}
+              class="bg-transparent flex-col"
+            >
+              <View class="px-2.5 pt-2.5 pb-1.5">
+                <PreviewToolbar dense />
               </View>
-            </Scroll>
-          </ResizablePanel>
+              <Scroll scrollbar={false} class="flex-1" contentClass="px-2.5 pb-1.5 items-center">
+                <View class="w-full">
+                  <GamePreview compact />
+                </View>
+              </Scroll>
+            </ResizablePanel>
 
-          <ResizablePanel minSize={132} class="bg-transparent flex-col border-t border-border/60">
-            <LogsSection
-              compact
-              setScrollRef={(r) => {
-                scrollRef = r;
-              }}
-            />
-          </ResizablePanel>
-        </ResizablePanelGroup>
+            <ResizablePanel minSize={132} class="bg-transparent flex-col border-t border-border/60">
+              <LogsSection
+                compact
+                setScrollRef={(r) => {
+                  scrollRef = r;
+                }}
+              />
+            </ResizablePanel>
+          </ResizablePanelGroup>
+          <RunStatusBar compact />
+        </View>
       </If>
     </View>
   );

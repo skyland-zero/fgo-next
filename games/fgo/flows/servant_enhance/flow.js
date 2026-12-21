@@ -384,6 +384,7 @@ var R = {
   filterPanel: { x: 180, y: 130, w: 920, h: 480 },
   filterBtnCenter: { x: 1157, y: 128, w: 1, h: 1 },
   filterResetBtn: { x: 100, y: 590, w: 300, h: 90 },
+  filterBottomBar: { x: 0, y: 580, w: 1280, h: 130 },
   filterExpCenter: { x: 534, y: 248, w: 1, h: 1 },
   giftIconCenter: { x: 429, y: 671, w: 1, h: 1 },
   selectedReceiveCenter: { x: 1150, y: 372, w: 1, h: 1 },
@@ -395,7 +396,6 @@ var R = {
   mainMenu: { x: 1104, y: 613, w: 163, h: 63 },
   networkError: { x: 703, y: 529, w: 271, h: 68 }
 };
-var FULL = { x: 0, y: 0, w: 1280, h: 720 };
 var STAR_CENTERS = [
   { x: 640, y: 483, w: 1, h: 1 },
   { x: 453, y: 483, w: 1, h: 1 },
@@ -564,7 +564,7 @@ function runGiftbox(ctx, optsIn) {
     log("error", "无法进入礼物盒，停机");
     return false;
   };
-  const filterPanelOpen = () => ctx.match("giftbox/筛选面板决定按钮", TH_BUTTON, FULL) !== null;
+  const filterPanelOpen = () => ctx.match("giftbox/筛选面板决定按钮", TH_BUTTON, R.filterBottomBar) !== null;
   const setStar = (idx, want) => {
     const name = STAR_NAMES[idx];
     const c = STAR_CENTERS[idx];
@@ -779,7 +779,7 @@ function runGiftbox(ctx, optsIn) {
           return false;
       }
     }
-    const decide = ctx.match("giftbox/筛选面板决定按钮", TH_BUTTON, FULL);
+    const decide = ctx.match("giftbox/筛选面板决定按钮", TH_BUTTON, R.filterBottomBar);
     if (!decide) {
       log("error", "未找到筛选决定按钮，停机");
       return false;

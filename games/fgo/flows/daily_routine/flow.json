@@ -167,7 +167,7 @@
       "key": "grand_formation_mode",
       "label": "冠位编队方式(空=沿用记住队)",
       "type": "select",
-      "default": "specified",
+      "default": "smart",
       "choices": [
         "",
         "specified",
@@ -259,7 +259,7 @@
       "key": "fuyuki_formation_mode",
       "label": "常规/冬木编队方式",
       "type": "select",
-      "default": "specified",
+      "default": "smart",
       "choices": [
         "",
         "specified",
@@ -396,6 +396,11 @@
       "fgo.nav-query"
     ],
     "ocr": true,
+    "data": [
+      "formations.json",
+      "servant_inventory.json",
+      "servant_inventory_equips.json"
+    ],
     "limits": {
       "memory_mb": 32,
       "stack_kb": 256,

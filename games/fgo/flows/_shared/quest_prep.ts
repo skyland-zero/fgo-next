@@ -6,13 +6,16 @@ import {
   type PrepareFormationOptions,
 } from "./formation";
 import { dismissSafePopups } from "./popup";
+import { isMainInterface } from "./screen";
 import { isSettleLike } from "./settle";
 
 // FGO 通用战前准备 + 战斗交接（替代 Zig 胖黑盒 fgo.quest-battle / task_interlude.runBattleOnly）。
 // 职责：AP/苹果弹窗 → 助战选择（fgo.support-locate）→ 编队准备（_shared/formation.ts）→
 //       点开战确认 → 调用纯净的 Zig 热循环 fgo.battle-once，抵达结算页立即返回（不结算）。
 
-const FULL: Rect = { x: 0, y: 0, w: 1280, h: 720 };
+// 与 Zig detect.isApEmpty/isNoFriend 同款小 ROI：避免对全屏跑 SQDIFF 产生大块 OpenCV 临时缓冲。
+const AP_EMPTY_ROI: Rect = { x: 522, y: 582, w: 236, h: 70 };
+const NO_FRIEND_ROI: Rect = { x: 245, y: 362, w: 29, h: 30 };
 const SUPPORT_HEADER_ROI: Rect = { x: 900, y: 0, w: 380, h: 95 };
 const SUPPORT_REFRESH_ROI: Rect = { x: 897, y: 111, w: 60, h: 40 };
 const START_RECT: Rect = { x: 1000, y: 580, w: 280, h: 140 };
@@ -84,11 +87,11 @@ interface SupportLocateResp {
 }
 
 function isSupportPage(ctx: FlowContext): boolean {
-  // 队伍确认页顶部「队伍确认」会被 support/header_select 误命中（实机 0.071~0.074 < 0.08）；
-  // 必须先排除编队确认页，否则会卡在助战分支反复选助战、永远不进编队/开战。
-  if (onFormationConfirmPage(ctx)) return false;
-  return ctx.match("support/header_select", 0.08, SUPPORT_HEADER_ROI) !== null ||
-    ctx.match("support/header_select", 0.08, { x: 0, y: 0, w: 450, h: 120 }) !== null;
+  // 主界面「终端」与队伍确认页顶部「队伍确认」会被 support/header_select 误命中（实机 0.054~0.074 < 0.08）；
+  // 收紧到 0.05 并先排除主界面/编队确认页。
+  if (isMainInterface(ctx) || onFormationConfirmPage(ctx)) return false;
+  return ctx.match("support/header_select", 0.05, SUPPORT_HEADER_ROI) !== null ||
+    ctx.match("support/header_select", 0.05, { x: 0, y: 0, w: 450, h: 120 }) !== null;
 }
 
 function isBattlePage(ctx: FlowContext): boolean {
@@ -96,11 +99,11 @@ function isBattlePage(ctx: FlowContext): boolean {
 }
 
 function isApEmptyPopup(ctx: FlowContext): boolean {
-  return ctx.match("apempty", 0.08, FULL) !== null;
+  return ctx.match("apempty", 0.08, AP_EMPTY_ROI) !== null;
 }
 
 function isNoFriend(ctx: FlowContext): boolean {
-  return ctx.match("nofriend", 0.08, FULL) !== null;
+  return ctx.match("nofriend", 0.08, NO_FRIEND_ROI) !== null;
 }
 
 function eatApple(ctx: FlowContext, appleKind: number): void {

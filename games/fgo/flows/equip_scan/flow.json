@@ -40,7 +40,7 @@
       "key": "max_unknown_taps",
       "label": "未收录礼装最多只读详情次数",
       "type": "number",
-      "default": "80",
+      "default": "300",
       "help": "限制自动打开详情页的次数；超过后只在清单标记「未识别名称」，不再点击。",
       "section": "识别",
       "advanced": true
@@ -79,6 +79,6 @@
       "checkpoint_bytes": 16384
     }
   },
-  "phase": "待校准",
+  "phase": "已实机",
   "hint": "只读：不强化、不变还、不解除锁定；扫描前请停在可进入灵基一览的界面。"
 }

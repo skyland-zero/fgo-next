@@ -97,12 +97,12 @@ const flow: FlowModule = {
     const grandDiff = asEnum(ctx.options.grand_difficulty, GRAND_DIFFICULTIES, "primary");
     const grandVariant = asEnum(ctx.options.grand_variant, GRAND_VARIANTS, "auto");
     const grandTempo = asEnum(ctx.options.grand_tempo, GRAND_TEMPOS, "balanced");
-    const grandFormationMode = asStr(ctx.options.grand_formation_mode, "specified");
+    const grandFormationMode = asStr(ctx.options.grand_formation_mode, "smart");
     const grandFormationId = asNonEmptyStr(ctx.options.grand_formation_id, "1");
     const grandStrategy = asNonEmptyStr(ctx.options.grand_strategy, "smart");
     const grandPlan = asStr(ctx.options.grand_plan, "");
 
-    const fuyukiFormationMode = asStr(ctx.options.fuyuki_formation_mode, "specified");
+    const fuyukiFormationMode = asStr(ctx.options.fuyuki_formation_mode, "smart");
     const fuyukiFormationId = asNonEmptyStr(ctx.options.fuyuki_formation_id, "1");
     const strategy = asNonEmptyStr(ctx.options.strategy, "auto");
     const maxTurn = asInt(ctx.options.max_turn, 40);

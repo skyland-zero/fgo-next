@@ -626,7 +626,7 @@ pub const Vm = struct {
 
     pub fn hostReadData(self: *Vm, name: []const u8) !?[]u8 {
         if (!self.dataAllowed(name)) return error.DataNotAllowed;
-        const path = app_paths.localDataPath(self.allocator, name) catch return error.DataReadFailed;
+        const path = app_paths.dataPathAlloc(self.io, self.allocator, name) catch return error.DataReadFailed;
         defer self.allocator.free(path);
         const data = std.Io.Dir.cwd().readFileAlloc(self.io, path, self.allocator, .limited(1_048_576)) catch |err| switch (err) {
             error.FileNotFound => return null,
@@ -638,7 +638,7 @@ pub const Vm = struct {
     pub fn hostWriteData(self: *Vm, name: []const u8, content: []const u8) !void {
         if (!self.dataAllowed(name)) return error.DataNotAllowed;
         if (content.len > 1_048_576) return error.DataWriteFailed;
-        const path = app_paths.localDataPath(self.allocator, name) catch return error.DataWriteFailed;
+        const path = app_paths.dataPathAlloc(self.io, self.allocator, name) catch return error.DataWriteFailed;
         defer self.allocator.free(path);
         if (std.fs.path.dirname(path)) |dir_path| {
             std.Io.Dir.cwd().createDirPath(self.io, dir_path) catch {};

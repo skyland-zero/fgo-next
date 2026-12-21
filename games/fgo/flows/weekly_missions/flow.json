@@ -31,7 +31,7 @@
       "key": "formation_mode",
       "label": "编队方式",
       "type": "select",
-      "default": "specified",
+      "default": "smart",
       "choices": [
         "",
         "specified",
@@ -127,6 +127,11 @@
       "fgo.nav-query"
     ],
     "ocr": true,
+    "data": [
+      "formations.json",
+      "servant_inventory.json",
+      "servant_inventory_equips.json"
+    ],
     "limits": {
       "memory_mb": 32,
       "stack_kb": 256,

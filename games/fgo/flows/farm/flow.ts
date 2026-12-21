@@ -130,8 +130,9 @@ const flow: FlowModule = {
     //   - specific：自动导航至指定关卡（未开放/失败直接 fail-closed 停机，不改刷其他本）。
     const isAlreadyInQuestOrBattle = (): boolean => {
       ctx.refresh();
+      if (isMainInterface(ctx)) return false;
       return (
-        ctx.match("support/header_select", 0.08, SUPPORT_HEADER_ROI) !== null ||
+        ctx.match("support/header_select", 0.05, SUPPORT_HEADER_ROI) !== null ||
         ctx.match("attack", 0.05, ATTACK_ROI) !== null
       );
     };
@@ -213,10 +214,10 @@ const flow: FlowModule = {
         isDonePage: (c) =>
           isMainInterface(c) ||
           isOnQuestList(c) ||
-          c.match("support/header_select", 0.08, SUPPORT_HEADER_ROI) !== null,
+          c.match("support/header_select", 0.05, SUPPORT_HEADER_ROI) !== null,
         isNonSettlePage: (c) =>
           isMainInterface(c) ||
-          c.match("support/header_select", 0.08, SUPPORT_HEADER_ROI) !== null ||
+          c.match("support/header_select", 0.05, SUPPORT_HEADER_ROI) !== null ||
           c.match("attack", 0.05, ATTACK_ROI) !== null,
         beforeAdvance: settleGuard,
       });

@@ -18,7 +18,8 @@ const R = {
   listLabels: { x: 50, y: 160, w: 1000, h: 560 } as Rect,
   selectedCount: { x: 370, y: 105, w: 280, h: 45 } as Rect,
   panelRegion: { x: 200, y: 150, w: 900, h: 470 } as Rect,
-  starRow: { x: 0, y: 0, w: 1280, h: 720 } as Rect,
+  filterPanel: { x: 150, y: 130, w: 980, h: 480 } as Rect,
+  starRow: { x: 180, y: 130, w: 940, h: 200 } as Rect,
   filterDecide: { x: 900, y: 580, w: 350, h: 120 } as Rect,
   mainDecide: { x: 1010, y: 615, w: 250, h: 95 } as Rect,
 } as const;
@@ -223,7 +224,7 @@ export function runArchiveEmbers(ctx: FlowContext, optsIn: ArchiveOptions): Arch
   let classHit: Hit | null = null;
   for (let i = 0; i < 5 && !classHit; i++) {
     if (!refresh()) return result;
-    classHit = ctx.match(classTpl, TH.kind, R.full);
+    classHit = ctx.match(classTpl, TH.kind, R.filterPanel);
     if (!classHit) {
       ctx.swipe(700 / 1280, 480 / 720, 700 / 1280, 360 / 720, 300);
       ctx.sleep(300);
@@ -237,7 +238,7 @@ export function runArchiveEmbers(ctx: FlowContext, optsIn: ArchiveOptions): Arch
   ctx.tapHit(classHit);
   ctx.sleep(220);
   if (!refresh()) return result;
-  if (ctx.match(classTpl, TH.kind, R.full) !== null) {
+  if (ctx.match(classTpl, TH.kind, R.filterPanel) !== null) {
     result.reason = "职阶按钮点击后仍为未选中态 " + opts.servantClass;
     log("error", result.reason);
     return result;
@@ -247,7 +248,7 @@ export function runArchiveEmbers(ctx: FlowContext, optsIn: ArchiveOptions): Arch
   let expHit: Hit | null = null;
   for (let i = 0; i < 18 && !expHit; i++) {
     if (!refresh()) return result;
-    expHit = ctx.match("archive/exp_btn", TH.kind, R.full);
+    expHit = ctx.match("archive/exp_btn", TH.kind, R.filterPanel);
     if (!expHit) {
       ctx.swipe(700 / 1280, 480 / 720, 700 / 1280, 240 / 720, 300);
       ctx.sleep(280);
@@ -261,7 +262,7 @@ export function runArchiveEmbers(ctx: FlowContext, optsIn: ArchiveOptions): Arch
   ctx.tapHit(expHit);
   ctx.sleep(250);
   if (!refresh()) return result;
-  if (ctx.match("archive/exp_btn", TH.kind, R.full) !== null) {
+  if (ctx.match("archive/exp_btn", TH.kind, R.filterPanel) !== null) {
     result.reason = "「经验值」种类按钮点击后仍为未选中态";
     log("error", result.reason);
     return result;

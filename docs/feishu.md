@@ -68,7 +68,7 @@ Telegram 等，只需实现同一张虚函数表并在 builder 里按 `kind` 构
 
 ## 配置文件与密钥
 
-默认 `%LOCALAPPDATA%\automation\notify.json`（可用 `-notify-config <path>` 覆盖）：
+默认 `<安装目录>\notify.json`（可用 `-notify-config <path>` 覆盖）：
 
 ```json
 {

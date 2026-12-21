@@ -4,7 +4,7 @@
     "automation": {
       "type": "local",
       "command": [
-        "D:\\Coding\\fgo-next\\zig-out\\bin\\automation-mcp.exe",
+        "zig-out/bin/automation-mcp.exe",
         "-game", "games/fgo"
       ],
       "enabled": true

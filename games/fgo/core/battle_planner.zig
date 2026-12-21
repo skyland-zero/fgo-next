@@ -1,12 +1,34 @@
 //! 战斗规划纯函数：宝具伤害估算、NP 回收评分等（无 IO/设备依赖，便于单测）。
 const std = @import("std");
 
-/// 估算宝具伤害（保守/常规）。使用 FGO 公开公式的简化形式：
-/// ATK × 0.23 × 宝具倍率% × 职阶克制 × 技能等级系数 × (1 + 已施加增伤) × 随机数。
-/// 未识别属性相性/特攻/敌方隐藏耐性，仅作为相对比较与保守门控依据；不做精确承诺。
-pub fn estimateNpDamage(
+/// Mooncell 职阶攻击力补正系数（对应 detect.zig 职阶枚举 0..14）。
+pub fn classAtkMod(cls: i32) f64 {
+    return switch (cls) {
+        2 => 0.95, // Archer
+        3 => 1.05, // Lancer
+        5, 6 => 0.9, // Caster / Assassin
+        7, 8, 9 => 1.1, // Berserker / Ruler / Avenger
+        else => 1.0, // Shielder / Saber / Rider / Alterego / MoonCancer / Foreigner / Pretender / Beast
+    };
+}
+
+/// Mooncell 宝具色卡倍率（0=Arts 1.0, 1=Quick 0.8, 2=Buster 1.5）。
+pub fn npColorMod(np_color: u8) f64 {
+    return switch (np_color) {
+        1 => 0.8,
+        2 => 1.5,
+        else => 1.0,
+    };
+}
+
+/// 估算宝具伤害（保守/常规）。按 Mooncell 公开公式：
+/// ATK × 0.23 × 宝具倍率% × 宝具色卡倍率 × 职阶补正 × 职阶克制 × 技能等级系数 × (1 + 已施加增伤) × 随机数。
+/// 未识别天地人属性/特攻/敌方隐藏耐性，仅作为相对比较与保守门控依据；不做精确承诺。
+pub fn estimateNpDamageDetailed(
     atk: i32,
     np_mult_pct: i32,
+    np_color: u8,
+    attacker_class: i32,
     class_adv: f64,
     skill_scale: f64,
     buff_pct: f64,
@@ -15,10 +37,23 @@ pub fn estimateNpDamage(
     if (np_mult_pct <= 0) return 0;
     const atk_f: f64 = @floatFromInt(@max(1000, atk));
     const mult_f: f64 = @as(f64, @floatFromInt(np_mult_pct)) / 100.0;
-    const random_f: f64 = if (conservative) 0.85 else 1.0;
-    const raw = atk_f * 0.23 * mult_f * @max(0.5, class_adv) * @max(0.5, skill_scale) *
-        @max(0.0, 1.0 + buff_pct) * random_f;
+    // Mooncell 实际乱数下限为 0.9（范围 0.9~1.1）。
+    const random_f: f64 = if (conservative) 0.9 else 1.0;
+    const raw = atk_f * 0.23 * mult_f * npColorMod(np_color) * classAtkMod(attacker_class) *
+        @max(0.5, class_adv) * @max(0.5, skill_scale) * @max(0.0, 1.0 + buff_pct) * random_f;
     return @intFromFloat(@round(@max(0.0, raw)));
+}
+
+/// 兼容旧签名的宝具伤害估算（默认 Arts 1.0 与职阶补正 1.0）。
+pub fn estimateNpDamage(
+    atk: i32,
+    np_mult_pct: i32,
+    class_adv: f64,
+    skill_scale: f64,
+    buff_pct: f64,
+    conservative: bool,
+) i64 {
+    return estimateNpDamageDetailed(atk, np_mult_pct, 0, 1, class_adv, skill_scale, buff_pct, conservative);
 }
 
 /// 指令卡 NP 回收相对评分（Arts=3, Quick=1, Buster=0；位置倍率 1/1.5/2；Arts 首卡额外 +1 系数）。

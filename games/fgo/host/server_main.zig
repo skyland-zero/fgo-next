@@ -106,15 +106,15 @@ const usage =
     "automation-server (FGO game host)\n" ++
     "  -addr <host:port>   listen address (default {s})\n" ++
     "  -adb <path>         adb executable (default adb from PATH)\n" ++
-    "  -game <dir>         game pack dir (default games/fgo; templates/flows/ocr; explicit flags override)\n" ++
-    "  -templates <dir>    template dir (default games/fgo/templates or game pack)\n" ++
+    "  -game <dir>         game pack dir (default <install-dir>/games/fgo; dev fallback repo root; explicit flags override)\n" ++
+    "  -templates <dir>    template dir (default <game-dir>/templates or game pack)\n" ++
     "  -templates-fallback <dir>  fallback template dir (optional)\n" ++
-    "  -ocr <dir>          OCR model dir (default assets/ocr)\n" ++
-    "  -flows <dir>        TS/JS flow dir (default games/fgo/flows)\n" ++
+    "  -ocr <dir>          OCR model dir (default assets/ocr from game pack)\n" ++
+    "  -flows <dir>        TS/JS flow dir (default <game-dir>/flows)\n" ++
     "  -token <token>      require X-Api-Token header\n" ++
-    "  -notify-config <file>  notification config path (default %LOCALAPPDATA%\\automation\\notify.json)\n" ++
-    "  -log-file <file>    log file path (default logs/automation-server.log; 10MB rotate, 3 backups)\n" ++
-    "  -perf-dir <dir>     perf history dir (default logs/perf)\n" ++
+    "  -notify-config <file>  notification config path (default <install-dir>/notify.json)\n" ++
+    "  -log-file <file>    log file path (default <install-dir>/logs/automation-server.log; 10MB rotate, 3 backups)\n" ++
+    "  -perf-dir <dir>     perf history dir (default <install-dir>/logs/perf)\n" ++
     "  -no-perf-monitor    disable perf sampling and history\n" ++
     "  -h, --help          show this help\n";
 
@@ -133,8 +133,8 @@ pub fn main(init: std.process.Init) !void {
     var game_dir_opt: ?[]const u8 = null;
     var token: []const u8 = "";
     var notify_config: []const u8 = "";
-    var log_file: []const u8 = "logs/automation-server.log";
-    var perf_dir: []const u8 = "logs/perf";
+    var log_file: []const u8 = "";
+    var perf_dir: []const u8 = "";
     var no_perf_monitor = false;
 
     var i: usize = 1;
@@ -184,7 +184,13 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 
-    const game_dir = game_dir_opt orelse "games/fgo";
+    if (log_file.len == 0) {
+        log_file = fgo.app_paths.dataSubPathAlloc(io, arena, &.{ "logs", "automation-server.log" }) catch "logs/automation-server.log";
+    }
+    if (perf_dir.len == 0) {
+        perf_dir = fgo.app_paths.dataSubPathAlloc(io, arena, &.{ "logs", "perf" }) catch "logs/perf";
+    }
+    const game_dir = game_dir_opt orelse try fgo.host.defaultGameDirAlloc(arena, io);
     const resolved = fgo.host.resolveGame(arena, io, .{
         .game_dir = game_dir,
         .game_dir_explicit = game_dir_opt != null,
@@ -204,6 +210,9 @@ pub fn main(init: std.process.Init) !void {
     if (resolved.pack) |gp| {
         std.debug.print("[info] game pack {s} ({s}) templates={s} flows={s} ocr={s}\n", .{ gp.id, gp.display_name, templates_dir, flow_dir, ocr_dir });
     }
+
+    // 先迁移旧数据到安装目录，保证 Engine.init 的 scheduler.json 首次读取就能看到迁移结果。
+    fgo.app_paths.migrateLegacyData(arena, io, &.{});
 
     const listen_addr = try parseListenAddr(addr_spec);
 
@@ -268,11 +277,26 @@ pub fn main(init: std.process.Init) !void {
     hub.start();
     eng.notify_hub = &hub;
 
+    const updater_svc: ?*fgo.updater_service.Service = blk: {
+        const svc = fgo.updater_service.Service.init(page, io) catch |err| {
+            std.debug.print("[warn] updater init failed: {s}\n", .{@errorName(err)});
+            break :blk null;
+        };
+        if (!svc.versionSnapshot().installed) {
+            std.debug.print("[info] updater disabled: no version.json under {s}\n", .{svc.root_dir});
+        }
+        break :blk svc;
+    };
+    const extensions = [_]fgo.http_extension.Extension{
+        fgo_game.http_extension,
+        fgo.updater_http_routes.extension,
+    };
     const cfg = http_server.Config{
         .engine = &eng,
         .token = token,
         .notify = &hub,
-        .extensions = &.{fgo_game.http_extension},
+        .updater = updater_svc,
+        .extensions = &extensions,
     };
 
     while (true) {

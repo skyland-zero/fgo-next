@@ -1,6 +1,6 @@
 {
   "title": "登录游戏（TS）",
-  "description": "TS 驱动的启动与登录流程（替代 native login）：调用极薄 fgo.launch-app 启动进程，并在 TS 轮询公告/开始/进入/更新/断网至主界面。",
+  "description": "TS 驱动的启动与登录流程（替代 native login）：调用极薄 fgo.launch-app 启动进程，并在 TS 轮询点击界面/点击屏幕/游戏公告/游玩指引/断网至主界面。",
   "group": "基础流程",
   "options": [
     {
@@ -15,7 +15,7 @@
       "key": "timeout_ms",
       "label": "登录超时(ms)",
       "type": "number",
-      "default": "90000",
+      "default": "150000",
       "help": "单步/登录等待超时（毫秒）。",
       "section": "登录设置"
     }

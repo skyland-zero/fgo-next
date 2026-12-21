@@ -792,6 +792,14 @@ fn clearSlotFeatCacheLocked() void {
     }
 }
 
+pub fn clearSlotFeatCache() void {
+    lockSlotFeat();
+    defer unlockSlotFeat();
+    clearSlotFeatCacheLocked();
+    slot_feat_store = 0;
+    slot_feat_epoch = 0;
+}
+
 fn cached_slot_feat(ctx: *context.Context, alloc: std.mem.Allocator, prefix: []const u8, id: []const u8, images_raw: []const u8, crop: Rect) f32 {
     _ = id;
     const img = ctx.frame() orelse return -1;

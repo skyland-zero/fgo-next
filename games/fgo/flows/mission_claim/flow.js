@@ -416,6 +416,8 @@ var MISSION_TMPL = {
   claimAllDisabled: "mission/claim_all_disabled",
   claimConfirmTitle: "mission/claim_confirm_title",
   claimConfirmBtn: "mission/claim_confirm_btn",
+  claimResultTitle: "mission/claim_result_title",
+  claimResultCloseR: "mission/claim_result_close_r",
   tab: {
     daily: ["mission/tab_daily_on", "mission/tab_daily_off"],
     weekly: ["mission/tab_weekly_on", "mission/tab_weekly_off"],
@@ -437,6 +439,8 @@ var MISSION_ROI = {
   claimAll: { x: 1090, y: 175, w: 170, h: 68 },
   claimConfirmTitle: { x: 400, y: 10, w: 220, h: 80 },
   claimConfirmBtn: { x: 700, y: 580, w: 280, h: 95 },
+  claimResultTitle: { x: 500, y: 60, w: 280, h: 95 },
+  claimResultCloseR: { x: 600, y: 500, w: 220, h: 120 },
   listText: { x: 588, y: 215, w: 530, h: 495 },
   headerSummary: { x: 575, y: 175, w: 365, h: 48 },
   storageFull: { x: 300, y: 180, w: 680, h: 360 },
@@ -446,7 +450,7 @@ var MISSION_ROI = {
 var MISSION_SCROLLBAR_OPTS = {
   trackRoi: { x: 1235, y: 245, w: 44, h: 465 },
   topTipRoi: { x: 1235, y: 245, w: 44, h: 40 },
-  bottomTipRoi: { x: 1235, y: 650, w: 44, h: 55 },
+  bottomTipRoi: { x: 1235, y: 635, w: 44, h: 75 },
   maxDrags: 4
 };
 var MISSION_TH = {
@@ -503,6 +507,18 @@ function openMissionPage(ctx) {
   ctx.log("error", "mission: 点击御主任务入口后未确认进入任务页");
   return false;
 }
+function waitTabSettled(ctx) {
+  ctx.sleep(450);
+  const deadline = Date.now() + 1200;
+  let prev = ctx.snapshot(MISSION_ROI.listText);
+  while (!ctx.cancelled() && Date.now() < deadline) {
+    ctx.sleep(180);
+    ctx.refresh();
+    if (ctx.diffRatio(prev, MISSION_ROI.listText) < 0.008)
+      return;
+    prev = ctx.snapshot(MISSION_ROI.listText);
+  }
+}
 function switchTab(ctx, tab) {
   const [onName, offName] = MISSION_TMPL.tab[tab];
   const roi = MISSION_ROI.tabByKey[tab];
@@ -526,8 +542,10 @@ function switchTab(ctx, tab) {
       ctx.refresh();
       if (handleNetworkError(ctx))
         continue;
-      if (ctx.match(onName, MISSION_TH.tab, roi))
+      if (ctx.match(onName, MISSION_TH.tab, roi)) {
+        waitTabSettled(ctx);
         return true;
+      }
     }
   }
   return false;
@@ -550,7 +568,7 @@ function groupMissionLines(lines) {
         continue;
       const cy = sorted[j].y + sorted[j].h / 2;
       const t = sorted[j].text.replace(/\s+/g, "");
-      if (/^(目标进行度|已完成|已获取|已自动领取|可领取|-?完成-?|Mission)$/.test(t))
+      if (/^([目自]标进行度?|已完成|已获取|已自动领取|可领取|-?完成-?|Mission|举办期间.*)$/i.test(t))
         continue;
       if (cy >= py - 115 && cy <= py - 12 && sorted[j].x < 1080) {
         descParts.push(sorted[j]);
@@ -559,7 +577,8 @@ function groupMissionLines(lines) {
     }
     descParts.sort((a, b) => a.y - b.y || a.x - b.x);
     const desc = descParts.map((p) => p.text.trim()).join("");
-    if (desc.length > 0) {
+    const cjkCount = (desc.match(/[\u4e00-\u9fff]/g) ?? []).length;
+    if (desc.length >= 4 && cjkCount >= 2) {
       entries.push({ desc, current: prog.current, target: prog.target });
     }
   }
@@ -568,12 +587,13 @@ function groupMissionLines(lines) {
 function scanCurrentTabMissions(ctx, maxScrolls = 6) {
   const seen = new Map;
   scrollToTop(ctx, MISSION_SCROLLBAR_OPTS);
+  let stillCount = 0;
   for (let i = 0;i <= maxScrolls && !ctx.cancelled(); i++) {
     ctx.refresh();
     const lines = ctx.ocrLines(MISSION_ROI.listText);
     const batch = groupMissionLines(lines);
     for (const item of batch) {
-      const key = item.desc.replace(/\s+/g, "");
+      const key = normalizeMissionText(item.desc);
       const prev = seen.get(key);
       if (!prev || item.current > prev.current)
         seen.set(key, item);
@@ -581,8 +601,17 @@ function scanCurrentTabMissions(ctx, maxScrolls = 6) {
     if (isScrollbarAtBottom(ctx, MISSION_SCROLLBAR_OPTS))
       break;
     if (i < maxScrolls) {
-      swipePoints(ctx, MISSION_ROI.swipeFrom, MISSION_ROI.swipeTo, 380);
-      ctx.sleep(650);
+      const before = ctx.snapshot(MISSION_ROI.listText);
+      swipePoints(ctx, MISSION_ROI.swipeFrom, MISSION_ROI.swipeTo, 380, 140);
+      ctx.sleep(750);
+      ctx.refresh();
+      if (ctx.diffRatio(before, MISSION_ROI.listText) < 0.01) {
+        stillCount++;
+        if (stillCount >= 2)
+          break;
+      } else {
+        stillCount = 0;
+      }
     }
   }
   return Array.from(seen.values());
@@ -641,6 +670,22 @@ function claimCurrentTab(ctx) {
         if (hint) {
           c.tapHit(hint);
           c.sleep(1000);
+          return true;
+        }
+        if (c.match(MISSION_TMPL.claimResultTitle, MISSION_TH.ui, MISSION_ROI.claimResultTitle)) {
+          const fullClose = c.match("enhance/close_btn", 0.08, { x: 450, y: 480, w: 380, h: 200 });
+          if (fullClose) {
+            c.tapHit(fullClose);
+            c.sleep(600);
+            return true;
+          }
+          const rightClose = c.match(MISSION_TMPL.claimResultCloseR, 0.03, MISSION_ROI.claimResultCloseR);
+          if (rightClose) {
+            c.tapHit(rightClose);
+            c.sleep(600);
+            return true;
+          }
+          c.sleep(450);
           return true;
         }
         return false;

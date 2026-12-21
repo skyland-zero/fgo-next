@@ -23,6 +23,31 @@ pub const ResolvedGame = struct {
     flow_dir: []const u8,
 };
 
+/// 默认游戏包目录：优先 <exe目录>\games\fgo（便携安装布局），
+/// 其次开发布局 <exe目录>\..\..\games\fgo（zig-out/bin），最后回退 CWD 的 games/fgo。
+pub fn defaultGameDirAlloc(allocator: std.mem.Allocator, io: std.Io) ![]u8 {
+    const install_dir = app_paths.installDirAlloc(io, allocator) catch
+        return allocator.dupe(u8, "games/fgo");
+    defer allocator.free(install_dir);
+    const candidates = [_][]const []const u8{
+        &.{ install_dir, "games", "fgo" },
+        &.{ install_dir, "..", "..", "games", "fgo" },
+    };
+    for (candidates) |parts| {
+        const dir_path = std.fs.path.join(allocator, parts) catch continue;
+        const game_json = std.fs.path.join(allocator, &.{ dir_path, "game.json" }) catch {
+            allocator.free(dir_path);
+            continue;
+        };
+        defer allocator.free(game_json);
+        if (std.Io.Dir.cwd().access(io, game_json, .{})) |_| {
+            return dir_path;
+        } else |_| {}
+        allocator.free(dir_path);
+    }
+    return allocator.dupe(u8, "games/fgo");
+}
+
 pub fn shrinkStdIoStack(io: std.Io) void {
     const ud = io.userdata orelse return;
     const threaded: *std.Io.Threaded = @ptrCast(@alignCast(ud));

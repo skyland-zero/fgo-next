@@ -136,7 +136,7 @@ export function classifyMission(raw: RawMissionEntry): ClassifiedMission {
   if (/强化.*(从者|概念礼装|礼装)/.test(compact) || /进行.*强化/.test(compact)) {
     return { raw, remaining, kind: "enhance" };
   }
-  if (/编入.*出击|队伍.*出击|编成/.test(compact)) {
+  if (/编[入人].*(出击|完成任意关卡)|队伍.*出击|编成/.test(compact)) {
     return { raw, remaining, kind: "party_trait" };
   }
   if (/通关.*(自由关卡|任务|关卡)/.test(compact) && !/(场地|拥有|处于)/.test(compact)) {

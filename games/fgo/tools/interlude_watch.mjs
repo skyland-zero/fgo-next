@@ -2,17 +2,19 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const EXE = 'D:\\Coding\\fgo-next\\zig-out\\bin\\automation-mcp.exe';
-const TEMPLATES = 'games/fgo/templates';
-const FALLBACK = 'games/fgo/templates';
-const OCR = 'assets/ocr';
-const SHOTS = 'D:\\Coding\\fgo-next\\debug\\mcp_shots';
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+const EXE = process.env.AUTOMATION_MCP_EXE || path.join(ROOT, 'zig-out', 'bin', 'automation-mcp.exe');
+const TEMPLATES = path.join(ROOT, 'games/fgo/templates');
+const FALLBACK = path.join(ROOT, 'games/fgo/templates');
+const OCR = path.join(ROOT, 'assets/ocr');
+const SHOTS = path.join(ROOT, 'debug', 'mcp_shots');
 const DEVICE = process.env.AUTOMATION_DEVICE || 'mumu:0';
 const FALLBACK_DEVICE = '127.0.0.1:16384';
-const LOG = 'D:\\Coding\\fgo-next\\debug\\interlude_watch.log';
-const STATE = 'D:\\Coding\\fgo-next\\debug\\interlude_watch_state.json';
-const STOP = 'D:\\Coding\\fgo-next\\debug\\STOP_INTERLUDE';
+const LOG = path.join(ROOT, 'debug', 'interlude_watch.log');
+const STATE = path.join(ROOT, 'debug', 'interlude_watch_state.json');
+const STOP = path.join(ROOT, 'debug', 'STOP_INTERLUDE');
 
 fs.mkdirSync(SHOTS, { recursive: true });
 fs.mkdirSync(path.dirname(LOG), { recursive: true });

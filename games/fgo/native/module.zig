@@ -63,7 +63,15 @@ pub fn install(host: *fgo.GameHost) void {
     register(host);
 }
 
+fn onTemplatesReload(io: std.Io) void {
+    core.feature_pack.invalidateAll(io);
+    core.asset_pack.invalidateAll(io);
+    core.servant_engine.releaseCoarseDb();
+    core.formation_ui.clearSlotFeatCache();
+}
+
 pub fn register(host: *fgo.GameHost) void {
+    host.setTemplatesReloadHook(onTemplatesReload);
     host.registerNativeTask(.{
         .id = task_meta[0].id,
         .title = task_meta[0].title,

@@ -6,7 +6,7 @@ const flow: FlowModule = {
   run(ctx: FlowContext): void {
     const ok = runLogin(ctx, {
       pkg: asStr(ctx.options.pkg, "com.bilibili.fatego"),
-      timeoutMs: asInt(ctx.options.timeout_ms, 90_000),
+      timeoutMs: asInt(ctx.options.timeout_ms, 150_000),
     });
     if (!ok) {
       ctx.fail("登录超时或未抵达主界面");

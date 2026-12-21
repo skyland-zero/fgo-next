@@ -90,7 +90,7 @@ export function runWeeklyMissions(
   let battlesDone = 0;
   let estimatedApSpent = 0;
 
-  for (;;) {
+  for (let round = 0; round < 3; round++) {
     if (ctx.cancelled()) {
       return {
         ok: false,
@@ -115,54 +115,82 @@ export function runWeeklyMissions(
     }
     if (dryRun || plan.items.length === 0) break;
 
-    const next = plan.items[0];
-    if (maxApBudget > 0 && estimatedApSpent + next.quest.ap > maxApBudget) {
-      ctx.log(
-        "info",
-        `weekly_missions: 下一关 ${next.quest.n} (${next.quest.ap} AP) 超出剩余预算 ${maxApBudget - estimatedApSpent} AP，停止`,
-      );
-      break;
-    }
+    let batchBattles = 0;
+    let needReplan = false;
+    let stopReason: "none" | "budget" | "skip_limit" | "nav_failed" = "none";
 
-    const navRes = navigateToQuest(ctx, {
-      questId: next.quest.id,
-      chapter: next.quest.ch,
-      place: next.quest.pl,
-      questName: next.quest.n.split("·").pop(),
-    });
-    if (navRes === "cancelled") {
-      return {
-        ok: false,
-        battlesDone,
-        estimatedApSpent,
-        dailySnapshot: daily,
-        weeklySnapshot: weekly,
-        reason: "cancelled",
-      };
-    }
-    if (navRes === "unavailable") {
-      excluded.add(next.quest.id);
-      skipCount++;
-      ctx.log(
-        "warn",
-        `weekly_missions: 关卡 ${next.quest.pl} ${next.quest.n} 未开放/不可达，拉黑并重规划 (${skipCount}/${maxSkips})`,
-      );
-      if (skipCount >= maxSkips) {
-        ctx.log("warn", "weekly_missions: 跳过关卡数达上限，结束本轮周常规划");
-        break;
+    // 按规划一次性连续执行完本批关卡（同关连刷不退出任务页），避免每场往返任务栏。
+    for (const item of plan.items) {
+      for (let r = 0; r < item.times; r++) {
+        if (ctx.cancelled()) {
+          return {
+            ok: false,
+            battlesDone,
+            estimatedApSpent,
+            dailySnapshot: daily,
+            weeklySnapshot: weekly,
+            reason: "cancelled",
+          };
+        }
+        if (maxApBudget > 0 && estimatedApSpent + item.quest.ap > maxApBudget) {
+          ctx.log(
+            "info",
+            `weekly_missions: 下一关 ${item.quest.n} (${item.quest.ap} AP) 超出剩余预算 ${maxApBudget - estimatedApSpent} AP，停止`,
+          );
+          stopReason = "budget";
+          break;
+        }
+
+        const navRes = navigateToQuest(ctx, {
+          questId: item.quest.id,
+          chapter: item.quest.ch,
+          place: item.quest.pl,
+          questName: item.quest.n.split("·").pop(),
+        });
+        if (navRes === "cancelled") {
+          return {
+            ok: false,
+            battlesDone,
+            estimatedApSpent,
+            dailySnapshot: daily,
+            weeklySnapshot: weekly,
+            reason: "cancelled",
+          };
+        }
+        if (navRes === "unavailable") {
+          excluded.add(item.quest.id);
+          skipCount++;
+          ctx.log(
+            "warn",
+            `weekly_missions: 关卡 ${item.quest.pl} ${item.quest.n} 未开放/不可达，拉黑并重规划 (${skipCount}/${maxSkips})`,
+          );
+          if (skipCount >= maxSkips) {
+            ctx.log("warn", "weekly_missions: 跳过关卡数达上限，结束本轮周常规划");
+            stopReason = "skip_limit";
+            break;
+          }
+          needReplan = true;
+          break;
+        }
+        if (navRes !== "arrived") {
+          ctx.log("warn", `weekly_missions: 导航 ${item.quest.pl} 失败（可能 AP 不足或界面异常），安全结束`);
+          stopReason = "nav_failed";
+          break;
+        }
+
+        runOneQuestBattle(ctx, item.quest.n, opts ?? {});
+        battlesDone++;
+        batchBattles++;
+        estimatedApSpent += item.quest.ap;
       }
-      continue;
-    }
-    if (navRes !== "arrived") {
-      ctx.log("warn", `weekly_missions: 导航 ${next.quest.pl} 失败（可能 AP 不足或界面异常），安全结束`);
-      break;
+      if (stopReason !== "none" || needReplan) break;
     }
 
-    runOneQuestBattle(ctx, next.quest.n, opts ?? {});
-    battlesDone++;
-    estimatedApSpent += next.quest.ap;
+    if (stopReason !== "none") break;
+    // 本批尚未打任何本就遇到不可达关卡时，直接沿用当前快照重规划，不额外往返任务栏。
+    if (needReplan && batchBattles === 0) continue;
 
-    // 战后回任务栏复核真实进度，防止多刷/漏刷
+    // 整批执行完（或中途打完若干场后需重规划）才回任务栏复核一次真实进度。
     const recheck = readDailyAndWeeklyMissions(ctx);
     if (!recheck.ok) {
       ctx.log("warn", "weekly_missions: 战后复核任务栏失败，安全结束周常循环");

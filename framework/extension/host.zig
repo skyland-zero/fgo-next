@@ -25,6 +25,10 @@ pub const GameHost = struct {
         self.engine.setStrategyLoader(f);
     }
 
+    pub fn setTemplatesReloadHook(self: *GameHost, f: *const fn (std.Io) void) void {
+        self.engine.setTemplatesReloadHook(f);
+    }
+
     pub fn registerCapability(self: *GameHost, cap: registry.Capability) bool {
         return self.engine.capabilities.register(cap);
     }

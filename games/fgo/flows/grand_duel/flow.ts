@@ -32,7 +32,7 @@ const flow: FlowModule = {
       minPods: Math.max(0, asInt(ctx.options.min_pods, 7)),
       reservePods: Math.max(0, asInt(ctx.options.reserve_pods, 0)),
       probeOnly: asBool(ctx.options.probe_only, false),
-      formationMode: asStr(ctx.options.formation_mode, "specified"),
+      formationMode: asStr(ctx.options.formation_mode, "smart"),
       formationId: asNonEmptyStr(ctx.options.formation_id, "1"),
       strategy: asNonEmptyStr(ctx.options.strategy, "smart"),
       plan: asStr(ctx.options.plan, ""),

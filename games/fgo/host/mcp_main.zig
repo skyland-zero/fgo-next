@@ -11,15 +11,15 @@ const mcp = fgo.mcp;
 const usage =
     "automation-mcp - MCP (stdio) tools for automation (FGO game host)\n" ++
     "  -adb <path>                 adb executable (default adb from PATH)\n" ++
-    "  -game <dir>                 game pack dir (default games/fgo; templates/flows/ocr; explicit flags override)\n" ++
-    "  -templates <dir>            template dir (default games/fgo/templates or game pack)\n" ++
+    "  -game <dir>                 game pack dir (default <install-dir>/games/fgo; dev fallback repo root; explicit flags override)\n" ++
+    "  -templates <dir>            template dir (default <game-dir>/templates or game pack)\n" ++
     "  -templates-fallback <dir>   fallback template dir (optional)\n" ++
-    "  -ocr <dir>                  OCR model dir (default assets/ocr)\n" ++
-    "  -flows <dir>                TS/JS flow dir (default games/fgo/flows)\n" ++
-    "  -screenshot-dir <dir>       screenshot output dir (default debug/mcp)\n" ++
+    "  -ocr <dir>                  OCR model dir (default assets/ocr from game pack)\n" ++
+    "  -flows <dir>                TS/JS flow dir (default <game-dir>/flows)\n" ++
+    "  -screenshot-dir <dir>       screenshot output dir (default <install-dir>/debug/mcp)\n" ++
     "  -device <serial>            auto-connect on startup (optional)\n" ++
-    "  -log-file <file>            log file path (default logs/automation-mcp.log)\n" ++
-    "  -perf-dir <dir>             perf history dir (default logs/perf)\n" ++
+    "  -log-file <file>            log file path (default <install-dir>/logs/automation-mcp.log)\n" ++
+    "  -perf-dir <dir>             perf history dir (default <install-dir>/logs/perf)\n" ++
     "  -no-perf-monitor           disable perf sampling and history\n" ++
     "  -h, --help                  show this help\n";
 
@@ -35,10 +35,10 @@ pub fn main(init: std.process.Init) !void {
     var ocr_opt: ?[]const u8 = null;
     var flow_opt: ?[]const u8 = null;
     var game_dir_opt: ?[]const u8 = null;
-    var screenshot_dir: []const u8 = "debug/mcp";
+    var screenshot_dir: []const u8 = "";
     var auto_connect: []const u8 = "";
-    var log_file: []const u8 = "logs/automation-mcp.log";
-    var perf_dir: []const u8 = "logs/perf";
+    var log_file: []const u8 = "";
+    var perf_dir: []const u8 = "";
     var no_perf_monitor = false;
 
     var i: usize = 1;
@@ -85,7 +85,16 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 
-    const game_dir = game_dir_opt orelse "games/fgo";
+    if (screenshot_dir.len == 0) {
+        screenshot_dir = fgo.app_paths.dataSubPathAlloc(io, arena, &.{ "debug", "mcp" }) catch "debug/mcp";
+    }
+    if (log_file.len == 0) {
+        log_file = fgo.app_paths.dataSubPathAlloc(io, arena, &.{ "logs", "automation-mcp.log" }) catch "logs/automation-mcp.log";
+    }
+    if (perf_dir.len == 0) {
+        perf_dir = fgo.app_paths.dataSubPathAlloc(io, arena, &.{ "logs", "perf" }) catch "logs/perf";
+    }
+    const game_dir = game_dir_opt orelse try fgo.host.defaultGameDirAlloc(arena, io);
     const resolved = fgo.host.resolveGame(arena, io, .{
         .game_dir = game_dir,
         .game_dir_explicit = game_dir_opt != null,
@@ -105,6 +114,9 @@ pub fn main(init: std.process.Init) !void {
     if (resolved.pack) |gp| {
         std.debug.print("[info] game pack {s} ({s}) templates={s} flows={s} ocr={s}\n", .{ gp.id, gp.display_name, templates_dir, flow_dir, ocr_dir });
     }
+
+    // 先迁移旧数据到安装目录，保证 Engine.init 的 scheduler.json 首次读取就能看到迁移结果。
+    fgo.app_paths.migrateLegacyData(arena, io, &.{});
 
     const alloc = std.heap.smp_allocator;
     var eng = fgo.engine.Engine.init(alloc, io, adb_path, templates_dir);

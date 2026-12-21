@@ -28,6 +28,8 @@ import type {
   ServantCatalogItem,
   Status,
   TaskDef,
+  UiSettings,
+  UpdateStatus,
   VersionInfo,
 } from "./types";
 
@@ -116,14 +118,15 @@ export function fetchPerfHistory(
   return getJson<PerfHistory>(baseUrl, `/api/perf/history?${params.join("&")}`, token);
 }
 
-async function postJson<T>(
+async function sendJson<T>(
+  method: "POST" | "PUT",
   baseUrl: string,
   path: string,
   body: unknown,
   token?: string,
 ): Promise<T> {
   const res = await fetch(baseUrl + path, {
-    method: "POST",
+    method,
     headers: {
       "Content-Type": "application/json",
       ...(token ? { "X-Api-Token": token } : {}),
@@ -141,6 +144,15 @@ async function postJson<T>(
     throw new Error(`${res.status} ${path}: ${detail}`);
   }
   return (await res.json()) as T;
+}
+
+async function postJson<T>(
+  baseUrl: string,
+  path: string,
+  body: unknown,
+  token?: string,
+): Promise<T> {
+  return sendJson<T>("POST", baseUrl, path, body, token);
 }
 
 /** 设备列表（真机/模拟器 ADB 入口；MuMu 高速通道 D2 起合并在前）。 */
@@ -391,6 +403,25 @@ export function startFormationImport(
   return startTask("flow:formation_import", {}, baseUrl, token);
 }
 
+// ---------------------------------------------------------------- 便携式 UI 设置
+
+/** 读取后端 <安装目录>\ui_settings.json（缺失/损坏时后端返回 {"version":1}）。 */
+export function fetchUiSettings(
+  baseUrl: string = DEFAULT_BASE_URL,
+  token?: string,
+): Promise<UiSettings> {
+  return getJson<UiSettings>(baseUrl, "/api/ui-settings", token);
+}
+
+/** 原子保存完整 UI 设置对象到 <安装目录>\ui_settings.json。 */
+export function saveUiSettings(
+  settings: UiSettings,
+  baseUrl: string = DEFAULT_BASE_URL,
+  token?: string,
+): Promise<{ ok: boolean }> {
+  return sendJson<{ ok: boolean }>("PUT", baseUrl, "/api/ui-settings", settings, token);
+}
+
 // ---------------------------------------------------------------- 通知渠道
 
 export function fetchNotifyConfig(
@@ -539,4 +570,44 @@ export function parseEventData(data: string): ServerEvent | null {
   } catch {
     return null;
   }
+}
+
+/** 应用内更新状态（GET /api/update/status）。 */
+export function fetchUpdateStatus(
+  baseUrl: string = DEFAULT_BASE_URL,
+  token?: string,
+): Promise<UpdateStatus> {
+  return getJson<UpdateStatus>(baseUrl, "/api/update/status", token);
+}
+
+/** 检查更新：后端拉取签名清单并验签，返回最新 UpdateStatus。 */
+export function checkUpdate(
+  baseUrl: string = DEFAULT_BASE_URL,
+  token?: string,
+): Promise<UpdateStatus> {
+  return postJson<UpdateStatus>(baseUrl, "/api/update/check", {}, token);
+}
+
+/** 开始异步下载更新包（支持断点续传）。 */
+export function startUpdateDownload(
+  baseUrl: string = DEFAULT_BASE_URL,
+  token?: string,
+): Promise<UpdateStatus> {
+  return postJson<UpdateStatus>(baseUrl, "/api/update/download", {}, token);
+}
+
+/** 取消正在进行的更新下载。 */
+export function cancelUpdateDownload(
+  baseUrl: string = DEFAULT_BASE_URL,
+  token?: string,
+): Promise<UpdateStatus> {
+  return postJson<UpdateStatus>(baseUrl, "/api/update/cancel", {}, token);
+}
+
+/** 应用已就绪的更新：启动外部更新助手替换文件并重启应用。 */
+export function applyUpdate(
+  baseUrl: string = DEFAULT_BASE_URL,
+  token?: string,
+): Promise<UpdateStatus> {
+  return postJson<UpdateStatus>(baseUrl, "/api/update/apply", {}, token);
 }

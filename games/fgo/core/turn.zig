@@ -2135,6 +2135,13 @@ pub const Turn = struct {
     fn orderChangeCandidate(self: *const Turn, st: *const TurnState) ?struct { front: usize, back: usize } {
         const mc = self.currentMysticCode() orelse return null;
         if (!mc.order_change or self.order_changed) return null;
+        const no_hold = self.directive.no_wave_hold or self.directive.target_mode == .rush_break;
+        // 速刷模式：换人服动画+加载约 5~10s，低血波或终波光炮已稳杀时跳过换人。
+        if (self.profile == .fast and !no_hold and !self.directive.force_safe and st.hp_readable) {
+            if (!st.is_final_wave and st.enemy_hp_sum <= 28000 and st.enemy_hp_max <= 18000) return null;
+            if (st.is_final_wave and st.enemy_hp_sum <= 15000 and st.enemy_hp_max <= 10000) return null;
+            if (st.is_final_wave and self.canReadyAoeClearWave(st)) return null;
+        }
         const tc = team_mod.cache(self.detect.ctx);
         if (!tc.valid) return null;
         if (tc.swap_min_stage > 0 and self.stage > 0 and self.stage < tc.swap_min_stage) return null;
@@ -2547,7 +2554,29 @@ pub const Turn = struct {
         return false;
     }
 
+    /// 保守判断（0.9 乱数下限）当前已有 100% NP 的光炮是否已足够稳杀本波最高血敌人。
+    fn canReadyAoeClearWave(self: *const Turn, st: *const TurnState) bool {
+        if (!st.hp_readable or st.enemy_hp_max <= 0) return false;
+        for (0..3) |i| {
+            if (!self.slotActive(i) or st.np[i] < 100) continue;
+            if (self.npTypeOf(i) != 1) continue;
+            if (self.estAoeNpDmg(i, true) >= st.enemy_hp_max) return true;
+        }
+        return false;
+    }
+
     fn decideSkillCastSmart(self: *Turn, pos: usize, skill: usize, st: *TurnState) ?SkillDecision {
+        // 最低 NP 门槛前置检查（如 U-奥尔加玛丽 S3 需 100% NP、岸波白野 S1 需 10% NP）：
+        // 能量不足或 NP 不可读（-1）时直接不点击，避免弹出「由于能量不足，无法使用技能」。
+        if (self.battleMetaOf(pos)) |bm| {
+            const min_np = bm.skills[skill].min_np;
+            if (min_np > 0 and st.np[pos] < min_np) {
+                self.detect.ctx.logf("debug", "跳过从者{}技能{}：当前NP={}% < 最低需求{}%", .{
+                    pos + 1, skill + 1, st.np[pos], min_np,
+                });
+                return null;
+            }
+        }
         const no_hold = self.directive.no_wave_hold or self.directive.target_mode == .rush_break;
         const final_sweep_easy = st.is_final_wave and st.hp_readable and if (no_hold)
             (st.enemy_hp_sum <= 4000 and st.enemy_hp_max <= 3000)
@@ -2565,6 +2594,7 @@ pub const Turn = struct {
                 const typ = r.skills[skill][0];
                 const par = r.skills[skill][1];
                 if (typ == 0) return null;
+                if ((final_sweep_easy or self.directive.avoid_buff_skills) and typ != 7 and typ != 8 and typ != 9) return null;
                 if (self.decideSkillCastLegacy(pos, typ, par, st, enemy_easy, is_boss_wave)) |tgt| {
                     return .{
                         .target_slot = if (tgt <= 0) 0 else @intCast(@min(2, tgt - 1)),
@@ -2587,6 +2617,7 @@ pub const Turn = struct {
                 const typ = r.skills[skill][0];
                 const par = r.skills[skill][1];
                 if (typ != 0) {
+                    if ((final_sweep_easy or self.directive.avoid_buff_skills) and typ != 7 and typ != 8 and typ != 9) return null;
                     if (self.decideSkillCastLegacy(pos, typ, par, st, enemy_easy, is_boss_wave)) |tgt| {
                         return .{
                             .target_slot = if (tgt <= 0) 0 else @intCast(@min(2, tgt - 1)),
@@ -2689,9 +2720,14 @@ pub const Turn = struct {
             return null;
         }
 
+        // 速刷终波：若已就绪的光炮在 0.9 乱数下限下已稳杀最高血敌人，不再释放多余增伤/充能/产星技能。
+        const final_wave_np_guaranteed = self.profile == .fast and !no_hold and !self.directive.force_safe and
+            st.is_final_wave and self.canReadyAoeClearWave(st);
+
         // 3. 充能类（最高优先级先抬 NP，便于后续判断）
         if (smeta.has(tables.SkillTag.np_charge)) {
-            if (final_sweep_easy) return null;
+            if (final_sweep_easy or final_wave_np_guaranteed) return null;
+            if (self.profile == .fast and self.directive.avoid_buff_skills and enemy_easy) return null;
             const has_offense = smeta.has(tables.SkillTag.offense);
             if (smeta.target_kind == 1) {
                 if (self.profile == .fast and enemy_easy and self.hasReadyAttackNp(st)) return null;
@@ -2724,7 +2760,7 @@ pub const Turn = struct {
         // 4. 增伤/攻防混合类
         if (smeta.has(tables.SkillTag.offense)) {
             if (self.directive.avoid_buff_skills) return null;
-            if (final_sweep_easy) return null;
+            if (final_sweep_easy or final_wave_np_guaranteed) return null;
             const is_1t = smeta.has(tables.SkillTag.short_1t);
             if (self.directive.sync_buff_with_np and is_1t and !self.hasReadyAttackNp(st)) return null;
             if (is_1t) {
@@ -2755,7 +2791,7 @@ pub const Turn = struct {
         // 5. NP 回收率 / 产星辅助类（不无脑点）
         if (smeta.has(tables.SkillTag.np_gain | tables.SkillTag.star)) {
             if (self.directive.avoid_buff_skills) return null;
-            if (enemy_easy) return null;
+            if (enemy_easy or final_wave_np_guaranteed) return null;
             if (smeta.target_kind == 1) {
                 if (st.np[self.main_carry] < 100 or is_boss_wave) {
                     return .{ .target_slot = self.main_carry, .prio = 36, .untargeted_known = false };
@@ -2998,11 +3034,12 @@ pub const Turn = struct {
         const code: i32 = if (distinct == 1) @intCast(only_color) else if (distinct == 3) 3 else -1;
         // 修正：首卡染色看 picks[0]，三色 Mighty Chain 视为三首卡同时生效 (fb = 7)
         const fb: u32 = if (code == 3) 7 else (@as(u32, 1) << @intCast(color8[picks[0]]));
-        const turn_color_w = [_]f64{ 1.0, 0.8, 1.15 };
+        // 对齐 Mooncell 指令卡伤害倍率比例（Arts 1.0 / Quick 0.8 / Buster 1.5；首位红 +0.5）
+        const turn_color_w = [_]f64{ 1.0, 0.8, 1.5 };
         var score: f64 = 0;
         for (picks, 0..) |p, i| {
             if (p >= 5) continue;
-            const bonus: f64 = (if ((fb & 4) != 0) @as(f64, 0.3) else 0) + (if ((fb & 1) != 0) @as(f64, 0.1) else 0);
+            const bonus: f64 = (if ((fb & 4) != 0) @as(f64, 0.5) else 0) + (if ((fb & 1) != 0) @as(f64, 0.1) else 0);
             var crit_boost = crit5[p];
             if ((fb & 2) != 0) crit_boost += 0.2;
             const g = group8[p];
@@ -3013,7 +3050,8 @@ pub const Turn = struct {
             var term = (bonus + card.position_weight[i] * turn_color_w[color8[p]]) *
                 (1.0 + @min(1.0, crit_boost)) +
                 @as(f64, @floatFromInt(@intFromBool(code == 2)));
-            if (eval_ctx.first_buster and i == 0 and color8[p] == 2) term += 0.45;
+            // Mighty Chain (code == 3) 已享受首红 +0.5，此时将红卡放第 3 位吃 2.1 倍率 (Q-A-B) 伤害更高，不再强行拉首红。
+            if (eval_ctx.first_buster and code != 3 and i == 0 and color8[p] == 2) term += 0.45;
             if (eval_ctx.finish_low_hp and color8[p] == 2) term += 0.28;
             score += term * resist8[p] * atk_w * @as(f64, @floatFromInt(@intFromBool(!sealed5[p])));
         }
@@ -3262,9 +3300,11 @@ pub const Turn = struct {
         const sk_m = skillDmgScale(self.servant_skill_lv[pos]);
         const mult = self.npMultiplierPct(pos);
         if (mult > 0) {
-            return battle_planner.estimateNpDamage(
+            return battle_planner.estimateNpDamageDetailed(
                 self.atkOf(pos),
                 mult,
+                self.npColorOf(pos),
+                self.servant_class[pos],
                 avg_adv,
                 sk_m,
                 self.belief.offenseBuffBonus(pos, self.total_turn),
@@ -3282,9 +3322,11 @@ pub const Turn = struct {
         const sk_m = skillDmgScale(self.servant_skill_lv[pos]);
         const mult = self.npMultiplierPct(pos);
         if (mult > 0) {
-            return battle_planner.estimateNpDamage(
+            return battle_planner.estimateNpDamageDetailed(
                 self.atkOf(pos),
                 mult,
+                self.npColorOf(pos),
+                self.servant_class[pos],
                 adv,
                 sk_m,
                 self.belief.offenseBuffBonus(pos, self.total_turn),
@@ -3365,10 +3407,10 @@ pub const Turn = struct {
             }
         }
 
-        // 光炮门控 + 防多余动画溢杀（残血收尾直接平砍省宝具动画）
+        // 光炮门控 + 防多余动画溢杀（残血收尾直接平砍省宝具动画；终波覆盖至 3 只低血杂兵）
         const final_easy_kill = is_final and hp_readable and
             ((alive == 1 and max_hp <= (if (self.profile == .fast) @as(i64, 12000) else 5000)) or
-                (alive <= 2 and sum_hp <= (if (self.profile == .fast) @as(i64, 15000) else 6000)));
+                (alive <= 3 and sum_hp <= (if (self.profile == .fast) @as(i64, 15000) else 6000)));
         const area_sum_thresh: i64 = if (self.profile == .fast) 10000 else 14000;
         const area_solo_thresh: i64 = if (self.profile == .fast) 24000 else 28000;
         const block_aoe_adds = self.directive.avoid_aoe_when_adds and hp_readable and alive >= 2;

@@ -48,7 +48,7 @@ import { fileURLToPath } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const REPO_ROOT = path.resolve(__dirname, '../../..');
+const REPO_ROOT = path.resolve(__dirname, '..');
 
 const CATALOG_PATH = process.env.AUTOMATION_CATALOG || 'D:\\Coding\\fgo-refs\\MaaFgo\\agent\\battle_editor\\data\\catalog.json';
 const MC_DATA_PATH = process.env.AUTOMATION_MC_DATA || 'D:\\Coding\\fgo-refs\\MaaFgo\\agent\\custom\\mystic_code_data.json';
@@ -85,9 +85,9 @@ const ALLY_TARGETS = new Set(['self', 'ptAll', 'ptOne', 'ptOther', 'party', 'ptO
 
 const SKILL_HEADER = [
   'id', 'atk', 'np_type', 'np_color', 'np_mult1', 'np_mult5', 'np_flags',
-  's1_tags', 's1_charge', 's1_cd', 's1_target', 's1_opt_count', 's1_opt_kinds', 's1_turns',
-  's2_tags', 's2_charge', 's2_cd', 's2_target', 's2_opt_count', 's2_opt_kinds', 's2_turns',
-  's3_tags', 's3_charge', 's3_cd', 's3_target', 's3_opt_count', 's3_opt_kinds', 's3_turns',
+  's1_tags', 's1_charge', 's1_cd', 's1_target', 's1_opt_count', 's1_opt_kinds', 's1_turns', 's1_min_np',
+  's2_tags', 's2_charge', 's2_cd', 's2_target', 's2_opt_count', 's2_opt_kinds', 's2_turns', 's2_min_np',
+  's3_tags', 's3_charge', 's3_cd', 's3_target', 's3_opt_count', 's3_opt_kinds', 's3_turns', 's3_min_np',
 ];
 
 const MC_HEADER = [
@@ -463,7 +463,15 @@ function analyzeSkill(variant) {
     opt_count: optCount,
     opt_kinds: optKinds,
     turns: positiveTurns.length > 0 ? Math.max(...positiveTurns) : 0,
+    min_np: extractMinNp(detail),
   };
+}
+
+function extractMinNp(detail) {
+  const m = String(detail ?? '').match(/【仅限宝具值在(\d+)%[^】]*以上时能使用】/);
+  if (!m) return 0;
+  const val = Number.parseInt(m[1], 10);
+  return Number.isFinite(val) && val > 0 ? Math.min(val, 1000) : 0;
 }
 
 function isDamageEffectType(type) {
@@ -637,7 +645,7 @@ function buildBattleMeta(catalog, servantRarity) {
 
     const row = [id, atk, np.np_type, np.np_color, np.np_mult1, np.np_mult5, np.np_flags];
     for (const sk of skills) {
-      row.push(sk.tags, sk.charge, sk.cd, sk.target, sk.opt_count, sk.opt_kinds, sk.turns);
+      row.push(sk.tags, sk.charge, sk.cd, sk.target, sk.opt_count, sk.opt_kinds, sk.turns, sk.min_np);
     }
     rows.push({ id, row });
   }

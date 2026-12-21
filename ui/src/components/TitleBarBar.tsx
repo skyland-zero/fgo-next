@@ -22,7 +22,7 @@ import {
   status,
   tasks,
 } from "../store";
-import appIcon from "../assets/app_icon.png";
+import appIcon from "../assets/app_icon_small.png";
 import { ActionButton, SelectBox, StatusBadge } from "./ui";
 
 function deviceStateLabel(state?: string): { text: string; tone: "ok" | "warn" | "error" | "neutral" } {

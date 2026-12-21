@@ -7,7 +7,9 @@ import { scrollToTop } from "../_shared/scrollbar";
 // 仅依赖只读 native 查询 fgo.formation-read-slots / fgo.servant-locate / fgo.equip-locate。
 // 任意一步缺识别证据即安全放弃变更（不提交半成品）。
 
-const FULL: Rect = { x: 0, y: 0, w: 1280, h: 720 };
+const FILTER_PANEL_ROI: Rect = { x: 150, y: 130, w: 980, h: 480 };
+const FILTER_BOTTOM_ROI: Rect = { x: 0, y: 580, w: 1280, h: 130 };
+const UNEQUIP_ROI: Rect = { x: 30, y: 350, w: 1220, h: 365 };
 const TH = 0.14;
 const FILTER_TH = 0.14;
 const CONFIRM_BTN_ROI: Rect = { x: 160, y: 640, w: 125, h: 75 };
@@ -167,7 +169,7 @@ function ensureListReady(ctx: FlowContext, categoryNeeded: boolean): boolean {
     ctx.sleep(1000);
     ctx.tapRoi(FILTER_PANEL_TOP);
     ctx.sleep(500);
-    tapHit(ctx, "inventory/filter_confirm", FULL);
+    tapHit(ctx, "inventory/filter_confirm", FILTER_BOTTOM_ROI);
     ctx.sleep(800);
   }
   ctx.sleep(300);
@@ -182,7 +184,7 @@ function applyEquipFilter(ctx: FlowContext, rarity: number, filterTag: string): 
   let opened = false;
   for (let i = 0; i < 2; i++) {
     ctx.refresh();
-    if (ctx.match("inventory/filter_reset", FILTER_TH, FULL) !== null) {
+    if (ctx.match("inventory/filter_reset", FILTER_TH, FILTER_BOTTOM_ROI) !== null) {
       opened = true;
       break;
     }
@@ -193,16 +195,16 @@ function applyEquipFilter(ctx: FlowContext, rarity: number, filterTag: string): 
   ctx.tapRoi(FILTER_PANEL_TOP);
   ctx.sleep(500);
   ctx.refresh();
-  if (!tapHit(ctx, "inventory/filter_reset", FULL, FILTER_TH)) return false;
+  if (!tapHit(ctx, "inventory/filter_reset", FILTER_BOTTOM_ROI, FILTER_TH)) return false;
   ctx.sleep(700);
   ctx.refresh();
-  if (!tapHit(ctx, starTpl, FULL, FILTER_TH)) return false;
+  if (!tapHit(ctx, starTpl, FILTER_PANEL_ROI, FILTER_TH)) return false;
   ctx.sleep(500);
   ctx.refresh();
-  if (!tapHit(ctx, `EquipFaces/礼装类别筛选项/${tag}`, FULL, FILTER_TH)) return false;
+  if (!tapHit(ctx, `EquipFaces/礼装类别筛选项/${tag}`, FILTER_PANEL_ROI, FILTER_TH)) return false;
   ctx.sleep(500);
   ctx.refresh();
-  if (!tapHit(ctx, "inventory/filter_confirm", FULL, FILTER_TH) && !tapHit(ctx, "giftbox/筛选面板决定按钮", FULL, FILTER_TH)) {
+  if (!tapHit(ctx, "inventory/filter_confirm", FILTER_BOTTOM_ROI, FILTER_TH) && !tapHit(ctx, "giftbox/筛选面板决定按钮", FILTER_BOTTOM_ROI, FILTER_TH)) {
     return false;
   }
   ctx.sleep(1000);
@@ -335,7 +337,7 @@ const flow: FlowModule = {
       if (!isEmpty && allowReplace) {
         ctx.tapRoi(EQUIP_SLOTS[i]);
         ctx.sleep(900);
-        if (tapHit(ctx, "bond_fill/unequip", FULL, 0.22)) {
+        if (tapHit(ctx, "bond_fill/unequip", UNEQUIP_ROI, 0.22)) {
           ctx.sleep(400);
           ctx.refresh();
           tapHit(ctx, "bond_fill/equip_confirm", EQUIP_CONFIRM_ROI, 0.06);

@@ -20,6 +20,7 @@ const context_mod = @import("context.zig");
 const perf_monitor_mod = @import("perf_monitor.zig");
 const perf_store_mod = @import("perf_store.zig");
 const scheduler_mod = @import("scheduler.zig");
+const ui_settings_mod = @import("ui_settings.zig");
 const app_paths = @import("../app_paths.zig");
 const task_registry = @import("task_registry.zig");
 const notify_mod = @import("../notify/notify.zig");
@@ -158,6 +159,9 @@ pub const Engine = struct {
     preview_pending: ?vision_mod.RgbaImage = null,
     preview_spare: ?vision_mod.RgbaImage = null,
     preview_has_last: bool = false,
+    /// 空闲实时画面抓帧线程（有观看者且无任务运行时按预览间隔抓帧；消费 bg_running 门控）。
+    preview_idle_mutex: std.Io.Mutex = .init,
+    preview_idle_thread: ?std.Thread = null,
     last_error: []const u8 = "",
 
     /// 任务线程（当前仅 preview）。
@@ -172,6 +176,7 @@ pub const Engine = struct {
     task_entries: std.ArrayList(task_registry.TaskEntry) = .empty,
     /// 攻略/策略库校验重载回调（游戏包注册）。
     strategy_loader: ?task_registry.StrategyLoaderFn = null,
+    templates_reload_hook: ?*const fn (std.Io) void = null,
     /// flow 任务 id（含 flow: 前缀，引擎持有；任务运行期稳定，下次 start/deinit 释放）。
     task_flow_id: []u8 = &.{},
     /// flow 任务目录（由入口/游戏包通过 setFlowDir 设置）。
@@ -219,6 +224,8 @@ pub const Engine = struct {
 
     /// 引擎级定时排程器（scheduler.json 持久化；工作线程按到期时间启动任务）。
     scheduler: scheduler_mod.Scheduler,
+    /// 便携式 UI 设置（<安装目录>\ui_settings.json）。
+    ui_settings: ui_settings_mod.Store,
     scheduler_thread: ?std.Thread = null,
     scheduler_mutex: std.Io.Mutex = .init,
     scheduler_cond: std.Io.Condition = .init,
@@ -241,17 +248,24 @@ pub const Engine = struct {
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io, adb_path: []const u8, templates_dir: []const u8) Engine {
         const templates = templates_mod.TemplateStore.init(allocator, io, templates_dir);
-        const scheduler_path = app_paths.localDataPath(allocator, "scheduler.json") catch null;
+        const scheduler_path = app_paths.dataPathAlloc(io, allocator, "scheduler.json") catch null;
         const scheduler = scheduler_mod.Scheduler.init(allocator, io, scheduler_path);
         if (scheduler_path) |p| allocator.free(p);
+        const ui_settings_path = app_paths.dataPathAlloc(io, allocator, "ui_settings.json") catch null;
+        const ui_settings = ui_settings_mod.Store.init(allocator, io, ui_settings_path orelse "ui_settings.json");
+        if (ui_settings_path) |p| allocator.free(p);
+        const perf_dir_path = app_paths.dataPathAlloc(io, allocator, "logs/perf") catch null;
+        const perf_store = perf_store_mod.Store.init(allocator, io, perf_dir_path orelse perf_store_mod.default_dir);
+        if (perf_dir_path) |p| allocator.free(p);
         var eng: Engine = .{
             .allocator = allocator,
             .io = io,
             .adb_path = adb_path,
             .templates = templates,
             .perf_monitor = perf_monitor_mod.Monitor.init(allocator, io),
-            .perf_store = perf_store_mod.Store.init(allocator, io, perf_store_mod.default_dir),
+            .perf_store = perf_store,
             .scheduler = scheduler,
+            .ui_settings = ui_settings,
             .native_tasks = native_registry_mod.NativeRegistry.init(allocator),
             .capabilities = ext_registry.CapabilityRegistry.init(allocator),
             .event_kinds = ext_registry.EventRegistry.init(allocator),
@@ -324,6 +338,10 @@ pub const Engine = struct {
     /// 注册攻略/策略库校验重载回调。
     pub fn setStrategyLoader(self: *Engine, f: task_registry.StrategyLoaderFn) void {
         self.strategy_loader = f;
+    }
+
+    pub fn setTemplatesReloadHook(self: *Engine, f: *const fn (std.Io) void) void {
+        self.templates_reload_hook = f;
     }
 
     fn nativeRunAdapter(ptr: *anyopaque, ctx: *context_mod.Context, task_id: []const u8, args_json: []const u8) bool {
@@ -452,9 +470,12 @@ pub const Engine = struct {
     /// 释放引擎持有的设备与字符串（进程级单例可不调，测试须调）。
     pub fn deinit(self: *Engine) void {
         _ = self.shutting_down.store(true, .release);
+        self.wakePreviewLoop();
         self.stopScheduler();
         self.stopTask();
+        self.stopIdlePreviewThread();
         self.scheduler.deinit();
+        self.ui_settings.deinit();
         self.perf_monitor.deinit();
         self.perf_store.deinit();
         self.shutdownPreview();
@@ -571,6 +592,123 @@ pub const Engine = struct {
         self.preview_wait_mutex.lockUncancelable(self.io);
         self.preview_wait_cond.broadcast(self.io);
         self.preview_wait_mutex.unlock(self.io);
+    }
+
+    /// 确保空闲实时画面抓帧线程已启动（线程常驻至引擎退出；无观看者时只休眠不抓帧）。
+    fn ensureIdlePreviewThread(self: *Engine) void {
+        if (self.shutting_down.load(.acquire)) return;
+        if (self.frame_consumers.load(.acquire) == 0) return;
+        self.preview_idle_mutex.lockUncancelable(self.io);
+        if (self.preview_idle_thread != null) {
+            self.preview_idle_mutex.unlock(self.io);
+            return;
+        }
+        const th = std.Thread.spawn(worker_spawn, idlePreviewLoop, .{self}) catch {
+            self.preview_idle_mutex.unlock(self.io);
+            return;
+        };
+        self.preview_idle_thread = th;
+        self.preview_idle_mutex.unlock(self.io);
+    }
+
+    fn stopIdlePreviewThread(self: *Engine) void {
+        self.wakePreviewLoop();
+        self.preview_idle_mutex.lockUncancelable(self.io);
+        const th = self.preview_idle_thread;
+        self.preview_idle_thread = null;
+        self.preview_idle_mutex.unlock(self.io);
+        if (th) |t| t.join();
+    }
+
+    fn waitIdlePreview(self: *Engine, timeout_ms: u64) void {
+        if (timeout_ms == 0) return;
+        const capped = @min(timeout_ms, 1000);
+        self.preview_wait_mutex.lockUncancelable(self.io);
+        const timeout: std.Io.Timeout = .{ .duration = .{ .raw = .fromMilliseconds(@intCast(capped)), .clock = .awake } };
+        self.preview_wait_cond.waitTimeout(self.io, &self.preview_wait_mutex, timeout) catch {};
+        self.preview_wait_mutex.unlock(self.io);
+    }
+
+    /// 空闲（无任务运行）时按预览间隔自主抓帧并发布 frame 事件，供监控视图订阅驱动取帧。
+    /// 每次抓帧先抢占 bg_running，与连接切换/任务启动/后台探测串行；退订后只休眠不抓帧。
+    fn idlePreviewLoop(self: *Engine) void {
+        var had_activity = false;
+        defer self.releaseCaptureBuffers(false);
+        while (!self.shutting_down.load(.acquire)) {
+            const active = self.frame_consumers.load(.acquire) > 0 and
+                !self.bg_blocked.load(.acquire) and
+                !self.isTaskRunning() and
+                self.isConnected();
+            if (!active) {
+                if (had_activity) {
+                    had_activity = false;
+                    self.releaseCaptureBuffers(false);
+                }
+                self.waitIdlePreview(250);
+                continue;
+            }
+            const due = self.previewDueInMs();
+            if (due > 0) {
+                self.waitIdlePreview(@intCast(due));
+                continue;
+            }
+            if (!self.tryStartBackground()) {
+                self.waitIdlePreview(100);
+                continue;
+            }
+            if (self.frame_consumers.load(.acquire) == 0 or
+                self.shutting_down.load(.acquire) or
+                !self.isConnected())
+            {
+                self.endBackground();
+                continue;
+            }
+            var seq: u64 = 0;
+            const captured = self.captureLocked(&seq);
+            self.endBackground();
+            if (captured) |jpg| {
+                self.allocator.free(jpg);
+                self.last_task_frame_ms.store(self.previewNowMs(), .monotonic);
+                had_activity = true;
+                if (self.frame_consumers.load(.acquire) > 0 and !self.shutting_down.load(.acquire)) {
+                    self.publishFrame(seq);
+                }
+            } else |_| {
+                // 失败后短暂节流重试，避免设备暂时不可用时忙等；退订/停止会唤醒检查。
+                const interval: i64 = @intCast(self.preview_interval_ms.load(.monotonic));
+                const wait_ms: i64 = @min(interval, 1000);
+                self.last_task_frame_ms.store(self.previewNowMs() - interval + wait_ms, .monotonic);
+                self.waitIdlePreview(@intCast(wait_ms));
+            }
+        }
+    }
+
+    /// 释放预览抓帧复用缓冲；trim_device 仅在无任务/无后台并发时（退出或空闲）调用。
+    fn releaseCaptureBuffers(self: *Engine, trim_device: bool) void {
+        self.capture_mutex.lockUncancelable(self.io);
+        self.capture_buf.deinit(self.allocator);
+        self.capture_buf = .{ .width = 0, .height = 0, .pix = &.{} };
+        self.capture_fit_buf.deinit(self.allocator);
+        self.capture_fit_buf = .{ .width = 0, .height = 0, .pix = &.{} };
+        if (trim_device) {
+            const dev_opt = blk: {
+                self.mutex.lockUncancelable(self.io);
+                defer self.mutex.unlock(self.io);
+                break :blk self.device_obj;
+            };
+            if (dev_opt) |d| d.trimBuffers();
+        }
+        self.capture_mutex.unlock(self.io);
+        if (trim_device) opencv_shim.trimThreadScratch();
+    }
+
+    fn publishLatestFrame(self: *Engine) void {
+        const seq = blk: {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            break :blk if (self.latest_jpeg.len > 0 and self.frame_seq > 0) self.frame_seq else 0;
+        };
+        if (seq > 0 and self.frame_consumers.load(.acquire) > 0) self.publishFrame(seq);
     }
 
     fn schedulerLoop(self: *Engine) void {
@@ -1031,13 +1169,15 @@ pub const Engine = struct {
         self.commitPreviewFrame(jpg);
     }
 
-    /// 实时画面观看者订阅/退订；0→1 时重置到期时间，让首帧尽快到达。
+    /// 实时画面观看者订阅/退订；0→1 时重置到期时间并尽快出帧，1→0 时唤醒抓帧线程停止取帧。
     pub fn addFrameConsumer(self: *Engine) void {
         const prev = self.frame_consumers.fetchAdd(1, .monotonic);
         if (prev == 0) {
             self.last_task_frame_ms.store(0, .monotonic);
             self.wakePreviewLoop();
+            self.ensureIdlePreviewThread();
         }
+        self.publishLatestFrame();
     }
 
     pub fn removeFrameConsumer(self: *Engine) void {
@@ -1046,7 +1186,10 @@ pub const Engine = struct {
             if (self.frame_consumers.cmpxchgWeak(cur, cur - 1, .monotonic, .monotonic)) |actual| {
                 cur = actual;
             } else {
-                if (cur == 1) self.releaseIdlePreview();
+                if (cur == 1) {
+                    self.releaseIdlePreview();
+                    self.wakePreviewLoop();
+                }
                 return;
             }
         }
@@ -1084,6 +1227,16 @@ pub const Engine = struct {
         const running = self.running;
         self.mutex.unlock(self.io);
         return self.perf_monitor.snapshotJson(alloc, running, since, run_id, limit);
+    }
+
+    /// 读取便携式 UI 配置 JSON（文件缺失/损坏回退 {"version":1}；调用方 free）。
+    pub fn uiSettingsJson(self: *Engine, alloc: std.mem.Allocator) ![]u8 {
+        return self.ui_settings.readJson(alloc);
+    }
+
+    /// 保存便携式 UI 配置 JSON（校验对象 + 原子落盘）。
+    pub fn setUiSettingsJson(self: *Engine, body: []const u8) !void {
+        self.ui_settings.writeJson(body) catch |err| return err;
     }
 
     /// 设置监控历史落盘目录（host 用 -perf-dir 注入）。任务运行中调用不生效。
@@ -1594,6 +1747,26 @@ pub const Engine = struct {
         return null;
     }
 
+    /// 动态过滤版本：每次检查都读取订阅原子量，订阅切换后无需重启等待即可命中新事件。
+    fn eventAfterFilteredDynamicLocked(
+        self: *Engine,
+        cursor: u64,
+        alloc: std.mem.Allocator,
+        frames_enabled: *const std.atomic.Value(bool),
+        logs_enabled: *const std.atomic.Value(bool),
+    ) !?EventCopy {
+        for (self.events.items[self.events_head..]) |e| {
+            if (e.id <= cursor) continue;
+            if (std.mem.eql(u8, e.event, "frame")) {
+                if (!frames_enabled.load(.acquire)) continue;
+            } else if (std.mem.eql(u8, e.event, "log")) {
+                if (!logs_enabled.load(.acquire)) continue;
+            }
+            return .{ .id = e.id, .event = e.event, .data = try alloc.dupe(u8, e.data) };
+        }
+        return null;
+    }
+
     fn eventAfterLocked(self: *Engine, cursor: u64, alloc: std.mem.Allocator) !?EventCopy {
         return self.eventAfterFilteredLocked(cursor, alloc, true, true);
     }
@@ -1630,6 +1803,35 @@ pub const Engine = struct {
             if (try self.eventAfterFilteredLocked(cursor, alloc, want_frames, want_logs)) |ev| return ev;
         }
         return self.eventAfterFilteredLocked(cursor, alloc, want_frames, want_logs);
+    }
+
+    /// 同 waitEventAfterFiltered，但订阅开关由调用方原子量动态提供：
+    /// set_preview/set_log 切换后，等待中的线程被新事件唤醒即可按新状态放行。
+    pub fn waitEventAfterFilteredDynamic(
+        self: *Engine,
+        cursor: u64,
+        alloc: std.mem.Allocator,
+        timeout_ms: u64,
+        frames_enabled: *const std.atomic.Value(bool),
+        logs_enabled: *const std.atomic.Value(bool),
+    ) !?EventCopy {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (try self.eventAfterFilteredDynamicLocked(cursor, alloc, frames_enabled, logs_enabled)) |ev| return ev;
+        if (timeout_ms == 0) return null;
+        const deadline_ns = std.Io.Timestamp.now(self.io, .awake).toNanoseconds() + @as(i96, @intCast(timeout_ms)) * std.time.ns_per_ms;
+        while (true) {
+            const now_ns = std.Io.Timestamp.now(self.io, .awake).toNanoseconds();
+            if (now_ns >= deadline_ns) break;
+            const rem_ns: i96 = deadline_ns - now_ns;
+            const timeout: std.Io.Timeout = .{ .duration = .{ .raw = .fromNanoseconds(rem_ns), .clock = .awake } };
+            self.event_cond.waitTimeout(self.io, &self.mutex, timeout) catch |err| switch (err) {
+                error.Timeout => break,
+                else => return err,
+            };
+            if (try self.eventAfterFilteredDynamicLocked(cursor, alloc, frames_enabled, logs_enabled)) |ev| return ev;
+        }
+        return self.eventAfterFilteredDynamicLocked(cursor, alloc, frames_enabled, logs_enabled);
     }
 
     /// 无分配读取当前最新 frame seq（WS 发送前去重）。
@@ -1675,7 +1877,9 @@ pub const Engine = struct {
             return self.templates.fileCount();
         }
         self.mutex.unlock(self.io);
-        return self.templates.reload();
+        const count = try self.templates.reload();
+        if (self.templates_reload_hook) |hook| hook(self.io);
+        return count;
     }
 
     /// 校验并重载特殊关卡攻略库 JSON（支持自定义路径或由游戏加载器自动探测默认库）。
@@ -1842,7 +2046,10 @@ pub const Engine = struct {
             self.setLastErrorCopy("正在进行设备切换或任务启动，稍后再试");
             return error.DeviceUnavailable;
         }
-        errdefer _ = self.bg_blocked.store(false, .release);
+        errdefer {
+            _ = self.bg_blocked.store(false, .release);
+            self.wakePreviewLoop();
+        }
         self.waitBackgroundIdle();
         // 获取 bg_blocked 后再次校验 running，封住 connect 与 startTaskJson 的 TOCTOU 窗口。
         {
@@ -1976,7 +2183,8 @@ pub const Engine = struct {
         self.device_obj = dev_obj;
         self.device = serial;
         self.latest_jpeg = jpg;
-        self.latest_frame_ms = @intCast(@divTrunc(std.Io.Timestamp.now(self.io, .awake).toNanoseconds(), 1_000_000));
+        const now_ms: i64 = @intCast(@divTrunc(std.Io.Timestamp.now(self.io, .awake).toNanoseconds(), 1_000_000));
+        self.latest_frame_ms = now_ms;
         self.connected = true;
         self.stage = "已连接";
         self.frame_seq += 1;
@@ -1989,11 +2197,16 @@ pub const Engine = struct {
         if (old_jpeg.len > 0) self.allocator.free(old_jpeg);
         self.capture_mutex.unlock(self.io);
 
+        // 新设备 warmup 已产出最新帧：若监控正在观看，直接补发缓存并让空闲预览按新间隔续帧。
+        self.last_task_frame_ms.store(now_ms, .monotonic);
         _ = self.bg_blocked.store(false, .release);
         std.debug.print("[info] 已连接设备 {s} ({d}x{d})\n", .{ serial, img.width, img.height });
         if (self.lifecycle) |lc| {
             if (lc.on_connected) |f| f(lc.ptr);
         }
+        self.publishLatestFrame();
+        self.wakePreviewLoop();
+        self.ensureIdlePreviewThread();
     }
 
     // ------------------------------------------------------------ 任务循环
@@ -2111,7 +2324,10 @@ pub const Engine = struct {
             self.setLastErrorCopy("正在进行设备切换，稍后再启动任务");
             return error.DeviceUnavailable;
         }
-        errdefer _ = self.bg_blocked.store(false, .release);
+        errdefer {
+            _ = self.bg_blocked.store(false, .release);
+            self.wakePreviewLoop();
+        }
         self.waitBackgroundIdle();
         // 获取 bg_blocked 后重新校验 running 与 connected，防止双任务并发或设备被并发断开。
         {
@@ -2368,6 +2584,7 @@ pub const Engine = struct {
         // 运行中排队的模板重载在任务边界生效（此时任务 Context 已释放）。
         if (pending_reload) {
             if (self.templates.reload()) |n| {
+                if (self.templates_reload_hook) |hook| hook(self.io);
                 var tbuf: [96]u8 = undefined;
                 const m = std.fmt.bufPrint(&tbuf, "模板重载完成（任务边界生效，文件数 {d}）", .{n}) catch "模板重载完成";
                 self.publishLog("info", m);
@@ -2390,6 +2607,10 @@ pub const Engine = struct {
                 if (lc.on_task_finished) |f| f(lc.ptr);
             }
         }
+        // 任务结束后若监控仍可见，恢复空闲预览抓帧（立即抓一帧，不等上一轮节流）。
+        self.last_task_frame_ms.store(0, .monotonic);
+        self.ensureIdlePreviewThread();
+        self.wakePreviewLoop();
     }
 
     /// 骨架桩任务体：告警尚未实现后立即收尾（任务位已在注册表与 core 模块中定好）。

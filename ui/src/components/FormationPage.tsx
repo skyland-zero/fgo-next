@@ -1,8 +1,21 @@
 // 编队确认页：1..9 用户编队可编辑，10 为智能编队（只读）。
 // 所有操作提示统一走 Toast；编辑先存草稿，点击「保存编队」后生效。
 
-import { computed, createMotion, effect, Scroll, signal, Text, View, windowSize } from "nsh";
-import { Button, Dialog, Input } from "nsh/base";
+import {
+  Clipboard,
+  computed,
+  createMotion,
+  effect,
+  Picker,
+  Scroll,
+  signal,
+  Text,
+  View,
+  windowSize,
+} from "nsh";
+import { Button, Dialog, Input, Menu, MenuItem, MenuSeparator } from "nsh/base";
+import { FileDialog } from "nsh/desktop";
+import { writeFile } from "fs/promises";
 import {
   catalogImageUrl,
   fetchEquipCatalog,
@@ -36,16 +49,26 @@ import { ActionButton, SafeImage, StatusBadge } from "./ui";
 import { SlotCard } from "./FormationCard";
 import { FormationPicker, type PickerMode, type PickerTarget } from "./FormationPicker";
 import { FormationPresetModal, type ApplyPresetOptions } from "./FormationPresetModal";
+import {
+  FormationImportConfirmDialog,
+  FormationPasteImportDialog,
+  type PendingFormationImport,
+} from "./FormationImportExportDialog";
 import { MysticCodePicker } from "./MysticCodePicker";
 import {
   EMPTY_SLOT,
+  cloneFormation,
   cloneSlot,
   POSITION_LABELS,
   SMART_SLOT,
   defaultFormation,
   defaultFormations,
   errText,
+  exportAllFormationsJson,
+  exportSingleFormationJson,
   normalizeFormations,
+  parseImportedFormations,
+  sanitizeFileNamePart,
   sleep,
   validateFormations,
 } from "./formationShared";
@@ -76,6 +99,13 @@ export function FormationPage() {
   const presetsError = signal("");
   const presetModalOpen = signal(false);
   const mcPickerOpen = signal(false);
+  const ioMenuOpen = signal(false);
+  const ioPasteOpen = signal(false);
+  const ioPasteText = signal("");
+  const ioPasteError = signal("");
+  const ioPending = signal<PendingFormationImport | null>(null);
+  const ioTargetSlot = signal(1);
+  const ioSaveNow = signal(false);
   const catalogError = signal("");
   const catalogLoading = signal(false);
 
@@ -461,6 +491,192 @@ export function FormationPage() {
     if (options.saveNow) void handleSave();
   }
 
+  function buildExportPayload(scope: "current" | "all"): {
+    json: string;
+    fileName: string;
+    label: string;
+  } {
+    if (scope === "current") {
+      const f = currentFormation();
+      const label = f.slot === SMART_SLOT ? "智能编队" : `编队 ${f.slot}（${selectedFormationTitle()}）`;
+      const slug = sanitizeFileNamePart(f.name);
+      const fileName =
+        f.slot === SMART_SLOT
+          ? "neo-fgo-formation-smart.json"
+          : `neo-fgo-formation-${f.slot}${slug && slug !== `编队_${f.slot}` ? `-${slug}` : ""}.json`;
+      return { json: exportSingleFormationJson(f), fileName, label };
+    }
+    return {
+      json: exportAllFormationsJson(formations(), version()),
+      fileName: "neo-fgo-formations.json",
+      label: "全部编队",
+    };
+  }
+
+  async function copyFormationJson(scope: "current" | "all"): Promise<void> {
+    const { json, label } = buildExportPayload(scope);
+    try {
+      const res = await Clipboard.writeText(json);
+      if (res === "failed") {
+        pushToast("写入剪贴板失败，请重试", "error", { id: "formation-io" });
+        return;
+      }
+      const suffix = dirty() ? "（含未保存草稿）" : "";
+      appendLog("info", `已复制${label} JSON 到剪贴板${suffix}`);
+      pushToast(`已复制${label} JSON${suffix}`, "ok", { id: "formation-io" });
+    } catch (e) {
+      pushToast(`复制失败：${errText(e)}`, "error", { id: "formation-io" });
+    }
+  }
+
+  async function exportFormationToFile(scope: "current" | "all"): Promise<void> {
+    const { json, fileName, label } = buildExportPayload(scope);
+    try {
+      const targetPath = await FileDialog.saveFile({
+        title: `导出${label}`,
+        fileName,
+        filters: [{ name: "JSON 文件", extensions: ["json"] }],
+      });
+      if (!targetPath) return;
+      await writeFile(targetPath, json);
+      appendLog("info", `已导出${label}至 ${targetPath}`);
+      pushToast(`已导出${label}：${fileName}`, "ok", { id: "formation-io" });
+    } catch (e) {
+      appendLog("error", `导出${label}失败：${errText(e)}`);
+      pushToast(`导出文件失败：${errText(e)}（可先使用「复制 JSON」）`, "error", {
+        id: "formation-io",
+      });
+    }
+  }
+
+  function openImportPreview(sourceLabel: string, raw: string): string | null {
+    const res = parseImportedFormations(raw);
+    if ("error" in res) return res.error;
+    if (res.kind === "single") {
+      const cur = selectedSlot();
+      const hinted = res.formation.slot;
+      const defaultTarget =
+        cur >= 1 && cur < SMART_SLOT
+          ? cur
+          : hinted >= 1 && hinted < SMART_SLOT
+            ? hinted
+            : 1;
+      ioTargetSlot.set(defaultTarget);
+    } else if (res.includedSlots.length === 0) {
+      return "JSON 中仅包含只读的第 10 栏（智能编队），没有可导入的编队栏位";
+    }
+    ioSaveNow.set(false);
+    ioPending.set({ sourceLabel, parsed: res });
+    return null;
+  }
+
+  async function importFromClipboard(): Promise<void> {
+    if (busy() || loading()) return;
+    try {
+      const text = await Clipboard.readText();
+      if (!text.trim()) {
+        pushToast("剪贴板为空，请先复制编队 JSON", "warn", { id: "formation-io" });
+        return;
+      }
+      const err = openImportPreview("剪贴板", text);
+      if (err) {
+        pushToast(`导入解析失败：${err}`, "error", { id: "formation-io" });
+      }
+    } catch (e) {
+      pushToast(`读取剪贴板失败：${errText(e)}`, "error", { id: "formation-io" });
+    }
+  }
+
+  async function importFromFile(): Promise<void> {
+    if (busy() || loading()) return;
+    try {
+      const files = await Picker.pickFiles({
+        multiple: false,
+        maxSize: 2 * 1024 * 1024,
+        filters: [{ name: "JSON 文件", extensions: ["json"] }],
+      });
+      if (files.length === 0) return;
+      const picked = files[0];
+      if (picked.status === "tooLarge" || !picked.file) {
+        pushToast("所选文件过大或无法读取内容（上限 2 MB）", "error", { id: "formation-io" });
+        return;
+      }
+      const text = await picked.file.text();
+      const err = openImportPreview(picked.name || "JSON 文件", text);
+      if (err) {
+        pushToast(`导入「${picked.name}」失败：${err}`, "error", { id: "formation-io" });
+      }
+    } catch (e) {
+      pushToast(`选择文件失败：${errText(e)}`, "error", { id: "formation-io" });
+    }
+  }
+
+  async function fillPasteFromClipboard(): Promise<void> {
+    try {
+      const text = await Clipboard.readText();
+      if (!text.trim()) {
+        ioPasteError.set("剪贴板中没有文本内容");
+        return;
+      }
+      ioPasteText.set(text);
+      ioPasteError.set("");
+    } catch (e) {
+      ioPasteError.set(`读取剪贴板失败：${errText(e)}`);
+    }
+  }
+
+  function parsePasteJson(): void {
+    const err = openImportPreview("粘贴文本", ioPasteText());
+    if (err) {
+      ioPasteError.set(err);
+      return;
+    }
+    ioPasteError.set("");
+    ioPasteOpen.set(false);
+  }
+
+  function confirmImportedFormations(): void {
+    const pending = ioPending();
+    if (!pending || busy()) return;
+    const saveAfter = ioSaveNow();
+    let msg = "";
+    if (pending.parsed.kind === "single") {
+      const target = ioTargetSlot();
+      if (target < 1 || target >= SMART_SLOT) return;
+      const next = cloneFormation({ ...pending.parsed.formation, slot: target });
+      formations.update((list) =>
+        list.map((f) => (f.slot === target ? next : f)),
+      );
+      selectedSlot.set(target);
+      msg = `已从「${pending.sourceLabel}」导入「${next.name}」到编队 ${target}`;
+    } else {
+      const replaceSet = new Set(pending.parsed.includedSlots);
+      const bySlot = new Map<number, Formation>();
+      for (const f of pending.parsed.formations) {
+        if (replaceSet.has(f.slot) && f.slot >= 1 && f.slot < SMART_SLOT) {
+          bySlot.set(f.slot, cloneFormation(f));
+        }
+      }
+      formations.update((list) =>
+        list.map((f) => {
+          if (f.slot === SMART_SLOT) return f;
+          return bySlot.get(f.slot) ?? f;
+        }),
+      );
+      const firstSlot = pending.parsed.includedSlots[0];
+      if (selectedSlot() === SMART_SLOT && firstSlot >= 1 && firstSlot < SMART_SLOT) {
+        selectedSlot.set(firstSlot);
+      }
+      msg = `已从「${pending.sourceLabel}」导入 ${pending.parsed.includedSlots.length} 栏编队`;
+    }
+    ioPending.set(null);
+    appendLog("info", `${msg}${saveAfter ? "，正在保存…" : "（草稿）"}`);
+    pushToast(`${msg}${saveAfter ? "，正在保存…" : "（草稿）"}`, saveAfter ? "info" : "ok", {
+      id: "formation-io",
+    });
+    if (saveAfter) void handleSave();
+  }
+
   const renderSlot = (i: number) => (
     <SlotCard
       index={i}
@@ -588,6 +804,105 @@ export function FormationPage() {
                   if (!busy() && !loading()) importConfirmOpen.set(true);
                 }}
               />
+              <Menu
+                open={ioMenuOpen()}
+                presentation="popover"
+                placement="bottom"
+                align="end"
+                offset={4}
+                onOpenChange={(e) => {
+                  if (e.open && loading()) return;
+                  ioMenuOpen.set(e.open);
+                }}
+                popupClass="bg-popover border border-border rounded-[8px] shadow-lg p-1 min-w-[188px] origin-top-right transition-all duration-100 ease-out"
+                popupStartingClass="opacity-0 scale-95"
+                popupEndingClass="opacity-0 scale-95 transition-all duration-100"
+                trigger={
+                  <View
+                    testID="formation-io-menu-btn"
+                    accessibilityLabel="编队导入与导出菜单"
+                    class={`h-[24px] px-2 rounded-[6px] flex-row items-center gap-1 bg-white/85 border border-[#DCE1E8] hover:bg-white active:bg-[#F1F4F8] dark:bg-white/[0.08] dark:border-white/[0.12] dark:hover:bg-white/[0.14] transition-all duration-150 ease-out focus-visible:outline-2 focus-visible:outline-ring ${
+                      loading() ? "opacity-40" : ""
+                    }`}
+                  >
+                    <Text class="text-[12px] leading-[16px] font-normal text-foreground">
+                      导入/导出
+                    </Text>
+                    <Text class="text-[10px] leading-[14px] text-muted-foreground">▾</Text>
+                  </View>
+                }
+              >
+                <MenuItem
+                  testID="formation-export-current-copy"
+                  class="px-2.5 py-1.5 rounded-[5px] transition-colors duration-100 hover:bg-secondary focus:bg-secondary"
+                  onSelect={() => void copyFormationJson("current")}
+                >
+                  <Text class="text-[13px] leading-[18px] text-popover-foreground">
+                    复制当前编队 JSON
+                  </Text>
+                </MenuItem>
+                <MenuItem
+                  testID="formation-export-all-copy"
+                  class="px-2.5 py-1.5 rounded-[5px] transition-colors duration-100 hover:bg-secondary focus:bg-secondary"
+                  onSelect={() => void copyFormationJson("all")}
+                >
+                  <Text class="text-[13px] leading-[18px] text-popover-foreground">
+                    复制全部编队 JSON
+                  </Text>
+                </MenuItem>
+                <MenuItem
+                  testID="formation-export-current-file"
+                  class="px-2.5 py-1.5 rounded-[5px] transition-colors duration-100 hover:bg-secondary focus:bg-secondary"
+                  onSelect={() => void exportFormationToFile("current")}
+                >
+                  <Text class="text-[13px] leading-[18px] text-popover-foreground">
+                    导出当前编队为文件…
+                  </Text>
+                </MenuItem>
+                <MenuItem
+                  testID="formation-export-all-file"
+                  class="px-2.5 py-1.5 rounded-[5px] transition-colors duration-100 hover:bg-secondary focus:bg-secondary"
+                  onSelect={() => void exportFormationToFile("all")}
+                >
+                  <Text class="text-[13px] leading-[18px] text-popover-foreground">
+                    导出全部编队为文件…
+                  </Text>
+                </MenuItem>
+                <MenuSeparator class="my-1 h-[1px] bg-border" />
+                <MenuItem
+                  testID="formation-import-clipboard"
+                  disabled={busy() || loading()}
+                  class="px-2.5 py-1.5 rounded-[5px] transition-colors duration-100 hover:bg-secondary focus:bg-secondary disabled:opacity-40"
+                  onSelect={() => void importFromClipboard()}
+                >
+                  <Text class="text-[13px] leading-[18px] text-popover-foreground">
+                    从剪贴板导入
+                  </Text>
+                </MenuItem>
+                <MenuItem
+                  testID="formation-import-file"
+                  disabled={busy() || loading()}
+                  class="px-2.5 py-1.5 rounded-[5px] transition-colors duration-100 hover:bg-secondary focus:bg-secondary disabled:opacity-40"
+                  onSelect={() => void importFromFile()}
+                >
+                  <Text class="text-[13px] leading-[18px] text-popover-foreground">
+                    从 JSON 文件导入…
+                  </Text>
+                </MenuItem>
+                <MenuItem
+                  testID="formation-import-paste"
+                  disabled={busy() || loading()}
+                  class="px-2.5 py-1.5 rounded-[5px] transition-colors duration-100 hover:bg-secondary focus:bg-secondary disabled:opacity-40"
+                  onSelect={() => {
+                    ioPasteError.set("");
+                    ioPasteOpen.set(true);
+                  }}
+                >
+                  <Text class="text-[13px] leading-[18px] text-popover-foreground">
+                    粘贴 JSON 导入…
+                  </Text>
+                </MenuItem>
+              </Menu>
             </View>
           </View>
 
@@ -973,6 +1288,35 @@ export function FormationPage() {
           </View>
         </View>
       </Dialog>
+
+      <FormationPasteImportDialog
+        open={() => ioPasteOpen()}
+        text={() => ioPasteText()}
+        error={() => ioPasteError()}
+        onChangeText={(v) => {
+          ioPasteText.set(v);
+          if (ioPasteError()) ioPasteError.set("");
+        }}
+        onFillFromClipboard={() => void fillPasteFromClipboard()}
+        onParse={parsePasteJson}
+        onClose={() => ioPasteOpen.set(false)}
+      />
+
+      <FormationImportConfirmDialog
+        pending={() => ioPending()}
+        targetSlot={() => ioTargetSlot()}
+        saveNow={() => ioSaveNow()}
+        dirty={() => dirty()}
+        formations={() => formations()}
+        baseUrl={() => backendBaseUrl()}
+        servantMap={() => servantMap()}
+        equipMap={() => equipMap()}
+        mysticCodeMap={() => mysticCodeMap()}
+        onChangeTargetSlot={(s) => ioTargetSlot.set(s)}
+        onChangeSaveNow={(v) => ioSaveNow.set(v)}
+        onConfirm={confirmImportedFormations}
+        onClose={() => ioPending.set(null)}
+      />
     </View>
   );
 }

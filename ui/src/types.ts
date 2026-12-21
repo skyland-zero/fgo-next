@@ -5,6 +5,30 @@ export interface VersionInfo {
   impl: string;
   protocol: number;
   version: string;
+  /** 安装目录 version.json 中的构建号（0 表示未知/开发态）。 */
+  build?: number;
+}
+
+export interface UpdateProgress {
+  received: number;
+  total: number;
+}
+
+export interface UpdateStatus {
+  installed: boolean;
+  can_update: boolean;
+  current_version: string;
+  current_build: number;
+  /** idle | checking | up_to_date | available | downloading | ready | applying | error */
+  state: string;
+  version: string;
+  notes: string;
+  is_delta: boolean;
+  progress: UpdateProgress;
+  error: string;
+  last_update_ok: boolean;
+  last_update_version: string;
+  last_update_error: string;
 }
 
 export interface GameState {
@@ -262,6 +286,17 @@ export interface NotifyStatus {
   configured: boolean;
   channels: NotifyChannelConfig[];
   last_error: string;
+}
+
+/** 便携式 UI 设置（GET/PUT /api/ui-settings，落盘 <安装目录>\ui_settings.json）。 */
+export interface UiSettings {
+  version: number;
+  prefs?: Record<string, unknown>;
+  task_opts?: Record<string, Record<string, string>>;
+  profile?: Record<string, unknown>;
+  notify_draft?: NotifyConfig;
+  recent_quests?: unknown[];
+  [key: string]: unknown;
 }
 
 export interface NotifyRegisterBegin {

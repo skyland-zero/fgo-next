@@ -23,7 +23,7 @@ automation-server / automation-mcp（games/fgo/host/，薄组合根）
   （capability）、事件 kind、状态 provider、上下文/生命周期回调与预载声明。
 - 协议 v2：`GET /api/game` 返回能力与事件目录；`GET /api/status` 输出核心字段 +
   `game:{id,state}`；UI WS 通过通用 `invoke` 调用命名能力（如 `probe_ap`）。
-- 数据目录：`%LOCALAPPDATA%\automation\`（清单 `legacyDataDirs` 支持一次性迁移旧配置）。
+- 数据目录：安装目录（exe 同目录，便携式）；旧的 `%LOCALAPPDATA%\automation\`、清单 `legacyDataDirs` 与旧 CWD 库存文件支持一次性 copy-if-missing 迁移。
 
 ## 端口（已定版）
 
@@ -51,11 +51,19 @@ zig build run -- -addr 127.0.0.1:60715 -game games/fgo
 nsh run ui
 ```
 
+一键在当前终端启动前后端（不弹新窗口；后端后台隐藏运行、前端在当前终端运行，退出前端会停掉本次启动的后端；后端已运行会自动复用；`-FrontendOnly` / `-BackendOnly` 可只启动一端，`-Build` 先编后端）：
+
+```powershell
+pwsh -NoProfile -File start.ps1
+```
+
 一条龙冒烟：
 
 ```powershell
 pwsh -File dev/smoke.ps1
 ```
+
+Windows 安装包与应用内更新：发布打包用 `pwsh -NoProfile -File dev/package_release.ps1`（生成全量/增量包、安装器与签名清单），安装布局、签名、更新/回滚与卸载机制见 [docs/release.md](docs/release.md)。
 
 ## 通信协议摘要（v2，全文见 docs/architecture.md 与 docs/mcp.md）
 

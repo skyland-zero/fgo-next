@@ -25,14 +25,14 @@ zig-out\bin\automation-mcp.exe `
 | 参数 | 默认 | 说明 |
 |---|---|---|
 | `-adb <path>` | `adb` | adb 可执行文件 |
-| `-game <dir>` | `games/fgo` | 游戏包目录（读取 game.json 的 templates/flows/ocr 等） |
+| `-game <dir>` | `<安装目录>/games/fgo`（开发回退仓库根） | 游戏包目录（读取 game.json 的 templates/flows/ocr 等） |
 | `-templates <dir>` | 由 game pack 决定 | 模板主目录（显式覆盖） |
 | `-templates-fallback <dir>` | 空 | 模板回退目录 |
 | `-ocr <dir>` | 由 game pack 决定 | OCR 模型目录（显式覆盖） |
 | `-flows <dir>` | 由 game pack 决定 | TS/JS 流程目录（显式覆盖） |
-| `-screenshot-dir <dir>` | `debug/mcp` | 截图落盘目录 |
+| `-screenshot-dir <dir>` | `<安装目录>\debug\mcp` | 截图落盘目录 |
 | `-device <serial>` | 空 | 启动后自动连接（也可后续调 `connect_device`） |
-| `-log-file <file>` | `logs/automation-mcp.log` | 日志文件路径 |
+| `-log-file <file>` | `<安装目录>\logs\automation-mcp.log` | 日志文件路径 |
 
 **stdout 只输出协议帧**；所有诊断/日志走 stderr，不会污染 MCP 通道。
 
@@ -49,7 +49,7 @@ OpenCode（`opencode.json`）：
   "mcp": {
     "automation": {
       "type": "local",
-      "command": ["D:\\Coding\\automation\\zig-out\\bin\\automation-mcp.exe",
+      "command": ["<安装目录>\\automation-mcp.exe",
                   "-game", "games/fgo"],
       "enabled": true
     }
@@ -58,7 +58,7 @@ OpenCode（`opencode.json`）：
 ```
 
 其它 MCP 客户端（Cursor / Claude Desktop 等）格式相同：command 指向 `automation-mcp.exe`，
-参数按上面传；工作目录设为仓库根，`games/fgo` 等相对路径才有效。仓库内也放了
+参数按上面传；便携安装目录下默认资源路径按 exe 目录解析，开发环境回退仓库根。仓库内也放了
 一份可直接复制的 `dev/mcp-config.json`。
 
 ## 工具清单
@@ -72,11 +72,11 @@ OpenCode（`opencode.json`）：
 | `list_skills` | — | 列出项目调试/规范技能（docs 与 `.agents/skills`） |
 | `get_skill` | `skill_id` | 读取技能完整内容（也有 MCP resources `automation://skills/<id>`） |
 | `list_tasks` | — | 任务注册表（id/名称/选项） |
-| `get_formations` | — | 读取后端编队配置（`%LOCALAPPDATA%\automation\formations.json`，同 `GET /api/formations`；只读，不连设备） |
+| `get_formations` | — | 读取后端编队配置（`<安装目录>\formations.json`，同 `GET /api/formations`；只读，不连设备） |
 | `set_formation` | `slot`（1-9），`slots`（按第 1/2/4/5/6 号位顺序最多 5 个 `{servant_id, equip_id}`），可选 `name` | 修改本地保存编队 1-9（第 3 号位自动固定为助战空位；**10 保留给智能/自动编队，不允许修改**）；只写 `formations.json`，不动游戏内编队；指定编队战斗时任务会按它应用到游戏 |
 | `start_task` | `task_id`，可选 `interval_ms`/`times`/`quest`/`chapter`/`preset`/`steps`/`config`/`paid_story`/`battle_times`/`timeout_ms`/`output`/`pkg`/`formation_mode`/`formation_id`/`formation_fallback_auto`/`formation_fallback_builtin`（编队默认 smart + 回退编队 1 + 关闭自动/内置回退），幕间另可传 `max_challenges`/`skip_story`/`auto_handle_restrictions`，礼物盒另可传 `mode`/`max_stack`/`max_select`/`star3`/`star4`/`star5`/`scrolls_per_batch`/`max_batches`，`flow:lottery` 另可传 `mode`/`max_taps`/`max_rounds`（仅活动奖池；搓丸子见 `flow:craft_essence` 骨架），从者库另可传 `max_pages`/`scope`/`equip_filter`（`output` 指定输出 JSON），强化类另可传 `servant_id`/`target_level`/`max_upgrades`/`unlock_skills`，羁绊补齐另可传 `replace_existing`/`max_fills`（`output` 指定本地库存 JSON） | 启动任务，语义同 `POST /api/tasks/start`；立即返回 `run_id` 与本次运行产物路径 |
 | `stop_task` | 可选 `run_id` | 带 `run_id` 时异步请求取消并立即返回 `stopping`（用 `run_status` 等终态）；不带则同步停止当前任务 |
-| `scheduler_list` | — | 列出引擎级定时排程（`%LOCALAPPDATA%\automation\scheduler.json`，同 `GET /api/scheduler`） |
+| `scheduler_list` | — | 列出引擎级定时排程（`<安装目录>\scheduler.json`，同 `GET /api/scheduler`） |
 | `scheduler_upsert` | `task_id`，可选 `id`/`name`/`opts`/`opts_json`/`enabled`/`kind`(`interval`/`daily`)/`every_minutes`/`times`(`HH:MM,HH:MM`)/`utc_offset_minutes`(默认 480) | 新增/更新定时计划任务；`kind=daily` 的 `times` 非法会报错 |
 | `scheduler_delete` | `id` | 删除计划任务 |
 | `scheduler_set_enabled` | `id`、`enabled` | 启用/停用；重新启用从当前时间重算下次执行时刻 |
@@ -113,9 +113,9 @@ OpenCode（`opencode.json`）：
   "task_id": "farm",
   "task_name": "自动刷本",
   "state": "running",
-  "artifact_directory": "debug/mcp/runs/6",
-  "run_log_path": "debug/mcp/runs/6/run.log",
-  "status_path": "debug/mcp/runs/6/status.json"
+  "artifact_directory": "<安装目录>\\debug\\mcp\\runs\\6",
+  "run_log_path": "<安装目录>\\debug\\mcp\\runs\\6\\run.log",
+  "status_path": "<安装目录>\\debug\\mcp\\runs\\6\\status.json"
 }
 ```
 

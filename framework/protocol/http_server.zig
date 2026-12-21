@@ -10,6 +10,7 @@ const api = @import("api.zig");
 const engine_mod = @import("../engine/engine.zig");
 const sse = @import("sse.zig");
 const notify_mod = @import("../notify/notify.zig");
+const updater_mod = @import("../updater/service.zig");
 const ui_ws = @import("ui_ws.zig");
 const http_extension = @import("http_extension.zig");
 
@@ -17,6 +18,7 @@ pub const Config = struct {
     engine: *engine_mod.Engine,
     token: []const u8 = "",
     notify: ?*notify_mod.Hub = null,
+    updater: ?*updater_mod.Service = null,
     /// 游戏包 HTTP 路由扩展（如编队/图鉴 API）。
     extensions: []const http_extension.Extension = &.{},
 };
@@ -28,7 +30,7 @@ pub const ConnectionContext = struct {
 };
 
 const version_body =
-    "{\"impl\":\"zig\",\"protocol\":2,\"version\":\"0.1.0\"}\n";
+    "{\"impl\":\"zig\",\"protocol\":3,\"version\":\"0.1.0\",\"build\":0}\n";
 
 pub const max_request_body_bytes: usize = 1 << 20;
 
@@ -101,7 +103,7 @@ fn jsonResponse(req: *std.http.Server.Request, status: std.http.Status, body: []
             .{ .name = "content-type", .value = "application/json" },
             .{ .name = "access-control-allow-origin", .value = orig },
             .{ .name = "access-control-allow-headers", .value = "X-Api-Token, Content-Type" },
-            .{ .name = "access-control-allow-methods", .value = "GET, POST, OPTIONS" },
+            .{ .name = "access-control-allow-methods", .value = "GET, POST, PUT, OPTIONS" },
             .{ .name = "vary", .value = "Origin" },
         };
         req.respond(body, .{ .status = status, .keep_alive = keep_alive, .extra_headers = &headers }) catch {};
@@ -394,6 +396,7 @@ fn dispatchExtensions(
                 .alloc = alloc,
                 .io = ctx.io,
                 .engine = ctx.cfg.engine,
+                .updater = ctx.cfg.updater,
             };
             const request = http_extension.Request{
                 .method = method,
@@ -506,7 +509,20 @@ fn handleRequest(
     }
 
     if (method == .GET and std.mem.eql(u8, path, api.version_route)) {
-        jsonResponse(req, .ok, version_body, keep_alive);
+        var vinfo = api.VersionInfo{};
+        if (ctx.cfg.updater) |svc| {
+            const snap = svc.versionSnapshot();
+            if (snap.installed) {
+                vinfo.version = snap.version;
+                vinfo.build = snap.build;
+            }
+        }
+        const body = std.json.Stringify.valueAlloc(alloc, vinfo, .{}) catch {
+            jsonResponse(req, .ok, version_body, keep_alive);
+            return keep_alive;
+        };
+        defer alloc.free(body);
+        jsonResponse(req, .ok, body, keep_alive);
     } else if (method == .GET and std.mem.eql(u8, path, api.game_route)) {
         const body = ctx.cfg.engine.gameJson(alloc) catch {
             respondError(req, alloc, .internal_server_error, "game unavailable", keep_alive);
@@ -617,6 +633,31 @@ fn handleRequest(
         }) catch return false;
         sse.handle(ctx.cfg.engine, &body_writer, last_event_id, sse_frames) catch {};
         return false;
+    } else if (method == .GET and std.mem.eql(u8, path, api.ui_settings_route)) {
+        const body = ctx.cfg.engine.uiSettingsJson(alloc) catch {
+            respondError(req, alloc, .internal_server_error, "UI 配置读取失败", keep_alive);
+            return keep_alive;
+        };
+        defer alloc.free(body);
+        jsonResponse(req, .ok, body, keep_alive);
+    } else if (method == .PUT and std.mem.eql(u8, path, api.ui_settings_route)) {
+        const body = readRequestBody(req, alloc) catch |err| {
+            const st: std.http.Status = if (err == error.PayloadTooLarge) .payload_too_large else .bad_request;
+            respondError(req, alloc, st, if (err == error.PayloadTooLarge) "请求体过大" else "请求体读取失败", false);
+            return false;
+        };
+        defer alloc.free(body);
+        ctx.cfg.engine.setUiSettingsJson(body) catch |err| {
+            if (err == error.UiSettingsTooLarge) {
+                respondError(req, alloc, .payload_too_large, "UI 配置过大", keep_alive);
+            } else if (err == error.InvalidUiSettings) {
+                respondError(req, alloc, .bad_request, "UI 配置必须是 JSON 对象", keep_alive);
+            } else {
+                respondError(req, alloc, .internal_server_error, "UI 配置保存失败", keep_alive);
+            }
+            return keep_alive;
+        };
+        jsonResponse(req, .ok, "{\"ok\":true}\n", keep_alive);
     } else if (method == .GET and std.mem.eql(u8, path, api.scheduler_route)) {
         const body = ctx.cfg.engine.schedulerJson(alloc) catch {
             respondError(req, alloc, .internal_server_error, "排程状态读取失败", keep_alive);
@@ -930,6 +971,7 @@ fn isKnownCoreRoute(path: []const u8) bool {
         std.mem.eql(u8, path, api.connect_route) or
         std.mem.eql(u8, path, api.task_start_route) or
         std.mem.eql(u8, path, api.task_stop_route) or
+        std.mem.eql(u8, path, api.ui_settings_route) or
         std.mem.eql(u8, path, api.scheduler_route) or
         std.mem.eql(u8, path, api.scheduler_job_route) or
         std.mem.eql(u8, path, api.scheduler_delete_route) or

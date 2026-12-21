@@ -279,7 +279,7 @@ Zig 侧在 `framework/protocol/api.zig` 定义镜像 DTO（或在 Engine 中直�
 - **崩溃安全**：按行追加，强杀最多丢最后一行；meta 在采样线程退出前写，出现即代表样本完整。
 - **保留**：每次收尾清理超过 `keep_runs=30` 个的最旧 run（按 meta 修改时间）。
 - **历史读取**：REST `GET /api/perf/runs`（列表）、`GET /api/perf/history?run_id=&since=&limit=`，MCP `perf_runs`/`perf_history`；只读已完成的 run，不接触当前正在写的文件。
-- **关停开关**：`-no-perf-monitor` 或环境变量 `AUTOMATION_PERF_MONITOR=0` → 不建采样线程、不落盘，任务行为与无监控一致。目录可用 `-perf-dir` 覆盖（默认 `logs/perf`）。
+- **关停开关**：`-no-perf-monitor` 或环境变量 `AUTOMATION_PERF_MONITOR=0` → 不建采样线程、不落盘，任务行为与无监控一致。目录可用 `-perf-dir` 覆盖（默认 `<安装目录>/logs/perf`）。
 
 ### 11.4 前端「性能」页（2026-12-21 已接入）
 - **组件与图表**：新增 `ui/src/components/PerfPage.tsx`，直接采用 `nsh/base/plot`（`Plot` / `Area` / `Line` / `Grid` / `PlotAxis`）绘制 2×2 核心指标曲线（CPU 全核心%、工作集内存、取帧拆分、OCR），折叠区展示扩展诊断指标与通用回合阶段拆解。

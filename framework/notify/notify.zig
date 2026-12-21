@@ -6,7 +6,7 @@
 //!   - publish() 把消息拷入有界队列，工作线程逐条投递给所有 enabled 渠道；
 //!     任一渠道失败只记 last_error，不影响其它渠道（配置多个类型时全部推送）；
 //!   - 渠道自己按 notify_events / progress_cooldown_s 过滤，Hub 不做业务判断；
-//!   - 配置落盘在 %LOCALAPPDATA%\automation\notify.json，Secret 只在后端保存，
+//!   - 配置落盘在 <安装目录>\notify.json，Secret 只在后端保存，
 //!     GET /api/notify/config 返回时置空并用 has_* 标记（留空=不修改）。
 //!
 //! 工程纪律：通知线程绝不执行自动化动作，命令由渠道层异步派发给 Engine。
@@ -155,7 +155,7 @@ pub const Hub = struct {
     registrar: ?Registrar = null,
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io, ctx: *anyopaque) Hub {
-        const path = app_paths.localDataPath(allocator, "notify.json") catch allocator.dupe(u8, "notify.json") catch @panic("oom");
+        const path = app_paths.dataPathAlloc(io, allocator, "notify.json") catch allocator.dupe(u8, "notify.json") catch @panic("oom");
         return .{ .allocator = allocator, .io = io, .ctx = ctx, .config_path = path };
     }
 

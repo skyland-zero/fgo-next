@@ -3,6 +3,7 @@
 //! 对照 MaaFgo「截图」任务；close-game 归 task_login.zig（引擎分发）。
 
 const std = @import("std");
+const app_paths = @import("fgo_next").app_paths;
 const context = @import("fgo_next").context;
 const jpeg_mod = @import("fgo_next").jpeg;
 const png_mod = @import("fgo_next").png;
@@ -10,8 +11,8 @@ const vision = @import("fgo_next").vision;
 
 pub const task_id = "screenshot";
 
-/// 目录（相对 cwd）；不存在时创建。
-const default_dir = "debug/screencap";
+/// 默认目录：<安装目录>\debug\screencap；不存在时创建。
+const default_rel_dir = "debug/screencap";
 
 /// 执行截图并落盘；返回值是保存的完整路径（调用方 free）。
 pub fn run(ctx: *context.Context, dir: []const u8) ![]u8 {
@@ -24,7 +25,9 @@ pub fn run(ctx: *context.Context, dir: []const u8) ![]u8 {
     };
     defer alloc.free(png);
 
-    const target_dir = if (dir.len > 0) dir else default_dir;
+    const default_dir_owned: ?[]u8 = if (dir.len > 0) null else app_paths.dataPathAlloc(io, alloc, default_rel_dir) catch null;
+    defer if (default_dir_owned) |p| alloc.free(p);
+    const target_dir = if (dir.len > 0) dir else default_dir_owned orelse default_rel_dir;
     std.Io.Dir.cwd().createDirPath(io, target_dir) catch |err| {
         ctx.logf("error", "截图目录创建失败 {s}: {s}", .{ target_dir, @errorName(err) });
         return err;

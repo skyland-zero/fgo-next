@@ -26,7 +26,7 @@ const failEngine = mcp_ext.failEngine;
 const missing = mcp_ext.missing;
 
 pub const tools = [_]mcp_ext.Tool{
-    .{ .def = .{ .name = "get_formations", .description = "读取后端编队配置（%LOCALAPPDATA%\\automation\\formations.json，同 GET /api/formations；只读，不连设备）", .schema = "{\"type\":\"object\",\"properties\":{}}" }, .handler = getFormationsTool },
+    .{ .def = .{ .name = "get_formations", .description = "读取后端编队配置（<安装目录>\\formations.json，同 GET /api/formations；只读，不连设备）", .schema = "{\"type\":\"object\",\"properties\":{}}" }, .handler = getFormationsTool },
     .{ .def = .{ .name = "set_formation", .description = "设置后端保存编队 1-9 中的一个（只改本地 formations.json，不改游戏内编队；编队 10 保留给智能/自动编队）。slots 按游戏第 1/2/4/5/6 号位顺序给出己方槽位，第 3 号位固定为助战空位；指定编队战斗时任务会按该配置应用到游戏", .schema = "{\"type\":\"object\",\"properties\":{\"slot\":{\"type\":\"integer\",\"description\":\"编队槽位 1-9（10 保留给智能/自动编队，不允许修改）\"},\"name\":{\"type\":\"string\",\"description\":\"编队名称，可选；省略则保留当前名称\"},\"slots\":{\"type\":\"array\",\"maxItems\":5,\"description\":\"己方槽位，按游戏第 1、2、4、5、6 号位顺序；每项可给 servant_id/equip_id，空槽留空字符串或省略\",\"items\":{\"type\":\"object\",\"properties\":{\"servant_id\":{\"type\":\"string\",\"description\":\"从者图鉴 ID（纯数字，可空）\"},\"equip_id\":{\"type\":\"string\",\"description\":\"礼装图鉴 ID（纯数字，可空）\"}}}}},\"required\":[\"slot\",\"slots\"]}" }, .handler = setFormationTool },
     .{ .def = .{ .name = "strategy_match", .description = "按关卡标题查询命中的攻略规则（只读，不启动任务）；返回规则/状态/来源/备注", .schema = "{\"type\":\"object\",\"properties\":{\"primary\":{\"type\":\"string\",\"description\":\"列表/关卡主标题\"},\"secondary\":{\"type\":\"string\",\"description\":\"章节/地图/副标题，可选\"},\"config\":{\"type\":\"string\",\"description\":\"可选策略包目录/manifest 路径\"}},\"required\":[\"primary\"]}" }, .handler = strategyMatchTool },
     .{ .def = .{ .name = "mystic_code_probe", .description = "在当前帧（建议编队确认页）探测自动识别的御主礼装：返回 id/name/score；用于实机校准", .schema = "{\"type\":\"object\",\"properties\":{}}" }, .handler = mysticCodeProbeTool },
@@ -184,7 +184,7 @@ fn setFormationTool(tctx: *mcp_ext.ToolContext, args: mcp_ext.Value) !mcp_ext.Va
     try r.put(a, "ok", .{ .bool = true });
     try putInt(&r, a, "slot", slot);
     try putString(&r, a, "name", try a.dupe(u8, f.nameSlice()));
-    const path_opt: ?[]u8 = formations.configPathAlloc(tctx.alloc) catch null;
+    const path_opt: ?[]u8 = formations.configPathAlloc(tctx.io, tctx.alloc) catch null;
     defer if (path_opt) |p| tctx.alloc.free(p);
     if (path_opt) |p| try putString(&r, a, "path", try a.dupe(u8, p));
     var slot_arr: Arr = .init(a);

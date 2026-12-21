@@ -3,7 +3,7 @@ import { ensureFinestList } from "./list_scale";
 import { scrollToTop } from "./scrollbar";
 
 // FGO 统一 TS 编队模块（策略规划 + 切栏 + 槽位读写 + 内置自动编队 + COST 复核）。
-// 存储真源仍为 %LOCALAPPDATA%\automation\formations.json（与 /api/formations、MCP 共用）。
+// 存储真源为 <安装目录>\formations.json（与 /api/formations、MCP 共用，由 app_paths 解析）。
 // 密集头像/礼装匹配走只读 native 查询 fgo.formation-read-slots / fgo.servant-locate / fgo.equip-locate；
 // 选定编队后调用 fgo.formation-cache 把御主礼装/NP/技能等级写入 Zig 战斗上下文缓存。
 
@@ -399,7 +399,7 @@ export function useBuiltinAutoFormation(ctx: FlowContext): boolean {
   }
   ctx.sleep(700);
   ctx.refresh();
-  tapHit(ctx, "bond_fill/equip_confirm", FULL, BTN_TH);
+  tapHit(ctx, "bond_fill/equip_confirm", FORMATION_ROI.equipConfirm, BTN_TH);
   ctx.sleep(900);
   ctx.refresh();
   if (!tapHit(ctx, "bond_fill/formation_confirm", FORMATION_ROI.decideBtn, BTN_TH)) {

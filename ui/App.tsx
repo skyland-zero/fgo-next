@@ -13,7 +13,7 @@ import { ToastHost } from "./src/components/ToastHost";
 import { initAppUpdater } from "./src/updater";
 import {
   activePage,
-  applyLivePreviewWant,
+  applyLivePreviewVisibility,
   applyLogWant,
   applyPerfWant,
   backendMode,
@@ -24,7 +24,6 @@ import {
   hydratePersistedState,
   initBackendConnection,
   isRunning,
-  livePreviewEnabled,
   logSubscriptionEnabled,
   logs,
   monitorWidth,
@@ -361,7 +360,8 @@ function App() {
   void hydrateNotify();
   initAppUpdater();
 
-  // 订阅门控：实时画面仅在监控视图可见时订阅；日志在任一任务页持续订阅以驱动底部状态条。
+  // 订阅门控：实时画面仅在监控视图可见时订阅，切走即退订停帧、切回自动恢复开启；
+  // 日志在任一任务页持续订阅以驱动底部状态条。
   effect(() => {
     const width = windowSize().width || 740;
     const wide = width >= WIDE_SPLIT_WIDTH;
@@ -373,7 +373,7 @@ function App() {
       backendMode() === "real" &&
       wsConnectionState() === "connected" &&
       windowVisible();
-    applyLivePreviewWant(livePreviewEnabled() && realReady && monitorRendered);
+    applyLivePreviewVisibility(monitorRendered && windowVisible(), realReady);
     applyLogWant(logSubscriptionEnabled() && realReady && (onTask || isRunning()));
     applyPerfWant(activePage() === "perf" && windowVisible());
     if (!isRunning()) runBarExpanded.set(false);

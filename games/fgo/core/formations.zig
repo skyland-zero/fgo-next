@@ -4,7 +4,7 @@
 //! 每栏 6 个卡位（先发 3 + 支援 3），其中 1 个为助战位（support=true，可保存期望的
 //! 助战从者/礼装 ID 并在选助战阶段匹配；留空则自动择优），其余为己方从者及其礼装。
 //!
-//! 配置文件：%LOCALAPPDATA%\automation\formations.json（由 framework/app_paths 解析，旧目录经清单 legacyDataDirs 迁移）。
+//! 配置文件：<安装目录>\formations.json（由 framework/app_paths 解析，旧目录经清单 legacyDataDirs 迁移）。
 //! 固定长度内部表示避免运行期切片生命周期问题；JSON 读写仅用临时 arena。
 
 const std = @import("std");
@@ -120,8 +120,8 @@ pub const Config = struct {
     }
 };
 
-pub fn configPathAlloc(allocator: std.mem.Allocator) ![]u8 {
-    return app_paths.localDataPath(allocator, config_rel_name) catch allocator.dupe(u8, config_rel_name);
+pub fn configPathAlloc(io: std.Io, allocator: std.mem.Allocator) ![]u8 {
+    return app_paths.dataPathAlloc(io, allocator, config_rel_name);
 }
 
 fn setFormationName(f: *OwnedFormation, raw: []const u8) void {
@@ -310,7 +310,7 @@ pub fn loadConfig(allocator: std.mem.Allocator, io: std.Io, path_override: ?[]co
     var owned_path: ?[]u8 = null;
     defer if (owned_path) |p| allocator.free(p);
     const path = if (path_override) |p| p else blk: {
-        owned_path = configPathAlloc(allocator) catch null;
+        owned_path = configPathAlloc(io, allocator) catch null;
         break :blk owned_path orelse config_rel_name;
     };
     const raw = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(1 << 20)) catch {
@@ -363,7 +363,7 @@ pub fn saveConfig(allocator: std.mem.Allocator, io: std.Io, path_override: ?[]co
     var owned_path: ?[]u8 = null;
     defer if (owned_path) |p| allocator.free(p);
     const path = if (path_override) |p| p else blk: {
-        owned_path = configPathAlloc(allocator) catch null;
+        owned_path = configPathAlloc(io, allocator) catch null;
         break :blk owned_path orelse config_rel_name;
     };
     const bytes = try writeConfigJson(allocator, cfg);
@@ -429,7 +429,9 @@ fn freeMapKeys(allocator: std.mem.Allocator, map: *std.StringHashMap(void)) void
     map.clearRetainingCapacity();
 }
 
-fn loadInventoryFile(allocator: std.mem.Allocator, io: std.Io, path: []const u8, kind: []const u8, map: *std.StringHashMap(void), complete_out: *bool, count_out: *usize) bool {
+fn loadInventoryFile(allocator: std.mem.Allocator, io: std.Io, name: []const u8, kind: []const u8, map: *std.StringHashMap(void), complete_out: *bool, count_out: *usize) bool {
+    const path = app_paths.dataPathAlloc(io, allocator, name) catch return false;
+    defer allocator.free(path);
     const raw = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(8 << 20)) catch return false;
     defer allocator.free(raw);
     var parsed = std.json.parseFromSlice(std.json.Value, allocator, raw, .{}) catch return false;

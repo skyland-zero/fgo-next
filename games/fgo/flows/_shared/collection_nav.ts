@@ -8,8 +8,6 @@ import { ensureFinestList } from "./list_scale";
 // prepareEquipList 移植，模板与 ROI 逐字同源）：进池 → 筛选重置（回到初始设定）→ 决定 → 回顶部。
 // 筛选重置失败一律 fail-closed，禁止在未知筛选下扫描（可能少扫残缺结果）。
 
-export const FULL_SCREEN: Rect = { x: 0, y: 0, w: 1280, h: 720 };
-
 const R = {
   menu: { x: 1089, y: 599, w: 191, h: 86 } as Rect,
   formation: { x: 185, y: 521, w: 235, h: 178 } as Rect,
@@ -133,7 +131,7 @@ export function resetInventoryFilter(ctx: FlowContext): boolean {
   ctx.tapRoi(R.filterPanelTop);
   ctx.sleep(500);
   if (!refreshOk(ctx)) return false;
-  const resetHit = ctx.match("inventory/filter_reset", TH.template, FULL_SCREEN);
+  const resetHit = ctx.match("inventory/filter_reset", TH.template, R.filterBottomBar);
   if (!resetHit) {
     ctx.log("error", "筛选面板未找到「回到初始设定」按钮，保留现场");
     return false;
@@ -141,7 +139,7 @@ export function resetInventoryFilter(ctx: FlowContext): boolean {
   ctx.tapHit(resetHit);
   ctx.sleep(500);
   if (!refreshOk(ctx)) return false;
-  const confirmHit = ctx.match("inventory/filter_confirm", TH.template, FULL_SCREEN);
+  const confirmHit = ctx.match("inventory/filter_confirm", TH.template, R.filterBottomBar);
   if (!confirmHit) {
     ctx.log("error", "筛选面板未找到「决定」按钮，保留现场");
     return false;

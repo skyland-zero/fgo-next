@@ -173,6 +173,51 @@ pub fn build(b: *std.Build) void {
     const dev_assets_step = b.step("dev-assets", "Fast dev build: only automation-assets (Atlas CN assets fetcher)");
     dev_assets_step.dependOn(&assets_install.step);
 
+    // build-features：离线特征库打包工具（games/fgo/tools/build_features.zig -> .bin + manifest.json）。
+    // 独立 exe，不进默认 install step；复用 fgo_game 的特征提取与区域常量确保位级一致。
+    const build_features_exe = b.addExecutable(.{
+        .name = "automation-build-features",
+        .use_llvm = if (use_self_hosted) false else null,
+        .use_lld = if (use_self_hosted) false else null,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("games/fgo/tools/build_features.zig"),
+            .target = target,
+            .optimize = optimize,
+            .strip = strip,
+            .link_libc = true,
+            .imports = &.{
+                .{ .name = "fgo_next", .module = mod },
+                .{ .name = "fgo_game", .module = fgo_game_mod },
+            },
+        }),
+    });
+    build_features_exe.root_module.addIncludePath(b.path("third_party"));
+    build_features_exe.root_module.addCSourceFile(.{ .file = b.path("third_party/stb_image_impl.c"), .flags = &.{} });
+    build_features_exe.root_module.addCSourceFile(.{ .file = b.path("third_party/stb_image_write_impl.c"), .flags = &.{} });
+    const build_features_install = b.addInstallArtifact(build_features_exe, .{});
+    const build_features_step = b.step("build-features", "Build offline feature-pack tool (automation-build-features)");
+    build_features_step.dependOn(&build_features_install.step);
+
+    // build-asset-packs：纯展示图离线二进制打包工具（AGPAK01 v2 -> WebP/PNG 索引包）。
+    const build_asset_packs_exe = b.addExecutable(.{
+        .name = "automation-build-asset-packs",
+        .use_llvm = if (use_self_hosted) false else null,
+        .use_lld = if (use_self_hosted) false else null,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("games/fgo/tools/build_asset_packs.zig"),
+            .target = target,
+            .optimize = optimize,
+            .strip = strip,
+            .imports = &.{
+                .{ .name = "fgo_next", .module = mod },
+                .{ .name = "fgo_game", .module = fgo_game_mod },
+            },
+        }),
+    });
+    const build_asset_packs_install = b.addInstallArtifact(build_asset_packs_exe, .{});
+    const build_asset_packs_step = b.step("build-asset-packs", "Build offline display-asset packer (automation-build-asset-packs)");
+    build_asset_packs_step.dependOn(&build_asset_packs_install.step);
+
     // 离线性能基准工具（合成帧驱动真实管线，见 dev/bench_perf.zig 头注释）。
     const perf_bench_exe = b.addExecutable(.{
         .name = "automation-perf-bench",
@@ -265,6 +310,92 @@ pub fn build(b: *std.Build) void {
         dev_server_step.dependOn(s);
         dev_mcp_step.dependOn(s);
     }
+
+    // updater 核心模块（std-only，供后端更新服务与 Zig 安装/更新工具共享）。
+    const updater_core_mod = b.addModule("updater_core", .{
+        .root_source_file = b.path("framework/updater/core.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+
+    // release-tool：Ed25519 密钥/签名、NFPKG 打包、安装包载荷拼接、版本文件生成。
+    const release_tool_mod = b.createModule(.{
+        .root_source_file = b.path("tools/release_tool.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "updater_core", .module = updater_core_mod }},
+    });
+    const release_tool_exe = b.addExecutable(.{
+        .name = "automation-release-tool",
+        .root_module = release_tool_mod,
+    });
+    const install_release_tool = b.addInstallArtifact(release_tool_exe, .{});
+    const release_tool_step = b.step("release-tool", "Build automation-release-tool (installer/release helper)");
+    release_tool_step.dependOn(&install_release_tool.step);
+
+    // 安装器 / 更新助手共用 Win32 小工具模块（用户态 GUI，不依赖 libc）。
+    const tool_common_mod = b.addModule("tool_common", .{
+        .root_source_file = b.path("tools/common/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+
+    const updater_tool_mod = b.createModule(.{
+        .root_source_file = b.path("tools/updater/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "tool_common", .module = tool_common_mod }},
+    });
+    inline for (.{ "user32", "gdi32", "comctl32", "shell32", "ole32", "advapi32" }) |lib| {
+        updater_tool_mod.linkSystemLibrary(lib, .{});
+    }
+    const updater_tool_exe = b.addExecutable(.{
+        .name = "automation-updater",
+        .root_module = updater_tool_mod,
+    });
+    updater_tool_exe.subsystem = .windows;
+    const install_updater_tool = b.addInstallArtifact(updater_tool_exe, .{});
+    const updater_tool_step = b.step("updater-tool", "Build automation-updater.exe (Win32 updater/uninstaller helper)");
+    updater_tool_step.dependOn(&install_updater_tool.step);
+
+    const installer_tool_mod = b.createModule(.{
+        .root_source_file = b.path("tools/installer/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "tool_common", .module = tool_common_mod },
+            .{ .name = "updater_core", .module = updater_core_mod },
+        },
+    });
+    inline for (.{ "user32", "gdi32", "comctl32", "shell32", "ole32", "advapi32" }) |lib| {
+        installer_tool_mod.linkSystemLibrary(lib, .{});
+    }
+    const installer_tool_exe = b.addExecutable(.{
+        .name = "automation-installer",
+        .root_module = installer_tool_mod,
+    });
+    installer_tool_exe.subsystem = .windows;
+    const install_installer_tool = b.addInstallArtifact(installer_tool_exe, .{});
+    const installer_tool_step = b.step("installer-tool", "Build automation-installer.exe (Win32 self-extracting installer stub)");
+    installer_tool_step.dependOn(&install_installer_tool.step);
+
+    const launcher_mod = b.createModule(.{
+        .root_source_file = b.path("tools/launcher/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "tool_common", .module = tool_common_mod }},
+    });
+    inline for (.{ "user32", "gdi32", "comctl32", "shell32", "ole32", "advapi32", "ws2_32" }) |lib| {
+        launcher_mod.linkSystemLibrary(lib, .{});
+    }
+    const launcher_exe = b.addExecutable(.{
+        .name = "automation-launcher",
+        .root_module = launcher_mod,
+    });
+    launcher_exe.subsystem = .windows;
+    const install_launcher = b.addInstallArtifact(launcher_exe, .{});
+    const launcher_tool_step = b.step("launcher-tool", "Build automation-launcher.exe (starts backend + NSH UI)");
+    launcher_tool_step.dependOn(&install_launcher.step);
 
     // flow-types：从 Zig FlowContext 契约 + NativeRegistry 元数据生成 d.ts（自研后端工具，~4s）。
     const flow_types_exe = b.addExecutable(.{

@@ -47,10 +47,11 @@ const CHECKLIST_FILE = "equip_checklist.md";
 
 // 灵基一览列表滚动条：x≈1240，顶到 173（与强化任务等 y≈94 的滚动条不同位）。
 const HELD_SCROLL_OPTS: ScrollOptions = {
-  // 灵基一览礼装页实测：滑块上下尖端 top-left y≈209/234（页顶），轨道约 200..690。
-  trackRoi: { x: 1216, y: 190, w: 64, h: 520 } as Rect,
-  topTipRoi: { x: 1216, y: 190, w: 64, h: 45 } as Rect,
-  bottomTipRoi: { x: 1216, y: 650, w: 64, h: 60 } as Rect,
+  // 灵基一览礼装页实测：滑块上下尖端 top-left y≈184/209（页顶）；短列表（仅 7 行）滑块更长，
+  // 尖端可能上探到 y≈170，轨道统一覆盖 150..710。
+  trackRoi: { x: 1216, y: 150, w: 64, h: 560 } as Rect,
+  topTipRoi: { x: 1216, y: 150, w: 64, h: 90 } as Rect,
+  bottomTipRoi: { x: 1216, y: 675, w: 64, h: 35 } as Rect,
   threshold: 0.03,
   maxDrags: 4,
   swipeMs: 420,
@@ -128,10 +129,12 @@ interface TapBudget {
   max: number;
 }
 
-const SIG_MATCH_L1 = 10;
+const SIG_MATCH_L1 = 8;
 
 /// 未收录礼装卡面签名聚类：同一卡面在不同页/不同列的 4-bit 签名会有 1~2 桶抖动，
-/// 按 24 个分量的 L1 距离与「组质心」比较，<=10 归为同一组，避免精确签名把副本拆散。
+/// 按 24 个分量的 L1 距离与「组质心」比较，<=8 归为同一组。阈值 10 会把外观相近的
+/// 不同纪念礼装（如简中 7/8 周年）合并成一组，导致清单少算种类；拆分后的同 ID 行
+/// 由报告脚本按图鉴 ID 合并。
 class SignatureBank {
   private groups: Array<{ rarity: number; id: string; centroid: number[]; count: number }> = [];
 
@@ -196,6 +199,7 @@ function readTabCount(ctx: FlowContext, roi: Rect): { count: number; cap: number
     try {
       const txt = ctx.ocr(roi);
       const pair = parseFractionPair(txt);
+      ctx.log("info", "页签 OCR 原文: " + JSON.stringify(txt) + " => " + (pair ? pair.count + "/" + pair.cap : "未解析"));
       if (pair) return pair;
     } catch (e) {
       // retry
@@ -300,10 +304,12 @@ function starTemplateForRarity(rarity: number): { name: string; th: number } | n
 /// 精确像素哈希会被滚动亚像素/新卡闪光扰动，导致同图副本拆成不同种类；本签名对亮度与
 /// JPEG 噪声更稳，用于跨页按种归并（名称仍由详情页 OCR 回填）。
 function artSignature(ctx: FlowContext, cardLeft: number, starY: number): string {
-  const x0 = cardLeft + 22;
-  const y0 = starY - 62;
-  const cw = 23;
-  const ch = 15;
+  // 采样卡面立绘中段（避开左下「新」角标与底部金色礼装名条）：只在金色名条/暗条上取色
+  // 会让大量不同卡得到同一个 "5585…" 签名而被错误合并。
+  const x0 = cardLeft + 46;
+  const y0 = starY - 105;
+  const cw = 17;
+  const ch = 22;
   const cells: number[][] = [];
   let lumMean = 0;
   for (let gy = 0; gy < 2; gy++) {
@@ -610,17 +616,19 @@ interface BuildHitOptions {
   location: "held" | "archive";
   category: "real" | "exp";
   hasNative: boolean;
+  region: Rect;
+  unknownNames: Map<string, string>;
+  sigBank: SignatureBank;
+}
+
+interface ResolveOptions {
+  region: Rect;
   unknownNames: Map<string, string>;
   tapBudget: TapBudget;
-  resolveUnknown: boolean;
-  region: Rect;
-  layout: "inventory8" | "archive7";
-  sigBank: SignatureBank;
 }
 
 interface BuiltFrame {
   hits: PageHitInfo[];
-  unknownNew: Array<{ id: string; star: StarSlot; hit: PageHitInfo }>;
   unmatchedNative: number;
   fingerprintMiss: number;
   partialSkipped: number;
@@ -635,7 +643,6 @@ function buildFrameHits(
   const { location, category } = opts;
   const statusMatches = frameStatusMatches(ctx, opts.region, location === "held");
   const out: PageHitInfo[] = [];
-  const unknownNew: Array<{ id: string; star: StarSlot; hit: PageHitInfo }> = [];
   const rowPitch = location === "held" ? HELD_PITCH : ARCHIVE_PITCH;
   const minStarY = slots.length > 0 ? Math.min(...slots.map((s) => s.starY)) : 0;
   let unmatchedNative = 0;
@@ -724,9 +731,6 @@ function buildFrameHits(
       mlbKnown: status.mlbKnown,
     };
     out.push(hit);
-    if (unknownArt && category === "real" && opts.resolveUnknown && !opts.unknownNames.has(id)) {
-      unknownNew.push({ id, star: s, hit });
-    }
   }
 
   // native 命中未配到星级行（通常是视图边缘裁切）：按几何估算加入，稍后跨帧合并状态。
@@ -767,16 +771,17 @@ function buildFrameHits(
       unmatchedNative++;
     }
   }
-  return { hits: out, unknownNew, unmatchedNative, fingerprintMiss, partialSkipped };
+  return { hits: out, unmatchedNative, fingerprintMiss, partialSkipped };
 }
 
 function readDetailName(ctx: FlowContext): string {
   const clean = (s: string): string => s.replace(/概念礼装/g, "").replace(/^\s+|\s+$/g, "");
   // 详情页标题区：右上大号白字；ocrLines 可排除左侧浅色横线的误读。
   for (const roi of [
+    // 部分长标题从 x≈420 起排，x=590 会截掉开头（"Fate/…"、"「FGO…"），左移到 340。
+    { x: 340, y: 4, w: 920, h: 72 },
     { x: 590, y: 4, w: 680, h: 72 },
     { x: 820, y: 4, w: 450, h: 66 },
-    { x: 980, y: 4, w: 290, h: 60 },
   ] as Rect[]) {
     try {
       const lines: OcrLine[] = ctx.ocrLines(roi);
@@ -825,7 +830,7 @@ function closeDetail(ctx: FlowContext, guard: () => boolean): boolean {
 function tryResolveUnknown(
   ctx: FlowContext,
   u: PageHitInfo,
-  opts: BuildHitOptions,
+  opts: ResolveOptions,
   guard: () => boolean,
 ): boolean {
   if (opts.tapBudget.used >= opts.tapBudget.max) return false;
@@ -835,12 +840,19 @@ function tryResolveUnknown(
   // 点击目标为已识别星行推导出的卡面中心；锁定图标在卡面左缘（水平相距 62px），不会误触。
   ctx.tapRoi({ x: tapX - 18, y: tapY - 18, w: 36, h: 36 });
   let detailOpen = false;
-  for (let i = 0; i < 4; i++) {
-    ctx.sleep(260);
-    if (!refreshOk(ctx)) return false;
-    if (ctx.match("equip_ui/detail_ability", DETAIL_TH) !== null) {
-      detailOpen = true;
-      break;
+  for (let attempt = 0; attempt < 2 && !detailOpen; attempt++) {
+    if (attempt > 0) {
+      // 底部半行卡第一次点偏时，改点卡面上半部再试一次。
+      const retryY = Math.max(opts.region.y + 20, tapY - 30);
+      ctx.tapRoi({ x: tapX - 18, y: retryY - 18, w: 36, h: 36 });
+    }
+    for (let i = 0; i < 4; i++) {
+      ctx.sleep(260);
+      if (!refreshOk(ctx)) return false;
+      if (ctx.match("equip_ui/detail_ability", DETAIL_TH) !== null) {
+        detailOpen = true;
+        break;
+      }
     }
   }
   if (!detailOpen) {
@@ -919,7 +931,11 @@ function scanCategory(
   },
 ): CategoryResult {
   const cols = colsFor(o.location);
-  const counter = new InstanceCounter(o.location + "_" + o.category, o.location === "held" ? HELD_PITCH : ARCHIVE_PITCH);
+  const counter = new InstanceCounter(
+    o.location + "_" + o.category,
+    o.location === "held" ? HELD_PITCH : ARCHIVE_PITCH,
+    true,
+  );
   const sigBank = new SignatureBank();
   const label = "[" + o.location + "/" + o.category + "] ";
   const guard =
@@ -994,11 +1010,8 @@ function scanCategory(
       location: o.location,
       category: o.category,
       hasNative: useNative,
-      unknownNames: o.unknownNames,
-      tapBudget: o.tapBudget,
-      resolveUnknown: o.resolveUnknown,
       region: o.region,
-      layout: o.layout,
+      unknownNames: o.unknownNames,
       sigBank,
     });
     fingerprintMiss += built.fingerprintMiss;
@@ -1042,22 +1055,20 @@ function scanCategory(
         " scrollY=" + Math.round(counter.scrollY),
     );
 
-    // 本帧新增的物理格：只读打开未收录礼装详情页 OCR 名称；同格跨页不再重复点击。
-    for (const u of counter.lastAdded) {
+    // 当前帧的未收录卡：同 id 每帧最多只点一次；首现位于裁切行时下一帧会换到完整卡再重试。
+    const triedIds = new Set<string>();
+    for (const u of built.hits) {
       if (o.category !== "real" || !u.unknownArt) continue;
       if (o.tapBudget.used >= o.tapBudget.max) break;
-      if (o.unknownNames.has(u.id)) continue;
+      if (o.unknownNames.has(u.id) || triedIds.has(u.id)) continue;
+      const tapY = u.cy - 55;
+      if (tapY < o.region.y + 20 || tapY > 700 || u.cx < 20 || u.cx > 1260) continue;
+      triedIds.add(u.id);
       try {
         if (!tryResolveUnknown(ctx, u, {
-          location: o.location,
-          category: o.category,
-          hasNative: useNative,
+          region: o.region,
           unknownNames: o.unknownNames,
           tapBudget: o.tapBudget,
-          resolveUnknown: o.resolveUnknown,
-          region: o.region,
-          layout: o.layout,
-          sigBank,
         }, guard)) {
           // 名称识别失败不改变清单；继续扫描。
         }
@@ -1157,6 +1168,13 @@ interface CategorySummary {
   instances: PageHitInfo[];
 }
 
+/// 空字符串不是 nullish：实例创建时未收录卡面 name=""，名称在详情 OCR 后写进
+/// unknownNames，汇总时必须显式回落到该映射，否则会丢掉后补的名称。
+function kindName(e: PageHitInfo, unknownNames: Map<string, string>): string {
+  if (e.name && e.name.length > 0) return e.name;
+  return e.unknownArt ? unknownNames.get(e.id) ?? "" : e.name ?? "";
+}
+
 function summarize(result: CategoryResult, unknownNames: Map<string, string>): CategorySummary {
   const byId = new Map<string, KindRow>();
   for (const e of result.entries) {
@@ -1165,7 +1183,7 @@ function summarize(result: CategoryResult, unknownNames: Map<string, string>): C
     if (!row) {
       row = {
         id: e.id,
-        name: e.name ?? (e.unknownArt ? unknownNames.get(e.id) ?? "" : ""),
+        name: kindName(e, unknownNames),
         rarity: e.rarity ?? 0,
         copies: 0,
         unknownArt: false,
@@ -1186,7 +1204,7 @@ function summarize(result: CategoryResult, unknownNames: Map<string, string>): C
     }
     row.copies++;
     if (e.unknownArt) row.unknownArt = true;
-    if (!row.name) row.name = e.name ?? unknownNames.get(e.id) ?? "";
+    if (!row.name) row.name = kindName(e, unknownNames);
     if (e.rarity && e.rarity > row.rarity) row.rarity = e.rarity;
     if (e.score && e.score > row.score) row.score = e.score;
     if (e.statusConflict) row.conflicts++;

@@ -38,6 +38,8 @@ export const TREE_ROI = {
   exchangeCancel: { x: 350, y: 560, w: 220, h: 90 } as Rect,
   exchangeDoneClose: { x: 480, y: 510, w: 320, h: 90 } as Rect,
   panelClose: { x: 520, y: 580, w: 240, h: 80 } as Rect,
+  /** 兑换弹窗「需要 行动力 40行动力 / 所持XX行动力」动态数值行。 */
+  apCostRow: { x: 280, y: 395, w: 720, h: 55 } as Rect,
 } as const;
 
 export const TREE_TH = {
@@ -68,6 +70,30 @@ export interface BronzeTreeResult {
   readonly ok: boolean;
   readonly outcome: BronzeTreeOutcome;
   readonly reason?: string;
+}
+
+function parseExchangeAp(ctx: FlowContext): { need: number; have: number } | null {
+  try {
+    const text = ctx.ocrLines(TREE_ROI.apCostRow).map((l) => l.text).join(" ").replace(/\s+/g, "");
+    const m = text.match(/(\d+)行动力\/所持(\d+)/);
+    if (!m) return null;
+    const need = Number.parseInt(m[1], 10);
+    const have = Number.parseInt(m[2], 10);
+    if (!Number.isFinite(need) || !Number.isFinite(have)) return null;
+    return { need, have };
+  } catch {
+    return null;
+  }
+}
+
+function cancelDialogAndClose(ctx: FlowContext, stage: string): void {
+  const cancelHit = ctx.match(TREE_TMPL.exchangeCancel, TREE_TH.ui, TREE_ROI.exchangeCancel);
+  if (cancelHit) {
+    ctx.tapHit(cancelHit);
+    ctx.sleep(600);
+    ctx.refresh();
+  }
+  closePanelAndReturnMain(ctx, stage);
 }
 
 /** 将当前剩余自然 AP 尽量全部兑换为青铜果实。 */
@@ -113,18 +139,16 @@ export function runBronzeTree(ctx: FlowContext, dryRun = false): BronzeTreeResul
 
   if (dryRun) {
     ctx.log("info", "bronze_tree: dry_run=true，已确认打开「青铜果实」兑换弹窗，安全取消");
-    const cancelHit = ctx.match(TREE_TMPL.exchangeCancel, TREE_TH.ui, TREE_ROI.exchangeCancel);
-    if (cancelHit) {
-      ctx.tapHit(cancelHit);
-      ctx.sleep(600);
-      ctx.refresh();
-    }
-    const closeHit = ctx.match(TREE_TMPL.panelClose, TREE_TH.ui, TREE_ROI.panelClose);
-    if (closeHit) {
-      ctx.tapHit(closeHit);
-      ctx.sleep(600);
-    }
+    cancelDialogAndClose(ctx, "dry_run 取消兑换");
     return { ok: true, outcome: "exchanged" };
+  }
+
+  // 动态核验自然 AP 是否够兑换 1 个（不足 40 时「交换」按钮置灰，直接取消并正常结束）。
+  const apInfo = parseExchangeAp(ctx);
+  if (apInfo && apInfo.have < apInfo.need) {
+    ctx.log("info", `bronze_tree: 当前自然体力不足以兑换青铜果实 (${apInfo.have}/${apInfo.need})，取消并跳过`);
+    cancelDialogAndClose(ctx, "体力不足无需兑换");
+    return { ok: true, outcome: "none_available" };
   }
 
   // 多个可兑换时：优先点「最大」，其次连续点蓝色「+」到界面不再变化（上限 10 次）

@@ -36,13 +36,14 @@ export function StatusBadge(props: {
   text: string;
   tone?: BadgeTone;
   class?: string;
+  textClass?: string;
 }) {
   const tone = () => props.tone ?? "neutral";
   return (
     <View
       class={`px-1.5 py-0.5 rounded-full items-center justify-center ${BADGE_BG[tone()]} ${props.class ?? ""}`}
     >
-      <Text class={`text-[12px] leading-[16px] font-normal ${BADGE_TEXT[tone()]}`}>
+      <Text class={`${props.textClass ?? "text-[12px] leading-[16px]"} font-normal ${BADGE_TEXT[tone()]}`}>
         {props.text}
       </Text>
     </View>

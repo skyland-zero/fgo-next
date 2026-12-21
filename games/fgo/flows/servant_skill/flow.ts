@@ -13,6 +13,7 @@ const FULL: Rect = { x: 0, y: 0, w: 1280, h: 720 };
 const TH = 0.14;
 const MENU_ROI: Rect = { x: 1089, y: 599, w: 191, h: 86 };
 const ENHANCE_MARK_ROI: Rect = { x: 77, y: 293, w: 240, h: 216 };
+const ENHANCE_JUDGE_ROI: Rect = { x: 40, y: 85, w: 170, h: 90 };
 const SLOT_ROI: Rect = { x: 394, y: 194, w: 80, h: 84 };
 const RESULT_TOUCH_ROI: Rect = { x: 390, y: 640, w: 525, h: 65 };
 const UPGRADE_BTN_ROI: Rect = { x: 1000, y: 600, w: 260, h: 100 };
@@ -102,8 +103,8 @@ function tapDerived(ctx: FlowContext, roi: Rect, dx: number, dy: number): void {
 function onEnhancePage(ctx: FlowContext): boolean {
   return (
     ctx.match("enhance/interface_mark", TH, ENHANCE_MARK_ROI) !== null ||
-    ctx.match("enhance/interface_judge", 0.08, FULL) !== null ||
-    ctx.match("enhance/page_title_servant", 0.02, FULL) !== null
+    ctx.match("enhance/interface_judge", 0.08, ENHANCE_JUDGE_ROI) !== null ||
+    ctx.match("enhance/page_title_servant", 0.02, SKILL_TITLE_ROI) !== null
   );
 }
 
@@ -223,8 +224,8 @@ function selectServant(ctx: FlowContext, servantId: string, name: string, kind: 
   if (!listOpen) {
     let opened = tapHit(ctx, "enhance/reselect_btn", RESELECT_ROI);
     if (!opened) opened = tapHit(ctx, "enhance/servant_select_plus", PANEL_ROI);
-    if (!opened && ctx.match("enhance/servant_up_bar", 0.02, FULL) !== null) {
-      tapHit(ctx, "enhance/servant_up_bar", FULL);
+    if (!opened && ctx.match("enhance/servant_up_bar", 0.02, BARS_ROI) !== null) {
+      tapHit(ctx, "enhance/servant_up_bar", BARS_ROI);
       ctx.sleep(1500);
       ctx.refresh();
       opened = tapHit(ctx, "enhance/servant_select_plus", PANEL_ROI);
@@ -299,7 +300,7 @@ function selectServant(ctx: FlowContext, servantId: string, name: string, kind: 
         banned.push({ x: loc.center.x, y: loc.center.y });
       }
       ctx.refresh();
-      if (ctx.match(interfaceName, 0.08, FULL) !== null) {
+      if (ctx.match(interfaceName, 0.08, SKILL_TITLE_ROI) !== null) {
         if (tapHit(ctx, "enhance/reselect_btn", RESELECT_ROI) || tapHit(ctx, "enhance/servant_select_plus", PANEL_ROI)) {
           ctx.sleep(1200);
         } else {
@@ -332,7 +333,7 @@ function skipResult(ctx: FlowContext): void {
     if (
       i >= 8 &&
       ctx.match("enhance/slot_mark", TH, SLOT_ROI) !== null &&
-      ctx.match("enhance/page_title_servant", TH, FULL) !== null &&
+      ctx.match("enhance/page_title_servant", TH, SKILL_TITLE_ROI) !== null &&
       !onTapHint(ctx)
     ) return;
     if (i >= 8 && onAscendPage(ctx)) return;
@@ -426,7 +427,7 @@ function runServantSkill(ctx: FlowContext): void {
     }
   } else {
     ctx.refresh();
-    if (ctx.match(interfaceName, TH, FULL) === null) {
+    if (ctx.match(interfaceName, TH, SKILL_TITLE_ROI) === null) {
       ctx.fail(`当前不在${slotLabel}强化界面且未指定 servant_id，停机保留现场`);
     }
   }

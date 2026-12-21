@@ -45,6 +45,9 @@ pub const flow_types_gen = @import("flow/types_gen.zig");
 pub const context = @import("engine/context.zig");
 pub const perf_monitor = @import("engine/perf_monitor.zig");
 pub const perf_store = @import("engine/perf_store.zig");
+pub const updater = @import("updater/core.zig");
+pub const updater_service = @import("updater/service.zig");
+pub const updater_http_routes = @import("updater/http_routes.zig");
 
 test {
     _ = api;
@@ -75,4 +78,7 @@ test {
     _ = game_host;
     _ = app_paths;
     _ = host;
+    _ = updater;
+    _ = updater_service;
+    _ = updater_http_routes;
 }

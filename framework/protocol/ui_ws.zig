@@ -145,9 +145,13 @@ fn eventLoop(session: *Session, start_seq: u64) void {
     while (!session.stop.load(.acquire)) {
         const now_before = nowMs(session.engine.io);
         const rem_ms: i64 = @max(@as(i64, 1), 5000 - (now_before - last_heartbeat));
-        const want_frames = session.frames_enabled.load(.acquire);
-        const want_logs = session.logs_enabled.load(.acquire);
-        if (session.engine.waitEventAfterFiltered(cursor, alloc, @intCast(rem_ms), want_frames, want_logs)) |maybe| {
+        if (session.engine.waitEventAfterFilteredDynamic(
+            cursor,
+            alloc,
+            @intCast(rem_ms),
+            &session.frames_enabled,
+            &session.logs_enabled,
+        )) |maybe| {
             if (maybe) |ev| {
                 defer alloc.free(ev.data);
                 var sent = false;

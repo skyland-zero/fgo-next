@@ -18,6 +18,7 @@ const context = @import("fgo_next").context;
 const vision = @import("fgo_next").vision;
 const sf = @import("servant_face.zig");
 const tables = @import("tables.zig");
+const feature_pack = @import("feature_pack.zig");
 const templates_mod = @import("fgo_next").templates;
 
 const Ctx = context.Context;
@@ -175,9 +176,38 @@ pub const TemplateStem = struct {
     regions: RegionVector = .{},
 };
 
+fn fillEyeStripRegionFeature(img: *const vision.RgbaImage, region: sf.FaceRegion, out: []f32) bool {
+    const r = feature_pack.eyeStripRect(region.x0, region.y0, region.x1, region.y1);
+    return sf.fillNormalizedRgbFeatureRect(sf.color_feature_w, sf.color_feature_h, img, r.rx, r.ry, r.rw, r.rh, out);
+}
+
 pub fn loadTemplateStemWithLoader(ctx: *const Ctx, alloc: Allocator, loader: *templates_mod.TemplateStore.BatchLoader, name: []const u8) TemplateStem {
-    _ = ctx;
     var out = TemplateStem{};
+    if (ctx.deps.templates) |store| {
+        if (feature_pack.stripServantFacePrefix(name)) |raw_stem| {
+            const stem = feature_pack.normalizeStem(raw_stem);
+            if (feature_pack.lookupInto(ctx.deps.io, store.dir, .servant_face_coarse, stem, out.coarse[0..])) {
+                if (feature_pack.loadEyeStrip(alloc, ctx.deps.io, store.dir, stem)) |strip0| {
+                    var strip = strip0;
+                    defer strip.deinit();
+                    for (0..fine_region_count) |ri| {
+                        const v = alloc.alloc(f32, sf.color_feature_len) catch continue;
+                        if (fillEyeStripRegionFeature(&strip.img, fine_regions[ri], v)) {
+                            out.regions.vec[ri] = v;
+                            out.regions.valid[ri] = true;
+                        } else {
+                            alloc.free(v);
+                        }
+                    }
+                    if (out.regions.valid[0]) {
+                        out.valid = true;
+                        return out;
+                    }
+                    deinitRegionVector(alloc, &out.regions);
+                }
+            }
+        }
+    }
     var img = loader.loadImageAlloc(alloc, name) catch return out;
     defer img.deinit(alloc);
     if (!fillTemplateCoarseFeature(&img, out.coarse[0..])) return out;
@@ -952,9 +982,14 @@ fn ensureCoarseDb(ctx: *const Ctx) bool {
             defer _ = scratch.reset(.retain_capacity);
             const work = scratch.allocator();
             const rel_name = std.fmt.bufPrint(&name_buf, "servant_face_cn/{s}", .{stem}) catch continue;
-            var img = loader.loadImageAlloc(work, rel_name) catch continue;
-            defer img.deinit(work);
-            if (!fillTemplateCoarseFeature(&img, tmp[0..])) continue;
+            const norm_stem = feature_pack.normalizeStem(stem);
+            var ok = feature_pack.lookupInto(ctx.deps.io, store.dir, .servant_face_coarse, norm_stem, tmp[0..]);
+            if (!ok) {
+                var img = loader.loadImageAlloc(work, rel_name) catch continue;
+                defer img.deinit(work);
+                ok = fillTemplateCoarseFeature(&img, tmp[0..]);
+            }
+            if (!ok) continue;
             var feat: [coarse_len]f16 = undefined;
             for (0..coarse_len) |k| feat[k] = @floatCast(tmp[k]);
             const off = names_blob.items.len;
@@ -1118,12 +1153,23 @@ pub fn identifyByFeature(ctx: *const Ctx, alloc: Allocator, region: Rect, opts: 
     const cx = cell_r.x + @divTrunc(cell_r.w, 2);
     const cy = cell_r.y + @divTrunc(cell_r.h, 2);
     for (cands.items[0..top_k]) |c| {
-        _ = work_arena.reset(.retain_capacity);
-        const work = work_arena.allocator();
         const ce = &coarse_entries[c.entry];
-        var timg = loader.loadImageAlloc(work, ce.name) catch continue;
-        defer timg.deinit(work);
-        if (!fillTemplateRegionFeature(&timg, base_region, tf)) continue;
+        var ok = false;
+        if (feature_pack.stripServantFacePrefix(ce.name)) |raw_stem| {
+            if (feature_pack.loadEyeStrip(alloc, ctx.deps.io, store.dir, feature_pack.normalizeStem(raw_stem))) |strip0| {
+                var strip = strip0;
+                defer strip.deinit();
+                ok = fillEyeStripRegionFeature(&strip.img, base_region, tf);
+            }
+        }
+        if (!ok) {
+            _ = work_arena.reset(.retain_capacity);
+            const work = work_arena.allocator();
+            var timg = loader.loadImageAlloc(work, ce.name) catch continue;
+            defer timg.deinit(work);
+            ok = fillTemplateRegionFeature(&timg, base_region, tf);
+        }
+        if (!ok) continue;
         const sc = sf.cosine(live, tf);
         const row = opts.rows[c.ri];
         const cand = sf.Candidate{
@@ -1147,22 +1193,36 @@ pub fn identifyByFeature(ctx: *const Ctx, alloc: Allocator, region: Rect, opts: 
     if (!have_best) return .{ .method = .feature, .reason = "no_templates" };
     // 边界样本：仅对主排名第一的模板用窄带/上带子区域复核。
     if (best.cosine >= rescue_min_score and best.cosine < opts.threshold) {
-        _ = work_arena.reset(.retain_capacity);
-        const work = work_arena.allocator();
         const ce = &coarse_entries[best_entry];
-        if (loader.loadImageAlloc(work, ce.name)) |img0| {
-            var timg = img0;
-            defer timg.deinit(work);
-            for (1..fine_region_count) |ri| {
-                if (!fillCellRegionFeature(img, cell, fine_regions[ri], live)) continue;
-                if (!fillTemplateRegionFeature(&timg, fine_regions[ri], tf)) continue;
-                const sc = sf.cosine(live, tf);
-                if (sc >= rescue_alt_threshold and sc > best.cosine) {
-                    best.cosine = sc;
-                    best.region = @intCast(ri);
-                }
+        const raw_stem = feature_pack.stripServantFacePrefix(ce.name);
+        const norm_stem = if (raw_stem) |s| feature_pack.normalizeStem(s) else "";
+        var strip_opt: ?feature_pack.EyeStrip = if (norm_stem.len > 0) feature_pack.loadEyeStrip(alloc, ctx.deps.io, store.dir, norm_stem) else null;
+        defer if (strip_opt) |*st| st.deinit();
+        var timg_opt: ?vision.RgbaImage = null;
+        var timg_tried = false;
+        const work = work_arena.allocator();
+        defer if (timg_opt) |*ti| ti.deinit(work);
+        for (1..fine_region_count) |ri| {
+            if (!fillCellRegionFeature(img, cell, fine_regions[ri], live)) continue;
+            var ok = false;
+            if (strip_opt) |*st| {
+                ok = fillEyeStripRegionFeature(&st.img, fine_regions[ri], tf);
             }
-        } else |_| {}
+            if (!ok) {
+                if (!timg_tried) {
+                    _ = work_arena.reset(.retain_capacity);
+                    timg_opt = loader.loadImageAlloc(work, ce.name) catch null;
+                    timg_tried = true;
+                }
+                if (timg_opt) |*ti| ok = fillTemplateRegionFeature(ti, fine_regions[ri], tf);
+            }
+            if (!ok) continue;
+            const sc = sf.cosine(live, tf);
+            if (sc >= rescue_alt_threshold and sc > best.cosine) {
+                best.cosine = sc;
+                best.region = @intCast(ri);
+            }
+        }
     }
     const margin: f64 = if (second.cosine > -1) @as(f64, best.cosine - second.cosine) else 1.0;
     if (best.cosine < opts.threshold) return .{

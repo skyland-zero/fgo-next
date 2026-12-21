@@ -14,6 +14,7 @@ const context = @import("fgo_next").context;
 const vision = @import("fgo_next").vision;
 const tables = @import("tables.zig");
 const servant_face = @import("servant_face.zig");
+const feature_pack = @import("feature_pack.zig");
 
 const Rect = vision.Rect;
 pub const Allocator = std.mem.Allocator;
@@ -59,6 +60,14 @@ pub fn fillRegionFeature(img: *const vision.RgbaImage, region: Rect, out: []f32)
 pub fn templateFeature(ctx: *const Ctx, alloc: Allocator, name: []const u8, out: []f32) bool {
     _ = alloc;
     const store = ctx.deps.templates orelse return false;
+    if (out.len >= feature_len) {
+        if (feature_pack.packForTemplatePrefix(name)) |hit| {
+            const stem = feature_pack.normalizeStem(hit.stem);
+            if (feature_pack.lookupInto(ctx.deps.io, store.dir, hit.id, stem, out[0..feature_len])) {
+                return true;
+            }
+        }
+    }
     var img = store.loadImage(name) catch return false;
     defer img.deinit(store.allocator);
     return fillFeatureRect(

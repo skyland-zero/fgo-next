@@ -1,16 +1,26 @@
 import type { FlowContext, Rect } from "../../types/fgo";
 
 // FGO 登录流程（纯 TS 移植自 games/fgo/core/task_login.zig）。
-// 仅调用极薄 native 系统原语 fgo.launch-app 启动进程；公告/开始/进入/更新/断网轮询全部在 TS。
+// 仅调用极薄 native 系统原语 fgo.launch-app 启动进程；标题/公告/指引/加载提示/断网轮询全部在 TS。
+// 静态 UI 全部使用 MuMu 国服实拍带 alpha mask 模板（games/fgo/templates/login/），点击一律取命中中心。
 
-const FULL: Rect = { x: 0, y: 0, w: 1280, h: 720 };
 const MENU_ROI: Rect = { x: 1104, y: 613, w: 163, h: 63 };
 const START_ROI: Rect = { x: 291, y: 568, w: 684, h: 152 };
-const ENTER_ROI: Rect = { x: 382, y: 569, w: 523, h: 98 };
-const NOVIEW_ROI: Rect = { x: 382, y: 545, w: 117, h: 40 };
-const UPDATE_START_ROI: Rect = { x: 400, y: 500, w: 500, h: 200 };
+const TAP_HINT_ROI: Rect = { x: 450, y: 600, w: 380, h: 110 };
+const NOTICE_TITLE_ROI: Rect = { x: 500, y: 0, w: 280, h: 80 };
+const NOTICE_CLOSE_ROI: Rect = { x: 1190, y: 0, w: 90, h: 80 };
+const GUIDE_CLOSE_ROI: Rect = { x: 1180, y: 0, w: 100, h: 90 };
 const NETWORK_ROI: Rect = { x: 703, y: 529, w: 271, h: 68 };
-const NOTICE_CLOSE_ROI: Rect = { x: 1230, y: 22, w: 30, h: 30 };
+
+const LOGIN_TH = {
+  menu: 0.05,
+  start: 0.02,
+  tapHint: 0.04,
+  notice: 0.04,
+  noticeClose: 0.05,
+  guideClose: 0.05,
+  network: 0.05,
+} as const;
 
 export interface LoginOptions {
   readonly pkg?: string;
@@ -27,7 +37,7 @@ function tapMatch(ctx: FlowContext, name: string, roi: Rect, threshold: number):
 
 export function runLogin(ctx: FlowContext, opts?: LoginOptions): boolean {
   const pkg = opts?.pkg?.trim() || "com.bilibili.fatego";
-  const timeoutMs = opts?.timeoutMs && opts.timeoutMs > 0 ? opts.timeoutMs : 90_000;
+  const timeoutMs = opts?.timeoutMs && opts.timeoutMs > 0 ? opts.timeoutMs : 150_000;
 
   try {
     const res = ctx.callNative("fgo.launch-app", JSON.stringify({ pkg })) as { ok?: boolean; error?: string } | null;
@@ -47,32 +57,29 @@ export function runLogin(ctx: FlowContext, opts?: LoginOptions): boolean {
       return false;
     }
     ctx.refresh();
-    if (ctx.match("menu", 0.05, MENU_ROI) !== null) {
+    if (ctx.match("menu", LOGIN_TH.menu, MENU_ROI) !== null) {
       ctx.log("info", "login: 已登录到主界面");
       return true;
     }
-    if (ctx.match("login/notice", 0.1, FULL) !== null) {
-      ctx.tapRoi(NOTICE_CLOSE_ROI);
-      ctx.sleep(1800);
+    if (ctx.match("login/notice", LOGIN_TH.notice, NOTICE_TITLE_ROI) !== null) {
+      if (tapMatch(ctx, "login/notice_close", NOTICE_CLOSE_ROI, LOGIN_TH.noticeClose)) {
+        ctx.sleep(1500);
+        continue;
+      }
+    }
+    if (tapMatch(ctx, "login/guide_close", GUIDE_CLOSE_ROI, LOGIN_TH.guideClose)) {
+      ctx.sleep(1500);
       continue;
     }
-    if (tapMatch(ctx, "login/start", START_ROI, 0.1)) {
-      ctx.sleep(1800);
+    if (tapMatch(ctx, "login/start", START_ROI, LOGIN_TH.start)) {
+      ctx.sleep(2000);
       continue;
     }
-    if (tapMatch(ctx, "login/enter", ENTER_ROI, 0.1)) {
-      ctx.sleep(1800);
+    if (tapMatch(ctx, "login/tap_hint", TAP_HINT_ROI, LOGIN_TH.tapHint)) {
+      ctx.sleep(1500);
       continue;
     }
-    if (tapMatch(ctx, "login/updatestart", UPDATE_START_ROI, 0.1)) {
-      ctx.sleep(1800);
-      continue;
-    }
-    if (tapMatch(ctx, "login/noview", NOVIEW_ROI, 0.1)) {
-      ctx.sleep(1200);
-      continue;
-    }
-    if (tapMatch(ctx, "networkerror", NETWORK_ROI, 0.05)) {
+    if (tapMatch(ctx, "networkerror", NETWORK_ROI, LOGIN_TH.network)) {
       ctx.sleep(1200);
       continue;
     }
