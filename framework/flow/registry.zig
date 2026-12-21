@@ -64,10 +64,10 @@ pub const Registry = struct {
 
     pub fn deinit(self: *Registry) void {
         self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
         self.clearLocked();
         self.entries.deinit();
         self.allocator.free(self.dir);
+        self.mutex.unlock(self.io);
         self.* = undefined;
     }
 
