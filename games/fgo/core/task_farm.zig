@@ -29,7 +29,7 @@ const quest_list = @import("quest_list.zig");
 /// 战斗/关卡核心选项（历史非战斗跨任务字段已随 TS 迁移清理）。
 pub const FarmOptions = struct {
     times: i64 = 1, // 0=无限（直到取消/AP 空无苹果）
-    max_turn: i64 = 40,
+    max_turn: i64 = 0,
     settle_ms: i64 = 60000,
     quest: []const u8 = "",
     /// 剧情/自由/强化任务自动带入或手工指定的关卡标题（用于匹配特殊攻略，不触发路径导航告警）。

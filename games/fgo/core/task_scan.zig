@@ -1079,23 +1079,36 @@ fn finerHitOffset(ctx: *context.Context, db: *const Db, scratch: *ServantCellScr
 
     var crop = ctx.cropImageAlloc(work, frame, .{ .x = left, .y = top, .w = right - left, .h = bottom - top }) catch return null;
     defer crop.deinit(work);
-    // 空槽位/背景拒绝：底部部分可见行的空列只是平滑渐变，L2 归一化后会与任意头像产生
-    // 偶然高余弦（实测空列亮度 sd≈11~25，真实卡片 sd≥39）；低于阈值直接判无卡片。
+    // 空槽位/背景拒绝：底部空槽背景可能是带亮斑的模糊渐变（亮度 sd 可 >30，如 31.5），
+    // 但纹理梯度很低；真实卡片（含 600300 这类暗色低对比头像，模板梯度约 3.2）仍有明显边缘。
+    // 用平均亮度梯度门控，避免暗色真实卡被亮度 sd 门控误拒、同时拦住空槽背景。
     {
-        var lum_sum: f64 = 0;
-        var lum_sq: f64 = 0;
-        const px_n = crop.pix.len / 4;
-        var pi: usize = 0;
-        while (pi < px_n) : (pi += 1) {
-            const o = pi * 4;
-            const l = (@as(f64, @floatFromInt(crop.pix[o])) + @as(f64, @floatFromInt(crop.pix[o + 1])) + @as(f64, @floatFromInt(crop.pix[o + 2]))) / 3.0;
-            lum_sum += l;
-            lum_sq += l * l;
+        const cw: usize = crop.width;
+        const ch: usize = crop.height;
+        if (cw < 2 or ch < 2) return null;
+        var gsum: u64 = 0;
+        var gn: u64 = 0;
+        var cy: usize = 0;
+        while (cy < ch) : (cy += 1) {
+            var cx: usize = 0;
+            while (cx < cw) : (cx += 1) {
+                const o = (cy * cw + cx) * 4;
+                const l: i32 = @intCast((@as(u32, crop.pix[o]) + @as(u32, crop.pix[o + 1]) + @as(u32, crop.pix[o + 2])) / 3);
+                if (cx + 1 < cw) {
+                    const o2 = (cy * cw + cx + 1) * 4;
+                    const l2: i32 = @intCast((@as(u32, crop.pix[o2]) + @as(u32, crop.pix[o2 + 1]) + @as(u32, crop.pix[o2 + 2])) / 3);
+                    gsum += @intCast(@abs(l2 - l));
+                    gn += 1;
+                }
+                if (cy + 1 < ch) {
+                    const o3 = ((cy + 1) * cw + cx) * 4;
+                    const l3: i32 = @intCast((@as(u32, crop.pix[o3]) + @as(u32, crop.pix[o3 + 1]) + @as(u32, crop.pix[o3 + 2])) / 3);
+                    gsum += @intCast(@abs(l3 - l));
+                    gn += 1;
+                }
+            }
         }
-        const nf: f64 = @floatFromInt(px_n);
-        const lum_mean = lum_sum / nf;
-        const lum_var = @max(0.0, lum_sq / nf - lum_mean * lum_mean);
-        if (@sqrt(lum_var) < 30.0) return null;
+        if (gn == 0 or gsum * 10 < gn * 22) return null;
     }
     normalizedVectorInto(ctx, work, &crop, coarse_w, coarse_h, true, &scratch.coarse) catch return null;
     normalizedVectorInto(ctx, work, &crop, feature_w, feature_h, false, &scratch.fine) catch return null;
@@ -1144,13 +1157,17 @@ fn finerHitOffset(ctx: *context.Context, db: *const Db, scratch: *ServantCellScr
         }
     }
     const b = best orelse return null;
+    const margin = b.score - second;
+    // 低分候选必须有更大的唯一性余量：真实低分卡（如 101400 ≈0.53）margin 通常 >0.17，
+    // 而空槽/背景误命中往往低分低余量（实测 0.52/0.087）。
+    const accepted = margin >= servant_margin and
+        (b.score >= 0.55 or (b.score >= servant_threshold and margin >= 0.12));
     if (ctx.recogLogEnabled()) {
         ctx.logf("debug", "roster cell oy={d} x={d} reg={d}: best={s} score={d:.3} margin={d:.3} accepted={}", .{
-            origin_y,                                                            x, reg.y1, b.v.id, b.score, b.score - second,
-            b.score >= servant_threshold and b.score - second >= servant_margin,
+            origin_y, x, reg.y1, b.v.id, b.score, margin, accepted,
         });
     }
-    if (b.score < servant_threshold or b.score - second < servant_margin) return null;
+    if (!accepted) return null;
     const row = tables.lookupServantListById(b.v.id) orelse tables.findServantListById(ctx_catalog, b.v.id) orelse return null;
     return .{
         .id = b.v.id,
@@ -2981,8 +2998,594 @@ fn gridRankBetter(a: RowCandidate, b: RowCandidate) bool {
     return a.rows > b.rows;
 }
 
-/// 输出 JSON {found, kind, error?, origins?, hits:[{id,name,class?,collection_no,rarity,score,template,cx,cy,col,row,hitId?}]}
-pub fn pageScanQuery(ctx: *context.Context, kind: []const u8, layout: []const u8, reuse_frame: bool, out: *std.ArrayList(u8)) bool {
+// ---------------------------------------------------------------- 列表卡片角标数值读取（等级/牵绊/宝具）
+// 灵基一览按 等级顺序 / 牵绊等级顺序 / 宝具等级顺序 排序时，卡片左上角直接显示对应数值：
+//   等级 120/120、牵绊等级 12/12、宝具等级 5/5。
+// 几何实测（1280x720，2026-12-20）：卡片宽 123，行原点=卡片顶；数字基线固定 y=card_top+12..22，
+// 数字整体右对齐到 card_x+114；白色字芯 + 黑色描边（前缀「等级/牵绊等级/宝具等级」为金色，
+// 白字隔离会自然排除）。这里对命中格做白字连通域隔离 → 合成白底黑字画布 → 单次批量 rec-only OCR，
+// 每页只调用一次 textBatch（同宽 68x18 每 4 格一组），不再逐格 OCR。
+const LabelMode = enum { none, level, bond, np };
+
+fn parseLabelMode(s: []const u8) ?LabelMode {
+    if (s.len == 0) return .none;
+    if (std.mem.eql(u8, s, "level")) return .level;
+    if (std.mem.eql(u8, s, "bond")) return .bond;
+    if (std.mem.eql(u8, s, "np")) return .np;
+    return null;
+}
+
+const label_roi_x: i32 = 49;
+const label_roi_y: i32 = 8;
+const label_roi_w: i32 = 67; // rel x 49..115（数字右对齐到 114，排除卡片右边框白像素）
+const label_roi_h: i32 = 18; // rel y 8..25（字芯实测 y=10..22；上下各留 1px 边界余量）
+const label_roi_wu: usize = 67;
+const label_roi_hu: usize = 18;
+const label_canvas_w: usize = 68;
+const label_canvas_h: usize = 18;
+
+const CardLabelResult = struct {
+    ok: bool = false,
+    num: i32 = 0,
+    den: i32 = 0,
+    glyphs: u8 = 0,
+    slash_pos: u8 = 0,
+    reject_code: u8 = 0,
+    raw_comps: u8 = 0,
+    comp_desc: [7]u32 = @splat(0),
+    raw: []const u8 = "",
+};
+
+fn freeCardLabelResults(alloc: std.mem.Allocator, results: []CardLabelResult) void {
+    for (results) |r| if (r.raw.len > 0) alloc.free(r.raw);
+    alloc.free(results);
+}
+
+/// 从 OCR 文本中只提取数字（忽略斜杠/噪声；斜杠位置由字形组件几何确定）。
+/// OCR 常见误读：0 被读作 U/O（如 1/20 → 「1/2U」），全角数字/字母统一归一。
+fn extractLabelDigits(text: []const u8, buf: []u8) ?usize {
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < text.len) {
+        const ch = text[i];
+        if (ch >= '0' and ch <= '9') {
+            if (n >= buf.len) return null;
+            buf[n] = ch;
+            n += 1;
+            i += 1;
+            continue;
+        }
+        if (ch == 'U' or ch == 'u' or ch == 'O' or ch == 'o') {
+            if (n >= buf.len) return null;
+            buf[n] = '0';
+            n += 1;
+            i += 1;
+            continue;
+        }
+        // 全角数字 ０..９（U+FF10..FF19）与全角 Ｕ/Ｏ/ｏ
+        if (ch == 0xEF and i + 2 < text.len) {
+            const b1 = text[i + 1];
+            const b2 = text[i + 2];
+            if (b1 == 0xBC and b2 >= 0x90 and b2 <= 0x99) {
+                if (n >= buf.len) return null;
+                buf[n] = '0' + (b2 - 0x90);
+                n += 1;
+                i += 3;
+                continue;
+            }
+            if ((b1 == 0xBC and (b2 == 0xB5 or b2 == 0xAF)) or (b1 == 0xBD and b2 == 0x8F)) {
+                if (n >= buf.len) return null;
+                buf[n] = '0';
+                n += 1;
+                i += 3;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    return n;
+}
+
+fn parseLabelFraction(text: []const u8, mode: LabelMode, expected_glyphs: usize, slash_pos: usize) ?struct { num: i32, den: i32 } {
+    if (mode == .none or expected_glyphs < 3 or expected_glyphs > 7) return null;
+    if (slash_pos == 0 or slash_pos + 1 >= expected_glyphs) return null;
+    var dbuf: [16]u8 = undefined;
+    const dn = extractLabelDigits(text, &dbuf) orelse return null;
+    // 数字个数必须与合成图保留的数字组件数一致，防止缺失/多读数字被当成有效分数。
+    if (dn != expected_glyphs - 1) return null;
+    if (slash_pos > 3 or dn - slash_pos > 3) return null;
+    var num: i32 = 0;
+    for (dbuf[0..slash_pos]) |c| num = num * 10 + (c - '0');
+    var den: i32 = 0;
+    for (dbuf[slash_pos..dn]) |c| den = den * 10 + (c - '0');
+    switch (mode) {
+        // 等级上限 >=20（1★ 初始 20 起），且为 5 的倍数（20/25/30/40/50/65…100）或圣杯 +2 后的偶数（22..120，含 102/108）；
+        // 挡住丢尾位误读（1/40 → 1/4、1/120 → 1/12 等）。
+        .level => {
+            if (num < 1 or num > 120 or den < 20 or den > 120 or num > den) return null;
+            if (@mod(den, 5) != 0 and @mod(den, 2) != 0) return null;
+        },
+        .bond => if (num < 0 or num > 15 or den < 10 or den > 15 or num > den) return null,
+        .np => if (num < 1 or num > 5 or den != 5) return null,
+        .none => return null,
+    }
+    return .{ .num = num, .den = den };
+}
+
+fn readCardLabels(
+    ctx: *context.Context,
+    alloc: std.mem.Allocator,
+    frame: *const vision.RgbaImage,
+    hits: []const ServantPageHit,
+    mode: LabelMode,
+) ![]CardLabelResult {
+    const n = hits.len;
+    const results = try alloc.alloc(CardLabelResult, n);
+    @memset(results, .{});
+    errdefer alloc.free(results);
+    if (n == 0 or mode == .none) return results;
+    const o = ctx.deps.ocr orelse {
+        ctx.log("warn", "fgo.collection-page-scan: OCR 不可用，卡片角标数值读取失败（fail-closed）");
+        return results;
+    };
+    const comp_w = label_canvas_w;
+    const comp_h = label_canvas_h * n;
+    const pix = try alloc.alloc(u8, comp_w * comp_h * 4);
+    defer alloc.free(pix);
+    @memset(pix, 255);
+    // 去斜杠紧凑数字重排图：首次 OCR 解析失败时仅对失败项二次识别（斜杠位置已由几何确定）。
+    const pix_digits = try alloc.alloc(u8, comp_w * comp_h * 4);
+    defer alloc.free(pix_digits);
+    @memset(pix_digits, 255);
+    const rois = try alloc.alloc(vision.Rect, n);
+    defer alloc.free(rois);
+    for (rois, 0..) |*r, i| {
+        r.* = .{ .x = 0, .y = @intCast(i * label_canvas_h), .w = @intCast(label_canvas_w), .h = @intCast(label_canvas_h) };
+    }
+    const iw: i32 = @intCast(frame.width);
+    const ih: i32 = @intCast(frame.height);
+    var mask: [label_roi_wu * label_roi_hu]bool = undefined;
+    var pix_mn: [label_roi_wu * label_roi_hu]u8 = undefined;
+    var visited: [label_roi_wu * label_roi_hu]bool = undefined;
+    var queue: [label_roi_wu * label_roi_hu]usize = undefined;
+    var comp_pts: [label_roi_wu * label_roi_hu]usize = undefined;
+    var kept_pts: [label_roi_wu * label_roi_hu]usize = undefined;
+    const KeptComp = struct { minx: usize, maxx: usize, miny: usize, maxy: usize, start: usize, len: usize };
+    var comps: [24]KeptComp = undefined;
+    var order: [24]usize = undefined;
+    for (hits, 0..) |hit, hi| {
+        const card_left = hit.obs.cx - @divTrunc(card_w, 2);
+        const card_top = hit.obs.cy - @divTrunc(card_w, 2);
+        const x0 = card_left + label_roi_x;
+        const y0 = card_top + label_roi_y;
+        if (x0 < 0 or y0 < 0 or x0 + label_roi_w > iw or y0 + label_roi_h > ih) {
+            results[hi].reject_code = 1;
+            continue;
+        }
+        for (0..label_roi_hu) |ry| {
+            const fy: usize = @intCast(y0 + @as(i32, @intCast(ry)));
+            for (0..label_roi_wu) |rx| {
+                const fx: usize = @intCast(x0 + @as(i32, @intCast(rx)));
+                const p = frame.pix[(fy * frame.width + fx) * 4 ..][0..3];
+                const mn = @min(p[0], @min(p[1], p[2]));
+                const mx = @max(p[0], @max(p[1], p[2]));
+                pix_mn[ry * label_roi_wu + rx] = mn;
+                mask[ry * label_roi_wu + rx] = mn >= 160 and (mx - mn) <= 95;
+            }
+        }
+        @memset(&visited, false);
+        var kept_n: usize = 0;
+        var comp_n: usize = 0;
+        for (0..label_roi_wu * label_roi_hu) |start| {
+            if (!mask[start] or visited[start]) continue;
+            var qh: usize = 0;
+            var qt: usize = 0;
+            queue[qt] = start;
+            qt += 1;
+            visited[start] = true;
+            var comp_len: usize = 0;
+            var comp_max_mn: u8 = 0;
+            var minx: usize = label_roi_wu;
+            var maxx: usize = 0;
+            var miny: usize = label_roi_hu;
+            var maxy: usize = 0;
+            while (qh < qt) {
+                const cur = queue[qh];
+                qh += 1;
+                comp_pts[comp_len] = cur;
+                comp_len += 1;
+                comp_max_mn = @max(comp_max_mn, pix_mn[cur]);
+                const cy = cur / label_roi_wu;
+                const cx = cur % label_roi_wu;
+                minx = @min(minx, cx);
+                maxx = @max(maxx, cx);
+                miny = @min(miny, cy);
+                maxy = @max(maxy, cy);
+                var dy: i32 = -1;
+                while (dy <= 1) : (dy += 1) {
+                    const ny: i32 = @as(i32, @intCast(cy)) + dy;
+                    if (ny < 0 or ny >= @as(i32, @intCast(label_roi_hu))) continue;
+                    var dx: i32 = -1;
+                    while (dx <= 1) : (dx += 1) {
+                        if (dx == 0 and dy == 0) continue;
+                        const nx: i32 = @as(i32, @intCast(cx)) + dx;
+                        if (nx < 0 or nx >= @as(i32, @intCast(label_roi_wu))) continue;
+                        const ni = @as(usize, @intCast(ny)) * label_roi_wu + @as(usize, @intCast(nx));
+                        if (mask[ni] and !visited[ni]) {
+                            visited[ni] = true;
+                            queue[qt] = ni;
+                            qt += 1;
+                        }
+                    }
+                }
+            }
+            // 边界裁剪出的白块（卡片边框/卡画）直接拒绝
+            if (minx == 0 or maxx + 1 >= label_roi_wu or miny == 0 or maxy + 1 >= label_roi_hu) continue;
+            const ay0 = label_roi_y + @as(i32, @intCast(miny));
+            const ay1 = label_roi_y + @as(i32, @intCast(maxy));
+            const bw = maxx - minx + 1;
+            const bh = maxy - miny + 1;
+            // 字芯相对卡片顶实测 y=10..24（含子像素滚动的 1..2px 抖动），ROI 上下各留 1px 边界余量。
+            if (ay0 < 9 or ay1 > 24 or bh < 8 or bh > 12 or bw < 2 or bw > 9 or comp_len < 5) continue;
+            // 黑描边环校验（紧邻 1px 环）：数字/斜杠四周被深色描边包裹，卡画白块仅局部邻黑。
+            var ring_total: usize = 0;
+            var ring_dark: usize = 0;
+            var ry2: i32 = @as(i32, @intCast(miny)) - 1;
+            while (ry2 <= @as(i32, @intCast(maxy)) + 1) : (ry2 += 1) {
+                if (ry2 < 0 or ry2 >= @as(i32, @intCast(label_roi_hu))) continue;
+                var rx2: i32 = @as(i32, @intCast(minx)) - 1;
+                while (rx2 <= @as(i32, @intCast(maxx)) + 1) : (rx2 += 1) {
+                    if (rx2 < 0 or rx2 >= @as(i32, @intCast(label_roi_wu))) continue;
+                    const ni = @as(usize, @intCast(ry2)) * label_roi_wu + @as(usize, @intCast(rx2));
+                    if (mask[ni]) continue;
+                    ring_total += 1;
+                    const fx: usize = @intCast(x0 + @as(i32, @intCast(rx2)));
+                    const fy: usize = @intCast(y0 + @as(i32, @intCast(ry2)));
+                    const p = frame.pix[(fy * frame.width + fx) * 4 ..][0..3];
+                    const lum: u32 = (@as(u32, p[0]) + @as(u32, p[1]) + @as(u32, p[2])) / 3;
+                    if (lum <= 90) ring_dark += 1;
+                }
+            }
+            if (ring_total == 0 or ring_dark * 100 < ring_total * 15) continue;
+            // 字芯必须含近纯白像素；卡画浅蓝/灰白背景块最高通道常 <220，避免混入字形簇。
+            if (comp_max_mn < 225) continue;
+            if (comp_n >= comps.len) continue;
+            const cstart = kept_n;
+            for (comp_pts[0..comp_len]) |pt| {
+                kept_pts[kept_n] = pt;
+                kept_n += 1;
+            }
+            comps[comp_n] = .{ .minx = minx, .maxx = maxx, .miny = miny, .maxy = maxy, .start = cstart, .len = comp_len };
+            comp_n += 1;
+        }
+        results[hi].raw_comps = @intCast(@min(comp_n, 255));
+        if (comp_n == 0) {
+            results[hi].reject_code = 2;
+            continue;
+        }
+        // 只保留与最右数字连成一段的角标字形簇（间隙 <=7px），剔除卡画/前缀残留的孤立白块，
+        // 避免 OCR 把左侧杂点读成额外符号（如「¥4/5」）。
+        for (0..comp_n) |i| order[i] = i;
+        var oi: usize = 1;
+        while (oi < comp_n) : (oi += 1) {
+            const key = order[oi];
+            const key_x = comps[key].minx;
+            var j = oi;
+            while (j > 0 and comps[order[j - 1]].minx > key_x) {
+                order[j] = order[j - 1];
+                j -= 1;
+            }
+            order[j] = key;
+        }
+        for (0..@min(comp_n, 7)) |di| {
+            const c = comps[order[di]];
+            results[hi].comp_desc[di] = (@as(u32, @intCast(c.minx)) << 24) |
+                (@as(u32, @intCast(c.maxx - c.minx + 1)) << 20) |
+                (@as(u32, @intCast(c.maxy - c.miny + 1)) << 16) |
+                @as(u32, @intCast(@min(c.len, 0xFFFF)));
+        }
+        var anchor_pos: usize = 0;
+        for (0..comp_n) |i| {
+            if (comps[order[i]].maxx > comps[order[anchor_pos]].maxx) anchor_pos = i;
+        }
+        var left_pos = anchor_pos;
+        var cluster_minx = comps[order[anchor_pos]].minx;
+        while (left_pos > 0) {
+            const prev = comps[order[left_pos - 1]];
+            if (cluster_minx > prev.maxx and cluster_minx - prev.maxx - 1 > 7) break;
+            left_pos -= 1;
+            cluster_minx = @min(cluster_minx, prev.minx);
+        }
+        if (anchor_pos - left_pos + 1 < 3 or anchor_pos - left_pos + 1 > 7) {
+            results[hi].reject_code = 3;
+            continue;
+        }
+        // 基线对齐过滤：同簇数字底边一致（斜杠可高 1px，模糊帧同底），卡画雪花/高光等杂块底边明显偏离。
+        // 用簇内 maxy/miny 的中位数作基准（3 个组件时众数可能因三者互异而落到斜杠上），容忍子像素 1px 抖动。
+        var maxy_sorted: [24]usize = undefined;
+        var miny_sorted: [24]usize = undefined;
+        const cluster_n = anchor_pos - left_pos + 1;
+        for (order[left_pos .. anchor_pos + 1], 0..) |ci, k| {
+            maxy_sorted[k] = comps[ci].maxy;
+            miny_sorted[k] = comps[ci].miny;
+        }
+        var si: usize = 1;
+        while (si < cluster_n) : (si += 1) {
+            const kv = maxy_sorted[si];
+            var sj = si;
+            while (sj > 0 and maxy_sorted[sj - 1] > kv) {
+                maxy_sorted[sj] = maxy_sorted[sj - 1];
+                sj -= 1;
+            }
+            maxy_sorted[sj] = kv;
+        }
+        si = 1;
+        while (si < cluster_n) : (si += 1) {
+            const kv = miny_sorted[si];
+            var sj = si;
+            while (sj > 0 and miny_sorted[sj - 1] > kv) {
+                miny_sorted[sj] = miny_sorted[sj - 1];
+                sj -= 1;
+            }
+            miny_sorted[sj] = kv;
+        }
+        const maxy_ref = maxy_sorted[cluster_n / 2];
+        const miny_ref = miny_sorted[cluster_n / 2];
+        var filtered: [24]usize = undefined;
+        var filtered_n: usize = 0;
+        for (order[left_pos .. anchor_pos + 1]) |ci| {
+            const c = comps[ci];
+            // 子像素滚动会让细斜杠上下边缘各缩 1px，容忍底边比基准低 2px、顶边低 3px。
+            if (c.maxy + 2 < maxy_ref or c.maxy > maxy_ref + 1) continue;
+            if (c.miny > miny_ref + 3) continue;
+            filtered[filtered_n] = ci;
+            filtered_n += 1;
+        }
+        if (filtered_n < 3 or filtered_n > 7) {
+            results[hi].reject_code = 4;
+            continue;
+        }
+        // 斜杠由相对几何识别：优先最矮（同高取像素数最少）且像素数严格少于其他组件；
+        // 子像素模糊时斜杠可能与数字等高，此时靠像素数区分。
+        var slash_idx: usize = 0;
+        var slash_h: usize = 255;
+        var slash_n: usize = 65535;
+        for (filtered[0..filtered_n], 0..) |ci, pos| {
+            const c = comps[ci];
+            const ch = c.maxy - c.miny + 1;
+            if (ch < slash_h or (ch == slash_h and c.len < slash_n)) {
+                slash_h = ch;
+                slash_n = c.len;
+                slash_idx = pos;
+            }
+        }
+        var other_min_n: usize = 65535;
+        for (filtered[0..filtered_n], 0..) |ci, pos| {
+            if (pos == slash_idx) continue;
+            if (comps[ci].len < other_min_n) other_min_n = comps[ci].len;
+        }
+        if (slash_n >= other_min_n) {
+            results[hi].reject_code = 5;
+            continue;
+        }
+        // 数字高度一致性过滤：同标签数字高度只差 <=1px，剔除卡画残留的矮小杂块（如误入簇的亮点）。
+        {
+            const slash_comp = filtered[slash_idx];
+            var digit_max_h: usize = 0;
+            for (filtered[0..filtered_n], 0..) |ci, pos| {
+                if (pos == slash_idx) continue;
+                const ch = comps[ci].maxy - comps[ci].miny + 1;
+                if (ch > digit_max_h) digit_max_h = ch;
+            }
+            var filtered2: [24]usize = undefined;
+            var filtered2_n: usize = 0;
+            for (filtered[0..filtered_n], 0..) |ci, pos| {
+                if (pos != slash_idx) {
+                    const ch = comps[ci].maxy - comps[ci].miny + 1;
+                    if (ch + 1 < digit_max_h) continue;
+                }
+                filtered2[filtered2_n] = ci;
+                filtered2_n += 1;
+            }
+            if (filtered2_n < 3 or filtered2_n > 7) {
+                results[hi].reject_code = 6;
+                continue;
+            }
+            var new_slash_idx: usize = 0;
+            var found_slash = false;
+            for (filtered2[0..filtered2_n], 0..) |ci, pos| {
+                if (ci == slash_comp) {
+                    new_slash_idx = pos;
+                    found_slash = true;
+                    break;
+                }
+            }
+            if (!found_slash) {
+                results[hi].reject_code = 7;
+                continue;
+            }
+            filtered = filtered2;
+            filtered_n = filtered2_n;
+            slash_idx = new_slash_idx;
+        }
+        if (slash_idx == 0 or slash_idx + 1 >= filtered_n) {
+            results[hi].reject_code = 8;
+            continue;
+        }
+        const digits_before = slash_idx;
+        const digits_after = filtered_n - 1 - slash_idx;
+        if (digits_before > 3 or digits_after > 3) {
+            results[hi].reject_code = 9;
+            continue;
+        }
+        var uminx: usize = label_roi_wu;
+        var umaxx: usize = 0;
+        var uminy: usize = label_roi_hu;
+        var umaxy: usize = 0;
+        for (filtered[0..filtered_n]) |ci| {
+            const c = comps[ci];
+            uminx = @min(uminx, c.minx);
+            umaxx = @max(umaxx, c.maxx);
+            uminy = @min(uminy, c.miny);
+            umaxy = @max(umaxy, c.maxy);
+        }
+        const uw = umaxx - uminx + 1;
+        const uh = umaxy - uminy + 1;
+        if (uw == 0 or uh == 0 or uw > label_canvas_w or uh > label_canvas_h) {
+            results[hi].reject_code = 10;
+            continue;
+        }
+        results[hi].glyphs = @intCast(filtered_n);
+        results[hi].slash_pos = @intCast(digits_before);
+        const off_x = (label_canvas_w - uw) / 2;
+        const off_y = (label_canvas_h - uh) / 2;
+        for (filtered[0..filtered_n]) |ci| {
+            const c = comps[ci];
+            for (kept_pts[c.start .. c.start + c.len]) |pt| {
+                const cx = off_x + (pt % label_roi_wu) - uminx;
+                const cy = off_y + (pt / label_roi_wu) - uminy;
+                const idx = ((hi * label_canvas_h + cy) * comp_w + cx) * 4;
+                pix[idx] = 0;
+                pix[idx + 1] = 0;
+                pix[idx + 2] = 0;
+                pix[idx + 3] = 255;
+            }
+        }
+        // 去斜杠紧凑数字图（仅重试使用）：数字组件按 2px 间距顺序重排，避免 OCR 把 / 误读或吞掉首位数字。
+        {
+            var digit_total_w: usize = 0;
+            for (filtered[0..filtered_n], 0..) |ci, pos| {
+                if (pos == slash_idx) continue;
+                const c = comps[ci];
+                digit_total_w += c.maxx - c.minx + 1;
+            }
+            const digit_count = filtered_n - 1;
+            if (digit_count > 0) digit_total_w += (digit_count - 1) * 2;
+            if (digit_total_w > 0 and digit_total_w <= label_canvas_w) {
+                const doff_x = (label_canvas_w - digit_total_w) / 2;
+                var cur_x: usize = 0;
+                for (filtered[0..filtered_n], 0..) |ci, pos| {
+                    if (pos == slash_idx) continue;
+                    const c = comps[ci];
+                    const cw_i = c.maxx - c.minx + 1;
+                    for (kept_pts[c.start .. c.start + c.len]) |pt| {
+                        const px = doff_x + cur_x + (pt % label_roi_wu) - c.minx;
+                        const py = off_y + (pt / label_roi_wu) - uminy;
+                        const didx = ((hi * label_canvas_h + py) * comp_w + px) * 4;
+                        pix_digits[didx] = 0;
+                        pix_digits[didx + 1] = 0;
+                        pix_digits[didx + 2] = 0;
+                        pix_digits[didx + 3] = 255;
+                    }
+                    cur_x += cw_i + 2;
+                }
+            }
+        }
+    }
+    const composite = vision.RgbaImage{ .width = @intCast(comp_w), .height = @intCast(comp_h), .pix = pix };
+    const texts = o.textBatch(alloc, &composite, rois) catch |err| {
+        ctx.logf("warn", "fgo.collection-page-scan: 卡片角标 OCR 失败: {s}", .{@errorName(err)});
+        return results;
+    };
+    defer alloc.free(texts);
+    for (texts, 0..) |tr, i| {
+        results[i].raw = tr.text;
+        if (parseLabelFraction(tr.text, mode, results[i].glyphs, results[i].slash_pos)) |f| {
+            results[i].ok = true;
+            results[i].num = f.num;
+            results[i].den = f.den;
+        }
+    }
+    // 首次识别失败的项用去斜杠紧凑数字图重试一次（斜杠位置由几何确定；只对失败项付 OCR 开销）。
+    const retry_idx = try alloc.alloc(usize, n);
+    defer alloc.free(retry_idx);
+    var retry_n: usize = 0;
+    for (results, 0..) |r, i| {
+        if (!r.ok and r.glyphs > 0) {
+            retry_idx[retry_n] = i;
+            retry_n += 1;
+        }
+    }
+    if (retry_n > 0) {
+        const retry_rois = try alloc.alloc(vision.Rect, retry_n);
+        defer alloc.free(retry_rois);
+        for (retry_rois, 0..) |*rr, j| rr.* = rois[retry_idx[j]];
+        const composite_digits = vision.RgbaImage{ .width = @intCast(comp_w), .height = @intCast(comp_h), .pix = pix_digits };
+        if (o.textBatch(alloc, &composite_digits, retry_rois)) |texts2| {
+            for (texts2, 0..) |tr2, j| {
+                const i = retry_idx[j];
+                if (parseLabelFraction(tr2.text, mode, results[i].glyphs, results[i].slash_pos)) |f| {
+                    alloc.free(results[i].raw);
+                    results[i].raw = tr2.text;
+                    results[i].ok = true;
+                    results[i].num = f.num;
+                    results[i].den = f.den;
+                } else {
+                    if (ctx.recogLogEnabled()) {
+                        ctx.logf("debug", "fgo.collection-page-scan: label {s} 重试未解析 id={s} cx={d} cy={d} glyphs={d} slash={d} raw=[{s}]", .{ @tagName(mode), hits[i].obs.id, hits[i].obs.cx, hits[i].obs.cy, results[i].glyphs, results[i].slash_pos, tr2.text });
+                    }
+                    alloc.free(tr2.text);
+                }
+            }
+            alloc.free(texts2);
+        } else |_| {}
+    }
+    if (ctx.recogLogEnabled()) {
+        for (results, 0..) |r, i| {
+            if (r.ok) continue;
+            const d = r.comp_desc;
+            ctx.logf("debug", "fgo.collection-page-scan: label {s} 未解析 id={s} cx={d} cy={d} code={d} raw_n={d} glyphs={d} slash={d} comps=[{x},{x},{x},{x},{x},{x},{x}] raw=[{s}]", .{
+                @tagName(mode), hits[i].obs.id, hits[i].obs.cx, hits[i].obs.cy, r.reject_code, r.raw_comps, r.glyphs, r.slash_pos,
+                d[0], d[1], d[2], d[3], d[4], d[5], d[6], r.raw,
+            });
+        }
+    }
+    return results;
+}
+
+const RowProbe = struct { hits: usize, sum: f64 };
+
+fn pickProbeOrigin(origins: []const i32) i32 {
+    var fallback: i32 = if (origins.len > 0) origins[0] else 0;
+    var have_fallback = false;
+    for (origins) |oy| {
+        if (oy >= rarity_search_top and oy + card_w <= rarity_search_bottom) return oy;
+        if (!have_fallback and oy >= rarity_search_top and oy < rarity_search_bottom) {
+            fallback = oy;
+            have_fallback = true;
+        }
+    }
+    return fallback;
+}
+
+fn probeServantRow(ctx: *context.Context, db: *const Db, oy: i32, xs: []const i32) RowProbe {
+    const alloc = ctx.deps.allocator;
+    var dummy: std.StringHashMap(Observed) = .init(alloc);
+    defer dummy.deinit();
+    var tmp: std.ArrayList(ServantPageHit) = .empty;
+    defer tmp.deinit(alloc);
+    const one = [_]i32{oy};
+    pageHits(ctx, db, &one, xs, &dummy, &tmp) catch return .{ .hits = 0, .sum = 0 };
+    var sum: f64 = 0;
+    for (tmp.items) |h| sum += h.obs.score;
+    return .{ .hits = tmp.items.len, .sum = sum };
+}
+
+fn probeEquipRow(ctx: *context.Context, db: *const EquipDb, cache: *EquipFullCache, oy: i32, xs: []const i32) RowProbe {
+    const alloc = ctx.deps.allocator;
+    var dummy: std.StringHashMap(EquipObserved) = .init(alloc);
+    defer dummy.deinit();
+    var tmp: std.ArrayList(EquipPageHit) = .empty;
+    defer tmp.deinit(alloc);
+    const one = [_]i32{oy};
+    equipPageHits(ctx, db, cache, &one, xs, &dummy, &tmp) catch return .{ .hits = 0, .sum = 0 };
+    var sum: f64 = 0;
+    for (tmp.items) |h| sum += h.obs.score;
+    return .{ .hits = tmp.items.len, .sum = sum };
+}
+
+/// 输出 JSON {found, kind, error?, origins?, hits:[{id,name,class?,collection_no,rarity,score,template,cx,cy,col,row,hitId?,label_ok?,level?,level_cap?,bond_level?,np_level?,label_raw?}]}
+pub fn pageScanQuery(ctx: *context.Context, kind: []const u8, layout: []const u8, labels_mode: []const u8, reuse_frame: bool, out: *std.ArrayList(u8)) bool {
     const alloc = ctx.deps.allocator;
     const is_servants = std.mem.eql(u8, kind, "servants");
     const is_equips = std.mem.eql(u8, kind, "equips");
@@ -2994,6 +3597,15 @@ pub fn pageScanQuery(ctx: *context.Context, kind: []const u8, layout: []const u8
         ctx.logf("error", "fgo.collection-page-scan: unsupported layout {s}", .{layout});
         return false;
     }
+    const label_mode = parseLabelMode(labels_mode) orelse {
+        ctx.logf("error", "fgo.collection-page-scan: 不支持的 labels {s}（仅 level/bond/np）", .{labels_mode});
+        return false;
+    };
+    if (label_mode != .none and !is_servants) {
+        ctx.log("error", "fgo.collection-page-scan: labels 仅支持 kind=servants");
+        return false;
+    }
+    const t_start = rosterNowMs(ctx);
     const xs: []const i32 = if (std.mem.eql(u8, layout, "archive7")) &card_x_archive else &card_x;
     if (!ensurePageScanCaches(ctx, is_servants, is_equips)) return false;
     if (!reuse_frame and !refreshOk(ctx)) return false;
@@ -3060,7 +3672,48 @@ pub fn pageScanQuery(ctx: *context.Context, kind: []const u8, layout: []const u8
         var best_sum: f64 = -1;
         var best_support: usize = 0;
         var evaluated: usize = 0;
-        for (distinct[0..distinct_len]) |ci| {
+        const t_probe0 = rosterNowMs(ctx);
+        var probe_hits: [max_grid_phase_candidates]usize = undefined;
+        var probe_sum: [max_grid_phase_candidates]f64 = undefined;
+        var porder: [max_grid_phase_candidates]usize = undefined;
+        for (0..distinct_len) |di| {
+            const cand = cands.items[distinct[di]];
+            const oy = pickProbeOrigin(cand.origins);
+            const pr = probeServantRow(ctx, &page_scan_db.?, oy, xs);
+            probe_hits[di] = pr.hits;
+            probe_sum[di] = pr.sum;
+            porder[di] = di;
+            ctx.logf("debug", "fgo.collection-page-scan: 从者相位探测 phase={d} oy={d} hits={d} sum={d:.2}", .{ cand.phase, oy, pr.hits, pr.sum });
+        }
+        var pi: usize = 1;
+        while (pi < distinct_len) : (pi += 1) {
+            const key = porder[pi];
+            var pj = pi;
+            while (pj > 0) {
+                const prev = porder[pj - 1];
+                const better = probe_hits[key] > probe_hits[prev] or
+                    (probe_hits[key] == probe_hits[prev] and probe_sum[key] > probe_sum[prev]);
+                if (!better) break;
+                porder[pj] = prev;
+                pj -= 1;
+            }
+            porder[pj] = key;
+        }
+        const probe_threshold: usize = @max(2, (xs.len + 1) / 2);
+        var eval_mask: [max_grid_phase_candidates]bool = @splat(false);
+        if (distinct_len > 0 and probe_hits[porder[0]] >= probe_threshold) {
+            const best_probe = probe_hits[porder[0]];
+            for (porder[0..distinct_len]) |di| {
+                if (probe_hits[di] < best_probe) break;
+                eval_mask[di] = true;
+            }
+        } else {
+            const limit = @min(distinct_len, 2);
+            for (porder[0..limit]) |di| eval_mask[di] = true;
+        }
+        const t_probe1 = rosterNowMs(ctx);
+        for (distinct[0..distinct_len], 0..) |ci, di| {
+            if (!eval_mask[di]) continue;
             const cand = cands.items[ci];
             var tmp: std.ArrayList(ServantPageHit) = .empty;
             var dummy: std.StringHashMap(Observed) = .init(alloc);
@@ -3087,7 +3740,25 @@ pub fn pageScanQuery(ctx: *context.Context, kind: []const u8, layout: []const u8
             }
             evaluated += 1;
         }
-        ctx.logf("debug", "fgo.collection-page-scan: 从者相位选定 origins[0]={d} hits={d} 候选数={d}", .{ if (chosen_origins.len > 0) chosen_origins[0] else -1, best_list.items.len, evaluated });
+        const t_hits = rosterNowMs(ctx);
+        ctx.logf("debug", "fgo.collection-page-scan: 从者相位选定 origins[0]={d} hits={d} 候选数={d} 评估={d} 探测={d}ms 全页={d}ms", .{ if (chosen_origins.len > 0) chosen_origins[0] else -1, best_list.items.len, distinct_len, evaluated, t_probe1 - t_probe0, t_hits - t_probe1 });
+        var label_results: ?[]CardLabelResult = null;
+        if (label_mode != .none) {
+            if (ctx.frame()) |frame_now| {
+                label_results = readCardLabels(ctx, alloc, frame_now, best_list.items, label_mode) catch |err| blk: {
+                    ctx.logf("warn", "fgo.collection-page-scan: 读取卡片角标失败: {s}", .{@errorName(err)});
+                    break :blk null;
+                };
+            }
+            if (label_results) |lr| {
+                var ok_n: usize = 0;
+                for (lr) |r| {
+                    if (r.ok) ok_n += 1;
+                }
+                ctx.logf("debug", "fgo.collection-page-scan: 角标读取 mode={s} ok={d}/{d} labels={d}ms", .{ @tagName(label_mode), ok_n, lr.len, rosterNowMs(ctx) - t_hits });
+            }
+        }
+        defer if (label_results) |lr| freeCardLabelResults(alloc, lr);
         w.writeAll("{\"found\":true,\"kind\":\"servants\",\"origins\":[") catch return false;
         for (chosen_origins, 0..) |oy, oi2| {
             if (oi2 > 0) w.writeAll(",") catch return false;
@@ -3109,9 +3780,27 @@ pub fn pageScanQuery(ctx: *context.Context, kind: []const u8, layout: []const u8
             if (ctx.registerFlowHit(o.template, o.score, o.cx, o.cy, card_w, card_w)) |tok| {
                 w.print(",\"hitId\":{d}", .{tok}) catch return false;
             }
+            if (label_mode != .none) {
+                const lr: CardLabelResult = if (label_results) |lrs| lrs[hi] else .{};
+                w.writeAll(",\"label_ok\":") catch return false;
+                w.writeAll(if (lr.ok) "true" else "false") catch return false;
+                if (lr.ok) {
+                    switch (label_mode) {
+                        .level => w.print(",\"level\":{d},\"level_cap\":{d}", .{ lr.num, lr.den }) catch return false,
+                        .bond => w.print(",\"bond_level\":{d},\"bond_cap\":{d}", .{ lr.num, lr.den }) catch return false,
+                        .np => w.print(",\"np_level\":{d},\"np_cap\":{d}", .{ lr.num, lr.den }) catch return false,
+                        .none => {},
+                    }
+                } else if (lr.raw.len > 0) {
+                    w.writeAll(",\"label_raw\":\"") catch return false;
+                    api.writeJsonStringContent(w, lr.raw) catch return false;
+                    w.writeAll("\"") catch return false;
+                }
+            }
             w.writeAll("}") catch return false;
         }
         w.writeAll("]}") catch return false;
+        ctx.logf("debug", "fgo.collection-page-scan: 从者整页耗时 total={d}ms", .{rosterNowMs(ctx) - t_start});
         out.appendSlice(alloc, aw.written()) catch return false;
         return true;
     }
@@ -3122,7 +3811,48 @@ pub fn pageScanQuery(ctx: *context.Context, kind: []const u8, layout: []const u8
     var best_sum: f64 = -1;
     var best_support: usize = 0;
     var evaluated: usize = 0;
-    for (distinct[0..distinct_len]) |ci| {
+    const t_probe0 = rosterNowMs(ctx);
+    var probe_hits: [max_grid_phase_candidates]usize = undefined;
+    var probe_sum: [max_grid_phase_candidates]f64 = undefined;
+    var porder: [max_grid_phase_candidates]usize = undefined;
+    for (0..distinct_len) |di| {
+        const cand = cands.items[distinct[di]];
+        const oy = pickProbeOrigin(cand.origins);
+        const pr = probeEquipRow(ctx, &page_scan_equip_db.?, &page_scan_equip_cache.?, oy, xs);
+        probe_hits[di] = pr.hits;
+        probe_sum[di] = pr.sum;
+        porder[di] = di;
+        ctx.logf("debug", "fgo.collection-page-scan: 礼装相位探测 phase={d} oy={d} hits={d} sum={d:.2}", .{ cand.phase, oy, pr.hits, pr.sum });
+    }
+    var pi: usize = 1;
+    while (pi < distinct_len) : (pi += 1) {
+        const key = porder[pi];
+        var pj = pi;
+        while (pj > 0) {
+            const prev = porder[pj - 1];
+            const better = probe_hits[key] > probe_hits[prev] or
+                (probe_hits[key] == probe_hits[prev] and probe_sum[key] > probe_sum[prev]);
+            if (!better) break;
+            porder[pj] = prev;
+            pj -= 1;
+        }
+        porder[pj] = key;
+    }
+    const probe_threshold: usize = @max(2, (xs.len + 1) / 2);
+    var eval_mask: [max_grid_phase_candidates]bool = @splat(false);
+    if (distinct_len > 0 and probe_hits[porder[0]] >= probe_threshold) {
+        const best_probe = probe_hits[porder[0]];
+        for (porder[0..distinct_len]) |di| {
+            if (probe_hits[di] < best_probe) break;
+            eval_mask[di] = true;
+        }
+    } else {
+        const limit = @min(distinct_len, 2);
+        for (porder[0..limit]) |di| eval_mask[di] = true;
+    }
+    const t_probe1 = rosterNowMs(ctx);
+    for (distinct[0..distinct_len], 0..) |ci, di| {
+        if (!eval_mask[di]) continue;
         const cand = cands.items[ci];
         var tmp: std.ArrayList(EquipPageHit) = .empty;
         var dummy: std.StringHashMap(EquipObserved) = .init(alloc);
@@ -3149,7 +3879,8 @@ pub fn pageScanQuery(ctx: *context.Context, kind: []const u8, layout: []const u8
         }
         evaluated += 1;
     }
-    ctx.logf("debug", "fgo.collection-page-scan: 礼装相位选定 origins[0]={d} hits={d} 候选数={d}", .{ if (chosen_origins.len > 0) chosen_origins[0] else -1, best_list.items.len, evaluated });
+    const t_hits = rosterNowMs(ctx);
+    ctx.logf("debug", "fgo.collection-page-scan: 礼装相位选定 origins[0]={d} hits={d} 候选数={d} 评估={d} 探测={d}ms 全页={d}ms", .{ if (chosen_origins.len > 0) chosen_origins[0] else -1, best_list.items.len, distinct_len, evaluated, t_probe1 - t_probe0, t_hits - t_probe1 });
     w.writeAll("{\"found\":true,\"kind\":\"equips\",\"origins\":[") catch return false;
     for (chosen_origins, 0..) |oy, oi2| {
         if (oi2 > 0) w.writeAll(",") catch return false;
@@ -3172,6 +3903,7 @@ pub fn pageScanQuery(ctx: *context.Context, kind: []const u8, layout: []const u8
         w.writeAll("}") catch return false;
     }
     w.writeAll("]}") catch return false;
+    ctx.logf("debug", "fgo.collection-page-scan: 礼装整页耗时 total={d}ms", .{rosterNowMs(ctx) - t_start});
     out.appendSlice(alloc, aw.written()) catch return false;
     return true;
 }

@@ -24,7 +24,8 @@ Aniplex 等权利人），部分经 Atlas Academy 等公开资源站抓取。本
 - `master_face_m.png`：取自 Atlas Academy CN `MasterFace/equip00001.png`（缩放至 `128×128`）。
 - `hero_banner_{saber,castoria,mash,morgan,oberon}.png`：由仓库已有 `games/fgo/assets/portraits-src/`（Atlas Academy CN 从者满破立绘：`f_1001003.png` 阿尔托莉雅·潘德拉贡、`f_5045003.png` 阿尔托莉雅·卡斯特、`f_8001003.png` 玛修·基列莱特、`f_7040003.png` 摩根、`f_28001003.png` 奥伯龙）裁切并烘焙左侧渐隐 alpha 生成（`800×220`）。
 - `hero_banner_{lostroom,arctic,anniv9,anniv8}.png`：取自 Fate/Grand Order Wiki（Fandom）`Category:My Room Backgrounds` 官方宽幅背景（`File:My Room MoonlightLostroom.png`、`File:My Room Arctic Summer World.png`、`File:My Room 9th Anniversary-5.png`、`File:My Room 8th Anniversary-1.png`），裁切缩放至 `800×220` 并烘焙左侧渐隐 alpha。
-- `hero_banner_star_{castoria,eresh,mash,voyager,jalter}.png` / `hero_banner_travel_{saber,hokusai}.png`：取自 Mooncell（`fgo.wiki`）10 周年「OVER THE SAME SKY / 英灵星行」（阿尔托莉雅·卡斯特、埃列什基伽勒、玛修·基列莱特、旅行者、贞德）及 5 周年「Under the Same Sky / 英灵纪行」（阿尔托莉雅·潘德拉贡、葛饰北斋）纪念礼装原图，裁切至 `800×220` 并烘焙左侧渐隐 alpha。
+- `hero_banner_star_{castoria,eresh,mash,voyager,jalter,ishtar}.png` / `hero_banner_travel_{saber,hokusai}.png`：取自 Mooncell（`fgo.wiki`）10 周年「OVER THE SAME SKY / 英灵星行」（阿尔托莉雅·卡斯特、埃列什基伽勒、玛修·基列莱特、旅行者、贞德、伊什塔尔）及 5 周年「Under the Same Sky / 英灵纪行」（阿尔托莉雅·潘德拉贡、葛饰北斋）纪念礼装原图（其中 `hero_banner_star_ishtar.png` 原图取自 Atlas Academy CN `CharaGraph/9311540/9311540a.png`），裁切至 `800×220` 并烘焙左侧渐隐 alpha。
+- `app_icon.png`：由上述「英灵星行：伊什塔尔」卡面裁切缩放为 `1024×1024` 全出血应用图标，并叠加金色圆角方形内描边、左上角金星纹章与星尘装饰（用于 `nsh.json` 图标与标题栏小标）。
 
 ## Vendored 第三方组件
 

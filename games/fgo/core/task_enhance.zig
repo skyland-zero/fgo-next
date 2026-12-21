@@ -168,8 +168,8 @@ fn appendQueryFmt(ctx: *context.Context, out: *std.ArrayList(u8), comptime fmt: 
     return appendQuery(ctx, out, s);
 }
 
-/// 头像定位（单帧、只读）：args {servant_id, banned?:[{x,y}], layout?: "enhance"|"formation"}
-pub fn servantLocateQuery(ctx: *context.Context, servant_id: []const u8, banned: []const servant_engine.BanPoint, layout_name: []const u8, out: *std.ArrayList(u8)) bool {
+/// 头像定位（单帧、只读）：args {servant_id, banned?:[{x,y}], layout?: "enhance"|"formation"|"np"|"burn", require_margin?, threshold?, margin?, fixed_grid?}
+pub fn servantLocateQuery(ctx: *context.Context, servant_id: []const u8, banned: []const servant_engine.BanPoint, layout_name: []const u8, require_margin: bool, threshold: f32, min_margin: f32, fixed_grid: bool, out: *std.ArrayList(u8)) bool {
     _ = tables.getServantList();
     const row = tables.lookupServantListById(servant_id) orelse {
         ctx.logf("error", "图鉴表中没有从者 id {s}", .{servant_id});
@@ -194,13 +194,23 @@ pub fn servantLocateQuery(ctx: *context.Context, servant_id: []const u8, banned:
     defer alloc.free(scratch);
     if (!refreshOk(ctx)) return false;
     const fimg = ctx.frame() orelse return false;
-    const layout = if (std.mem.eql(u8, layout_name, "formation")) servant_engine.formation_finest else servant_engine.enhance_finest;
+    const layout = if (std.mem.eql(u8, layout_name, "formation"))
+        servant_engine.formation_finest
+    else if (std.mem.eql(u8, layout_name, "np"))
+        servant_engine.np_select
+    else if (std.mem.eql(u8, layout_name, "np_finest"))
+        servant_engine.np_finest
+    else if (std.mem.eql(u8, layout_name, "burn"))
+        servant_engine.burn_select
+    else
+        servant_engine.enhance_finest;
     const r = servant_engine.locateOnGrid(fimg, stems, .{
         .layout = layout,
-        .threshold = eye_feat_th,
-        .margin = eye_feat_margin,
-        .require_margin = true,
+        .threshold = threshold,
+        .margin = min_margin,
+        .require_margin = require_margin,
         .banned = banned,
+        .fixed_grid = fixed_grid,
     }, scratch);
     const margin = r.score - r.second;
     if (r.found) {

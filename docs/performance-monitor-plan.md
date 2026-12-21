@@ -1,6 +1,6 @@
 # 性能监控面板实施方案
 
-> 状态：后端已实施（2026-12-19）；前端「性能」页待做。指标与接口实现见下方「11. 实施现状」。
+> 状态：前后端均已实施（后端 2026-12-19，前端「性能」页 2026-12-21）。指标与接口实现见下方「11. 实施现状」。
 > 关联文档：`docs/performance-optimization.md`（CPU/内存基线）、`docs/ui-design.md`（UI 规范）、`docs/ui-websocket-plan.md`（WS 协议）
 
 ## 1. 目标
@@ -281,6 +281,8 @@ Zig 侧在 `framework/protocol/api.zig` 定义镜像 DTO（或在 Engine 中直�
 - **历史读取**：REST `GET /api/perf/runs`（列表）、`GET /api/perf/history?run_id=&since=&limit=`，MCP `perf_runs`/`perf_history`；只读已完成的 run，不接触当前正在写的文件。
 - **关停开关**：`-no-perf-monitor` 或环境变量 `AUTOMATION_PERF_MONITOR=0` → 不建采样线程、不落盘，任务行为与无监控一致。目录可用 `-perf-dir` 覆盖（默认 `logs/perf`）。
 
-### 11.4 未做 / 后续
-- **前端「性能」页**：`ui/src/components/PerfPage.tsx`、`types.ts` 镜像 `PerfSample/PerfStats/PerfSnapshot/PerfRunList/PerfHistory`、`store.ts` 轮询、`TaskSidebar` 入口均未做；前端历史页可消费 `perf_runs`/`perf_history`（本次按决策未做 WS 历史命令）。
-- 单测按项目纪律未主动运行；验证以 ReleaseFast 编译 + 真机 MCP 对拍为准。
+### 11.4 前端「性能」页（2026-12-21 已接入）
+- **组件与图表**：新增 `ui/src/components/PerfPage.tsx`，直接采用 `nsh/base/plot`（`Plot` / `Area` / `Line` / `Grid` / `PlotAxis`）绘制 2×2 核心指标曲线（CPU 全核心%、工作集内存、取帧拆分、OCR），折叠区展示扩展诊断指标与通用回合阶段拆解。
+- **数据层**：`ui/src/types.ts` 已镜像 `PerfSample/PerfStats/PerfSnapshot/PerfRunSummary/PerfRunList/PerfHistory`；`ui/src/api.ts` 接入 REST `/api/perf`、`/api/perf/runs`、`/api/perf/history`；`ui/src/store.ts` 接入 WS `perf` 命令 1 Hz 增量轮询（REST fallback、页面可见门控）与 Mock 采样/历史种子。
+- **入口**：`ui/src/components/TaskSidebar.tsx` 新增一级「性能」入口（`nav-perf-btn`），`ui/App.tsx` 接入路由与 `applyPerfWant` 门控。
+- 单测按项目纪律未主动运行；验证以 `nsh check` 与界面实拍对拍为准。

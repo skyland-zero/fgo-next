@@ -1,8 +1,9 @@
 {
-  "name": "automation",
+  "name": "NEO · FGO",
   "id": "local.automation",
   "version": "0.1.0",
   "build": 1,
+  "icon": "src/assets/app_icon.png",
   "appearance": "light",
   "theme": {
     "cssVars": {

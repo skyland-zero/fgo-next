@@ -17,7 +17,7 @@ pub const task_meta = [_]fgo.flow_native_registry.TaskMeta{
     .{ .id = "fgo.servant-info", .title = "从者图鉴数据（只读查询）", .description = "按图鉴 id 返回从者静态数据；argsJson {servant_id}；返回 JSON {id,name,class,rarity}" },
     .{ .id = "fgo.atlas-locate", .title = "章节地图相机定位（只读查询）", .description = "裁剪当前帧中心 880×320 缩放到 0.3× 后在 map/atlas/<atlas>.png 内定位相机；argsJson {atlas:\"1-0\",threshold?:0.5}；返回 JSON {found,score,x?,y?,coord_w,coord_h}；不点击不改状态" },
     .{ .id = "fgo.nav-query", .title = "国服导航离线表查询（只读查询）", .description = "查询由 Atlas Academy CN 生成的 world_nav.fnav（FNAV v2，懒加载+热更新）；argsJson {op:\"stats\"|\"list_wars\"|\"war\"|\"spot\"|\"find_spots\"|\"quest\", ...}；返回 <64KB JSON" },
-    .{ .id = "fgo.collection-page-scan", .title = "背包页面扫描（只读查询）", .description = "对当前帧小图标 8/7 列网格逐格反查，或单格核验：argsJson {kind:\"servants\"|\"equips\",layout?:\"inventory8\"|\"archive7\",reuse_frame?:bool,verify?:{id,cx,cy}}；返回 JSON {found,kind,error?,origins?,hits:[...]} 或 {found,kind,mode:\"verify\",matched,...}；不点击不改状态" },
+    .{ .id = "fgo.collection-page-scan", .title = "背包页面扫描（只读查询）", .description = "对当前帧小图标 8/7 列网格逐格反查，或单格核验：argsJson {kind:\"servants\"|\"equips\",layout?:\"inventory8\"|\"archive7\",labels?:\"level\"|\"bond\"|\"np\",reuse_frame?:bool,verify?:{id,cx,cy}}；labels 模式对命中从者卡读取左上角角标数值（等级/牵绊/宝具）并返回 label_ok/level/level_cap/bond_level/np_level；返回 JSON {found,kind,error?,origins?,hits:[...]} 或 {found,kind,mode:\"verify\",matched,...}；不点击不改状态" },
     .{ .id = "fgo.stock-sidebar-read", .title = "所持栏位矩阵读数（只读查询）", .description = "读取从者强化选择页右侧「所持栏位」当前页签（经验值/ATK芙芙/HP芙芙）的 8×5 数量矩阵；argsJson {reuse_frame?:bool}；暗态 0 与空格零 OCR，白字黑描边非零格隔离放大后 OCR；返回 JSON {ok,tab?,total,nonzero_cells,ocr_cells,unreadable,rows}；不点击不改状态" },
     .{ .id = "fgo.bright-count", .title = "亮像素计数（只读查询）", .description = "统计 ROI 内满足 r>=min_r && g>=min_g && b>=min_b 的像素数（用于奖池按钮亮态门控）；argsJson {roi:{x,y,w,h},min_r?:218,min_g?:218,min_b?:218,reuse_frame?:bool}；返回 JSON {ok,count,width,height}；不点击不改状态" },
     .{ .id = "fgo.equip-locate", .title = "礼装列表定位（只读查询）", .description = "在 8 列最密礼装选择列表当前帧按 EquipFaces/list 彩色余弦定位目标礼装；argsJson {equip_id,threshold?:0.82,reuse_frame?:bool}；返回 JSON {found,equip_id,score,second,center,rect,hitId?}；不点击不改状态" },
@@ -219,7 +219,31 @@ fn runServantLocateQuery(ctx: *fgo.context.Context, args_json: []const u8, out: 
     if (o.get("layout")) |lv| {
         if (lv == .string) layout_name = lv.string;
     }
-    return core.task_enhance.servantLocateQuery(ctx, id_v.string, banned[0..ban_n], layout_name, out);
+    var require_margin = true;
+    if (o.get("require_margin")) |rv| {
+        if (rv == .bool) require_margin = rv.bool;
+    }
+    var threshold: f32 = core.servant_engine.default_threshold;
+    if (o.get("threshold")) |tv| {
+        if (tv == .float) {
+            threshold = @floatCast(tv.float);
+        } else if (tv == .integer) {
+            threshold = @floatFromInt(tv.integer);
+        }
+    }
+    var margin: f32 = core.servant_engine.default_margin;
+    if (o.get("margin")) |mv| {
+        if (mv == .float) {
+            margin = @floatCast(mv.float);
+        } else if (mv == .integer) {
+            margin = @floatFromInt(mv.integer);
+        }
+    }
+    var fixed_grid = false;
+    if (o.get("fixed_grid")) |fv| {
+        if (fv == .bool) fixed_grid = fv.bool;
+    }
+    return core.task_enhance.servantLocateQuery(ctx, id_v.string, banned[0..ban_n], layout_name, require_margin, threshold, margin, fixed_grid, out);
 }
 
 fn runServantVerifyQuery(ctx: *fgo.context.Context, args_json: []const u8, out: *std.ArrayList(u8)) bool {
@@ -383,6 +407,14 @@ fn runCollectionPageScanQuery(ctx: *fgo.context.Context, args_json: []const u8, 
     if (parsed.value.object.get("reuse_frame")) |rv| {
         if (rv == .bool) reuse_frame = rv.bool;
     }
+    var labels_str: []const u8 = "";
+    if (parsed.value.object.get("labels")) |lv| {
+        if (lv != .string) {
+            ctx.log("error", "fgo.collection-page-scan: labels must be string");
+            return false;
+        }
+        labels_str = lv.string;
+    }
     if (parsed.value.object.get("verify")) |vv| {
         if (vv != .object) {
             ctx.log("error", "fgo.collection-page-scan: verify must be object");
@@ -413,7 +445,7 @@ fn runCollectionPageScanQuery(ctx: *fgo.context.Context, args_json: []const u8, 
         };
         return core.task_scan.verifyCellQuery(ctx, id_v.string, cx, cy, reuse_frame, out);
     }
-    return core.task_scan.pageScanQuery(ctx, kind_v.string, layout_str, reuse_frame, out);
+    return core.task_scan.pageScanQuery(ctx, kind_v.string, layout_str, labels_str, reuse_frame, out);
 }
 
 fn runStockSidebarReadQuery(ctx: *fgo.context.Context, args_json: []const u8, out: *std.ArrayList(u8)) bool {
@@ -649,7 +681,7 @@ fn ignoreProgress(_: *anyopaque, _: []const u8, _: i64) void {}
 
 fn runBattleOnce(ctx: *fgo.context.Context, args_json: []const u8) bool {
     var mode: core.battle.Strategy = .smart;
-    var max_turns: i64 = 40;
+    var max_turns: i64 = 0;
     var profile: core.battle.BattleProfile = .fast;
     var skip_story = true;
     var forced_npc = false;
@@ -686,13 +718,13 @@ fn runBattleOnce(ctx: *fgo.context.Context, args_json: []const u8) bool {
             }
         }
         if (obj.get("max_turns")) |v| {
-            if (v != .integer or v.integer < 1 or v.integer > 1000) {
-                ctx.log("error", "fgo.battle-once: max_turns 必须是 1..1000 的整数");
+            if (v != .integer or v.integer < 0 or v.integer > 1000) {
+                ctx.log("error", "fgo.battle-once: max_turns 必须是 0..1000 的整数（0=不限制）");
                 return false;
             }
             max_turns = v.integer;
         } else if (obj.get("max_turn")) |v| {
-            if (v == .integer and v.integer >= 1 and v.integer <= 1000) max_turns = v.integer;
+            if (v == .integer and v.integer >= 0 and v.integer <= 1000) max_turns = v.integer;
         }
         if (obj.get("profile")) |v| {
             if (v != .string) return false;

@@ -1,4 +1,4 @@
-# 项目测试状态与 TODO（2026-12-20）
+# 项目测试状态与 TODO（2026-12-21）
 
 > 本文为跨模块 TODO 与实机测试状态的精简总览，方便快速定位当前已完成与待办项。
 > 历史变更记录见 [PLAN.md](../PLAN.md) 第 4 节「进度记录」；全量任务矩阵见 [feature-matrix.md](feature-matrix.md)。
@@ -23,17 +23,22 @@
   - [ ] `梦之终结` 3/4 四血条 Boss 策略补强与复测（此前战败已记录跳过）。
   - [ ] 长跑偶发 `automation-mcp` 崩溃（`0xC0000005`）根因排查（现由守护进程兜底）。
 - [ ] **礼装长列表漏命中排查**：礼装 `9403990`（名侦探芙尔摩斯）库存记录在库，但编队应用时扫到底仍未命中，需确认是否在灵基保管室或滚动步长跳过。
-- [ ] **全面盘点 v2（`flow:bag_scan`）维护后复验与「免点详情」列表直读核实（2026-12-20，待 16:00 开服）**
+- [x] **全面盘点 v2 列表直读从者数值改造与实机验证（2026-12-21，MCP，mumu:0，ReleaseFast）**
+  - 改造：移除详情页扫描与技能/追加技能识别；新增 `inventory/sort_*` 9 张模板与 `_shared/collection_sort.ts`；`fgo.collection-page-scan labels=level|bond|np` 每页单次 `textBatch` 批量读卡片角标（ROI `(x+49,y+8,67,18)`，白字芯连通域 + 中位数基线/黑描边环过滤 + 簇内相对几何识别斜杠 + 数字提取校验 + 失败项紧凑数字图重试一次，失败 fail-closed；等级上限校验要求 20..120 且为 5 的倍数或圣杯偶数，挡住 1/40→1/4 丢位并支持 102/108）；`_shared/servant_list_stats.ts` 检查点 v2 三趟合并（重复 id 各指标取 max）；`InstanceCounter` 改同 id+col 最近实例去重；相位探测仅全评估最佳/并列候选；空槽门控改亮度梯度门控 + 低分 margin 规则。
+  - 实机结果（`scan_held=true, scan_archive=false, scan_items=false, read_servant_stats=true, min_rarity=1, max_pages=400, resume=false`）：所持栏位直读 395/232/263/159（和=1049，`held_tab_ok=true`）；所持从者 27 页/156 种/395 副本，三趟 ID 集合与副本数一致（`一致=true`），`detail_read=156/156`、`detail_failures=[]`、`完整=true`；0★ 安哥拉曼纽读全（Lv25/25、牵绊0、宝具5）；抽查 4000100 Lv120/120 牵绊11 宝具3、901400 Lv108/108 牵绊11 宝具2、2300500 Lv102/102 牵绊12 宝具1、303200 Lv100/100 牵绊6 宝具1、501500 Lv1/20 牵绊4 宝具1、2800700 Lv1/40 牵绊0 宝具1、600300 Lv30/30 牵绊2 宝具1。扫描结束恢复初始排序（等级顺序）并回到终端。性能（`logs/perf/perf-1-20261220-192240.meta.json`）：wall 373.2s、CPU 均值 1.55%（峰值 8.20%）、内存均值 155.9 MB（峰值 172.3 MB）、OCR 均值 14.54s、taps 50；对比旧详情扫描基线 CPU 均值 7.46%（峰值 16.40%）、内存均值 217.7 MB。
+  - 兼容：审计保持 `schema_version=1`，保留 `detail_read` / `np_level` / `detail_failures`，移除 `skills` / `append_skills` / `skills_locked`；`flow:bag_tidy dry_run=true` 规划通过（`executable=true`，156 名全部 KEEP、0 动作、0 warnings，无实际变还）；`ui/src/taskCatalog.generated.ts` 已同步（26 flow / 314 options）。
+  - 遗留：所持真礼装 171 种/611 副本仍不完整（`EquipFaces` 未覆盖卡面/识别异常）、经验值礼装模板未适配、保管室段与道具段未标定。
+- [ ] **全面盘点遗留项（真礼装/保管室/道具段、`bag_tidy execute` 与强化菜单/视图切换核查；2026-12-21 更新）**
   - 已落地并完成 `ReleaseFast` 全量编译与 11 流程打包：新采 `ce_filter/`、`inventory/filter_btn_blue.png`、`stock/`（含 `select_close.png`）；`fgo.collection-page-scan` 按 `kind` 懒加载并新增单格 `verify`；新增 `fgo.stock-sidebar-read`；重构 `flow:bag_scan`（侧边栏 3 页签直读 + 前置种类筛选 + 保管室互补减法 + 校验和）。
   - 维护前实机已确认：`从者强化 → 从者选择页` 左上 `持有从者=351` 排除种火/芙芙，右侧「所持栏位」`exp=228` / `atk=263` / `hp=157`（`351+228+263+157 == 999`，精确吻合 `灵基一览 999/1000`）；保管室无汇总栏，顶部 `从者=1100/1100`、`礼装=132/1100`（旧审计误差达 382/28 张）；灵基一览筛选 `servant` 17 页/33s、礼装 `real` 32 页/67s/487 副本。
   - [~] **复验修复项**：`hp` 页签读回 `157` 且 `held_tab_ok=true`（run 13 已确认）；零惯性 `300px/700ms/hold 220ms` 滑动下 `held_servant_copies` 实扫 342 vs 351（差 9，仍待查，run 13）；单格 `verify` 详情路径未跑（`include_detail=false`）；保管室真从者/芙芙占位阈值/种火互补减法/真礼装扫描已跑但芙芙 `exact=false`（6 页 42）；`stock/select_close` 退出强化页失败（run 13 备注）。
-  - [ ] **列表免点详情实机核查（目标：尽量不逐个点开详情页）**：
+  - [x] **列表免点详情实机核查（目标：尽量不逐个点开详情页）**：
     - 已确认：小图标 `灵基一览` 卡片顶部可直接 OCR `等级 X/Y`（注意偶发 `新!` 遮挡）；默认 `等级顺序` 视图不显示宝具等级或技能。
-    - [ ] 点开 `灵基一览` 右上「等级顺序」排序弹窗：确认是否有 `宝具等级` / `羁绊等级` / `技能等级` 排序项，以及切过去后卡片角标是否切换显示对应数值（若支持则切排序整页 OCR 直读）。
+    - [x] 点开 `灵基一览` 右上「等级顺序」排序弹窗：已确认支持 等级/牵绊等级/宝具等级 排序，切过去后卡片角标显示对应数值；已落地三趟列表直读（见上方 2026-12-21 完成项）。
     - [ ] 查看强化菜单下「宝具强化 / 技能强化 / 追加技能强化」选人列表：确认卡片是否直接显示 `宝具Lv`、持有技能或追加技能等级。
     - [ ] 检查左下角视图切换按钮：确认除 4×4 / 3×3 / 2×2 头像格之外，是否有带 `宝具 + 技能` 的横排信息视图。
     - [ ] 无论列表能否覆盖全部字段，后续接入「列表直读 `等级`（及可切出的角标）+ 差异触发详情」（仅新增从者/数值变化或显式 `force_detail: true` 才点详情）。
-  - [ ] **仓库安全整理（`flow:bag_tidy`）**：已实现严格白名单规划器与 `dry_run` 流程（见 [cleanup-policy.md](cleanup-policy.md)，默认全空白名单零触碰、硬锁代码化，支持 `np_upgrade_allow_ids` 低星/0★自动升满宝与 `keep_counts`/`keep_lv1_ids` 精确留底）；待维护结束后实拍标定「从者宝具强化」与「灵基变还」页（锁态/编队角标/二次确认弹窗）再开放 `execute`。
+  - [x] **仓库安全整理（`flow:bag_tidy`）实机执行完成（2026-12-21）**：实现并验证 `phase=np`（最密列表 `ensureFinestList` + 滚动条回顶 + 慢拖翻页防惯性跳页 + 高等级基底优先 + 多 ROI 偏移 OCR 等级/NP）与 `phase=burn`（游戏筛选强制 ★1/★2/★3 + 种类仅从者，二次确认框 OCR 校验 QP/魔力棱镜，结果弹窗关闭，「已强化」警告框 fail-closed 取消，锁定/编队不可选副本按实际可选数量处理）；累计低星 NP 强化 44 名、变还 68 份多余副本；最终审计 156 种/196 副本（从者页签 850/1000，4★/5★ 95 副本完整），dry_run 计划 BURN=0/FEED_NP=0。保留项：`105800`/`205100`（Lv1 NP5 基底+多余 Lv1 不可区分）、`301600`（早期 NP5 落在 Lv1 副本，变还时触发「已强化」警告已取消并 KEEP）、`201400/203400/1001400` 剩余锁定/编队副本不可选；详见 [cleanup-policy.md](cleanup-policy.md)。
   - [ ] **TS/Zig 架构大重构（2026-12-20，重构前备份 tag：`pre-ts-refactor-20261220`）**：删除死辅助 `daily.zig`/`nav_guard.zig`/`nav_route.zig`/`places.zig` 与 `task_login.zig`，清理 `FarmOptions` 废字段；新增 `fgo.launch-app`、`fgo.support-locate`、`fgo.formation-cache` 并升级 `fgo.battle-once`（支持 `quest_title`/`config`/`plan`/`preset`/`skills`/`forced_npc`）；移除胖黑盒 `fgo.quest-battle` 与 `task_defs.zig` 的 `login`；新增 `_shared/{login,formation,quest_prep}.ts` 与 `flows/{login,farm}/`，将 `rankup_quest`/`grand_duel`/`weekly_missions`/`story_push`/`daily_routine` 全部切到 `quest_prep.ts + fgo.battle-once`。`task_defs.zig` 现仅剩 5 条：`preview`/`close-game`/`screenshot`/`farm`/`interlude`（`interlude` 外层保留至 16:00 开服验证完新链路后再迁）。
 - [x] **UI 既有测试断言修复（2026-12-20）**：设置弹窗内容加 `Scroll` 限高滚动后居中布局测试通过，Mock 任务总数断言同步为 23；`nsh test` 5/5 通过。
 - [x] **UI 全量任务接入（2026-12-20）**：

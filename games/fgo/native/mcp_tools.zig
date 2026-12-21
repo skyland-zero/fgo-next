@@ -44,7 +44,7 @@ pub const tools = [_]mcp_ext.Tool{
         .def = .{
             .name = "locate_servant",
             .description = "只读调试/校准：在当前帧的从者选择列表（最密 4x4 档）整页定位目标从者（行相位/列位置自动拟合 + 多区域特征 + 局部对齐 + 空背景梯度门控），返回 found/score/base/second/region/rect/center/rows_detected；不点击、不消耗材料",
-            .schema = "{\"type\":\"object\",\"properties\":{\"servant_id\":{\"type\":\"string\",\"description\":\"从者图鉴 ID（如 704000 摩根）\"},\"layout\":{\"type\":\"string\",\"enum\":[\"enhance\",\"formation\"],\"default\":\"enhance\"},\"threshold\":{\"type\":\"number\",\"default\":0.88},\"margin\":{\"type\":\"number\",\"default\":0.12},\"require_margin\":{\"type\":\"boolean\",\"default\":true},\"x0\":{\"type\":\"number\"},\"pitch_x\":{\"type\":\"number\"},\"cell_w\":{\"type\":\"number\"},\"cell_h\":{\"type\":\"number\"}},\"required\":[\"servant_id\"]}",
+            .schema = "{\"type\":\"object\",\"properties\":{\"servant_id\":{\"type\":\"string\",\"description\":\"从者图鉴 ID（如 704000 摩根）\"},\"layout\":{\"type\":\"string\",\"enum\":[\"enhance\",\"formation\",\"np\",\"burn\"],\"default\":\"enhance\"},\"threshold\":{\"type\":\"number\",\"default\":0.88},\"margin\":{\"type\":\"number\",\"default\":0.12},\"require_margin\":{\"type\":\"boolean\",\"default\":true},\"x0\":{\"type\":\"number\"},\"pitch_x\":{\"type\":\"number\"},\"cell_w\":{\"type\":\"number\"},\"cell_h\":{\"type\":\"number\"}},\"required\":[\"servant_id\"]}",
         },
         .handler = locateServantTool,
     },
@@ -452,11 +452,19 @@ fn locateServantTool(tctx: *mcp_ext.ToolContext, args: mcp_ext.Value) !mcp_ext.V
     const img = ctx.frame() orelse return failEngine(tctx, a, "取帧失败");
     const layout_s = getStr(args, "layout") orelse "enhance";
     var layout = core.servant_engine.enhance_finest;
-    if (std.mem.eql(u8, layout_s, "formation")) layout = core.servant_engine.formation_finest;
+    if (std.mem.eql(u8, layout_s, "formation"))
+        layout = core.servant_engine.formation_finest
+    else if (std.mem.eql(u8, layout_s, "np"))
+        layout = core.servant_engine.np_select
+    else if (std.mem.eql(u8, layout_s, "burn"))
+        layout = core.servant_engine.burn_select;
     layout.x0 = getFloat(args, "x0", layout.x0);
     layout.pitch_x = getFloat(args, "pitch_x", layout.pitch_x);
     layout.cell_w = getFloat(args, "cell_w", layout.cell_w);
     layout.cell_h = getFloat(args, "cell_h", layout.cell_h);
+    const cols_override = getInt(args, "cols", 0);
+    if (cols_override > 0 and cols_override <= 16) layout.cols = @intCast(cols_override);
+    layout.pitch_y = @floatCast(getFloat(args, "pitch_y", layout.pitch_y));
     var names: [32][]u8 = undefined;
     var n: usize = 0;
     defer for (names[0..n]) |nm| a.free(nm);

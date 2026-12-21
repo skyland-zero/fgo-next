@@ -113,7 +113,7 @@ pub fn parseFarmOptions(arena: std.mem.Allocator, opts_json: []const u8) !core.t
     const o = &obj;
     return .{
         .times = oInt(o, "times", 1),
-        .max_turn = oInt(o, "max_turn", 40),
+        .max_turn = oInt(o, "max_turn", 0),
         .settle_ms = oInt(o, "settle_ms", 60000),
         .quest = oStr(o, "quest", ""),
         .quest_title = oStr(o, "quest_title", ""),

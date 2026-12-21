@@ -40,6 +40,8 @@ pub const defs: []const Def = &.{
         .phase = "Phase 4",
     },
     // ------------------------------------------------------------ 战斗相关
+    // 兼容保留：UI 菜单已隐藏（见 ui/src/store.ts HIDDEN_MENU_TASK_IDS），
+    // 用户入口统一走 TS 外层 flow:farm；此原生版本仅留给 MCP / 调试回退使用。
     .{
         .def = .{
             .id = "farm",
@@ -47,7 +49,7 @@ pub const defs: []const Def = &.{
             .description = "自动打完 N 场：可选关、智能/配置施放技能与宝具、助战筛选、吃苹果、统计掉落。",
             .options = &.{
                 .{ .key = "times", .label = "战斗次数", .type = "number", .default = "1" },
-                .{ .key = "max_turn", .label = "单场回合上限", .type = "number", .default = "40" },
+                .{ .key = "max_turn", .label = "单场回合上限(0=不限制)", .type = "number", .default = "0" },
                 .{ .key = "settle_ms", .label = "结算等待(ms)", .type = "number", .default = "60000" },
                 .{ .key = "quest", .label = "关卡编号/名称(如 1-0-0-0 或 高文，空=当前)", .type = "text", .default = "" },
                 .{ .key = "config", .label = "策略包目录(空=热加载 games/fgo/strategies/dist)", .type = "text", .default = "" },
@@ -89,7 +91,7 @@ pub const defs: []const Def = &.{
                 .{ .key = "skills", .label = "技能/宝具配置JSON(classic用)", .type = "textarea", .default = "" },
                 .{ .key = "apples", .label = "苹果数量", .type = "number", .default = "0" },
                 .{ .key = "apple_kind", .label = "苹果种类(0金 1银 2铜 3蓝 4彩)", .type = "number", .default = "0" },
-                .{ .key = "max_turn", .label = "单场回合上限", .type = "number", .default = "40" },
+                .{ .key = "max_turn", .label = "单场回合上限(0=不限制)", .type = "number", .default = "0" },
                 .{ .key = "settle_ms", .label = "结算/进本等待(ms)", .type = "number", .default = "60000" },
                 .{ .key = "timeout_ms", .label = "单步超时(ms)", .type = "number", .default = "90000" },
                 .{ .key = "formation_mode", .label = "编队方式", .type = "select", .default = "smart", .choices = &.{ "", "specified", "smart", "auto", "builtin" }, .help = "空=沿用旧设置；specified=直接指定编队；smart=智能编队（攻略优先，按开关回退）；auto=自动编队；builtin=游戏内置自动编队" },

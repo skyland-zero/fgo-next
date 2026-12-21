@@ -262,11 +262,6 @@
     ],
     "ocr": true
   },
-  "servant_detail": {
-    "templates": [],
-    "native_tasks": [],
-    "ocr": false
-  },
   "collection_count": {
     "templates": [],
     "native_tasks": [],
@@ -300,18 +295,17 @@
     "native_tasks": [],
     "ocr": false
   },
-  "servant_detail_capture": {
+  "collection_sort": {
     "templates": [
-      "inventory/",
-      "enhance/",
-      "后退按钮",
-      "menu",
-      "menu_cn",
-      "networkerror",
-      "close"
+      "inventory/"
     ],
     "native_tasks": [],
-    "ocr": true
+    "ocr": false
+  },
+  "servant_list_stats": {
+    "templates": [],
+    "native_tasks": [],
+    "ocr": false
   },
   "stock_sidebar": {
     "templates": [

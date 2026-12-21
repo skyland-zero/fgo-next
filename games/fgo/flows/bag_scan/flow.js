@@ -718,8 +718,33 @@ function waitPanelStill(ctx, maxTries = 6) {
       return;
   }
 }
+var FILTER_PANEL_SCROLL_OPTS = {
+  trackRoi: { x: 1090, y: 80, w: 100, h: 580 },
+  topTipRoi: { x: 1090, y: 95, w: 100, h: 40 },
+  threshold: 0.02,
+  maxDrags: 3,
+  swipeMs: 280,
+  settleMs: 280
+};
 function scrollFilterToTop(ctx) {
-  for (let i = 0;i < 8; i++) {
+  if (!refreshOk2(ctx))
+    return false;
+  if (isScrollbarAtTop(ctx, FILTER_PANEL_SCROLL_OPTS))
+    return true;
+  for (let t = 0;t < 3; t++) {
+    if (isScrollbarAtTop(ctx, FILTER_PANEL_SCROLL_OPTS))
+      return true;
+    const r = scrollToTop(ctx, FILTER_PANEL_SCROLL_OPTS);
+    if (r === "reached" || r === "left_page")
+      return true;
+    ctx.sleep(250);
+    if (!refreshOk2(ctx))
+      return false;
+  }
+  ctx.log("warn", "筛选面板滚动条回顶未确认，回退少量内容滑动");
+  for (let i = 0;i < 4; i++) {
+    if (isScrollbarAtTop(ctx, FILTER_PANEL_SCROLL_OPTS))
+      return true;
     const before = ctx.snapshot(R3.filterInner);
     ctx.swipe(700 / 1280, 190 / 720, 700 / 1280, 520 / 720, 380);
     ctx.sleep(350);
@@ -1129,13 +1154,50 @@ function exitEnhanceToMain(ctx) {
 var ROW_PITCH_PX = 149;
 class InstanceCounter {
   seen = new Map;
+  byCell = new Map;
+  nextSeq = 0;
   prev = null;
+  prevOrigins = [];
   cumScroll = 0;
+  addedThisFrame = [];
   id;
   pitchPx;
-  constructor(idKey, pitchPx = ROW_PITCH_PX) {
+  originAnchor;
+  constructor(idKey, pitchPx = ROW_PITCH_PX, originAnchor = false) {
     this.id = idKey;
     this.pitchPx = pitchPx;
+    this.originAnchor = originAnchor;
+  }
+  originShift(prev, cur) {
+    if (prev.length < 2 || cur.length < 2)
+      return null;
+    let bestScore = 0;
+    let bestErr = 1e9;
+    let bestS = null;
+    const minS = -this.pitchPx * 4;
+    const maxS = Math.round(this.pitchPx / 2);
+    for (let s = minS;s <= maxS; s++) {
+      let matches = 0;
+      let err = 0;
+      for (const c of cur) {
+        let nearest = 1e9;
+        for (const p of prev) {
+          const d = Math.abs(p + s - c);
+          if (d < nearest)
+            nearest = d;
+        }
+        if (nearest <= 4) {
+          matches++;
+          err += nearest;
+        }
+      }
+      if (matches >= 2 && (matches > bestScore || matches === bestScore && err < bestErr)) {
+        bestScore = matches;
+        bestErr = err;
+        bestS = s;
+      }
+    }
+    return bestS;
   }
   estimateShift(prev, cur, prevOrigins, curOrigins) {
     if (cur.length > 0) {
@@ -1216,21 +1278,78 @@ class InstanceCounter {
     if (this.prev !== null && this.prev.length > 0 && hits.length > 0) {
       if (this.isSamePage(this.prev, hits))
         return 0;
-      const dy = this.estimateShift(this.prev, hits, this.prevOrigins, origins);
+      const anchored = this.originAnchor ? this.originShift(this.prevOrigins, origins) : null;
+      const dy = anchored !== null ? anchored : this.estimateShift(this.prev, hits, this.prevOrigins, origins);
       this.cumScroll += -dy;
     }
     this.prevOrigins = origins.slice();
     let added = 0;
+    const addedHits = [];
+    const tolerance = this.pitchPx * 0.5;
     for (const h of hits) {
       const globalY = h.cy + this.cumScroll;
-      const key = h.id + "|" + h.col + "|" + Math.round(globalY / this.pitchPx);
-      if (!this.seen.has(key)) {
-        this.seen.set(key, { ...h });
+      const base = "col" + h.col;
+      const list = this.byCell.get(base) ?? [];
+      let matchedKey = null;
+      for (const e of list) {
+        if (Math.abs(e.globalY - globalY) < tolerance) {
+          matchedKey = e.key;
+          break;
+        }
+      }
+      if (matchedKey === null) {
+        const key = base + "|" + this.nextSeq++;
+        list.push({ key, globalY });
+        this.byCell.set(base, list);
+        const copy = { ...h, globalY };
+        this.seen.set(key, copy);
+        addedHits.push(copy);
         added++;
+      } else {
+        const old = this.seen.get(matchedKey);
+        if (old) {
+          if (old.unknownArt && !h.unknownArt) {
+            old.id = h.id;
+            old.name = h.name || old.name;
+            old.rarity = h.rarity || old.rarity;
+            old.collectionNo = h.collectionNo ?? old.collectionNo;
+            old.template = h.template || old.template;
+            old.score = Math.max(old.score ?? 0, h.score ?? 0);
+            old.unknownArt = false;
+            old.fingerprint = "";
+          } else if (!old.unknownArt && !h.unknownArt && old.id !== h.id) {
+            old.statusConflict = true;
+          } else if (!old.name && h.name) {
+            old.name = h.name;
+          }
+          const mergeBool = (knownField, valueField) => {
+            if (!h[knownField])
+              return;
+            if (!old[knownField]) {
+              old[knownField] = true;
+              old[valueField] = h[valueField];
+            } else if (old[valueField] !== h[valueField]) {
+              old.statusConflict = true;
+            }
+          };
+          mergeBool("lockedKnown", "locked");
+          mergeBool("equippedKnown", "equipped");
+          mergeBool("mlbKnown", "mlb");
+          if ((!old.rarity || old.rarity <= 0) && h.rarity)
+            old.rarity = h.rarity;
+          if (!old.collectionNo && h.collectionNo)
+            old.collectionNo = h.collectionNo;
+          if ((old.score ?? 0) < (h.score ?? 0))
+            old.score = h.score;
+        }
       }
     }
     this.prev = hits.slice();
+    this.addedThisFrame = addedHits;
     return added;
+  }
+  get lastAdded() {
+    return this.addedThisFrame;
   }
   get total() {
     return this.seen.size;
@@ -1252,319 +1371,50 @@ class InstanceCounter {
     }
     return m;
   }
+  allEntries() {
+    return Array.from(this.seen.values(), (h) => ({ ...h }));
+  }
   reset() {
     this.seen.clear();
+    this.byCell.clear();
+    this.nextSeq = 0;
     this.prev = null;
     this.cumScroll = 0;
     this.prevOrigins = [];
   }
 }
 
-// games/fgo/flows/_shared/servant_detail.ts
-function emptyExtracted() {
-  return { skills: [0, 0, 0], append_skills: [0, 0, 0, 0, 0], skills_locked: [false, false, false], np_level: 0 };
-}
-function stripSpaces(s) {
-  return s.replace(/[\s\u3000]/g, "");
-}
-function contains(hay, needle) {
-  return hay.indexOf(needle) >= 0;
-}
-function numberAfter(ns, keyword) {
-  const p = ns.indexOf(keyword);
-  if (p < 0)
-    return null;
-  let i = p + keyword.length;
-  const limit = Math.min(ns.length, i + 3);
-  while (i < limit && (ns[i] < "0" || ns[i] > "9"))
-    i++;
-  if (i >= ns.length || ns[i] < "0" || ns[i] > "9")
-    return null;
-  let v = 0;
-  let digits = 0;
-  while (i < ns.length && ns[i] >= "0" && ns[i] <= "9" && digits < 3) {
-    v = v * 10 + (ns.charCodeAt(i) - 48);
-    i++;
-    digits++;
-  }
-  return v;
-}
-function parseSlotLabel(ns) {
-  if (!ns.startsWith("技能"))
-    return 0;
-  const rest = ns.slice(2);
-  if (rest.length === 0)
-    return 0;
-  const c = rest[0];
-  if (c < "1" || c > "5")
-    return 0;
-  if (rest.length >= 2 && rest[1] >= "0" && rest[1] <= "9")
-    return 0;
-  return c.charCodeAt(0) - 48;
-}
-function parseNpFraction(s) {
-  for (let i = 0;i + 2 < s.length; i++) {
-    const c = s[i];
-    if (c < "1" || c > "5" || s[i + 1] !== "/" || s[i + 2] !== "5")
-      continue;
-    if (i > 0 && s[i - 1] >= "0" && s[i - 1] <= "9")
-      continue;
-    if (i + 3 < s.length && s[i + 3] >= "0" && s[i + 3] <= "9")
-      continue;
-    return c.charCodeAt(0) - 48;
-  }
-  return 0;
-}
-function hasBracket(s) {
-  return s.indexOf("[") >= 0 || s.indexOf("]") >= 0 || s.indexOf("【") >= 0 || s.indexOf("】") >= 0;
-}
-function normalizeLevel(level, cap) {
-  if (cap >= 100 && level < 100 && level + 100 <= cap)
-    return level + 100;
-  return level;
-}
-function extractLines(lines) {
-  const out = emptyExtracted();
-  let state = "none";
-  let curSlot = 0;
-  for (let i = 0;i < lines.length; i++) {
-    if (lines[i].length === 0)
-      continue;
-    const ns = stripSpaces(lines[i]);
-    if (ns.length === 0)
-      continue;
-    if (contains(ns, "持有技能") || contains(ns, "有技能") && !contains(ns, "强化") && !contains(ns, "发动")) {
-      state = "active";
-      curSlot = 0;
-      continue;
-    }
-    if (contains(ns, "职阶技能") || contains(ns, "阶技能")) {
-      if (!contains(ns, "强化") && !contains(ns, "解放")) {
-        state = "class_skill";
-        curSlot = 0;
-        continue;
-      }
-    }
-    if (contains(ns, "追加技能") || contains(ns, "加技能")) {
-      if (!contains(ns, "强化") && !contains(ns, "前往") && !contains(ns, "解放") && !contains(ns, "开放条件") && ns.length <= 12) {
-        state = "append";
-        curSlot = 0;
-        continue;
-      }
-    }
-    if (ns === "宝具" || ns === "具" || ns === "宝贝") {
-      state = "other";
-      curSlot = 0;
-      continue;
-    }
-    if (contains(ns, "前往追加技能强化") || contains(ns, "进行追加技能的解放")) {
-      if (state !== "other") {
-        state = "append";
-        curSlot = 0;
-      }
-      continue;
-    }
-    if (contains(ns, "开放条件")) {
-      const ownLock = contains(ns, "灵基再临") || contains(ns, "再临突破") || contains(ns, "突破第");
-      let nextIsOwnLock = ownLock;
-      let nextIsAppend = false;
-      if (!ownLock) {
-        let looked = 0;
-        for (let k = i + 1;k < lines.length && looked < 2; k++) {
-          const nsx = stripSpaces(lines[k]);
-          if (nsx.length === 0)
-            continue;
-          looked++;
-          if (contains(nsx, "灵基再临") || contains(nsx, "再临突破") || contains(nsx, "突破第")) {
-            nextIsOwnLock = true;
-            break;
-          }
-          if (contains(nsx, "追加技能强化") || contains(nsx, "追加技能的解放") || contains(nsx, "解放")) {
-            nextIsAppend = true;
-            break;
-          }
-        }
-      }
-      if (nextIsOwnLock || state === "active") {
-        if (state === "active" && curSlot >= 1 && curSlot <= 3)
-          out.skills_locked[curSlot - 1] = true;
-        continue;
-      }
-      if (state !== "other" && nextIsAppend) {
-        state = "append";
-        curSlot = 0;
-      }
-      continue;
-    }
-    if (state !== "active" && state !== "append")
-      continue;
-    let slot = parseSlotLabel(ns);
-    let consumedNext = false;
-    if (slot === 0 && (ns === "技能" || ns === "技") && i + 1 < lines.length) {
-      const ns2 = stripSpaces(lines[i + 1]);
-      if (ns2.length === 1 && ns2[0] >= "1" && ns2[0] <= "5") {
-        slot = ns2.charCodeAt(0) - 48;
-        consumedNext = true;
-      }
-    }
-    if (slot !== 0) {
-      if (state === "active" && slot > 3)
-        state = "append";
-      if (state === "active" && slot <= 3)
-        curSlot = slot;
-      else if (state === "append" && slot <= 5)
-        curSlot = slot;
-      else
-        curSlot = 0;
-      if (curSlot !== 0 && ns.length > 2) {
-        const lv = numberAfter(ns.slice(2), "等级");
-        if (lv !== null && lv >= 1 && lv <= 10) {
-          if (state === "active" && curSlot <= 3) {
-            if (out.skills[curSlot - 1] === 0)
-              out.skills[curSlot - 1] = lv;
-          } else if (state === "append" && curSlot <= 5) {
-            if (out.append_skills[curSlot - 1] === 0)
-              out.append_skills[curSlot - 1] = lv;
-          }
-        }
-      }
-      if (consumedNext)
-        i++;
-      continue;
-    }
-    if (curSlot === 0)
-      continue;
-    if (hasBracket(ns))
-      continue;
-    const lv = numberAfter(ns, "等级");
-    if (lv === null || lv < 1 || lv > 10)
-      continue;
-    if (state === "active" && curSlot <= 3) {
-      if (out.skills[curSlot - 1] === 0)
-        out.skills[curSlot - 1] = lv;
-    } else if (state === "append" && curSlot <= 5) {
-      if (out.append_skills[curSlot - 1] === 0)
-        out.append_skills[curSlot - 1] = lv;
-    }
-  }
-  for (let i = 0;i < lines.length; i++) {
-    if (lines[i].length === 0)
-      continue;
-    const ns = stripSpaces(lines[i]);
-    const p = ns.indexOf("宝具等级");
-    if (p < 0)
-      continue;
-    const v = parseNpFraction(ns.slice(p + 4));
-    if (v !== 0) {
-      out.np_level = v;
-      break;
-    }
-    for (let j = i + 1;j < lines.length && j <= i + 3; j++) {
-      const ns2 = stripSpaces(lines[j]);
-      if (ns2.length === 0)
-        continue;
-      const v2 = parseNpFraction(ns2);
-      if (v2 !== 0) {
-        out.np_level = v2;
-        break;
-      }
-    }
-    if (out.np_level !== 0)
-      break;
-  }
-  if (out.np_level === 0) {
-    for (let i = 0;i < lines.length; i++) {
-      if (lines[i].length === 0)
-        continue;
-      const ns = stripSpaces(lines[i]);
-      if (!contains(ns, "能量条") && !contains(ns, "最大值100") && !contains(ns, "最大值10"))
-        continue;
-      for (let back = 1;back <= 16 && back <= i; back++) {
-        const v = parseNpFraction(stripSpaces(lines[i - back]));
-        if (v !== 0) {
-          out.np_level = v;
-          break;
-        }
-      }
-      if (out.np_level !== 0)
-        break;
-    }
-  }
-  return out;
-}
-function firstFraction(text) {
-  for (let i = 0;i < text.length; i++) {
-    const c = text[i];
-    if (c < "0" || c > "9")
-      continue;
-    let a = 0;
-    let da = 0;
-    let j = i;
-    while (j < text.length && text[j] >= "0" && text[j] <= "9" && da < 4) {
-      a = a * 10 + (text.charCodeAt(j) - 48);
-      j++;
-      da++;
-    }
-    let k = j;
-    while (k < text.length && (text[k] === " " || text[k] === "\t"))
-      k++;
-    if (k < text.length && text[k] === "/") {
-      k++;
-      while (k < text.length && (text[k] === " " || text[k] === "\t"))
-        k++;
-      let b = 0;
-      let db = 0;
-      while (k < text.length && text[k] >= "0" && text[k] <= "9" && db < 4) {
-        b = b * 10 + (text.charCodeAt(k) - 48);
-        k++;
-        db++;
-      }
-      if (da > 0 && db > 0)
-        return [a, b];
-    }
-    i = j - 1;
-  }
-  return null;
-}
-var LEVEL_CAPS = new Set([20, 25, 30, 35, 40, 50, 60, 70, 80, 90]);
-function fallbackLevel(lines) {
-  for (const raw of lines) {
-    const ns = stripSpaces(raw);
-    const f = firstFraction(ns);
-    if (!f)
-      continue;
-    if (f[0] < 0 || f[0] > f[1] || f[1] > 120)
-      continue;
-    const capOk = LEVEL_CAPS.has(f[1]) || f[1] >= 100 && f[1] <= 120 && f[1] % 2 === 0;
-    if (!capOk)
-      continue;
-    if (f[0] === 0 && f[1] < 100)
-      continue;
-    return f;
-  }
-  return null;
-}
-function skillsReadable(e) {
-  for (let i = 0;i < 3; i++) {
-    if (e.skills[i] <= 0 && !e.skills_locked[i])
-      return false;
-  }
-  return true;
-}
-
-// games/fgo/flows/_shared/servant_detail_capture.ts
-var PANEL_ROI = { x: 530, y: 165, w: 690, h: 545 };
-var DETAIL_TAB_ROI = { x: 480, y: 80, w: 800, h: 110 };
-var LEVEL_ROIS = [
-  { x: 760, y: 215, w: 330, h: 78 },
-  { x: 800, y: 215, w: 290, h: 78 },
-  { x: 830, y: 215, w: 260, h: 78 }
-];
-var BOND_ROIS = [
-  { x: 745, y: 440, w: 280, h: 80 },
-  { x: 745, y: 495, w: 280, h: 75 }
-];
-var BACK_ROI = { x: 0, y: 0, w: 230, h: 100 };
+// games/fgo/flows/_shared/collection_sort.ts
+var SORT_MODES = ["level", "bond", "np"];
+var SORT_LABELS = {
+  level: "等级顺序",
+  bond: "牵绊等级顺序",
+  np: "宝具等级顺序"
+};
+var R5 = {
+  sortBtn: { x: 1030, y: 95, w: 210, h: 80 },
+  dialogTitle: { x: 480, y: 40, w: 320, h: 100 },
+  dialogOptions: { x: 230, y: 145, w: 620, h: 80 },
+  dialogDecide: { x: 715, y: 600, w: 290, h: 90 },
+  dialogCancel: { x: 290, y: 600, w: 280, h: 90 }
+};
+var TH6 = {
+  sortBtn: 0.03,
+  dialogTitle: 0.05,
+  optBlue: 0.03,
+  decide: 0.03,
+  cancel: 0.03
+};
+var BTN_TPL = {
+  level: "inventory/sort_btn_level",
+  bond: "inventory/sort_btn_bond",
+  np: "inventory/sort_btn_np"
+};
+var OPT_TPL = {
+  level: "inventory/sort_opt_level",
+  bond: "inventory/sort_opt_bond",
+  np: "inventory/sort_opt_np"
+};
 function refreshOk4(ctx) {
   try {
     ctx.refresh();
@@ -1573,142 +1423,250 @@ function refreshOk4(ctx) {
     return false;
   }
 }
-function matchDetailTab(ctx) {
-  return ctx.match("inventory/detail_tab_ability", 0.14, DETAIL_TAB_ROI) !== null;
+function findSortModeHit(ctx) {
+  let best = null;
+  for (const mode of SORT_MODES) {
+    const hit = ctx.match(BTN_TPL[mode], TH6.sortBtn, R5.sortBtn);
+    if (hit && (!best || hit.score < best.hit.score))
+      best = { mode, hit };
+  }
+  return best;
 }
-function openDetailPage(ctx, name, tapTarget) {
-  for (let attempt = 0;attempt < 2; attempt++) {
+function detectSortMode(ctx) {
+  return findSortModeHit(ctx)?.mode ?? null;
+}
+function sortDialogOpen(ctx) {
+  return ctx.match("inventory/sort_dialog_title", TH6.dialogTitle, R5.dialogTitle) !== null;
+}
+function openSortDialog(ctx) {
+  if (sortDialogOpen(ctx))
+    return true;
+  for (let i = 0;i < 4; i++) {
     if (!refreshOk4(ctx))
       return false;
-    if (matchDetailTab(ctx))
+    if (sortDialogOpen(ctx))
       return true;
-    if (!smallIconsVisible(ctx)) {
-      ctx.log("warn", "打开详情前不在小图标灵基一览列表，跳过 " + name);
-      return false;
+    const cur = findSortModeHit(ctx);
+    if (!cur) {
+      ctx.sleep(300);
+      continue;
     }
-    ctx.log("debug", "点击从者卡 " + name);
-    tapTarget();
-    for (let tries = 0;tries < 20; tries++) {
-      if (ctx.cancelled())
-        return false;
-      ctx.sleep(180);
+    ctx.tapHit(cur.hit);
+    for (let j = 0;j < 8; j++) {
+      ctx.sleep(200);
       if (!refreshOk4(ctx))
         return false;
-      if (matchDetailTab(ctx))
+      if (sortDialogOpen(ctx))
         return true;
     }
   }
   return false;
 }
-function closeDetailToList(ctx) {
-  for (let tries = 0;tries < 18; tries++) {
-    if (ctx.cancelled())
-      return false;
-    if (smallIconsVisible(ctx))
+function selectSortOption(ctx, mode) {
+  if (!refreshOk4(ctx))
+    return false;
+  if (!sortDialogOpen(ctx))
+    return false;
+  const tpl = OPT_TPL[mode];
+  const hit = ctx.match(tpl, TH6.optBlue, R5.dialogOptions);
+  if (hit) {
+    ctx.tapHit(hit);
+    for (let i = 0;i < 8; i++) {
+      ctx.sleep(160);
+      if (!refreshOk4(ctx))
+        return false;
+      if (ctx.match(tpl, TH6.optBlue, R5.dialogOptions) === null)
+        return true;
+    }
+    ctx.log("error", "[排序] 点击后仍为蓝底未选中态: " + SORT_LABELS[mode]);
+    return false;
+  }
+  for (const other of SORT_MODES) {
+    if (other === mode)
+      continue;
+    if (ctx.match(OPT_TPL[other], TH6.optBlue, R5.dialogOptions) !== null)
       return true;
-    const closeHit = ctx.match("close", 0.05, BACK_ROI) ?? ctx.match("enhance/detail_close", 0.08, BACK_ROI) ?? findBack(ctx, { backThreshold: 0.03 });
-    if (closeHit)
-      ctx.tapHit(closeHit);
+  }
+  ctx.log("error", "[排序] 弹窗内未找到排序选项模板: " + tpl);
+  return false;
+}
+function confirmSortDialog(ctx) {
+  if (!refreshOk4(ctx))
+    return false;
+  const hit = ctx.match("inventory/sort_decide", TH6.decide, R5.dialogDecide);
+  if (!hit) {
+    ctx.log("error", "[排序] 未找到「决定」按钮");
+    return false;
+  }
+  ctx.tapHit(hit);
+  for (let i = 0;i < 12; i++) {
+    ctx.sleep(200);
+    if (!refreshOk4(ctx))
+      return false;
+    if (!sortDialogOpen(ctx))
+      return true;
+  }
+  ctx.log("error", "[排序] 点击决定后弹窗未关闭");
+  return false;
+}
+function cancelSortDialog(ctx) {
+  if (!refreshOk4(ctx))
+    return false;
+  const hit = ctx.match("inventory/sort_cancel", TH6.cancel, R5.dialogCancel);
+  if (!hit)
+    return false;
+  ctx.tapHit(hit);
+  for (let i = 0;i < 10; i++) {
     ctx.sleep(180);
     if (!refreshOk4(ctx))
       return false;
+    if (!sortDialogOpen(ctx))
+      return true;
   }
-  return smallIconsVisible(ctx);
+  return false;
 }
-function readDetailLevel(ctx) {
-  for (let attempt = 0;attempt < 6; attempt++) {
-    if (attempt > 0) {
-      ctx.sleep(240);
-      if (!refreshOk4(ctx))
-        return null;
-    }
-    for (const roi of LEVEL_ROIS) {
-      let text = "";
-      try {
-        text = ctx.ocr(roi);
-      } catch (e) {
-        continue;
-      }
-      const f = fallbackLevel([text]);
-      if (f && f[0] <= f[1])
-        return f;
-    }
-  }
-  return null;
-}
-function readDetailBond(ctx) {
-  for (const roi of BOND_ROIS) {
-    let text = "";
-    try {
-      text = ctx.ocr(roi);
-    } catch (e) {
-      continue;
-    }
-    const f = firstFraction(text);
-    if (f && f[0] >= 1 && f[0] <= 15 && f[1] >= 10 && f[1] <= 15)
-      return f[0];
-  }
-  return 0;
-}
-function detailRecordValid(r) {
-  return r.level > 0 && r.np_level > 0 && skillsReadable(r);
-}
-function captureServantDetail(ctx, targetId, tapTarget) {
-  if (!openDetailPage(ctx, targetId, tapTarget)) {
-    ctx.log("error", "未能打开从者详情 " + targetId + "，跳过该名");
-    return null;
-  }
-  ctx.sleep(120);
+function switchSortMode(ctx, target) {
   if (!refreshOk4(ctx))
-    return null;
-  let levelOpt = readDetailLevel(ctx);
-  const bondLevel = readDetailBond(ctx);
-  const lines = [];
-  let samePanel = 0;
-  for (let step = 0;step < 24; step++) {
-    if (ctx.cancelled())
-      return null;
-    let panelLines = [];
-    try {
-      panelLines = ctx.ocrLines(PANEL_ROI).map((l) => l.text);
-    } catch (e) {
-      ctx.log("warn", "详情页面板 OCR 失败，停止滚动（已收集文本继续解析）");
-      break;
-    }
-    for (const t of panelLines)
-      lines.push(t);
-    if (extractLines(lines).np_level > 0)
-      break;
-    const before = ctx.snapshot(PANEL_ROI);
-    ctx.swipe(1000 / 1280, 620 / 720, 1000 / 1280, 140 / 720, 260, 110);
-    ctx.sleep(90);
-    if (!refreshOk4(ctx))
-      return null;
-    if (ctx.diffRatio(before, PANEL_ROI) <= 0.015)
-      samePanel++;
-    else
-      samePanel = 0;
-    if (samePanel >= 2)
-      break;
+    return { ok: false, reason: "截图失败" };
+  const cur = detectSortMode(ctx);
+  if (!cur)
+    return { ok: false, reason: "未识别到当前排序按钮（等级/牵绊等级/宝具等级顺序模板均未命中）" };
+  if (cur === target)
+    return { ok: true, reason: "" };
+  if (!openSortDialog(ctx))
+    return { ok: false, reason: "排序弹窗未打开" };
+  if (!selectSortOption(ctx, target)) {
+    cancelSortDialog(ctx);
+    return { ok: false, reason: "选中「" + SORT_LABELS[target] + "」失败" };
   }
-  const ex = extractLines(lines);
-  const detLevel = fallbackLevel(lines);
-  if (detLevel)
-    levelOpt = detLevel;
-  const record = {
-    level: levelOpt ? normalizeLevel(levelOpt[0], levelOpt[1]) : 0,
-    level_cap: levelOpt ? levelOpt[1] : 0,
-    bond_level: bondLevel,
-    np_level: ex.np_level,
-    skills: ex.skills,
-    append_skills: ex.append_skills,
-    skills_locked: ex.skills_locked
-  };
-  ctx.log("debug", "roster " + targetId + ": Lv." + record.level + "/" + record.level_cap + " NP" + record.np_level + " 技能[" + record.skills.join(",") + "] 追加[" + record.append_skills.join(",") + "] 羁绊" + record.bond_level);
-  const closed = closeDetailToList(ctx);
-  if (!closed)
-    ctx.log("error", "关闭从者详情返回列表失败 " + targetId);
-  return { record, closed };
+  if (!confirmSortDialog(ctx)) {
+    cancelSortDialog(ctx);
+    return { ok: false, reason: "排序弹窗决定关闭失败" };
+  }
+  for (let i = 0;i < 12; i++) {
+    if (!refreshOk4(ctx))
+      return { ok: false, reason: "决定后截图失败" };
+    if (detectSortMode(ctx) === target) {
+      ctx.log("info", "[排序] 已切换到 " + SORT_LABELS[target]);
+      return { ok: true, reason: "" };
+    }
+    ctx.sleep(180);
+  }
+  return { ok: false, reason: "决定后排序按钮未切换为「" + SORT_LABELS[target] + "」" };
+}
+
+// games/fgo/flows/_shared/servant_list_stats.ts
+var STAT_MODES = ["level", "bond", "np"];
+function emptyStatCheckpoint() {
+  return { version: 2, modes: { level: false, bond: false, np: false }, entries: {} };
+}
+function asFiniteInt(v) {
+  if (typeof v !== "number" || !isFinite(v))
+    return;
+  return Math.trunc(v);
+}
+function loadStatCheckpoint(raw) {
+  const cp = emptyStatCheckpoint();
+  if (!raw)
+    return { cp, entries: 0, legacyIgnored: false };
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object")
+      return { cp, entries: 0, legacyIgnored: false };
+    if (parsed.version !== 2)
+      return { cp, entries: 0, legacyIgnored: true };
+    const modes = parsed.modes;
+    if (modes && typeof modes === "object") {
+      cp.modes.level = modes.level === true;
+      cp.modes.bond = modes.bond === true;
+      cp.modes.np = modes.np === true;
+    }
+    const rawEntries = parsed.entries;
+    if (rawEntries && typeof rawEntries === "object") {
+      for (const [id, v] of Object.entries(rawEntries)) {
+        if (!v || typeof v !== "object")
+          continue;
+        const o = v;
+        if (!id)
+          continue;
+        const e = {
+          id,
+          collection_no: asFiniteInt(o.collection_no) ?? 0,
+          name: typeof o.name === "string" ? o.name : "",
+          class: typeof o.class === "string" ? o.class : "",
+          rarity: asFiniteInt(o.rarity) ?? 0,
+          copies: Math.max(0, asFiniteInt(o.copies) ?? 0),
+          score: typeof o.score === "number" && isFinite(o.score) ? o.score : 0,
+          template: typeof o.template === "string" ? o.template : ""
+        };
+        const lv = asFiniteInt(o.level);
+        const lvCap = asFiniteInt(o.level_cap);
+        const bond = asFiniteInt(o.bond_level);
+        const np = asFiniteInt(o.np_level);
+        if (lv !== undefined && lv > 0)
+          e.level = lv;
+        if (lvCap !== undefined && lvCap > 0)
+          e.level_cap = lvCap;
+        if (bond !== undefined && bond >= 0)
+          e.bond_level = bond;
+        if (np !== undefined && np > 0)
+          e.np_level = np;
+        cp.entries[id] = e;
+      }
+    }
+    return { cp, entries: Object.keys(cp.entries).length, legacyIgnored: false };
+  } catch (e) {
+    return { cp, entries: 0, legacyIgnored: false };
+  }
+}
+function mergeLabeledHit(entries, hit, mode) {
+  if (!hit.id || hit.labelOk !== true)
+    return false;
+  let e = entries[hit.id];
+  if (!e) {
+    e = {
+      id: hit.id,
+      collection_no: hit.collectionNo ?? 0,
+      name: hit.name ?? "",
+      class: hit.className ?? "",
+      rarity: hit.rarity ?? 0,
+      copies: 0,
+      score: hit.score ?? 0,
+      template: hit.template ?? ""
+    };
+    entries[hit.id] = e;
+  }
+  if (mode === "level") {
+    if (typeof hit.level !== "number" || typeof hit.levelCap !== "number")
+      return false;
+    e.level = Math.max(e.level ?? 0, hit.level);
+    e.level_cap = Math.max(e.level_cap ?? 0, hit.levelCap);
+    return true;
+  }
+  if (mode === "bond") {
+    if (typeof hit.bondLevel !== "number")
+      return false;
+    e.bond_level = Math.max(e.bond_level ?? 0, hit.bondLevel);
+    return true;
+  }
+  if (typeof hit.npLevel !== "number")
+    return false;
+  e.np_level = Math.max(e.np_level ?? 0, hit.npLevel);
+  return true;
+}
+function entryComplete(e) {
+  if (!e)
+    return false;
+  return typeof e.level === "number" && e.level >= 1 && e.level <= 120 && typeof e.level_cap === "number" && e.level_cap >= 1 && e.level_cap <= 120 && e.level <= e.level_cap && typeof e.bond_level === "number" && e.bond_level >= 0 && e.bond_level <= 15 && typeof e.np_level === "number" && e.np_level >= 1 && e.np_level <= 5;
+}
+function hasModeValue(e, mode) {
+  if (!e)
+    return false;
+  if (mode === "level")
+    return typeof e.level === "number" && typeof e.level_cap === "number";
+  if (mode === "bond")
+    return typeof e.bond_level === "number";
+  return typeof e.np_level === "number";
 }
 
 // games/fgo/flows/bag_scan/flow.ts
@@ -1764,13 +1722,21 @@ function normalizeHits(rawHits) {
     cy: typeof h.cy === "number" ? h.cy : 0,
     col: typeof h.col === "number" ? h.col : 0,
     row: typeof h.row === "number" ? h.row : 0,
-    hitId: typeof h.hitId === "number" ? h.hitId : undefined
+    hitId: typeof h.hitId === "number" ? h.hitId : undefined,
+    labelOk: typeof h.label_ok === "boolean" ? h.label_ok : undefined,
+    level: typeof h.level === "number" ? h.level : undefined,
+    levelCap: typeof h.level_cap === "number" ? h.level_cap : undefined,
+    bondLevel: typeof h.bond_level === "number" ? h.bond_level : undefined,
+    npLevel: typeof h.np_level === "number" ? h.np_level : undefined,
+    labelRaw: typeof h.label_raw === "string" ? h.label_raw : undefined
   }));
 }
-function callPageScan(ctx, kind, layout, reuseFrame = false) {
+function callPageScan(ctx, kind, layout, reuseFrame = false, labels) {
   const args = { kind };
   if (layout)
     args.layout = layout;
+  if (labels)
+    args.labels = labels;
   if (reuseFrame)
     args.reuse_frame = true;
   let raw = null;
@@ -1790,18 +1756,6 @@ function callPageScan(ctx, kind, layout, reuseFrame = false) {
   r.hits = normalizeHits(r.hits);
   return r;
 }
-function verifyCell(ctx, id, cx, cy) {
-  let raw = null;
-  try {
-    raw = ctx.callNative("fgo.collection-page-scan", JSON.stringify({ kind: "servants", reuse_frame: true, verify: { id, cx, cy } }));
-  } catch (e) {
-    return false;
-  }
-  if (!raw || typeof raw !== "object")
-    return false;
-  const r = raw;
-  return r.found === true && r.matched === true;
-}
 function waitRegionSettled(ctx, region, maxTries = 4) {
   for (let i = 0;i < maxTries; i++) {
     const snap = ctx.snapshot(region);
@@ -1813,15 +1767,15 @@ function waitRegionSettled(ctx, region, maxTries = 4) {
   }
   return false;
 }
-function settledScan(ctx, kind, region, layout) {
+function settledScan(ctx, kind, region, layout, labels) {
   waitRegionSettled(ctx, region);
-  let res = callPageScan(ctx, kind, layout, true);
+  let res = callPageScan(ctx, kind, layout, true, labels);
   for (let attempt = 0;attempt < 2 && res && res.found && (res.hits?.length ?? 0) <= 2; attempt++) {
     ctx.sleep(240);
     if (!refreshOk5(ctx))
       break;
     waitRegionSettled(ctx, region, 2);
-    res = callPageScan(ctx, kind, layout, true);
+    res = callPageScan(ctx, kind, layout, true, labels);
     ctx.log("debug", "scan " + kind + " 低命中重试 " + (attempt + 1) + ": hits=" + (res?.hits?.length ?? 0));
   }
   if (!res || !res.found)
@@ -1879,7 +1833,7 @@ function scanListPages(ctx, opts) {
       ctx.log("warn", opts.label + " 页面守卫丢失（" + opts.guardLabel + "），停该段扫描");
       return { complete: false, pages, firstPageHits, failed: true };
     }
-    const scan = settledScan(ctx, opts.kind, opts.region, opts.layout);
+    const scan = settledScan(ctx, opts.kind, opts.region, opts.layout, opts.labels);
     if (!scan.found) {
       nullStreak++;
       if (pages === 0 && nullStreak >= 3) {
@@ -1934,6 +1888,7 @@ function scanListPages(ctx, opts) {
       return { complete: false, pages: pages + 1, firstPageHits, failed: true };
     }
     pages++;
+    ctx.log("debug", opts.label + " page=" + pages + " hits=" + (hits.length + pseudoHits.length) + " added=" + added + " total=" + opts.counter.total + " scrollY=" + Math.round(opts.counter.scrollY) + " origins=" + scan.origins.slice(0, 4).join(","));
     const before = ctx.snapshot(opts.region);
     swipeScanDown(ctx, opts.swipeX);
     ctx.sleep(SCAN_SWIPE.sleepMs);
@@ -2020,34 +1975,27 @@ function scanArchiveFouCount(ctx, maxPages, guard) {
   }
   return { total: fouCounter.total, exact: false, pages, complete: false };
 }
-function loadCheckpoint(ctx, enabled) {
+function loadStatsCheckpoint(ctx, enabled) {
   if (!enabled)
-    return {};
+    return emptyStatCheckpoint();
   try {
     const raw = ctx.readData(CHECKPOINT_FILE);
-    if (!raw)
-      return {};
-    const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === "object" && parsed.details && typeof parsed.details === "object") {
-      const kept = {};
-      let dropped = 0;
-      for (const [id, rec] of Object.entries(parsed.details)) {
-        if (rec && rec.np_level > 0 && rec.level > 0)
-          kept[id] = rec;
-        else
-          dropped++;
-      }
-      ctx.log("info", "从检查点恢复 " + Object.keys(kept).length + " 名已读详情" + (dropped > 0 ? "（丢弃 " + dropped + " 条不完整重读）" : ""));
-      return kept;
+    const r = loadStatCheckpoint(raw);
+    if (r.legacyIgnored) {
+      ctx.log("info", "检查点 v1（旧详情格式）已忽略，将重新列表直读");
+    } else if (r.entries > 0) {
+      const done = STAT_MODES.filter((m) => r.cp.modes[m]);
+      ctx.log("info", "从检查点恢复 " + r.entries + " 名从者数值（已完成排序: " + (done.length > 0 ? done.join(",") : "无") + "）");
     }
+    return r.cp;
   } catch (e) {
-    ctx.log("warn", "检查点解析失败，忽略: " + String(e));
+    ctx.log("warn", "检查点读取失败，忽略: " + String(e));
+    return emptyStatCheckpoint();
   }
-  return {};
 }
-function writeCheckpoint(ctx, details) {
+function writeStatsCheckpoint(ctx, cp) {
   try {
-    ctx.writeData(CHECKPOINT_FILE, JSON.stringify({ version: 1, details }));
+    ctx.writeData(CHECKPOINT_FILE, JSON.stringify(cp));
   } catch (e) {
     ctx.log("warn", "检查点写入失败: " + String(e));
   }
@@ -2059,7 +2007,7 @@ function runBagScan(ctx) {
     scanHeld: asBool(o.scan_held, true),
     scanArchive: asBool(o.scan_archive, true),
     scanItems: asBool(o.scan_items, true),
-    includeDetail: asBool(o.include_detail, true),
+    readServantStats: asBool(o.read_servant_stats, asBool(o.include_detail, true)),
     minRarity: clamp(asInt(o.min_rarity, 1), 1, 5),
     maxPages: Math.max(1, asInt(o.max_pages, 400)),
     resume: asBool(o.resume, true)
@@ -2067,10 +2015,13 @@ function runBagScan(ctx) {
   const notes = [
     "筛选口径：前置按种类隔离（从者页签筛「从者/芙芙」；礼装页签排除「经验值礼装」）；所持种火/芙芙直读从者强化选择页右侧「所持栏位」三页签 8×5 矩阵"
   ];
-  const details = loadCheckpoint(ctx, opts.resume);
-  const failedDetailIds = new Set;
-  let detailAborted = false;
-  let doneSinceCheckpoint = 0;
+  const statCp = loadStatsCheckpoint(ctx, opts.resume);
+  const statEntries = statCp.entries;
+  let statAborted = false;
+  let statsConsistent = true;
+  let failedStatsIds = [];
+  let statsPassesRun = 0;
+  const statsSkippedPasses = [];
   let heldStock = null;
   let heldServantsTab = null;
   let heldEquipsTab = null;
@@ -2097,88 +2048,53 @@ function runBagScan(ctx) {
     archive_embers: false,
     items: false
   };
-  const capturePageDetails = (pageHits) => {
-    let queue = [];
-    const queuedIds = new Set;
-    for (const h of pageHits) {
-      if ((h.rarity ?? 0) < opts.minRarity)
-        continue;
-      if (details[h.id] || failedDetailIds.has(h.id) || queuedIds.has(h.id))
-        continue;
-      queuedIds.add(h.id);
-      queue.push(h);
+  const writeCp = () => writeStatsCheckpoint(ctx, { version: 2, modes: statCp.modes, entries: statEntries });
+  const runStatPass = (mode, counter, label) => {
+    const sw = switchSortMode(ctx, mode);
+    if (!sw.ok) {
+      ctx.log("error", "[" + label + "] 切换排序 " + SORT_LABELS[mode] + " 失败: " + sw.reason);
+      notes.push(label + " 切换排序 " + SORT_LABELS[mode] + " 失败: " + sw.reason);
+      statAborted = true;
+      return { complete: false, pages: 0, firstPageHits: 0, failed: true };
     }
-    if (queue.length === 0)
-      return true;
-    queue.sort((a, b) => a.cy - b.cy || a.cx - b.cx);
-    let needVerify = false;
-    while (queue.length > 0 && !ctx.cancelled()) {
-      let target = queue[0];
-      if (needVerify) {
-        if (!refreshOk5(ctx) || !smallIconsVisible(ctx) || filterModalOpen(ctx)) {
-          ctx.log("error", "详情返回后不在灵基一览列表，停详情段");
-          writeCheckpoint(ctx, details);
-          detailAborted = true;
-          return false;
-        }
-        if (!verifyCell(ctx, target.id, target.cx, target.cy)) {
-          ctx.log("warn", "单格锚点核对未匹配(" + target.id + ")，重扫当页视口刷新坐标");
-          const rescan = settledScan(ctx, "servants", LIST_REGION);
-          if (!rescan.found) {
-            detailAborted = true;
-            return false;
-          }
-          const refreshed = [];
-          const seen = new Set;
-          for (const h of rescan.hits) {
-            if ((h.rarity ?? 0) < opts.minRarity)
-              continue;
-            if (details[h.id] || failedDetailIds.has(h.id) || seen.has(h.id))
-              continue;
-            seen.add(h.id);
-            refreshed.push(h);
-          }
-          refreshed.sort((a, b) => a.cy - b.cy || a.cx - b.cx);
-          queue = refreshed;
-          needVerify = false;
-          if (queue.length === 0)
-            break;
-          target = queue[0];
-        }
-      }
-      const tap = () => {
-        ctx.tapRoi({ x: target.cx, y: target.cy, w: 1, h: 1 });
-      };
-      let cap = captureServantDetail(ctx, target.id, tap);
-      if (cap && cap.closed && !detailRecordValid(cap.record)) {
-        ctx.log("warn", "详情字段不完整（" + target.id + " Lv" + cap.record.level + " NP" + cap.record.np_level + "），重开补扫一次");
-        cap = captureServantDetail(ctx, target.id, tap);
-      }
-      if (cap && !cap.closed) {
-        if (!details[target.id])
-          details[target.id] = cap.record;
-        writeCheckpoint(ctx, details);
-        detailAborted = true;
-        return false;
-      }
-      if (cap) {
-        details[target.id] = cap.record;
-        doneSinceCheckpoint++;
-        if (doneSinceCheckpoint >= 10) {
-          doneSinceCheckpoint = 0;
-          writeCheckpoint(ctx, details);
-          try {
-            ctx.checkpoint({ phase: "detail", done: Object.keys(details).length });
-          } catch (e) {}
-        }
-      } else {
-        failedDetailIds.add(target.id);
-        ctx.log("warn", "详情读取失败，标记不完整: " + target.id);
-      }
-      queue.shift();
-      needVerify = true;
+    if (!ensureListTop(ctx)) {
+      ctx.log("error", "[" + label + "] 回顶失败");
+      notes.push(label + " 回顶失败");
+      statAborted = true;
+      return { complete: false, pages: 0, firstPageHits: 0, failed: true };
     }
-    return true;
+    let passOk = 0;
+    let passFail = 0;
+    const r = scanListPages(ctx, {
+      kind: "servants",
+      labels: mode,
+      colX0: 83,
+      colPitch: 140,
+      counter,
+      guard: () => smallIconsVisible(ctx) && !filterModalOpen(ctx) && detectSortMode(ctx) === mode,
+      guardLabel: "小图标列表/" + SORT_LABELS[mode],
+      maxPages: opts.maxPages,
+      firstPageZeroOk: false,
+      region: LIST_REGION,
+      label,
+      onPageHits: (hits) => {
+        for (const h of hits) {
+          if (mergeLabeledHit(statEntries, h, mode))
+            passOk++;
+          else
+            passFail++;
+        }
+        writeCp();
+        return true;
+      }
+    });
+    if (r.complete && !r.failed)
+      statCp.modes[mode] = true;
+    if (r.failed)
+      statAborted = true;
+    writeCp();
+    ctx.log("debug", "[" + label + "] 趟完成: pages=" + r.pages + " hits=" + r.firstPageHits + " complete=" + r.complete + " failed=" + r.failed + " 角标ok=" + passOk + " 角标失败=" + passFail);
+    return r;
   };
   try {
     if (opts.scanHeld) {
@@ -2205,7 +2121,7 @@ function runBagScan(ctx) {
         notes.push("仍停留在从者强化选择页，跳过灵基一览");
       } else if (!enterServantList(ctx) || stockSidebarVisible(ctx) || archiveTitleVisible(ctx)) {
         ctx.log("error", "未能进入灵基一览小图标页，所持段跳过");
-        notes.push("未能进入灵基一览，所持从者/礼装/详情未扫");
+        notes.push("未能进入灵基一览，所持从者/礼装/数值未扫");
       } else {
         if (refreshOk5(ctx)) {
           heldServantsTab = readTabCount(ctx, INV_TAB_COUNT_ROIS.servant);
@@ -2220,35 +2136,133 @@ function runBagScan(ctx) {
           ctx.log("error", "所持从者页回顶失败");
           notes.push("所持从者页回顶失败");
         } else {
-          const r = scanListPages(ctx, {
-            kind: "servants",
-            colX0: 83,
-            colPitch: 140,
-            counter: heldCounter,
-            guard: () => smallIconsVisible(ctx) && !filterModalOpen(ctx),
-            guardLabel: "小图标列表",
-            maxPages: opts.maxPages,
-            firstPageZeroOk: false,
-            region: LIST_REGION,
-            label: "[盘点·所持从者]",
-            onPageHits: opts.includeDetail ? capturePageDetails : undefined
-          });
           const expectedServ = heldStock?.heldServantsTotal ?? null;
-          const copiesOk = expectedServ === null || heldCounter.total === expectedServ;
-          if (!copiesOk) {
-            ctx.log("warn", "校验差异：所持从者实扫副本=" + heldCounter.total + " vs 持有从者=" + expectedServ + "（差 " + (expectedServ - heldCounter.total) + "）");
-            notes.push("所持从者副本校验差异：实扫 " + heldCounter.total + " vs 持有从者 " + expectedServ + "（差异可能含图鉴缺头像模板的新从者，保持 fail-closed 不猜 ID）");
-          }
-          sections.held_servants = r.complete && copiesOk;
-          if (opts.includeDetail) {
-            sections.detail = !detailAborted && failedDetailIds.size === 0 && r.complete;
-            if (!detailAborted)
-              writeCheckpoint(ctx, details);
-            ctx.log("info", "详情原地扫描完成: 已读=" + Object.keys(details).length + " 失败=" + failedDetailIds.size + " 完整=" + sections.detail);
+          let copiesOk = true;
+          if (!opts.readServantStats) {
+            const r = scanListPages(ctx, {
+              kind: "servants",
+              colX0: 83,
+              colPitch: 140,
+              counter: heldCounter,
+              guard: () => smallIconsVisible(ctx) && !filterModalOpen(ctx),
+              guardLabel: "小图标列表",
+              maxPages: opts.maxPages,
+              firstPageZeroOk: false,
+              region: LIST_REGION,
+              label: "[盘点·所持从者]"
+            });
+            copiesOk = expectedServ === null || heldCounter.total === expectedServ;
+            if (!copiesOk) {
+              ctx.log("warn", "校验差异：所持从者实扫副本=" + heldCounter.total + " vs 持有从者=" + expectedServ + "（差 " + ((expectedServ ?? 0) - heldCounter.total) + "）");
+              notes.push("所持从者副本校验差异：实扫 " + heldCounter.total + " vs 持有从者 " + expectedServ + "（差异可能含图鉴缺头像模板的新从者，保持 fail-closed 不猜 ID）");
+            }
+            sections.held_servants = r.complete && copiesOk;
+            notes.push("read_servant_stats=false，未读从者数值");
+            ctx.log("info", "所持从者扫描完成: 页=" + r.pages + " 种类=" + heldCounter.countsById().size + " 副本=" + heldCounter.total + " 完整=" + sections.held_servants);
           } else {
-            notes.push("include_detail=false，未读从者详情");
+            const initialSort = detectSortMode(ctx);
+            if (!initialSort)
+              notes.push("未识别到初始排序按钮（切换排序时复核）");
+            const rLevel = runStatPass("level", heldCounter, "[盘点·所持从者·等级]");
+            statsPassesRun++;
+            copiesOk = expectedServ === null || heldCounter.total === expectedServ;
+            if (!copiesOk) {
+              ctx.log("warn", "校验差异：所持从者实扫副本=" + heldCounter.total + " vs 持有从者=" + expectedServ + "（差 " + ((expectedServ ?? 0) - heldCounter.total) + "）");
+              notes.push("所持从者副本校验差异：实扫 " + heldCounter.total + " vs 持有从者 " + expectedServ + "（差异可能含图鉴缺头像模板的新从者，保持 fail-closed 不猜 ID）");
+            }
+            sections.held_servants = rLevel.complete && !rLevel.failed && copiesOk;
+            let passesOk = rLevel.complete && !rLevel.failed;
+            const currentIds = new Set(heldCounter.countsById().keys());
+            const syncEntryMeta = () => {
+              const counts = heldCounter.countsById();
+              const firstHits = heldCounter.firstHitById();
+              for (const [id, c] of counts) {
+                let e = statEntries[id];
+                const fh = firstHits.get(id);
+                if (!e) {
+                  e = {
+                    id,
+                    collection_no: fh?.collectionNo ?? 0,
+                    name: fh?.name ?? "",
+                    class: fh?.className ?? "",
+                    rarity: fh?.rarity ?? 0,
+                    copies: c,
+                    score: fh?.score ?? 0,
+                    template: fh?.template ?? ""
+                  };
+                  statEntries[id] = e;
+                } else {
+                  e.copies = c;
+                  if (fh) {
+                    e.collection_no = fh.collectionNo ?? e.collection_no;
+                    e.name = fh.name ?? e.name;
+                    e.class = fh.className ?? e.class;
+                    e.rarity = fh.rarity ?? e.rarity;
+                    e.score = fh.score ?? e.score;
+                    e.template = fh.template ?? e.template;
+                  }
+                }
+              }
+            };
+            syncEntryMeta();
+            for (const mode of ["bond", "np"]) {
+              if (!passesOk)
+                break;
+              const haveAll = currentIds.size > 0 && Array.from(currentIds).every((id) => hasModeValue(statEntries[id], mode));
+              if (opts.resume && statCp.modes[mode] && haveAll) {
+                statsSkippedPasses.push(mode);
+                ctx.log("info", "[盘点·所持从者·" + SORT_LABELS[mode] + "] 检查点已覆盖全部当前从者，跳过该排序趟");
+                continue;
+              }
+              const passCounter = new InstanceCounter("held_servants_" + mode);
+              const rMode = runStatPass(mode, passCounter, "[盘点·所持从者·" + SORT_LABELS[mode] + "]");
+              statsPassesRun++;
+              if (!rMode.complete || rMode.failed) {
+                passesOk = false;
+                notes.push("所持从者 " + SORT_LABELS[mode] + " 排序趟未完成/失败");
+                break;
+              }
+              const passIds = new Set(passCounter.countsById().keys());
+              let sameSet = passIds.size === currentIds.size;
+              if (sameSet) {
+                for (const id of currentIds) {
+                  if (!passIds.has(id)) {
+                    sameSet = false;
+                    break;
+                  }
+                }
+              }
+              if (!sameSet || passCounter.total !== heldCounter.total) {
+                statsConsistent = false;
+                const msg = "所持从者 " + SORT_LABELS[mode] + " 趟与等级趟不一致: 副本 " + passCounter.total + " vs " + heldCounter.total + " 种类 " + passIds.size + " vs " + currentIds.size;
+                ctx.log("warn", msg);
+                notes.push(msg);
+              }
+              syncEntryMeta();
+              writeCp();
+            }
+            syncEntryMeta();
+            const requiredIds = [];
+            for (const id of currentIds) {
+              const e = statEntries[id];
+              if (e && e.rarity >= opts.minRarity)
+                requiredIds.push(id);
+            }
+            failedStatsIds = requiredIds.filter((id) => !entryComplete(statEntries[id]));
+            if (initialSort) {
+              const restore = switchSortMode(ctx, initialSort);
+              if (!restore.ok) {
+                ctx.log("warn", "恢复初始排序 " + SORT_LABELS[initialSort] + " 失败: " + restore.reason);
+                notes.push("恢复初始排序失败: " + restore.reason);
+              }
+            }
+            const allModesDone = STAT_MODES.every((m) => statCp.modes[m]);
+            sections.detail = !statAborted && passesOk && statsConsistent && rLevel.complete && !rLevel.failed && allModesDone && failedStatsIds.length === 0;
+            if (failedStatsIds.length > 0)
+              notes.push("列表直读数值缺失 " + failedStatsIds.length + " 名（见 detail_failures）");
+            ctx.log("info", "所持从者数值直读完成: 页(等级)=" + rLevel.pages + " 种类=" + heldCounter.countsById().size + " 副本=" + heldCounter.total + " 完成排序=" + STAT_MODES.filter((m) => statCp.modes[m]).join(",") + " 跳过=" + (statsSkippedPasses.join(",") || "无") + " 趟数=" + statsPassesRun + " 缺失=" + failedStatsIds.length + " 一致=" + statsConsistent + " 完整=" + sections.detail);
+            writeCp();
           }
-          ctx.log("info", "所持从者扫描完成: 页=" + r.pages + " 种类=" + heldCounter.countsById().size + " 副本=" + heldCounter.total + " 完整=" + sections.held_servants);
         }
         if (smallIconsVisible(ctx) && switchToEquipPage(ctx)) {
           const ef = applyEquipKindFilter(ctx, "real", "盘点·所持礼装");
@@ -2450,32 +2464,13 @@ function runBagScan(ctx) {
   if (heldSum !== null && heldServantsTab !== null && !heldTabOk) {
     notes.push("所持总数校验未过: 持有从者(" + heldServantsExpected + ")+种火(" + heldEmbersTotal + ")+ATK芙芙(" + heldAtkFouTotal + ")+HP芙芙(" + heldHpFouTotal + ")=" + heldSum + " vs 灵基一览=" + heldServantsTab.count);
   }
-  const buildServants = (counter, withDetail) => {
+  const buildServants = (counter, withStats) => {
     const counts = counter.countsById();
     const first = counter.firstHitById();
-    if (withDetail) {
-      let unionAdded = 0;
-      for (const id of Object.keys(details)) {
-        if (!first.has(id)) {
-          unionAdded++;
-          let nm = "";
-          let cls = "";
-          let rar = 0;
-          try {
-            const info = ctx.callNative("fgo.servant-info", JSON.stringify({ servant_id: id }));
-            nm = typeof info?.name === "string" ? info.name : "";
-            cls = typeof info?.class === "string" ? info.class : "";
-            rar = typeof info?.rarity === "number" ? info.rarity : 0;
-          } catch (e) {}
-          first.set(id, { id, name: nm, className: cls, rarity: rar, collectionNo: 0, score: 0, template: "", cx: 0, cy: 0, col: 0, row: 0 });
-        }
-      }
-      if (unionAdded > 0)
-        notes.push("检查点并集补回 " + unionAdded + " 名本轮未扫到实例的从者（copies=0）");
-    }
     const arr = Array.from(first.values()).sort((a, b) => (a.collectionNo ?? 0) - (b.collectionNo ?? 0) || (a.id < b.id ? -1 : 1));
     return arr.map((h) => {
-      const d = withDetail ? details[h.id] : undefined;
+      const e = withStats ? statEntries[h.id] : undefined;
+      const ok = withStats && entryComplete(e);
       return {
         id: h.id,
         collection_no: h.collectionNo ?? 0,
@@ -2483,14 +2478,11 @@ function runBagScan(ctx) {
         class: h.className ?? "",
         rarity: h.rarity ?? 0,
         copies: counts.get(h.id) ?? 0,
-        level: d ? d.level : 0,
-        level_cap: d ? d.level_cap : 0,
-        np_level: d ? d.np_level : null,
-        skills: d ? d.skills : [0, 0, 0],
-        skills_locked: d ? d.skills_locked : [false, false, false],
-        append_skills: d ? d.append_skills : [0, 0, 0, 0, 0],
-        bond_level: d ? d.bond_level : 0,
-        detail_read: !!d,
+        level: e?.level ?? 0,
+        level_cap: e?.level_cap ?? 0,
+        np_level: e?.np_level ?? null,
+        bond_level: e?.bond_level ?? 0,
+        detail_read: ok,
         matched_template: h.template ?? "",
         match_score: h.score ?? 0
       };
@@ -2538,7 +2530,7 @@ function runBagScan(ctx) {
       archive_fou_exact: archiveFouExact,
       archive_equip_exp_total: archiveEquipExpTotal
     },
-    held_servants: buildServants(heldCounter, true),
+    held_servants: buildServants(heldCounter, opts.readServantStats),
     held_equips: buildEquips(heldEquipCounter),
     archive_servants: buildServants(archiveCounter, false),
     archive_equips: buildEquips(archiveEquipCounter),
@@ -2547,7 +2539,7 @@ function runBagScan(ctx) {
     held_embers_total: heldEmbersTotal,
     held_fou_total: heldFouTotal,
     items: [],
-    detail_failures: Array.from(failedDetailIds),
+    detail_failures: failedStatsIds,
     notes,
     totals: {
       held_servants_tab: heldServantsTab?.count ?? null,
@@ -2579,9 +2571,9 @@ function runBagScan(ctx) {
   } catch (e) {
     ctx.log("error", "审计文件写入失败: " + String(e));
   }
-  if (opts.includeDetail && Object.keys(details).length > 0 && sections.detail && sections.held_servants) {
+  if (opts.readServantStats && sections.detail && sections.held_servants) {
     try {
-      ctx.writeData(CHECKPOINT_FILE, JSON.stringify({ version: 1, details: {} }));
+      writeStatsCheckpoint(ctx, emptyStatCheckpoint());
     } catch (e) {}
   }
   ctx.log("info", "盘点结束: 所持[tab=" + (heldServantsTab?.count ?? "?") + " expected=" + (heldServantsExpected ?? "?") + " 实扫=" + heldCounter.total + "/" + heldCounter.countsById().size + "种 种火=" + heldEmbersTotal + " 芙芙=" + heldAtkFouTotal + "+" + heldHpFouTotal + " 校验=" + heldTabOk + "] " + "所持礼装[tab=" + (heldEquipsTab?.count ?? "?") + " 实扫=" + heldEquipCounter.total + "] " + "保管室[tab=" + (archiveServantsTab?.count ?? "?") + " 从者=" + archiveCounter.total + " 芙芙=" + archiveFouTotal + " 种火=" + archiveEmbersTotal + " 礼装tab=" + (archiveEquipsTab?.count ?? "?") + " 真礼装=" + archiveEquipCounter.total + " 推算经验卡=" + archiveEquipExpTotal + "] wrote=" + wrote);
@@ -2596,7 +2588,7 @@ function runBagScan(ctx) {
       ctx.tapHit(closeHit);
       ctx.sleep(800);
     }
-    returnToMain(ctx, { maxSteps: 6, stepSleepMs: 900, refresh: refreshOk5 });
+    returnToMain(ctx, { maxSteps: 6, stepSleepMs: 900, refresh: () => refreshOk5(ctx) });
   } catch (e) {}
   if (!wrote)
     ctx.fail("审计文件写入失败");

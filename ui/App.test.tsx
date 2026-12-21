@@ -5,7 +5,8 @@ test("renders light desktop workbench with Home portal by default without monito
   await app.setViewport(740, 615);
 
   const texts = app.texts();
-  expect(texts).toContain("automation");
+  expect(texts).toContain("NEO");
+  expect(texts).toContain("FGO");
   expect(texts).toContain("Mock");
   expect(texts).toContain("首页");
   expect(texts).not.toContain("CHALDEA PORTAL");
@@ -57,9 +58,9 @@ test("filters tasks, switches task, and executes mock farm + preview + stop", as
   const app = await open("./App.tsx");
   await app.setViewport(740, 615);
 
-  // 展开「战斗相关」：native farm 与 TS flow:farm 均在任务目录中。
+  // 展开「战斗相关」：旧版 native farm 已在菜单隐藏（仅保留后端供 MCP 回退），仅展示新版 flow:farm。
   await app.press("折叠或展开 战斗相关");
-  expect(app.shows("id:task-item-farm")).toBe(true);
+  expect(app.shows("id:task-item-farm")).toBe(false);
   expect(app.shows("id:task-item-flow:farm")).toBe(true);
 
   // 展开「日常行为」后打开 flow:mail，查看 flow.json 元数据生成的选项分组。
@@ -67,7 +68,7 @@ test("filters tasks, switches task, and executes mock farm + preview + stop", as
   await app.press("id:task-item-flow:mail");
   expect(app.shows("id:task-workbench")).toBe(true);
   expect(app.shows("id:monitor-pane")).toBe(false);
-  expect(app.shows("id:task-status-bar")).toBe(true);
+  expect(app.shows("id:task-status-bar")).toBe(false);
   expect(app.texts()).toContain("整理礼物盒");
   expect(app.texts()).toContain("整理模式");
   expect(app.texts()).toContain("▶ 开始执行");
@@ -81,7 +82,7 @@ test("filters tasks, switches task, and executes mock farm + preview + stop", as
 
   // 切回任务配置 Tab 后选择自动刷本，启动 mock 运行后自动切到「运行监控」并展示进度概览与场次。
   await app.press("id:tab-task-config");
-  await app.press("id:task-item-farm");
+  await app.press("id:task-item-flow:farm");
   await app.press("id:start-task-btn");
   expect(app.shows("id:run-status-panel")).toBe(true);
   expect(app.texts()).toContain("进度 / 连续场次");
@@ -90,7 +91,13 @@ test("filters tasks, switches task, and executes mock farm + preview + stop", as
   expect(app.texts().join("\n")).toContain("farm 启动");
   await app.wait(950);
   expect(app.texts().join("\n")).toContain("助战筛选");
-  await app.press("id:monitor-stop-task-btn");
+  await app.press("id:tab-task-config");
+  expect(app.shows("id:task-status-bar")).toBe(true);
+  await app.press("id:task-status-bar-toggle");
+  expect(app.shows("id:task-status-bar-details")).toBe(true);
+  await app.press("id:runbar-monitor-btn");
+  expect(app.shows("id:run-status-panel")).toBe(true);
+  await app.press("id:stop-task-btn");
   expect(app.texts().join("\n")).toContain("自动刷本 结束");
 });
 
@@ -146,7 +153,7 @@ test("collapses sidebar and stacks panes on narrow window", async () => {
   await app.press("id:home-goto-farm-btn");
   expect(app.texts()).toContain("任务配置");
   expect(app.texts()).toContain("运行监控");
-  expect(app.shows("id:task-status-bar")).toBe(true);
+  expect(app.shows("id:task-status-bar")).toBe(false);
 
   // 拉宽至 >= 960px 时自动展开三栏并排。
   await app.setViewport(1000, 615);

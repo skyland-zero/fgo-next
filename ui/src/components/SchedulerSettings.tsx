@@ -7,7 +7,13 @@ import {
   setSchedulerEnabled,
   upsertSchedulerJob,
 } from "../api";
-import { activePage, backendBaseUrl, backendToken, tasks } from "../store";
+import {
+  activePage,
+  backendBaseUrl,
+  backendToken,
+  HIDDEN_MENU_TASK_IDS,
+  tasks,
+} from "../store";
 import type { OptionDef, SchedulerJob, SchedulerState } from "../types";
 import { OptionField } from "./OptionField";
 import {
@@ -64,10 +70,13 @@ export function SchedulerSettings() {
   const selectedHint = () => selectedDef()?.hint ?? "";
   const selectedOptions = (): OptionDef[] => selectedDef()?.options ?? [];
   const taskItems = () => {
-    const list = taskDefs().map((t) => ({
-      value: t.id,
-      title: `${t.name} · ${t.id}`,
-    }));
+    // 新增排程时隐藏已由 flow:* 替代的旧版原生任务（如 farm）；下方仍保留已有任务的回显项。
+    const list = taskDefs()
+      .filter((t) => !HIDDEN_MENU_TASK_IDS.has(t.id))
+      .map((t) => ({
+        value: t.id,
+        title: `${t.name} · ${t.id}`,
+      }));
     if (draftTask() && !taskDefs().some((t) => t.id === draftTask())) {
       list.unshift({
         value: draftTask(),

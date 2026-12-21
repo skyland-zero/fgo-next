@@ -1,23 +1,29 @@
-import { Canvas, Scroll, Text, View, type CanvasRenderingContext2D } from "nsh";
+import { appInfo, Canvas, Scroll, Text, View, type CanvasRenderingContext2D } from "nsh";
 import { Button, Collapsible, Input } from "nsh/base";
 import { GROUP_ORDER, type MockTaskMeta } from "../mockData";
 import {
   activePage,
   collapsedGroups,
+  HIDDEN_MENU_TASK_IDS,
   searchQuery,
   selectFormation,
   selectHome,
+  selectPerf,
   selectSettings,
   selectedTaskId,
   selectTask,
+  sidebarWidth,
   status,
   tasks,
   toggleGroupCollapsed,
 } from "../store";
 
 function TaskNavRow(props: { task: MockTaskMeta; testPrefix?: string }) {
+  // 已置顶任务在未搜索时仅在「常用」区高亮，避免两处同时出现蓝底选中态。
   const isSelected = () =>
-    activePage() === "task" && selectedTaskId() === props.task.id;
+    activePage() === "task" &&
+    selectedTaskId() === props.task.id &&
+    (props.testPrefix === "pin-task-item" || !props.task.pinned || searchQuery().trim() !== "");
   const isActiveRun = () => status().task_id === props.task.id;
 
   return (
@@ -53,7 +59,7 @@ function TaskNavRow(props: { task: MockTaskMeta; testPrefix?: string }) {
   );
 }
 
-type NavGlyphKind = "home" | "pinned" | "formation" | "battle" | "daily" | "flow" | "other" | "settings";
+type NavGlyphKind = "home" | "pinned" | "formation" | "perf" | "battle" | "daily" | "flow" | "other" | "settings";
 
 const GROUP_GLYPH: Record<string, NavGlyphKind> = {
   战斗相关: "battle",
@@ -108,6 +114,16 @@ function NavGlyph(props: { kind: NavGlyphKind; active?: boolean }) {
             cx.beginPath();
             cx.moveTo(2.6, 11.4);
             cx.lineTo(11.4, 11.4);
+            cx.stroke();
+          } else if (props.kind === "perf") {
+            // 脉冲折线（性能监控意象）
+            cx.beginPath();
+            cx.moveTo(1.5, 8.2);
+            cx.lineTo(4.0, 8.2);
+            cx.lineTo(5.6, 3.2);
+            cx.lineTo(7.8, 10.8);
+            cx.lineTo(9.8, 6.2);
+            cx.lineTo(12.5, 6.2);
             cx.stroke();
           } else if (props.kind === "battle") {
             cx.beginPath();
@@ -202,7 +218,9 @@ function NavChevron(props: { open: boolean }) {
 export function TaskSidebar() {
   const filteredTasks = () => {
     const q = searchQuery().trim().toLowerCase();
+    // 隐藏旧版兼容任务（如 native farm），保留在 store/后端供 MCP 与调试回退使用。
     return tasks().filter((t) => {
+      if (HIDDEN_MENU_TASK_IDS.has(t.id)) return false;
       if (!q) return true;
       return (
         t.name.toLowerCase().includes(q) ||
@@ -214,12 +232,14 @@ export function TaskSidebar() {
 
   const pinnedTasks = () => {
     if (searchQuery().trim() !== "") return [];
-    return tasks().filter((t) => t.pinned);
+    return tasks().filter((t) => t.pinned && !HIDDEN_MENU_TASK_IDS.has(t.id));
   };
 
   const isHomeSelected = () => activePage() === "home";
   const isFormationSelected = () => activePage() === "formation";
+  const isPerfSelected = () => activePage() === "perf";
   const isSettingsSelected = () => activePage() === "settings";
+  const appVersion = appInfo().version;
   const showHomeNav = () => {
     const q = searchQuery().trim().toLowerCase();
     return !q || ["首页", "home", "账号", "御主", "概览"].some((k) => k.includes(q));
@@ -227,6 +247,10 @@ export function TaskSidebar() {
   const showFormationNav = () => {
     const q = searchQuery().trim().toLowerCase();
     return !q || ["编队", "formation", "队伍", "阵容", "助战"].some((k) => k.includes(q));
+  };
+  const showPerfNav = () => {
+    const q = searchQuery().trim().toLowerCase();
+    return !q || ["性能", "监控", "perf", "cpu", "内存", "耗时", "帧率"].some((k) => k.includes(q));
   };
 
   return (
@@ -299,6 +323,34 @@ export function TaskSidebar() {
                 style={{ numberOfLines: 1 }}
               >
                 编队
+              </Text>
+            </View>
+          </Button>
+        </If>
+
+        <If when={showPerfNav()}>
+          <Button
+            testID="nav-perf-btn"
+            accessibilityLabel="性能"
+            selected={isPerfSelected()}
+            onPress={() => selectPerf()}
+            class={`w-full min-h-[32px] pl-2 pr-1.5 py-0.5 rounded-[7px] flex-row items-center justify-between gap-1 transition-all duration-150 ease-out active:scale-[0.985] ${
+              isPerfSelected()
+                ? "bg-[#0067C0]/[0.12] dark:bg-[#3B82F6]/[0.2]"
+                : "bg-transparent hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
+            }`}
+          >
+            <View class="flex-1 flex-row items-center gap-1.5">
+              <NavGlyph kind="perf" active={isPerfSelected()} />
+              <Text
+                class={`text-[14px] leading-[20px] flex-1 ${
+                  isPerfSelected()
+                    ? "font-semibold text-[#005A9E] dark:text-[#93C5FD]"
+                    : "font-normal text-[#374151] dark:text-foreground/85"
+                }`}
+                style={{ numberOfLines: 1 }}
+              >
+                性能
               </Text>
             </View>
           </Button>
@@ -390,7 +442,7 @@ export function TaskSidebar() {
           }}
         </Each>
 
-        <If when={!showHomeNav() && !showFormationNav() && filteredTasks().length === 0}>
+        <If when={!showHomeNav() && !showFormationNav() && !showPerfNav() && filteredTasks().length === 0}>
           <View class="py-8 px-3 items-center justify-center">
             <Text class="text-[14px] leading-[20px] text-muted-foreground">
               没有匹配的任务
@@ -406,7 +458,7 @@ export function TaskSidebar() {
           accessibilityLabel="设置"
           selected={isSettingsSelected()}
           onPress={() => selectSettings()}
-          class={`w-full min-h-[32px] pl-2 pr-1.5 py-0.5 rounded-[7px] flex-row items-center gap-1.5 transition-all duration-150 ease-out active:scale-[0.985] ${
+          class={`w-full min-h-[32px] pl-2 pr-2 py-0.5 rounded-[7px] flex-row items-center gap-1.5 transition-all duration-150 ease-out active:scale-[0.985] ${
             isSettingsSelected()
               ? "bg-[#0067C0]/[0.12] dark:bg-[#3B82F6]/[0.2]"
               : "bg-transparent hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
@@ -423,6 +475,15 @@ export function TaskSidebar() {
           >
             设置
           </Text>
+          <If when={Boolean(appVersion) && sidebarWidth() >= 144}>
+            <Text
+              testID="sidebar-app-version"
+              class="text-[12px] leading-[16px] font-normal text-muted-foreground/70 shrink-0"
+              style={{ fontVariant: ["tabular-nums"] }}
+            >
+              {`v${appVersion}`}
+            </Text>
+          </If>
         </Button>
       </View>
     </View>

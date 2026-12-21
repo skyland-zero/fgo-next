@@ -20,6 +20,9 @@ import type {
   NotifyRegisterBegin,
   NotifyRegisterPoll,
   NotifyStatus,
+  PerfHistory,
+  PerfRunList,
+  PerfSnapshot,
   SchedulerJobUpsert,
   SchedulerState,
   ServantCatalogItem,
@@ -77,6 +80,40 @@ export function fetchGameMeta(
   token?: string,
 ): Promise<GameMeta> {
   return getJson<GameMeta>(baseUrl, "/api/game", token);
+}
+
+/** 性能监控快照（REST fallback；实时主通道走 WS `perf` 命令）。 */
+export function fetchPerf(
+  baseUrl: string = DEFAULT_BASE_URL,
+  opts?: { since?: number; run_id?: number; limit?: number },
+  token?: string,
+): Promise<PerfSnapshot> {
+  const params: string[] = [];
+  if (opts?.since && opts.since > 0) params.push(`since=${Math.trunc(opts.since)}`);
+  if (opts?.run_id && opts.run_id > 0) params.push(`run_id=${Math.trunc(opts.run_id)}`);
+  if (opts?.limit && opts.limit > 0) params.push(`limit=${Math.trunc(opts.limit)}`);
+  const qs = params.length > 0 ? `?${params.join("&")}` : "";
+  return getJson<PerfSnapshot>(baseUrl, `/api/perf${qs}`, token);
+}
+
+/** 列出已落盘的性能监控历史运行记录（logs/perf）。 */
+export function fetchPerfRuns(
+  baseUrl: string = DEFAULT_BASE_URL,
+  token?: string,
+): Promise<PerfRunList> {
+  return getJson<PerfRunList>(baseUrl, "/api/perf/runs", token);
+}
+
+/** 读取指定历史运行的采样序列与统计摘要。 */
+export function fetchPerfHistory(
+  baseUrl: string = DEFAULT_BASE_URL,
+  opts: { run_id: number; since?: number; limit?: number },
+  token?: string,
+): Promise<PerfHistory> {
+  const params = [`run_id=${Math.trunc(opts.run_id)}`];
+  if (opts.since && opts.since > 0) params.push(`since=${Math.trunc(opts.since)}`);
+  if (opts.limit && opts.limit > 0) params.push(`limit=${Math.trunc(opts.limit)}`);
+  return getJson<PerfHistory>(baseUrl, `/api/perf/history?${params.join("&")}`, token);
 }
 
 async function postJson<T>(

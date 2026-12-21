@@ -1,12 +1,15 @@
-import { createMotion, Easing, effect, Picker, Scroll, signal, Text, View, type JSX } from "nsh";
+import { createMotion, effect, Picker, Scroll, signal, Text, View, type JSX } from "nsh";
 import {
   Accordion,
   AccordionHeader,
   AccordionItem,
   AccordionPanel,
   AccordionTrigger,
-  Progress,
   Button,
+  Tab,
+  Tabs,
+  Toggle,
+  ToggleGroup,
 } from "nsh/base";
 import {
   APPLE_KIND_CHOICES,
@@ -25,7 +28,6 @@ import {
   startTask,
   status,
   stopTask,
-  taskProgressRatio,
   backendBaseUrl,
   backendToken,
 } from "../store";
@@ -38,16 +40,18 @@ import {
   FormationSettingsBlock,
   hasFormationOptions,
 } from "./FormationSettingsBlock";
+import { FlowFarmForm } from "./FlowFarmForm";
 import { QuestTargetControl } from "./QuestTargetPicker";
 import {
   ActionButton,
   CenteredDialog,
   FieldInput,
+  GROUP_CARD_CLASS,
+  ROW_DIVIDER_CLASS,
   SafeImage,
   SectionBlock,
   SegmentedRow,
   SelectBox,
-  SETTING_CARD_CLASS,
   SettingRow,
   StatusBadge,
   SwitchRow,
@@ -72,25 +76,33 @@ function GenericTaskOptions(props: {
     return Array.from(map.entries()).map(([name, opts]) => ({ name, opts }));
   };
   const advancedOptions = () => props.options.filter((o) => o.advanced);
+  const advancedModifiedCount = () =>
+    advancedOptions().filter(
+      (o) => (props.opts()[o.key] ?? o.default ?? "") !== (o.default ?? ""),
+    ).length;
 
   return (
-    <View class="gap-3.5">
+    <View class="gap-3">
       <Each of={grouped()} key={(s) => s.name}>
         {(sec) => (
           <SectionBlock>
-            <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
+            <Text class="px-0.5 text-[12px] leading-[16px] font-normal text-muted-foreground">
               {sec().name}
             </Text>
-            <Each of={sec().opts} key={(o) => o.key}>
-              {(opt) => (
-                <OptionField
-                  taskId={props.task.id}
-                  opt={opt()}
-                  value={props.opts()[opt().key] ?? opt().default ?? ""}
-                  disabled={props.disabled()}
-                />
-              )}
-            </Each>
+            <View class={GROUP_CARD_CLASS}>
+              <Each of={sec().opts} key={(o) => o.key}>
+                {(opt, idx) => (
+                  <OptionField
+                    taskId={props.task.id}
+                    opt={opt()}
+                    grouped
+                    divider={idx() > 0}
+                    value={props.opts()[opt().key] ?? opt().default ?? ""}
+                    disabled={props.disabled()}
+                  />
+                )}
+              </Each>
+            </View>
           </SectionBlock>
         )}
       </Each>
@@ -99,20 +111,27 @@ function GenericTaskOptions(props: {
           value={advancedOpen()}
           onChange={(e) => advancedOpen.set(e.value)}
         >
-          <AccordionItem value="advanced">
+          <AccordionItem value="advanced" class={GROUP_CARD_CLASS}>
             <AccordionHeader level={3}>
-              <AccordionTrigger class={`w-full min-h-[40px] hover:bg-white transition-colors duration-150 ease-out active:scale-[0.995] flex-row items-center justify-between group ${SETTING_CARD_CLASS}`}>
+              <AccordionTrigger class="w-full min-h-[38px] px-3.5 py-1.5 bg-transparent hover:bg-black/[0.025] dark:hover:bg-white/[0.04] flex-row items-center justify-between transition-colors">
                 <View class="flex-row items-center gap-2">
-                  <Text class="text-[14px] leading-[20px] font-normal text-foreground">
+                  <Text class="text-[13px] leading-[18px] font-medium text-foreground">
                     高级配置（{advancedOptions().length} 项）
                   </Text>
+                  <If when={advancedModifiedCount() > 0}>
+                    <StatusBadge
+                      text={`已改 ${advancedModifiedCount()}`}
+                      tone="info"
+                      class="px-1.5 py-0"
+                    />
+                  </If>
                 </View>
                 <View class="flex-row items-center gap-1">
                   <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
                     {advancedOpen().includes("advanced") ? "收起" : "展开"}
                   </Text>
                   <Text
-                    class={`text-[12px] leading-[16px] text-muted-foreground transition-transform duration-150 ease-out ${
+                    class={`text-[12px] leading-[16px] text-muted-foreground transition-transform duration-150 ${
                       advancedOpen().includes("advanced") ? "rotate-180" : "rotate-0"
                     }`}
                   >
@@ -122,12 +141,14 @@ function GenericTaskOptions(props: {
               </AccordionTrigger>
             </AccordionHeader>
             <AccordionPanel reveal>
-              <View class="pt-1.5 gap-1.5">
+              <View class={ROW_DIVIDER_CLASS}>
                 <Each of={advancedOptions()} key={(o) => o.key}>
-                  {(opt) => (
+                  {(opt, idx) => (
                     <OptionField
                       taskId={props.task.id}
                       opt={opt()}
+                      grouped
+                      divider={idx() > 0}
                       value={props.opts()[opt().key] ?? opt().default ?? ""}
                       disabled={props.disabled()}
                     />
@@ -155,7 +176,7 @@ function FarmForm(props: {
     let n = 0;
     if (val("plan").trim()) n += 1;
     if (val("support").trim()) n += 1;
-    if (val("skills").trim()) n += 1;
+    if (val("strategy") === "classic" && val("skills").trim()) n += 1;
     return n;
   };
 
@@ -187,61 +208,68 @@ function FarmForm(props: {
   const planOpt = byKey("plan");
 
   return (
-    <View class="gap-4">
-      {/* 1. 基础战斗（单列左文右控，充足留白） */}
+    <View class="gap-3">
       <SectionBlock>
-        <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
+        <Text class="px-0.5 text-[12px] leading-[16px] font-normal text-muted-foreground">
           基础战斗
         </Text>
+        <View class={GROUP_CARD_CLASS}>
+          {timesOpt ? (
+            <OptionField
+              taskId="farm"
+              opt={timesOpt}
+              grouped
+              value={val("times")}
+              disabled={props.disabled()}
+            />
+          ) : null}
 
-        {timesOpt ? (
-          <OptionField
-            taskId="farm"
-            opt={timesOpt}
-            value={val("times")}
-            disabled={props.disabled()}
-          />
-        ) : null}
+          <SettingRow
+            label="关卡目标"
+            subtitle="默认刷当前页面第一个，不滑动列表；指定关卡自动导航请用「常用 → 自动刷本」"
+            grouped
+            divider={Boolean(timesOpt)}
+          >
+            <StatusBadge text="当前页面第一个" tone="ok" class="px-2 py-0.5" />
+          </SettingRow>
 
-        <SettingRow
-          label="关卡目标"
-          subtitle="默认刷当前页面第一个，不滑动列表；指定关卡自动导航请用「常用 → 自动刷本」"
-          controlWidth="w-[140px]"
-        >
-          <StatusBadge text="当前页面第一个" tone="ok" class="px-2 py-0.5" />
-        </SettingRow>
+          {strategyOpt ? (
+            <OptionField
+              taskId="farm"
+              opt={strategyOpt}
+              grouped
+              divider
+              value={val("strategy")}
+              disabled={props.disabled()}
+            />
+          ) : null}
 
-        {strategyOpt ? (
-          <OptionField
-            taskId="farm"
-            opt={strategyOpt}
-            value={val("strategy")}
-            disabled={props.disabled()}
-          />
-        ) : null}
+          {profileOpt ? (
+            <OptionField
+              taskId="farm"
+              opt={profileOpt}
+              grouped
+              divider
+              value={val("battle_profile")}
+              disabled={props.disabled()}
+            />
+          ) : null}
 
-        {profileOpt ? (
-          <OptionField
-            taskId="farm"
-            opt={profileOpt}
-            value={val("battle_profile")}
-            disabled={props.disabled()}
-          />
-        ) : null}
-
-        {presetOpt ? (
-          <OptionField
-            taskId="farm"
-            opt={presetOpt}
-            value={val("preset")}
-            disabled={props.disabled()}
-          />
-        ) : null}
+          {presetOpt ? (
+            <OptionField
+              taskId="farm"
+              opt={presetOpt}
+              grouped
+              divider
+              value={val("preset")}
+              disabled={props.disabled()}
+            />
+          ) : null}
+        </View>
       </SectionBlock>
 
-      {/* 编队设置 */}
       <SectionBlock>
-        <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
+        <Text class="px-0.5 text-[12px] leading-[16px] font-normal text-muted-foreground">
           编队设置
         </Text>
         <FormationSettingsBlock
@@ -251,80 +279,89 @@ function FarmForm(props: {
         />
       </SectionBlock>
 
-      {/* 2. 体力与结算 */}
       <SectionBlock>
-        <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
+        <Text class="px-0.5 text-[12px] leading-[16px] font-normal text-muted-foreground">
           体力与结算
         </Text>
+        <View class={GROUP_CARD_CLASS}>
+          {applesOpt ? (
+            <OptionField
+              taskId="farm"
+              opt={applesOpt}
+              grouped
+              placeholder="0 = 不吃苹果"
+              value={val("apples")}
+              disabled={props.disabled()}
+            />
+          ) : null}
 
-        {applesOpt ? (
-          <OptionField
-            taskId="farm"
-            opt={applesOpt}
-            placeholder="0 = 不吃苹果"
-            value={val("apples")}
+          <SettingRow
+            label="苹果种类"
+            tooltip="体力不足时优先使用的苹果档位"
+            grouped
+            divider={Boolean(applesOpt)}
+            controlWidth="w-[196px]"
+          >
+            <SelectBox
+              testID="opt-farm-apple_kind"
+              accessibilityLabel="苹果种类"
+              items={APPLE_KIND_CHOICES}
+              value={val("apple_kind")}
+              disabled={props.disabled()}
+              triggerClass="h-[30px]"
+              onChange={(v) => setTaskOption("farm", "apple_kind", v)}
+            />
+          </SettingRow>
+
+          {maxTurnOpt ? (
+            <OptionField
+              taskId="farm"
+              opt={maxTurnOpt}
+              grouped
+              divider
+              value={val("max_turn")}
+              disabled={props.disabled()}
+            />
+          ) : null}
+
+          {settleOpt ? (
+            <OptionField
+              taskId="farm"
+              opt={settleOpt}
+              label="结算等待 (ms)"
+              grouped
+              divider
+              value={val("settle_ms")}
+              disabled={props.disabled()}
+            />
+          ) : null}
+
+          <SwitchRow
+            testID="opt-farm-auto_formation"
+            label="自动编队"
+            tooltip="开启后进本前自动检查并调整出战编队"
+            grouped
+            divider
+            checked={val("auto_formation") === "1" || val("auto_formation") === "true"}
             disabled={props.disabled()}
+            onChange={(c) => setTaskOption("farm", "auto_formation", c ? "1" : "0")}
           />
-        ) : null}
-
-        <SettingRow
-          label="苹果种类"
-          tooltip="体力不足时优先使用的苹果档位"
-          controlWidth="w-[192px]"
-        >
-          <SelectBox
-            testID="opt-farm-apple_kind"
-            accessibilityLabel="苹果种类"
-            items={APPLE_KIND_CHOICES}
-            value={val("apple_kind")}
-            disabled={props.disabled()}
-            onChange={(v) => setTaskOption("farm", "apple_kind", v)}
-          />
-        </SettingRow>
-
-        {maxTurnOpt ? (
-          <OptionField
-            taskId="farm"
-            opt={maxTurnOpt}
-            value={val("max_turn")}
-            disabled={props.disabled()}
-          />
-        ) : null}
-
-        {settleOpt ? (
-          <OptionField
-            taskId="farm"
-            opt={settleOpt}
-            label="结算等待 (ms)"
-            value={val("settle_ms")}
-            disabled={props.disabled()}
-          />
-        ) : null}
-
-        <SwitchRow
-          testID="opt-farm-auto_formation"
-          label="自动编队"
-          tooltip="开启后进本前自动检查并调整出战编队"
-          checked={val("auto_formation") === "1" || val("auto_formation") === "true"}
-          disabled={props.disabled()}
-          onChange={(c) => setTaskOption("farm", "auto_formation", c ? "1" : "0")}
-        />
+        </View>
       </SectionBlock>
 
-      {/* 3. 高级配置（轻量卡片折叠条） */}
       <Accordion
         value={advancedOpen()}
         onChange={(e) => advancedOpen.set(e.value)}
       >
-        <AccordionItem value="advanced">
+        <AccordionItem value="advanced" class={GROUP_CARD_CLASS}>
           <AccordionHeader level={3}>
-            <AccordionTrigger class={`w-full min-h-[40px] hover:bg-white transition-colors duration-150 ease-out active:scale-[0.995] flex-row items-center justify-between group ${SETTING_CARD_CLASS}`}>
+            <AccordionTrigger class="w-full min-h-[38px] px-3.5 py-1.5 bg-transparent hover:bg-black/[0.025] dark:hover:bg-white/[0.04] flex-row items-center justify-between transition-colors">
               <View class="flex-row items-center gap-2">
-                <Text class="text-[14px] leading-[20px] font-normal text-foreground">
+                <Text class="text-[13px] leading-[18px] font-medium text-foreground">
                   高级配置（自定义打法 / 助战 / 技能）
                 </Text>
                 <If when={advancedCount() > 0}>
-                  <StatusBadge text={`已填 ${advancedCount()} 项`} tone="info" />
+                  <StatusBadge text={`已填 ${advancedCount()} 项`} tone="info" class="px-1.5 py-0" />
                 </If>
               </View>
               <View class="flex-row items-center gap-1">
@@ -332,7 +369,7 @@ function FarmForm(props: {
                   {advancedOpen().includes("advanced") ? "收起" : "展开"}
                 </Text>
                 <Text
-                  class={`text-[12px] leading-[16px] text-muted-foreground transition-transform duration-150 ease-out ${
+                  class={`text-[12px] leading-[16px] text-muted-foreground transition-transform duration-150 ${
                     advancedOpen().includes("advanced") ? "rotate-180" : "rotate-0"
                   }`}
                 >
@@ -342,10 +379,10 @@ function FarmForm(props: {
             </AccordionTrigger>
           </AccordionHeader>
           <AccordionPanel reveal>
-            <View class="pt-1.5 gap-1.5">
+            <View class={ROW_DIVIDER_CLASS}>
               <If when={Boolean(planOpt)}>
-                <View tooltip={planOpt!.help} class={`gap-1.5 ${SETTING_CARD_CLASS} py-2`}>
-                  <Text class="text-[14px] leading-[20px] font-normal text-foreground">
+                <View tooltip={planOpt!.help} class="px-3.5 py-2.5 gap-1.5">
+                  <Text class="text-[13px] leading-[18px] font-medium text-foreground">
                     {planOpt!.label}
                   </Text>
                   <View class="flex-row items-center gap-1.5">
@@ -374,19 +411,24 @@ function FarmForm(props: {
                 <OptionField
                   taskId="farm"
                   opt={supportOpt}
+                  grouped
+                  divider={Boolean(planOpt)}
                   value={val("support")}
                   disabled={props.disabled()}
                 />
               ) : null}
 
-              {skillsOpt ? (
+              <If when={Boolean(skillsOpt) && val("strategy") === "classic"}>
                 <OptionField
                   taskId="farm"
-                  opt={skillsOpt}
+                  opt={skillsOpt!}
+                  grouped
+                  divider={Boolean(planOpt) || Boolean(supportOpt)}
+                  placeholder='{"skillInfo":[[[2,1,0,5]]],"masterSkill":[[0,0,0,7]],"houguInfo":[[2,1]],"friendSkill":[[0,0,0,7]],"friendHougu":[2,1]}'
                   value={val("skills")}
                   disabled={props.disabled()}
                 />
-              ) : null}
+              </If>
             </View>
           </AccordionPanel>
         </AccordionItem>
@@ -412,94 +454,113 @@ function MailForm(props: {
   const batches = byKey("max_batches");
 
   return (
-    <View class="gap-3.5">
+    <View class="gap-3">
       <SectionBlock>
         <Text class="px-0.5 text-[12px] leading-[16px] font-normal text-muted-foreground">
           领取规则
         </Text>
-        {mode ? (
-          <SegmentedRow
-            testID="opt-mail-mode"
-            label="领取模式"
-            tooltip={mode.help}
-            items={[
-              { value: "stack", label: "按堆叠" },
-              { value: "all", label: "全部" },
-            ]}
-            value={val("mode")}
-            disabled={props.disabled()}
-            onChange={(v) => setTaskOption("mail", "mode", v)}
-          />
-        ) : null}
-        {maxStack ? (
-          <OptionField
-            taskId="mail"
-            opt={maxStack}
-            label="领取堆叠上限"
-            value={val("max_stack")}
-            disabled={props.disabled()}
-          />
-        ) : null}
-        {maxSelect ? (
-          <OptionField
-            taskId="mail"
-            opt={maxSelect}
-            value={val("max_select")}
-            disabled={props.disabled()}
-          />
-        ) : null}
+        <View class={GROUP_CARD_CLASS}>
+          {mode ? (
+            <SegmentedRow
+              testID="opt-mail-mode"
+              label="领取模式"
+              tooltip={mode.help}
+              grouped
+              items={[
+                { value: "stack", label: "按堆叠" },
+                { value: "all", label: "全部" },
+              ]}
+              value={val("mode")}
+              disabled={props.disabled()}
+              onChange={(v) => setTaskOption("mail", "mode", v)}
+            />
+          ) : null}
+          {maxStack ? (
+            <OptionField
+              taskId="mail"
+              opt={maxStack}
+              label="领取堆叠上限"
+              grouped
+              divider={Boolean(mode)}
+              value={val("max_stack")}
+              disabled={props.disabled()}
+            />
+          ) : null}
+          {maxSelect ? (
+            <OptionField
+              taskId="mail"
+              opt={maxSelect}
+              grouped
+              divider={Boolean(mode) || Boolean(maxStack)}
+              value={val("max_select")}
+              disabled={props.disabled()}
+            />
+          ) : null}
+        </View>
       </SectionBlock>
 
       <SectionBlock>
-        <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
+        <Text class="px-0.5 text-[12px] leading-[16px] font-normal text-muted-foreground">
           狗粮星级筛选
         </Text>
-        {star5 ? (
-          <OptionField
-            taskId="mail"
-            opt={star5}
-            value={val("star5")}
-            disabled={props.disabled()}
-          />
-        ) : null}
-        {star4 ? (
-          <OptionField
-            taskId="mail"
-            opt={star4}
-            value={val("star4")}
-            disabled={props.disabled()}
-          />
-        ) : null}
-        {star3 ? (
-          <OptionField
-            taskId="mail"
-            opt={star3}
-            value={val("star3")}
-            disabled={props.disabled()}
-          />
-        ) : null}
+        <View class={GROUP_CARD_CLASS}>
+          {star5 ? (
+            <OptionField
+              taskId="mail"
+              opt={star5}
+              grouped
+              value={val("star5")}
+              disabled={props.disabled()}
+            />
+          ) : null}
+          {star4 ? (
+            <OptionField
+              taskId="mail"
+              opt={star4}
+              grouped
+              divider={Boolean(star5)}
+              value={val("star4")}
+              disabled={props.disabled()}
+            />
+          ) : null}
+          {star3 ? (
+            <OptionField
+              taskId="mail"
+              opt={star3}
+              grouped
+              divider={Boolean(star5) || Boolean(star4)}
+              value={val("star3")}
+              disabled={props.disabled()}
+            />
+          ) : null}
+        </View>
       </SectionBlock>
 
       <SectionBlock>
-        <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
+        <Text class="px-0.5 text-[12px] leading-[16px] font-normal text-muted-foreground">
           翻页上限
         </Text>
-        {scrolls ? (
-          <OptionField
-            taskId="mail"
-            opt={scrolls}
-            value={val("scrolls_per_batch")}
-            disabled={props.disabled()}
-          />
-        ) : null}
-        {batches ? (
-          <OptionField
-            taskId="mail"
-            opt={batches}
-            value={val("max_batches")}
-            disabled={props.disabled()}
-          />
-        ) : null}
+        <View class={GROUP_CARD_CLASS}>
+          {scrolls ? (
+            <OptionField
+              taskId="mail"
+              opt={scrolls}
+              grouped
+              value={val("scrolls_per_batch")}
+              disabled={props.disabled()}
+            />
+          ) : null}
+          {batches ? (
+            <OptionField
+              taskId="mail"
+              opt={batches}
+              grouped
+              divider={Boolean(scrolls)}
+              value={val("max_batches")}
+              disabled={props.disabled()}
+            />
+          ) : null}
+        </View>
       </SectionBlock>
     </View>
   );
@@ -535,127 +596,152 @@ function DailyForm(props: {
   }
 
   return (
-    <View class="gap-4">
+    <View class="gap-3">
       <SectionBlock>
-        <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
+        <Text class="px-0.5 text-[12px] leading-[16px] font-normal text-muted-foreground">
           执行步骤与安全
         </Text>
-
-        <View class={`flex-row flex-wrap gap-1.5 py-2 ${SETTING_CARD_CLASS}`}>
-          <Each
-            of={[
-              { id: "login", label: "登录" },
-              { id: "daily-fp", label: "免费友情10连" },
-              { id: "daily-permanent", label: "常驻每日1抽" },
-              { id: "daily-story", label: "每日1石" },
-            ]}
-            key={(s) => s.id}
-          >
-            {(s) => {
-              const on = () => activeSteps().includes(s().id);
-              return (
-                <ActionButton
-                  label={`${on() ? "✓ " : ""}${s().label}`}
-                  size="xs"
-                  variant={on() ? "primary" : "secondary"}
-                  disabled={props.disabled()}
-                  onPress={() => toggleStepChip(s().id)}
-                />
-              );
-            }}
-          </Each>
-        </View>
-
-        {steps ? (
-          <OptionField
-            taskId="daily"
-            opt={steps}
-            label="步骤列表"
-            controlWidth="w-[184px]"
-            value={val("steps")}
-            disabled={props.disabled()}
-          />
-        ) : null}
-
-        {paid ? (
-          <SegmentedRow
-            testID="opt-daily-paid"
-            label="有偿每日1抽"
-            tooltip={paid.help}
-            items={[
-              { value: "false", label: "关闭" },
-              { value: "true", label: "消耗1石" },
-            ]}
-            value={val("paid")}
-            disabled={props.disabled()}
-            onChange={(v) => setTaskOption("daily", "paid", v)}
-          />
-        ) : null}
-
-        <If when={val("paid") === "true"}>
-          <View class="px-3 py-2 rounded-[6px] bg-[#FEE2E2]">
-            <Text class="text-[12px] leading-[16px] font-normal text-[#B91C1C]">
-              已开启「每日1石」，执行将消耗 1 个有偿圣晶石
-            </Text>
+        <View class={GROUP_CARD_CLASS}>
+          <View class="px-3.5 py-2.5">
+            <ToggleGroup
+              axis="horizontal"
+              disabled={props.disabled()}
+              class="flex-row flex-wrap gap-1.5"
+            >
+              <Each
+                of={[
+                  { id: "login", label: "登录" },
+                  { id: "daily-fp", label: "免费友情10连" },
+                  { id: "daily-permanent", label: "常驻每日1抽" },
+                  { id: "daily-story", label: "每日1石" },
+                ]}
+                key={(st) => st.id}
+              >
+                {(st) => {
+                  const on = () => activeSteps().includes(st().id);
+                  return (
+                    <Toggle
+                      pressed={on()}
+                      disabled={props.disabled()}
+                      onChange={() => toggleStepChip(st().id)}
+                      class="group h-[26px] px-2.5 rounded-[6px] border border-black/[0.08] dark:border-white/[0.12] bg-white/75 dark:bg-white/[0.06] aria-pressed:bg-primary aria-pressed:border-primary items-center justify-center transition-colors disabled:opacity-40"
+                    >
+                      <Text class="text-[12px] leading-[16px] font-normal text-foreground group-aria-pressed:font-medium group-aria-pressed:text-primary-foreground">
+                        {`${on() ? "✓ " : ""}${st().label}`}
+                      </Text>
+                    </Toggle>
+                  );
+                }}
+              </Each>
+            </ToggleGroup>
           </View>
-        </If>
 
-        {config ? (
-          <OptionField
-            taskId="daily"
-            opt={config}
-            label="日常清单路径"
-            placeholder="留空使用内置清单"
-            controlWidth="w-[192px]"
-            value={val("config")}
-            disabled={props.disabled()}
-          />
-        ) : null}
+          {steps ? (
+            <OptionField
+              taskId="daily"
+              opt={steps}
+              label="步骤列表"
+              grouped
+              divider
+              controlWidth="w-[184px]"
+              value={val("steps")}
+              disabled={props.disabled()}
+            />
+          ) : null}
+
+          {paid ? (
+            <SegmentedRow
+              testID="opt-daily-paid"
+              label="有偿每日1抽"
+              tooltip={paid.help}
+              grouped
+              divider
+              items={[
+                { value: "false", label: "关闭" },
+                { value: "true", label: "消耗1石" },
+              ]}
+              value={val("paid")}
+              disabled={props.disabled()}
+              onChange={(v) => setTaskOption("daily", "paid", v)}
+            />
+          ) : null}
+
+          <If when={val("paid") === "true"}>
+            <View class={`px-3.5 py-2 bg-[#FEE2E2]/80 dark:bg-[#3F1919] ${ROW_DIVIDER_CLASS}`}>
+              <Text class="text-[12px] leading-[16px] font-normal text-[#B91C1C] dark:text-[#FCA5A5]">
+                已开启「每日1石」，执行将消耗 1 个有偿圣晶石
+              </Text>
+            </View>
+          </If>
+
+          {config ? (
+            <OptionField
+              taskId="daily"
+              opt={config}
+              label="日常清单路径"
+              placeholder="留空使用内置清单"
+              grouped
+              divider
+              controlWidth="w-[192px]"
+              value={val("config")}
+              disabled={props.disabled()}
+            />
+          ) : null}
+        </View>
       </SectionBlock>
 
       <SectionBlock>
-        <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
+        <Text class="px-0.5 text-[12px] leading-[16px] font-normal text-muted-foreground">
           战斗与登录参数
         </Text>
-        {battleTimes ? (
-          <OptionField
-            taskId="daily"
-            opt={battleTimes}
-            label="日常战斗次数"
-            placeholder="0 = 不刷"
-            value={val("battle_times")}
-            disabled={props.disabled()}
-          />
-        ) : null}
-        {maxTurn ? (
-          <OptionField
-            taskId="daily"
-            opt={maxTurn}
-            value={val("max_turn")}
-            disabled={props.disabled()}
-          />
-        ) : null}
-        {pkg ? (
-          <OptionField
-            taskId="daily"
-            opt={pkg}
-            value={val("pkg")}
-            disabled={props.disabled()}
-          />
-        ) : null}
-        {timeoutMs ? (
-          <OptionField
-            taskId="daily"
-            opt={timeoutMs}
-            label="超时 (ms)"
-            value={val("timeout_ms")}
-            disabled={props.disabled()}
-          />
-        ) : null}
+        <View class={GROUP_CARD_CLASS}>
+          {battleTimes ? (
+            <OptionField
+              taskId="daily"
+              opt={battleTimes}
+              label="日常战斗次数"
+              placeholder="0 = 不刷"
+              grouped
+              value={val("battle_times")}
+              disabled={props.disabled()}
+            />
+          ) : null}
+          {maxTurn ? (
+            <OptionField
+              taskId="daily"
+              opt={maxTurn}
+              grouped
+              divider={Boolean(battleTimes)}
+              value={val("max_turn")}
+              disabled={props.disabled()}
+            />
+          ) : null}
+          {pkg ? (
+            <OptionField
+              taskId="daily"
+              opt={pkg}
+              grouped
+              divider={Boolean(battleTimes) || Boolean(maxTurn)}
+              value={val("pkg")}
+              disabled={props.disabled()}
+            />
+          ) : null}
+          {timeoutMs ? (
+            <OptionField
+              taskId="daily"
+              opt={timeoutMs}
+              label="超时 (ms)"
+              grouped
+              divider={Boolean(battleTimes) || Boolean(maxTurn) || Boolean(pkg)}
+              value={val("timeout_ms")}
+              disabled={props.disabled()}
+            />
+          ) : null}
+        </View>
       </SectionBlock>
 
       <SectionBlock>
-        <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
+        <Text class="px-0.5 text-[12px] leading-[16px] font-normal text-muted-foreground">
           编队设置
         </Text>
         <FormationSettingsBlock
@@ -791,7 +877,7 @@ function EnhanceServantPicker(props: { taskId: string; disabled: () => boolean }
           accessibilityLabel="打开从者选择器"
           disabled={props.disabled()}
           onPress={openPicker}
-          class="w-full px-2 py-1.5 rounded-[6px] flex-row items-center gap-2 border border-border bg-card"
+          class={`w-full px-3 py-2 flex-row items-center gap-2.5 hover:bg-white/90 dark:hover:bg-white/[0.06] transition-colors ${GROUP_CARD_CLASS}`}
         >
           <SafeImage
             src={selFace()}
@@ -1002,20 +1088,119 @@ function EnhanceServantPicker(props: { taskId: string; disabled: () => boolean }
     </SectionBlock>
   );
 }
-export function TaskWorkbench() {
+export function TaskHeader(props: {
+  showTabs?: () => boolean;
+  activeTab?: () => "config" | "monitor";
+  onSelectTab?: (tab: "config" | "monitor") => void;
+}) {
+  const task = currentTask;
+  const isThisRunning = () => status().task_id === task().id;
+
+  return (
+    <View
+      testID="task-header"
+      class="px-4 min-h-[46px] py-1.5 border-b border-black/[0.06] dark:border-white/[0.08] flex-row items-center justify-between gap-2.5 shrink-0"
+    >
+      <View class="flex-1 min-w-0 flex-row items-center gap-2.5">
+        <Text
+          class="text-[15px] leading-[20px] font-semibold text-foreground truncate shrink"
+          style={{ numberOfLines: 1 }}
+        >
+          {task().name}
+        </Text>
+
+        <If when={Boolean(props.showTabs?.())}>
+          <View class="h-4 w-[1px] bg-black/[0.09] dark:bg-white/[0.12] shrink-0" />
+          <Tabs
+            orientation="horizontal"
+            class="flex-row items-center p-0.5 rounded-[7px] bg-black/[0.045] dark:bg-white/[0.06] gap-0.5 shrink-0"
+            indicatorClass="opacity-0"
+            accessibilityLabel="工作区视图切换"
+          >
+            <Tab
+              testID="tab-task-config"
+              selected={props.activeTab?.() === "config"}
+              onPress={() => props.onSelectTab?.("config")}
+              class={`h-[26px] px-2.5 rounded-[5px] items-center justify-center transition-all duration-150 ${
+                props.activeTab?.() === "config"
+                  ? "bg-white dark:bg-white/15 border border-black/[0.06]"
+                  : "bg-transparent hover:bg-white/55 dark:hover:bg-white/[0.06]"
+              }`}
+            >
+              <Text
+                class={`text-[12px] leading-[16px] ${
+                  props.activeTab?.() === "config"
+                    ? "font-semibold text-foreground"
+                    : "font-normal text-muted-foreground"
+                }`}
+              >
+                任务配置
+              </Text>
+            </Tab>
+            <Tab
+              testID="tab-task-monitor"
+              selected={props.activeTab?.() === "monitor"}
+              onPress={() => props.onSelectTab?.("monitor")}
+              class={`h-[26px] px-2.5 rounded-[5px] flex-row items-center justify-center gap-1.5 transition-all duration-150 ${
+                props.activeTab?.() === "monitor"
+                  ? "bg-white dark:bg-white/15 border border-black/[0.06]"
+                  : "bg-transparent hover:bg-white/55 dark:hover:bg-white/[0.06]"
+              }`}
+            >
+              <Text
+                class={`text-[12px] leading-[16px] ${
+                  props.activeTab?.() === "monitor"
+                    ? "font-semibold text-foreground"
+                    : "font-normal text-muted-foreground"
+                }`}
+              >
+                运行监控
+              </Text>
+              <If when={isRunning()}>
+                <View class="size-1.5 rounded-full bg-[#16A34A]" />
+              </If>
+            </Tab>
+          </Tabs>
+        </If>
+      </View>
+
+      <View class="flex-row items-center gap-1.5 shrink-0">
+        <ActionButton
+          testID="stop-task-btn"
+          label="停止任务"
+          size="xs"
+          variant={isRunning() ? "destructive" : "outline"}
+          disabled={!isRunning()}
+          onPress={() => stopTask()}
+        />
+        <ActionButton
+          testID="start-task-btn"
+          label={isThisRunning() ? "执行中…" : "▶ 开始执行"}
+          size="xs"
+          variant="primary"
+          disabled={isRunning()}
+          onPress={() => void startTask(task().id)}
+        />
+      </View>
+    </View>
+  );
+}
+
+export function TaskWorkbench(props: { hideHeader?: () => boolean } = {}) {
   const task = currentTask;
   const opts = currentTaskOpts;
   const isThisRunning = () => status().task_id === task().id;
   const hasOptions = () => (task().options?.length ?? 0) > 0;
   const isLegacyFarm = () => task().id === "farm";
+  const isFlowFarm = () => task().id === "flow:farm";
   const isLegacyMail = () => task().id === "mail";
   const isLegacyDaily = () => task().id === "daily";
   const showFormationBlock = () =>
-    !isLegacyFarm() &&
+    !isLegacyFarm() && !isFlowFarm() &&
     !isLegacyDaily() &&
     hasFormationOptions({ options: task().options });
   const showQuestTargetPicker = () =>
-    task().id === "flow:farm" &&
+    !isFlowFarm() && task().id === "flow:farm" &&
     (task().options ?? []).some((o) => o.key === "quest_mode");
   const showServantPicker = () =>
     ["enhance", "flow:servant_enhance", "flow:servant_skill"].includes(task().id) &&
@@ -1052,101 +1237,37 @@ export function TaskWorkbench() {
     );
   };
 
-  const RunningBanner = () => {
-    const bannerMotion = createMotion({
-      enter: {
-        keyframes: { opacity: [0, 1], translateY: [-4, 0] },
-        duration: 160,
-        easing: Easing.out(Easing.cubic),
-      },
-    });
-    return (
-      <View
-        style={bannerMotion.style}
-        class="mt-1 px-3 py-2 rounded-[7px] bg-[#EBF3FC] gap-1.5"
-      >
-        <View class="flex-row items-center justify-between gap-2">
-          <Text
-            class="text-[14px] leading-[20px] font-semibold text-[#005A9E]"
-            style={{ fontVariant: ["tabular-nums"] }}
-          >
-            {isThisRunning() ? "执行中" : `运行中：${status().task_name}`} · {status().stage}
-          </Text>
-          <Text
-            class="text-[12px] leading-[16px] font-normal text-[#0067C0]"
-            style={{ fontVariant: ["tabular-nums"] }}
-          >
-            {status().progress ? `进度 ${status().progress}` : ""}
-            {status().turn > 0 ? ` · 回合 ${status().turn}` : ""}
-          </Text>
-        </View>
-        <If when={taskProgressRatio() !== null}>
-          <Progress
-            value={(taskProgressRatio() ?? 0) * 100}
-            class="w-full"
-            trackClass="h-1.5 w-full rounded-full bg-[#CFE4F9]"
-            indicatorClass="h-full rounded-full bg-primary transition-all duration-300 ease-out"
-          />
-        </If>
-      </View>
-    );
-  };
-
   return (
     <View testID="task-workbench" class="flex-1 h-full bg-transparent flex-col overflow-hidden">
       <Each of={[task().id]} key={(id) => id}>
         {() => (
       <TaskSceneBody>
-      {/* 顶部任务大标题与主执行操作（微雾浅灰衬底承托下方纯白卡片行） */}
-      <View class="px-4 pt-3.5 pb-2 gap-1.5">
-        <View class="flex-row items-start justify-between gap-2">
-          <View class="flex-row flex-wrap items-center gap-x-2 gap-y-1 flex-1 min-w-0">
-            <Text class="text-[16px] leading-[22px] font-semibold text-foreground">
-              {task().name}
-            </Text>
-          </View>
+      <If when={!props.hideHeader?.()}>
+        <TaskHeader />
+      </If>
 
-          <View class="flex-row items-center gap-1.5 shrink-0">
-            <ActionButton
-              testID="stop-task-btn"
-              label="停止任务"
-              size="xs"
-              variant={isRunning() ? "destructive" : "outline"}
-              disabled={!isRunning()}
-              onPress={() => stopTask()}
-            />
-            <ActionButton
-              testID="start-task-btn"
-              label={isThisRunning() ? "执行中…" : "▶ 开始执行"}
-              size="xs"
-              variant="primary"
-              disabled={isRunning()}
-              onPress={() => void startTask(task().id)}
-            />
-          </View>
-        </View>
-
-        <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
-          {task().description || "暂无任务说明"}
-        </Text>
-
-        <If when={Boolean(task().hint)}>
-          <View class="mt-0.5 px-2.5 py-1.5 rounded-[6px] bg-[#FEF3C7]">
+      <If when={Boolean(task().hint) && !isFlowFarm()}>
+        <View class="px-4 pt-2 pb-1 shrink-0">
+          <View class="px-2.5 py-1.5 rounded-[6px] bg-[#FEF3C7]">
             <Text class="text-[12px] leading-[16px] font-normal text-[#9A5B13]">
               {task().hint}
             </Text>
           </View>
-        </If>
-
-        <If when={isRunning()}>
-          <RunningBanner />
-        </If>
-      </View>
+        </View>
+      </If>
 
       {/* 可滚动参数区（紧凑纯白卡片行，~38–40px 高度，留出清晰间距） */}
-      <Scroll scrollbar={false} class="flex-1" contentClass="px-4 pt-1 pb-4 gap-3.5">
+      <Scroll scrollbar={false} class="flex-1" contentClass="px-4 pt-2.5 pb-4 gap-3">
+        <If when={Boolean(task().description)}>
+          <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
+            {task().description}
+          </Text>
+        </If>
         <If when={isLegacyFarm()}>
           <FarmForm task={task()} opts={opts} disabled={isRunning} />
+        </If>
+        <If when={isFlowFarm()}>
+          <FlowFarmForm task={task()} opts={opts} disabled={isRunning} />
         </If>
 
         <If when={isLegacyMail()}>
@@ -1185,7 +1306,7 @@ export function TaskWorkbench() {
 
         <If
           when={
-            !isLegacyFarm() &&
+            !isLegacyFarm() && !isFlowFarm() &&
             !isLegacyMail() &&
             !isLegacyDaily() &&
             genericOptions().length > 0
@@ -1200,7 +1321,7 @@ export function TaskWorkbench() {
         </If>
 
         <If when={!hasOptions()}>
-          <View class={`${SETTING_CARD_CLASS} py-3 gap-1.5`}>
+          <View class={`px-3.5 py-3 gap-1.5 ${GROUP_CARD_CLASS}`}>
             <Text class="text-[14px] leading-[20px] font-normal text-foreground">
               免配置任务
             </Text>

@@ -3,10 +3,11 @@
 //         formation_id（1-9）、formation_fallback_auto、formation_fallback_builtin。
 
 import { signal, Text, View } from "nsh";
+import { Button, Collapsible } from "nsh/base";
 import { fetchFormations } from "../api";
 import { backendBaseUrl, backendToken, setTaskOption } from "../store";
 import type { Formation, OptionDef } from "../types";
-import { FieldInput, SelectBox, SettingRow, SwitchRow } from "./ui";
+import { CompactNumberInput, GROUP_CARD_CLASS, MiniSwitch, SelectBox } from "./ui";
 
 /** 判断任务是否声明了通用编队选项（以选项 schema 为准，不再维护任务 ID 白名单）。 */
 export function hasFormationOptions(task: { options?: OptionDef[] }): boolean {
@@ -47,6 +48,7 @@ export function FormationSettingsBlock(props: {
   const formations = signal<Formation[]>([]);
   const loaded = signal(false);
   const loadError = signal("");
+  const fallbackOpen = signal(false);
 
   const byKey = (k: string) => props.options?.find((o) => o.key === k);
   const hasOpt = (k: string) => !props.options || Boolean(byKey(k));
@@ -122,45 +124,89 @@ export function FormationSettingsBlock(props: {
     return `当前有效顺序：${parts.join(" → ")}`;
   };
 
-  return (
-    <View class="gap-1.5">
-      <SettingRow
-        label="编队方式"
-        subtitle="按关卡自动准备编队；不再沿用旧「编队编号」"
-        tooltip="空=沿用旧逻辑；specified=直接指定编队；smart=攻略编队优先并按开关回退；auto=按库存+攻略自动组队；builtin=第10栏游戏内置自动编队"
-        controlWidth="w-[214px]"
-      >
-        <SelectBox
-          testID={`opt-${props.taskId}-formation_mode`}
-          accessibilityLabel="编队方式"
-          items={FORMATION_MODE_CHOICES}
-          value={mode()}
-          disabled={props.disabled()}
-          onChange={(v) => setTaskOption(props.taskId, "formation_mode", v)}
-        />
-      </SettingRow>
+  const fallbackSummary = () => {
+    const parts: string[] = [];
+    if (showAutoFallback() && fallbackAuto()) parts.push("自动");
+    if (showBuiltinFallback() && fallbackBuiltin()) parts.push("内置");
+    return parts.length > 0 ? parts.join(" + ") : "无";
+  };
 
-      <If when={showFormationId()}>
-        <SettingRow
-          label={idLabel()}
-          subtitle={idSubtitle()}
-          tooltip="编队槽位号 1-9；指定编队直接使用，智能编队作为攻略编队失败时的回退指定编队"
-          controlWidth="w-[214px]"
+  return (
+    <View class={`${GROUP_CARD_CLASS} px-3.5 py-2.5 gap-2`}>
+      <View class="flex-row items-center justify-between gap-2 flex-wrap">
+        <Text class="text-[13px] leading-[18px] font-medium text-foreground shrink-0">
+          编队方式
+        </Text>
+        <View class="flex-row items-center gap-1.5 flex-wrap justify-end">
+          <SelectBox
+            testID={`opt-${props.taskId}-formation_mode`}
+            accessibilityLabel="编队方式"
+            items={FORMATION_MODE_CHOICES}
+            value={mode()}
+            disabled={props.disabled()}
+            triggerClass="w-[186px] h-[30px]"
+            popupClass="w-[224px]"
+            onChange={(v) => setTaskOption(props.taskId, "formation_mode", v)}
+          />
+          <If when={showFormationId() && mode() === "specified"}>
+            <If
+              when={hasList()}
+              else={
+                <View class="w-[96px]">
+                  <CompactNumberInput
+                    testID={`opt-${props.taskId}-formation_id`}
+                    accessibilityLabel={idLabel()}
+                    value={formationId()}
+                    min={1}
+                    max={9}
+                    step={1}
+                    placeholder="1-9"
+                    disabled={props.disabled()}
+                    onChange={(v) => setTaskOption(props.taskId, "formation_id", v)}
+                  />
+                </View>
+              }
+            >
+              <SelectBox
+                testID={`opt-${props.taskId}-formation_id`}
+                accessibilityLabel={idLabel()}
+                items={selectItems()}
+                value={formationId()}
+                placeholder="选择编队"
+                disabled={props.disabled()}
+                triggerClass="w-[208px] h-[30px]"
+                popupClass="w-[260px]"
+                onChange={(v) => setTaskOption(props.taskId, "formation_id", v)}
+              />
+            </If>
+          </If>
+        </View>
+      </View>
+
+      <If when={showFormationId() && mode() === "smart"}>
+        <View
+          tooltip="智能编队会优先按当前关卡匹配攻略阵容；找不到攻略或缺从者不可用时，才回退使用这里选中的编队"
+          class="flex-row items-center justify-between gap-2 pl-2"
         >
+          <Text class="text-[12px] leading-[16px] text-muted-foreground shrink-0">
+            攻略不可用时回退
+          </Text>
           <If
             when={hasList()}
             else={
-              <FieldInput
-                testID={`opt-${props.taskId}-formation_id`}
-                accessibilityLabel={idLabel()}
-                value={formationId()}
-                placeholder="编队编号 1-9"
-                numeric
-                disabled={props.disabled()}
-                onChange={(v) =>
-                  setTaskOption(props.taskId, "formation_id", v)
-                }
-              />
+              <View class="w-[96px]">
+                <CompactNumberInput
+                  testID={`opt-${props.taskId}-formation_id`}
+                  accessibilityLabel={idLabel()}
+                  value={formationId()}
+                  min={1}
+                  max={9}
+                  step={1}
+                  placeholder="1-9"
+                  disabled={props.disabled()}
+                  onChange={(v) => setTaskOption(props.taskId, "formation_id", v)}
+                />
+              </View>
             }
           >
             <SelectBox
@@ -168,62 +214,106 @@ export function FormationSettingsBlock(props: {
               accessibilityLabel={idLabel()}
               items={selectItems()}
               value={formationId()}
-              placeholder="请选择编队 1-9"
+              placeholder="选择回退编队"
               disabled={props.disabled()}
+              triggerClass="w-[208px] h-[30px]"
+              popupClass="w-[260px]"
               onChange={(v) => setTaskOption(props.taskId, "formation_id", v)}
-              popupClass="w-[300px]"
             />
           </If>
-        </SettingRow>
+        </View>
       </If>
 
-      <If when={showAutoFallback()}>
-        <SwitchRow
-          testID={`opt-${props.taskId}-formation_fallback_auto`}
-          label="回退自动编队"
-          subtitle="攻略编队与回退指定编队失败后，尝试按库存自动组队"
-          checked={fallbackAuto()}
-          disabled={props.disabled()}
-          onChange={(checked) =>
-            setTaskOption(
-              props.taskId,
-              "formation_fallback_auto",
-              checked ? "true" : "false",
-            )
+      <If when={showAutoFallback() || showBuiltinFallback()}>
+        <Collapsible
+          open={fallbackOpen()}
+          reveal
+          class="pl-1"
+          content={
+            <View class="mt-1.5 px-3 py-2 rounded-[8px] bg-black/[0.02] dark:bg-white/[0.03] border border-black/[0.05] dark:border-white/[0.07] gap-2">
+              <If when={showAutoFallback()}>
+                <View class="flex-row items-center justify-between gap-2">
+                  <Text class="text-[12px] leading-[16px] text-foreground">
+                    回退自动编队（按库存组队）
+                  </Text>
+                  <MiniSwitch
+                    testID={`opt-${props.taskId}-formation_fallback_auto`}
+                    label="回退自动编队"
+                    checked={fallbackAuto()}
+                    disabled={props.disabled()}
+                    onChange={(checked) =>
+                      setTaskOption(
+                        props.taskId,
+                        "formation_fallback_auto",
+                        checked ? "true" : "false",
+                      )
+                    }
+                  />
+                </View>
+              </If>
+              <If when={showBuiltinFallback()}>
+                <View class="flex-row items-center justify-between gap-2">
+                  <Text class="text-[12px] leading-[16px] text-foreground">
+                    回退游戏内置自动编队（第 10 栏）
+                  </Text>
+                  <MiniSwitch
+                    testID={`opt-${props.taskId}-formation_fallback_builtin`}
+                    label="回退游戏内置自动编队"
+                    checked={fallbackBuiltin()}
+                    disabled={props.disabled()}
+                    onChange={(checked) =>
+                      setTaskOption(
+                        props.taskId,
+                        "formation_fallback_builtin",
+                        checked ? "true" : "false",
+                      )
+                    }
+                  />
+                </View>
+              </If>
+              <Text class="pt-1 border-t border-black/[0.05] dark:border-white/[0.07] text-[11px] leading-[15px] text-muted-foreground">
+                {chainText()}
+              </Text>
+            </View>
           }
-        />
+        >
+          <Button
+            accessibilityLabel="展开或收起编队回退设置"
+            accessibilityState={{ expanded: fallbackOpen() }}
+            onPress={() => fallbackOpen.update((v) => !v)}
+            class="self-start flex-row items-center gap-1 px-1.5 py-0.5 rounded-[5px] hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors"
+          >
+            <Text class="text-[12px] leading-[16px] text-muted-foreground">
+              {mode() === "smart"
+                ? `更多回退：${fallbackSummary()}`
+                : `失败回退：${fallbackSummary()}`}
+            </Text>
+            <Text
+              class={`text-[11px] leading-[14px] text-muted-foreground transition-transform duration-150 ${
+                fallbackOpen() ? "rotate-90" : "rotate-0"
+              }`}
+            >
+              ▸
+            </Text>
+          </Button>
+        </Collapsible>
       </If>
 
-      <If when={showBuiltinFallback()}>
-        <SwitchRow
-          testID={`opt-${props.taskId}-formation_fallback_builtin`}
-          label="回退游戏内置自动编队"
-          subtitle="前序编队失败后切到第 10 栏执行游戏内自动编成"
-          checked={fallbackBuiltin()}
-          disabled={props.disabled()}
-          onChange={(checked) =>
-            setTaskOption(
-              props.taskId,
-              "formation_fallback_builtin",
-              checked ? "true" : "false",
-            )
-          }
-        />
+      <If when={!hasList() && Boolean(loadError())}>
+        <Text class="text-[11px] leading-[14px] text-muted-foreground">
+          未能加载编队列表，已回退为编号输入。
+        </Text>
       </If>
-
-      <View class="px-3 py-1.5 rounded-[7px] bg-white/80 dark:bg-white/[0.04] border border-black/[0.04] dark:border-white/[0.06] gap-0.5">
-        <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
-          编队方式不是「沿用旧设置」时，旧「编队编号」将被忽略。
+      <If when={!loaded()}>
+        <Text class="text-[11px] leading-[14px] text-muted-foreground">
+          正在加载编队列表…
         </Text>
-        <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
-          {chainText()}
+      </If>
+      <If when={Boolean(idSubtitle()) && mode() === "specified" && !hasList()}>
+        <Text class="text-[11px] leading-[14px] text-muted-foreground">
+          {idSubtitle()}
         </Text>
-        <If when={!hasList() && Boolean(loadError())}>
-          <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
-            未能加载编队列表，已使用编号输入。
-          </Text>
-        </If>
-      </View>
+      </If>
     </View>
   );
 }

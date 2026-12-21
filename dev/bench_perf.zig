@@ -780,7 +780,7 @@ pub fn main(init: std.process.Init) !void {
         defer out_json.deinit(alloc);
         const t0 = nowNs(io);
         const cpu0 = cpuTimeMs();
-        const ok_s = fgo_game.core.task_scan.pageScanQuery(&ctx, "servants", "inventory8", true, &out_json);
+        const ok_s = fgo_game.core.task_scan.pageScanQuery(&ctx, "servants", "inventory8", "", true, &out_json);
         const ms_s = @as(f64, @floatFromInt(nowNs(io) - t0)) / 1e6;
         const cpu_s = cpuTimeMs() - cpu0;
         std.debug.print("BENCH page_scan_servants_c{d} ok={} bytes={d} wall_ms={d:.1} cpu_ms={d:.1}\n", .{ cycle + 1, ok_s, out_json.items.len, ms_s, cpu_s });
@@ -790,7 +790,7 @@ pub fn main(init: std.process.Init) !void {
             out_json.clearRetainingCapacity();
             const tw0 = nowNs(io);
             const cpuw0 = cpuTimeMs();
-            _ = fgo_game.core.task_scan.pageScanQuery(&ctx, "servants", "inventory8", true, &out_json);
+            _ = fgo_game.core.task_scan.pageScanQuery(&ctx, "servants", "inventory8", "", true, &out_json);
             std.debug.print("AUDIT page_scan_servants_warm wall_ms={d:.1} cpu_ms={d:.1}\n", .{
                 @as(f64, @floatFromInt(nowNs(io) - tw0)) / 1e6,
                 cpuTimeMs() - cpuw0,
@@ -800,7 +800,7 @@ pub fn main(init: std.process.Init) !void {
         out_json.clearRetainingCapacity();
         const t1 = nowNs(io);
         const cpu1 = cpuTimeMs();
-        const ok_e = fgo_game.core.task_scan.pageScanQuery(&ctx, "equips", "inventory8", true, &out_json);
+        const ok_e = fgo_game.core.task_scan.pageScanQuery(&ctx, "equips", "inventory8", "", true, &out_json);
         const ms_e = @as(f64, @floatFromInt(nowNs(io) - t1)) / 1e6;
         const cpu_e = cpuTimeMs() - cpu1;
         std.debug.print("BENCH page_scan_equips_c{d} ok={} bytes={d} wall_ms={d:.1} cpu_ms={d:.1}\n", .{ cycle + 1, ok_e, out_json.items.len, ms_e, cpu_e });
@@ -809,7 +809,7 @@ pub fn main(init: std.process.Init) !void {
             out_json.clearRetainingCapacity();
             const tw1 = nowNs(io);
             const cpuw1 = cpuTimeMs();
-            _ = fgo_game.core.task_scan.pageScanQuery(&ctx, "equips", "inventory8", true, &out_json);
+            _ = fgo_game.core.task_scan.pageScanQuery(&ctx, "equips", "inventory8", "", true, &out_json);
             std.debug.print("AUDIT page_scan_equips_warm wall_ms={d:.1} cpu_ms={d:.1}\n", .{
                 @as(f64, @floatFromInt(nowNs(io) - tw1)) / 1e6,
                 cpuTimeMs() - cpuw1,

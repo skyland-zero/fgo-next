@@ -16,6 +16,8 @@
   - **动态内容**才用 OCR：HP/NP/等级/数值/COST/计数、从者与敌方名字、列表行标题与进度、详情面板等。
   - 文字类模板须做 **mask**（只保留字芯或字芯+深色描边，alpha > 127 为掩膜），多外观用多模板，不靠放宽阈值；新模板须用实拍正/负样本对拍后启用，缺失/异常 fail-closed。
 - **点击**：全项目禁止写死坐标点击；所有点击必须识别驱动（模板命中中心 / 已识别矩形中心 / OCR 列与区域中心），点击前须有识别证据（预设失败回退、fail-closed）。FGO-py KEYMAP 仅作矩形来源（见 [docs/best-practices.md](docs/best-practices.md) 第 3 节）。
+- **列表回顶（有滚动条）**：界面/列表/筛选面板右侧有滚动条时，回到顶部**统一拖动滚动条**（复用 `games/fgo/flows/_shared/scrollbar.ts` 的 `scrollToTop`，按界面传入实测 `trackRoi/topTipRoi`），禁止用连续内容滑动回顶；仅当确认无滚动条（条目不足一屏）或滚动条识别失败时才允许少量回退滑动，且必须有上限。
+- **UI 组件（`ui/`，nsh 优先）**：前端页面与表单优先使用 `nsh` / `nsh/base` 原生组件（完整清单以 `ui/.nsh/types/nsh/base.d.ts` 为准，如 `ToggleGroup`/`Toggle`、`Collapsible`、`NumberInput`、`Accordion`、`Select`、`Switch`、`Dialog`、`Tabs`、`Progress`）；**仅当 `nsh` 确实没有对应原语时**（如 `Card`/`Badge`/通用 `Separator`）才允许用 `View` + `Text` 自行实现。
 - **测试与构建**：
   - 本地开发**默认不主动运行单元测试**（`zig build test`），仅在用户明确指定时执行；日常验证只做编译（CI `.github/workflows/release-safe.yml` 照常运行）。
   - 本地调试/启动 `automation-mcp` / `automation-server` 一律用 **ReleaseFast**，不用 Debug。TS 流程/策略改动打包后走热重载，无需重编 exe；仅改 Zig/C 才重编。

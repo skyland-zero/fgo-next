@@ -3,8 +3,11 @@ import {
   Button,
   Dialog,
   Input,
+  NumberInput,
   Select,
   Switch,
+  Toggle,
+  ToggleGroup,
   type DialogChangeReason,
   type SelectItem,
 } from "nsh/base";
@@ -119,30 +122,151 @@ export function ActionButton(props: {
 export const SETTING_CARD_CLASS =
   "px-3 py-1.5 rounded-[7px] bg-white/68 dark:bg-white/[0.055] border border-black/[0.06] dark:border-white/[0.08]";
 
+/** 分组一体化卡片（与自动刷本一致：一组一卡 + 组内 1px 分割线，减少视觉框线噪点）。 */
+export const GROUP_CARD_CLASS =
+  "rounded-[10px] bg-white/75 dark:bg-white/[0.045] border border-black/[0.06] dark:border-white/[0.08] overflow-hidden";
+export const ROW_DIVIDER_CLASS =
+  "border-t border-black/[0.055] dark:border-white/[0.07]";
+
+/** 单选分段胶囊：基于 nsh/base ToggleGroup + Toggle（键盘方向键/Home/End + aria-pressed 语义）。 */
+export function SegmentedPills(props: {
+  items: readonly { value: string; label: string }[];
+  value: string;
+  disabled?: boolean;
+  testID?: string;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <ToggleGroup
+      axis="horizontal"
+      disabled={props.disabled}
+      testID={props.testID}
+      class="flex-row items-center gap-0.5 p-0.5 rounded-[6px] bg-[#EFF2F6] dark:bg-white/[0.08] shrink-0"
+    >
+      <Each of={[...props.items]} key={(it) => it.value}>
+        {(it) => {
+          const active = () => props.value === it().value;
+          return (
+            <Toggle
+              pressed={active()}
+              disabled={props.disabled}
+              onChange={() => props.onChange(it().value)}
+              class="group h-[24px] px-2.5 rounded-[5px] items-center justify-center bg-transparent hover:bg-white/55 dark:hover:bg-white/[0.06] aria-pressed:bg-white dark:aria-pressed:bg-white/15 aria-pressed:border aria-pressed:border-black/[0.06] transition-all duration-150 ease-out active:scale-[0.98] disabled:opacity-40"
+            >
+              <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground group-aria-pressed:font-semibold group-aria-pressed:text-foreground">
+                {it().label}
+              </Text>
+            </Toggle>
+          );
+        }}
+      </Each>
+    </ToggleGroup>
+  );
+}
+
+/** 紧凑数字步进输入框：基于 nsh/base NumberInput（−/+ 步进、min/max 夹紧、上下键/PageUp/PageDown）。 */
+export function CompactNumberInput(props: {
+  value: string;
+  min?: number;
+  max?: number;
+  step?: number;
+  placeholder?: string;
+  disabled?: boolean;
+  testID?: string;
+  accessibilityLabel?: string;
+  onChange: (value: string) => void;
+}) {
+  const parsed = () => {
+    const t = props.value.trim();
+    if (!t) return null;
+    const n = Number.parseInt(t, 10);
+    return Number.isFinite(n) ? n : null;
+  };
+  return (
+    <NumberInput
+      testID={props.testID}
+      accessibilityLabel={props.accessibilityLabel}
+      value={parsed()}
+      min={props.min}
+      max={props.max}
+      step={props.step ?? 1}
+      placeholder={props.placeholder}
+      disabled={props.disabled}
+      onChange={(e) => props.onChange(e.value === null ? "" : String(Math.trunc(e.value)))}
+      class="w-full h-[30px] flex-row items-center rounded-[6px] border border-input bg-card overflow-hidden focus-within:border-ring disabled:opacity-50"
+      decrementButtonClass="w-[24px] h-full items-center justify-center border-r border-black/[0.06] dark:border-white/[0.08] hover:bg-black/[0.04] dark:hover:bg-white/[0.06] active:bg-black/[0.08] disabled:opacity-35"
+      decrementButton={<Text class="text-[13px] leading-[16px] text-muted-foreground">−</Text>}
+      inputClass="flex-1 min-w-0 h-full px-1 text-center text-[13px] leading-[18px] text-foreground placeholder:text-muted-foreground bg-transparent"
+      inputStyle={{ fontVariant: ["tabular-nums"] }}
+      incrementButtonClass="w-[24px] h-full items-center justify-center border-l border-black/[0.06] dark:border-white/[0.08] hover:bg-black/[0.04] dark:hover:bg-white/[0.06] active:bg-black/[0.08] disabled:opacity-35"
+      incrementButton={<Text class="text-[13px] leading-[16px] text-muted-foreground">+</Text>}
+    />
+  );
+}
+
+/** 紧凑开关：基于 nsh/base Switch（与自动刷本一致）。 */
+export function MiniSwitch(props: {
+  checked: boolean;
+  label: string;
+  disabled?: boolean;
+  testID?: string;
+  onChange: (checked: boolean) => void;
+}) {
+  return (
+    <Switch
+      testID={props.testID}
+      accessibilityLabel={props.label}
+      checked={props.checked}
+      disabled={props.disabled}
+      onChange={(e) => props.onChange(e.checked)}
+      trackClass="w-9 h-5 rounded-full p-0.5 bg-[#CBD5E1] checked:bg-primary dark:bg-[#3E4654] transition-colors duration-150 ease-out"
+      thumbClass="size-4 rounded-full bg-white border border-black/10 checked:translate-x-4 origin-left active:scale-x-125 checked:origin-right transition-transform duration-150 ease-out"
+    />
+  );
+}
+
 /** Argus 风格内容分组容器：以分组标题与卡片间距区分模块。 */
 export function SectionBlock(props: { class?: string; children?: JSX.Element }) {
   return <View class={`gap-1.5 ${props.class ?? ""}`}>{props.children}</View>;
 }
 
-/** Argus / Win11 紧凑卡片设置行：左文右控，单列排布、高度克制（~38–40px）。 */
+/** Argus / Win11 紧凑卡片设置行：grouped=true 时作为 GROUP_CARD_CLASS 内无外框平铺行。 */
 export function SettingRow(props: {
   label: string;
   subtitle?: string;
   tooltip?: string;
   controlWidth?: string;
+  grouped?: boolean;
+  divider?: boolean;
   children?: JSX.Element;
 }) {
   return (
     <View
       tooltip={props.tooltip}
-      class={`flex-row items-center justify-between gap-3 min-h-[40px] ${SETTING_CARD_CLASS}`}
+      class={
+        props.grouped
+          ? `flex-row items-center justify-between gap-3 px-3.5 py-2.5 ${props.divider ? ROW_DIVIDER_CLASS : ""}`
+          : `flex-row items-center justify-between gap-3 min-h-[40px] ${SETTING_CARD_CLASS}`
+      }
     >
       <View class="flex-1 min-w-0 gap-0.5">
-        <Text class="text-[14px] leading-[20px] font-normal text-foreground">
+        <Text
+          class={
+            props.grouped
+              ? "text-[13px] leading-[18px] font-medium text-foreground"
+              : "text-[14px] leading-[20px] font-normal text-foreground"
+          }
+        >
           {props.label}
         </Text>
         <If when={Boolean(props.subtitle)}>
-          <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
+          <Text
+            class={
+              props.grouped
+                ? "text-[11px] leading-[15px] font-normal text-muted-foreground"
+                : "text-[12px] leading-[16px] font-normal text-muted-foreground"
+            }
+          >
             {props.subtitle}
           </Text>
         </If>
@@ -154,7 +278,7 @@ export function SettingRow(props: {
   );
 }
 
-/** Argus 风格分段胶囊卡片行：用于 2~3 项互斥模式切换。 */
+/** 分段胶囊卡片行：基于 SegmentedPills（ToggleGroup + Toggle）。 */
 export function SegmentedRow(props: {
   label: string;
   subtitle?: string;
@@ -162,6 +286,8 @@ export function SegmentedRow(props: {
   items: readonly { value: string; label: string }[];
   value: string;
   disabled?: boolean;
+  grouped?: boolean;
+  divider?: boolean;
   testID?: string;
   onChange?: (val: string) => void;
 }) {
@@ -170,36 +296,16 @@ export function SegmentedRow(props: {
       label={props.label}
       subtitle={props.subtitle}
       tooltip={props.tooltip}
+      grouped={props.grouped}
+      divider={props.divider}
     >
-      <View
+      <SegmentedPills
         testID={props.testID}
-        class="flex-row items-center gap-0.5 p-0.5 rounded-[6px] bg-[#F1F4F8] dark:bg-white/[0.08]"
-      >
-        <Each of={[...props.items]} key={(it) => it.value}>
-          {(it) => {
-            const active = () => props.value === it().value;
-            return (
-              <Button
-                disabled={props.disabled}
-                onPress={() => props.onChange?.(it().value)}
-                class={`h-[24px] px-2.5 rounded-[5px] items-center justify-center transition-all duration-150 ease-out active:scale-[0.98] disabled:opacity-40 ${
-                  active()
-                    ? "bg-white dark:bg-white/15 border border-black/[0.05]"
-                    : "bg-transparent hover:bg-white/50"
-                }`}
-              >
-                <Text
-                  class={`text-[12px] leading-[16px] font-normal ${
-                    active() ? "text-foreground" : "text-muted-foreground"
-                  }`}
-                >
-                  {it().label}
-                </Text>
-              </Button>
-            );
-          }}
-        </Each>
-      </View>
+        items={props.items}
+        value={props.value}
+        disabled={props.disabled}
+        onChange={(v) => props.onChange?.(v)}
+      />
     </SettingRow>
   );
 }
@@ -304,33 +410,64 @@ export function SwitchRow(props: {
   tooltip?: string;
   checked: boolean;
   disabled?: boolean;
+  grouped?: boolean;
+  divider?: boolean;
   testID?: string;
   onChange?: (checked: boolean) => void;
 }) {
   return (
     <View
       tooltip={props.tooltip}
-      class={`flex-row items-center justify-between gap-3 min-h-[40px] ${SETTING_CARD_CLASS}`}
+      class={
+        props.grouped
+          ? `flex-row items-center justify-between gap-3 px-3.5 py-2.5 ${props.divider ? ROW_DIVIDER_CLASS : ""}`
+          : `flex-row items-center justify-between gap-3 min-h-[40px] ${SETTING_CARD_CLASS}`
+      }
     >
       <View class="flex-1 min-w-0 gap-0.5">
-        <Text class="text-[14px] leading-[20px] font-normal text-foreground">
+        <Text
+          class={
+            props.grouped
+              ? "text-[13px] leading-[18px] font-medium text-foreground"
+              : "text-[14px] leading-[20px] font-normal text-foreground"
+          }
+        >
           {props.label}
         </Text>
         <If when={Boolean(props.subtitle)}>
-          <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
+          <Text
+            class={
+              props.grouped
+                ? "text-[11px] leading-[15px] font-normal text-muted-foreground"
+                : "text-[12px] leading-[16px] font-normal text-muted-foreground"
+            }
+          >
             {props.subtitle}
           </Text>
         </If>
       </View>
-      <Switch
-        testID={props.testID}
-        accessibilityLabel={props.label}
-        checked={props.checked}
-        disabled={props.disabled}
-        onChange={(e) => props.onChange?.(e.checked)}
-        trackClass="w-10 h-5.5 rounded-full p-0.5 bg-[#CBD5E1] checked:bg-primary dark:bg-[#3E4654] transition-colors duration-150 ease-out"
-        thumbClass="size-4.5 rounded-full bg-white border border-black/10 checked:translate-x-4.5 origin-left active:scale-x-125 checked:origin-right transition-transform duration-150 ease-out"
-      />
+      <If
+        when={Boolean(props.grouped)}
+        else={
+          <Switch
+            testID={props.testID}
+            accessibilityLabel={props.label}
+            checked={props.checked}
+            disabled={props.disabled}
+            onChange={(e) => props.onChange?.(e.checked)}
+            trackClass="w-10 h-5.5 rounded-full p-0.5 bg-[#CBD5E1] checked:bg-primary dark:bg-[#3E4654] transition-colors duration-150 ease-out"
+            thumbClass="size-4.5 rounded-full bg-white border border-black/10 checked:translate-x-4.5 origin-left active:scale-x-125 checked:origin-right transition-transform duration-150 ease-out"
+          />
+        }
+      >
+        <MiniSwitch
+          testID={props.testID}
+          label={props.label}
+          checked={props.checked}
+          disabled={props.disabled}
+          onChange={(c) => props.onChange?.(c)}
+        />
+      </If>
     </View>
   );
 }

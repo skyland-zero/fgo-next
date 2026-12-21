@@ -8,10 +8,14 @@ import {
   fetchDevices as apiFetchDevices,
   fetchGameMeta,
   fetchNotifyConfig,
+  fetchPerf as apiFetchPerf,
+  fetchPerfHistory as apiFetchPerfHistory,
+  fetchPerfRuns as apiFetchPerfRuns,
   fetchScreenshotInfo,
   fetchServantCatalog,
   fetchStatus as apiFetchStatus,
   fetchTasks as apiFetchTasks,
+  fetchVersion as apiFetchVersion,
   reloadTemplates as apiReloadTemplates,
   screenshotUrl,
   startTask as apiStartTask,
@@ -40,8 +44,14 @@ import type {
   NotifyConfig,
   NotifyRegisterBegin,
   NotifyStatus,
+  PerfHistory,
+  PerfRunSummary,
+  PerfSample,
+  PerfSnapshot,
+  PerfStats,
   Status,
   TaskDef,
+  VersionInfo,
   WsEventMessage,
   WsServerMessage,
 } from "./types";
@@ -57,7 +67,7 @@ export interface LogEntry {
   message: string;
 }
 
-export type NavPage = "home" | "task" | "formation" | "settings";
+export type NavPage = "home" | "task" | "formation" | "perf" | "settings";
 export type ColorSchemePref = "light" | "dark" | "system";
 export type TaskFilterMode = "all" | "ready";
 export type GroupFilterMode = "all" | "战斗相关" | "日常行为" | "基础流程" | "其他";
@@ -149,16 +159,27 @@ export interface PersistedPrefs {
   sidebarWidth: number;
   monitorWidth: number;
   previewHeight: number;
+  autoConnectLastDevice: boolean;
+  lastDeviceSerial: string;
 }
+
+/**
+ * 仅在 UI 导航菜单 / 下拉列表中隐藏的旧版任务 ID（Zig 后端与 tasks() 仍保留注册，
+ * 供 MCP / 调试回退、运行中任务及历史排程/选项解析使用）：
+ * - "farm": 原生 Zig 版自动刷本；已被新版 TS 外层编排 "flow:farm"（「常用 → 自动刷本」）取代。
+ */
+export const HIDDEN_MENU_TASK_IDS = new Set<string>(["farm"]);
 
 const DEFAULT_PREFS: PersistedPrefs = {
   baseUrl: DEFAULT_BASE_URL,
   token: "",
   colorScheme: "light",
-  selectedTaskId: "farm",
+  selectedTaskId: "flow:farm",
   sidebarWidth: 154,
   monitorWidth: 296,
   previewHeight: 194,
+  autoConnectLastDevice: true,
+  lastDeviceSerial: "",
 };
 
 // ---------------------------------------------------------------------------
@@ -168,12 +189,15 @@ const DEFAULT_PREFS: PersistedPrefs = {
 export const backendBaseUrl = signal<string>(DEFAULT_PREFS.baseUrl);
 export const backendToken = signal<string>(DEFAULT_PREFS.token);
 export const colorSchemePref = signal<ColorSchemePref>(DEFAULT_PREFS.colorScheme);
+export const autoConnectLastDevice = signal<boolean>(DEFAULT_PREFS.autoConnectLastDevice);
+export const lastDeviceSerial = signal<string>(DEFAULT_PREFS.lastDeviceSerial);
 
 /** 主通道模式：默认 Mock（无后端/测试环境），WebSocket 连接成功后切入 real。 */
 export type BackendMode = "mock" | "real";
 export const backendMode = signal<BackendMode>("mock");
 export const wsConnectionState = signal<UiSocketState>("idle");
 export const wsLastError = signal<string>("");
+export const serverVersion = signal<VersionInfo | null>(null);
 
 export const devices = signal<DeviceInfo[]>(MOCK_DEVICES.map((d) => ({ ...d })));
 export const tasks = signal<MockTaskMeta[]>(MOCK_TASKS);
@@ -242,6 +266,10 @@ export const status = signal<Status>({
 
 /** 游戏包元数据（/api/game）：能力、事件标签等由后端 GameHost 注册。 */
 export const gameMeta = signal<GameMeta | null>(null);
+export const gameShortTag = computed(() => {
+  const id = gameMeta()?.id?.trim();
+  return id ? id.toUpperCase() : "FGO";
+});
 
 export const shotSeq = signal<number>(1);
 /** 真实 JPEG 预览的 Blob URL（或 REST 兜底 URL）；Mock 模式保持 null。 */
@@ -796,6 +824,9 @@ function applyRealStatus(incoming: Status | undefined): void {
     refreshCatalogOwned();
   }
   status.update((prev) => ({ ...prev, ...incoming }));
+  if (incoming.connected && incoming.device) {
+    rememberLastDevice(incoming.device);
+  }
   if (!incoming.task_id) taskProgressRatio.set(null);
 }
 
@@ -948,11 +979,12 @@ function enterRealMode(reason: string): void {
 async function refreshRealData(): Promise<void> {
   const base = backendBaseUrl();
   const token = backendToken() || undefined;
-  const [devRes, taskRes, statusRes, gameRes] = await Promise.allSettled([
+  const [devRes, taskRes, statusRes, gameRes, verRes] = await Promise.allSettled([
     apiFetchDevices(base, token),
     apiFetchTasks(base, token),
     apiFetchStatus(base, token),
     fetchGameMeta(base, token),
+    apiFetchVersion(base, token),
   ]);
   if (devRes.status === "fulfilled" && Array.isArray(devRes.value)) {
     devices.set(devRes.value);
@@ -963,11 +995,35 @@ async function refreshRealData(): Promise<void> {
   if (gameRes.status === "fulfilled") {
     gameMeta.set(gameRes.value);
   }
+  if (verRes.status === "fulfilled" && verRes.value) {
+    serverVersion.set(verRes.value);
+  }
   if (statusRes.status === "fulfilled") {
     applyRealStatus(statusRes.value);
     // REST 可达但 WebSocket 暂不可用时仍进入真实模式，命令回退 REST；
     // 无后端（测试环境）保持 Mock。
     enterRealMode("已连接后端 REST（WebSocket 连接中）");
+  }
+  if (
+    !startupAutoConnectDone &&
+    !FORCE_MOCK_MODE &&
+    statusRes.status === "fulfilled" &&
+    devRes.status === "fulfilled" &&
+    Array.isArray(devRes.value)
+  ) {
+    startupAutoConnectDone = true;
+    const targetSerial = lastDeviceSerial().trim();
+    if (autoConnectLastDevice() && targetSerial && !statusRes.value.connected) {
+      const matched = devRes.value.find((d) => d.serial === targetSerial);
+      if (matched && matched.state === "device") {
+        appendLog("info", `启动自动连接上次设备 ${targetSerial}`);
+        void connectDeviceReal(targetSerial, { silent: true });
+      } else if (matched) {
+        appendLog("info", `上次设备 ${targetSerial} 当前状态为 ${matched.state}，跳过启动自动连接`);
+      } else {
+        appendLog("info", `未检测到上次设备 ${targetSerial}，跳过启动自动连接`);
+      }
+    }
   }
 }
 
@@ -1332,6 +1388,7 @@ export const currentTaskOpts = computed<Record<string, string>>(() => {
 
 let runnerTimer: ReturnType<typeof setInterval> | undefined;
 let prefsHydrated = false;
+let startupAutoConnectDone = false;
 
 function savePrefsNow(): void {
   if (!prefsHydrated) return;
@@ -1343,8 +1400,22 @@ function savePrefsNow(): void {
     sidebarWidth: sidebarWidth(),
     monitorWidth: monitorWidth(),
     previewHeight: previewHeight(),
+    autoConnectLastDevice: autoConnectLastDevice(),
+    lastDeviceSerial: lastDeviceSerial(),
   };
   void safeStorageSet(STORAGE_PREFS_KEY, JSON.stringify(payload));
+}
+
+function rememberLastDevice(serial: string): void {
+  const trimmed = serial.trim();
+  if (!trimmed || lastDeviceSerial() === trimmed) return;
+  lastDeviceSerial.set(trimmed);
+  savePrefsNow();
+}
+
+export function setAutoConnectLastDevice(enabled: boolean): void {
+  autoConnectLastDevice.set(enabled);
+  savePrefsNow();
 }
 
 function saveOptsNow(): void {
@@ -1389,6 +1460,12 @@ export async function hydratePersistedState(): Promise<void> {
       }
       if (typeof p.previewHeight === "number" && p.previewHeight >= 150 && p.previewHeight <= 420) {
         previewHeight.set(p.previewHeight);
+      }
+      if (typeof p.autoConnectLastDevice === "boolean") {
+        autoConnectLastDevice.set(p.autoConnectLastDevice);
+      }
+      if (typeof p.lastDeviceSerial === "string") {
+        lastDeviceSerial.set(p.lastDeviceSerial.trim());
       }
     } catch {
       // 忽略损坏的持久化项。
@@ -1540,6 +1617,379 @@ export function selectSettings(): void {
   selectPage("settings");
 }
 
+export function selectPerf(): void {
+  selectPage("perf");
+}
+
+// ---------------------------------------------------------------- 性能监控（WS 增量 + REST 历史 + Mock）
+
+const PERF_SAMPLE_CAP = 300;
+const PERF_POLL_MS = 1000;
+
+function emptyPerfStats(): PerfStats {
+  return {
+    cores: 0,
+    cpu_avg: 0,
+    cpu_peak: 0,
+    mem_avg: 0,
+    mem_peak: 0,
+    capture_avg: 0,
+    capture_peak: 0,
+    post_avg: 0,
+    post_peak: 0,
+    frame_avg: 0,
+    frame_peak: 0,
+    match_avg: 0,
+    match_peak: 0,
+    ocr_avg: 0,
+    ocr_peak: 0,
+    fps_avg: 0,
+    fps_peak: 0,
+    skip_rate: 0,
+    match_hit_rate: 0,
+    ocr_hit_rate: 0,
+    ocr_batch_ratio: 0,
+    prefilter_skip: 0,
+    taps: 0,
+    batch_parallel_rate: 0,
+    ocr_batch_calls: 0,
+    ocr_batch_rois: 0,
+    proc_peak_ws_mb: 0,
+    commit_mb: 0,
+    cycle: {
+      total_avg: 0,
+      total_peak: 0,
+      phase_avg: [0, 0, 0, 0, 0, 0, 0, 0],
+      phase_peak: [0, 0, 0, 0, 0, 0, 0, 0],
+      cycles: 0,
+      counters: [0, 0, 0, 0],
+    },
+  };
+}
+
+function buildMockPerfSeries(
+  count: number,
+  seed: number,
+  startMs: number,
+): { samples: PerfSample[]; stats: PerfStats } {
+  const samples: PerfSample[] = [];
+  let cpuSum = 0;
+  let cpuPeak = 0;
+  let memSum = 0;
+  let memPeak = 0;
+  let capSum = 0;
+  let capPeak = 0;
+  let postSum = 0;
+  let postPeak = 0;
+  let frameSum = 0;
+  let framePeak = 0;
+  let matchSum = 0;
+  let matchPeak = 0;
+  let ocrSum = 0;
+  let ocrPeak = 0;
+  let ocrCount = 0;
+  let fpsSum = 0;
+  let fpsPeak = 0;
+
+  for (let i = 0; i < count; i += 1) {
+    const w = i * 0.55 + seed;
+    const cpu = Number((7.5 + Math.sin(w) * 3.1 + Math.cos(w * 0.43) * 1.6 + (i % 7 === 0 ? 4.2 : 0)).toFixed(1));
+    const mem = Number((142 + Math.min(28, i * 0.9) + Math.sin(w * 0.6) * 2.4).toFixed(1));
+    const cap = Number((18.5 + Math.sin(w * 0.9) * 4.5 + (i % 5 === 0 ? 6.0 : 0)).toFixed(1));
+    const post = Number((4.8 + Math.cos(w * 1.1) * 1.3).toFixed(1));
+    const frame = cap + post;
+    const match = Number((3.6 + Math.abs(Math.sin(w * 0.7)) * 2.4).toFixed(1));
+    const hasOcr = i % 3 !== 1;
+    const ocr = hasOcr ? Number((28 + Math.abs(Math.cos(w * 0.8)) * 18 + (i % 9 === 0 ? 12 : 0)).toFixed(1)) : null;
+    const fps = Number((9.2 + Math.sin(w * 0.5) * 1.4).toFixed(1));
+    const sample: PerfSample = {
+      t_ms: startMs + i * 1000,
+      elapsed_ms: (i + 1) * 1000,
+      cpu_pct: Math.max(0.5, cpu),
+      cpu_cores: Number((Math.max(0.5, cpu) * 0.16).toFixed(2)),
+      mem_mb: mem,
+      proc_peak_ws_mb: Math.max(memPeak, mem + 3.2),
+      commit_mb: Number((mem + 56.4).toFixed(1)),
+      capture_ms: cap,
+      post_ms: post,
+      match_ms: match,
+      ocr_ms: ocr,
+      fps: Math.max(1, fps),
+      skip_rate: Number((0.28 + Math.sin(w * 0.35) * 0.12).toFixed(2)),
+      batch_parallel_rate: 0.76,
+      ocr_batch_rois: hasOcr ? 6 : 0,
+      ocr_batch_calls: hasOcr ? 2 : 0,
+      cycle: {
+        total_avg: Number((4200 + Math.sin(w) * 650).toFixed(0)),
+        phase_avg: [640, 820, 1480, 760, 500, 0, 0, 0],
+      },
+    };
+    samples.push(sample);
+    cpuSum += sample.cpu_pct;
+    cpuPeak = Math.max(cpuPeak, sample.cpu_pct);
+    memSum += mem;
+    memPeak = Math.max(memPeak, mem);
+    capSum += cap;
+    capPeak = Math.max(capPeak, cap);
+    postSum += post;
+    postPeak = Math.max(postPeak, post);
+    frameSum += frame;
+    framePeak = Math.max(framePeak, frame);
+    matchSum += match;
+    matchPeak = Math.max(matchPeak, match);
+    if (ocr !== null) {
+      ocrSum += ocr;
+      ocrPeak = Math.max(ocrPeak, ocr);
+      ocrCount += 1;
+    }
+    fpsSum += sample.fps;
+    fpsPeak = Math.max(fpsPeak, sample.fps);
+  }
+  const n = Math.max(1, samples.length);
+  const stats: PerfStats = {
+    cores: 16,
+    cpu_avg: cpuSum / n,
+    cpu_peak: cpuPeak,
+    mem_avg: memSum / n,
+    mem_peak: memPeak,
+    capture_avg: capSum / n,
+    capture_peak: capPeak,
+    post_avg: postSum / n,
+    post_peak: postPeak,
+    frame_avg: frameSum / n,
+    frame_peak: framePeak,
+    match_avg: matchSum / n,
+    match_peak: matchPeak,
+    ocr_avg: ocrCount > 0 ? ocrSum / ocrCount : 0,
+    ocr_peak: ocrPeak,
+    fps_avg: fpsSum / n,
+    fps_peak: fpsPeak,
+    skip_rate: 0.31,
+    match_hit_rate: 0.42,
+    ocr_hit_rate: 0.68,
+    ocr_batch_ratio: 0.84,
+    prefilter_skip: 148,
+    taps: 34,
+    batch_parallel_rate: 0.76,
+    ocr_batch_calls: ocrCount * 2,
+    ocr_batch_rois: ocrCount * 6,
+    proc_peak_ws_mb: memPeak + 3.2,
+    commit_mb: memPeak + 56.4,
+    cycle: {
+      total_avg: 4200,
+      total_peak: 5480,
+      phase_avg: [640, 820, 1480, 760, 500, 0, 0, 0],
+      phase_peak: [890, 1120, 1960, 980, 710, 0, 0, 0],
+      cycles: 9,
+      counters: [12, 27, 0, 0],
+    },
+  };
+  return { samples, stats };
+}
+
+function buildMockPerfSeed(): {
+  snapshot: PerfSnapshot;
+  runs: PerfRunSummary[];
+  histories: Record<number, PerfHistory>;
+} {
+  const now = Date.now();
+  const r12 = buildMockPerfSeries(28, 0.3, now - 180_000);
+  const r11 = buildMockPerfSeries(20, 1.9, now - 900_000);
+  const r10 = buildMockPerfSeries(24, 3.4, now - 2_400_000);
+  return {
+    snapshot: {
+      running: false,
+      sampling: false,
+      interval_ms: 1000,
+      run_id: 12,
+      sample_count: r12.samples.length,
+      resync: true,
+      samples: r12.samples,
+      stats: r12.stats,
+    },
+    runs: [
+      {
+        run_id: 12,
+        task_name: "自动刷本",
+        started_ms: now - 180_000,
+        ended_ms: now - 152_000,
+        sample_count: r12.samples.length,
+        cpu_avg: r12.stats.cpu_avg,
+        cpu_peak: r12.stats.cpu_peak,
+        mem_peak: r12.stats.mem_peak,
+        frame_avg: r12.stats.frame_avg,
+        match_avg: r12.stats.match_avg,
+        ocr_avg: r12.stats.ocr_avg,
+      },
+      {
+        run_id: 11,
+        task_name: "一键日常",
+        started_ms: now - 900_000,
+        ended_ms: now - 880_000,
+        sample_count: r11.samples.length,
+        cpu_avg: r11.stats.cpu_avg,
+        cpu_peak: r11.stats.cpu_peak,
+        mem_peak: r11.stats.mem_peak,
+        frame_avg: r11.stats.frame_avg,
+        match_avg: r11.stats.match_avg,
+        ocr_avg: r11.stats.ocr_avg,
+      },
+      {
+        run_id: 10,
+        task_name: "通用活动流程",
+        started_ms: now - 2_400_000,
+        ended_ms: now - 2_376_000,
+        sample_count: r10.samples.length,
+        cpu_avg: r10.stats.cpu_avg,
+        cpu_peak: r10.stats.cpu_peak,
+        mem_peak: r10.stats.mem_peak,
+        frame_avg: r10.stats.frame_avg,
+        match_avg: r10.stats.match_avg,
+        ocr_avg: r10.stats.ocr_avg,
+      },
+    ],
+    histories: {
+      12: { run_id: 12, task_name: "自动刷本", sample_count: r12.samples.length, resync: true, ...r12 },
+      11: { run_id: 11, task_name: "一键日常", sample_count: r11.samples.length, resync: true, ...r11 },
+      10: { run_id: 10, task_name: "通用活动流程", sample_count: r10.samples.length, resync: true, ...r10 },
+    },
+  };
+}
+
+const initialMockPerf = FORCE_MOCK_MODE ? buildMockPerfSeed() : null;
+export const perfSnapshot = signal<PerfSnapshot | null>(initialMockPerf?.snapshot ?? null);
+export const perfSamples = signal<PerfSample[]>(initialMockPerf?.snapshot.samples ?? []);
+export const perfRuns = signal<PerfRunSummary[]>(initialMockPerf?.runs ?? []);
+export const perfHistory = signal<PerfHistory | null>(null);
+export const perfLoading = signal(false);
+export const perfError = signal("");
+
+let perfWant = false;
+let perfPollTimer: ReturnType<typeof setInterval> | undefined;
+let perfFetching = false;
+let perfRunId = initialMockPerf?.snapshot.run_id ?? 0;
+let perfSampleCount = initialMockPerf?.snapshot.sample_count ?? 0;
+
+function applyPerfSnapshot(snap: PerfSnapshot): void {
+  const isNewRun = snap.run_id !== perfRunId;
+  if (snap.resync || isNewRun || perfSamples().length === 0) {
+    perfSamples.set(snap.samples.slice(-PERF_SAMPLE_CAP));
+  } else if (snap.samples.length > 0) {
+    const merged = [...perfSamples(), ...snap.samples];
+    perfSamples.set(merged.slice(-PERF_SAMPLE_CAP));
+  }
+  perfRunId = snap.run_id;
+  perfSampleCount = snap.sample_count;
+  perfSnapshot.set(snap);
+  perfError.set("");
+}
+
+export async function refreshPerfNow(forceFull = false): Promise<void> {
+  if (backendMode() === "mock") {
+    if (!perfSnapshot()) {
+      const seed = buildMockPerfSeed();
+      perfRunId = seed.snapshot.run_id;
+      perfSampleCount = seed.snapshot.sample_count;
+      perfSnapshot.set(seed.snapshot);
+      perfSamples.set(seed.snapshot.samples);
+      perfRuns.set(seed.runs);
+    }
+    return;
+  }
+  if (perfFetching) return;
+  perfFetching = true;
+  const since = forceFull ? 0 : perfSampleCount;
+  const runId = forceFull ? 0 : perfRunId;
+  try {
+    let snap: PerfSnapshot;
+    const sock = uiSocket;
+    if (sock && sock.state() === "connected") {
+      const res = await sock.sendCommand("perf", {
+        since,
+        run_id: runId,
+        limit: PERF_SAMPLE_CAP,
+      });
+      snap = res.data as PerfSnapshot;
+    } else {
+      snap = await apiFetchPerf(
+        backendBaseUrl(),
+        { since, run_id: runId, limit: PERF_SAMPLE_CAP },
+        backendToken() || undefined,
+      );
+    }
+    if (snap && typeof snap === "object" && Array.isArray(snap.samples)) {
+      applyPerfSnapshot(snap);
+    }
+  } catch (e) {
+    perfError.set(e instanceof Error ? e.message : String(e));
+  } finally {
+    perfFetching = false;
+  }
+}
+
+export async function loadPerfRuns(): Promise<void> {
+  if (backendMode() === "mock") {
+    if (perfRuns().length === 0) {
+      perfRuns.set(buildMockPerfSeed().runs);
+    }
+    return;
+  }
+  perfLoading.set(true);
+  try {
+    const res = await apiFetchPerfRuns(backendBaseUrl(), backendToken() || undefined);
+    perfRuns.set(Array.isArray(res.runs) ? res.runs : []);
+    perfError.set("");
+  } catch (e) {
+    perfError.set(e instanceof Error ? e.message : String(e));
+  } finally {
+    perfLoading.set(false);
+  }
+}
+
+export async function loadPerfHistory(runId: number): Promise<void> {
+  if (backendMode() === "mock") {
+    const seed = buildMockPerfSeed();
+    const hit = seed.histories[runId];
+    perfHistory.set(hit ?? null);
+    return;
+  }
+  perfLoading.set(true);
+  try {
+    const res = await apiFetchPerfHistory(
+      backendBaseUrl(),
+      { run_id: runId, since: 0, limit: PERF_SAMPLE_CAP },
+      backendToken() || undefined,
+    );
+    perfHistory.set(res);
+    perfError.set("");
+  } catch (e) {
+    perfError.set(e instanceof Error ? e.message : String(e));
+  } finally {
+    perfLoading.set(false);
+  }
+}
+
+export function applyPerfWant(want: boolean): void {
+  if (want === perfWant) return;
+  perfWant = want;
+  if (!want) {
+    if (perfPollTimer !== undefined) {
+      clearInterval(perfPollTimer);
+      perfPollTimer = undefined;
+    }
+    return;
+  }
+  void refreshPerfNow(true);
+  if (backendMode() === "mock") return;
+  perfPollTimer = setInterval(() => {
+    void refreshPerfNow(false);
+  }, PERF_POLL_MS);
+}
+
+export function getPerfStatsFallback(): PerfStats {
+  return perfSnapshot()?.stats ?? emptyPerfStats();
+}
+
 export function selectTask(id: string): void {
   const list = tasks();
   const tid = list.some((t) => t.id === id) ? id : (list[0]?.id ?? id);
@@ -1627,6 +2077,8 @@ export function resetAllCache(): void {
   previewHeight.set(DEFAULT_PREFS.previewHeight);
   backendBaseUrl.set(DEFAULT_PREFS.baseUrl);
   backendToken.set("");
+  autoConnectLastDevice.set(DEFAULT_PREFS.autoConnectLastDevice);
+  lastDeviceSerial.set("");
   applyColorScheme("light");
   void safeStorageSet(STORAGE_OPTS_KEY, JSON.stringify(taskOptsMap()));
   saveProfileNow();
@@ -1652,18 +2104,28 @@ export function refreshDevices(): void {
   appendLog("info", "Mock 枚举设备完成：mumu:0 (就绪), 127.0.0.1:7555 (就绪), 2 台异常");
 }
 
-async function connectDeviceReal(serial: string): Promise<void> {
+async function connectDeviceReal(serial: string, opts?: { silent?: boolean }): Promise<void> {
+  const silent = opts?.silent ?? false;
   try {
     await runRealCommand("connect", { serial }, () =>
       apiConnectDevice(serial, backendBaseUrl(), backendToken() || undefined),
     );
     wsLastError.set("");
-    devicePopoverOpen.set(false);
-    appendLog("info", `已请求连接设备 ${serial || "(自动选择)"}`);
-    pushToast(`已请求连接 ${serial || "(自动选择)"}`, "info", { id: "device" });
+    if (!silent) devicePopoverOpen.set(false);
+    if (serial.trim()) rememberLastDevice(serial);
+    if (!silent) {
+      appendLog("info", `已请求连接设备 ${serial || "(自动选择)"}`);
+      pushToast(`已请求连接 ${serial || "(自动选择)"}`, "info", { id: "device" });
+    } else {
+      pushToast(`已自动连接上次设备 ${serial}`, "ok", { id: "device" });
+    }
     try {
       const list = await apiFetchDevices(backendBaseUrl(), backendToken() || undefined);
-      if (Array.isArray(list) && list.length > 0) devices.set(list);
+      if (Array.isArray(list) && list.length > 0) {
+        devices.set(list);
+        const cur = list.find((d) => d.current);
+        if (cur?.serial) rememberLastDevice(cur.serial);
+      }
     } catch {
       // 设备列表刷新失败不阻塞连接结果。
     }
@@ -1705,6 +2167,7 @@ export function connectDevice(serial: string): void {
   }
 
   devices.set(list.map((d) => ({ ...d, current: d.serial === target.serial })));
+  rememberLastDevice(target.serial);
   status.update((s) => ({
     ...s,
     connected: true,

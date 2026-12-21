@@ -3,7 +3,7 @@
 //   - 指定关卡：居中弹框（左章节 / 右关卡 + 搜索 + 仅自由关卡 + 最近使用），选中后自动填充定位字段与策略标题。
 
 import { computed, effect, Scroll, signal, Storage, Text, View, windowSize } from "nsh";
-import { Button } from "nsh/base";
+import { Button, Toggle } from "nsh/base";
 import { fetchNavQuests, fetchNavWars } from "../api";
 import { backendBaseUrl, backendToken, setTaskOption } from "../store";
 import type { NavQuestCatalogItem, NavWarCatalogItem } from "../types";
@@ -60,6 +60,7 @@ export function QuestTargetControl(props: {
   taskId: string;
   opts: () => Record<string, string>;
   disabled: () => boolean;
+  compact?: boolean;
 }) {
   const pickerOpen = signal(false);
   const wars = signal<NavWarCatalogItem[]>([]);
@@ -322,58 +323,91 @@ export function QuestTargetControl(props: {
     </Scroll>
   );
 
-  return (
-    <SectionBlock>
-      <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
-        关卡目标
-      </Text>
-
-      <SettingRow
-        label="选关方式"
-        subtitle={
-          mode() === "specific"
-            ? "启动时自动导航至指定关卡后再开刷"
-            : "默认刷当前关卡列表最上方完整可见行，不滑动列表"
-        }
-        controlWidth="w-[180px]"
+  const compactSummaryRow = () => (
+    <View class="px-2.5 py-1.5 rounded-[7px] border border-black/[0.06] dark:border-white/[0.08] bg-black/[0.02] dark:bg-white/[0.03] flex-row items-center justify-between gap-2">
+      <Text
+        testID={`opt-${props.taskId}-quest-summary`}
+        class={`flex-1 min-w-0 text-[12px] leading-[16px] font-medium ${
+          currentQuestId() > 0 || currentQuestName()
+            ? "text-foreground"
+            : "text-[#B45309] dark:text-[#FCD34D]"
+        }`}
+        style={{ numberOfLines: 1 }}
       >
-        <SelectBox
-          testID={`opt-${props.taskId}-quest_mode`}
-          accessibilityLabel="选关方式"
-          items={QUEST_MODE_ITEMS}
-          value={mode()}
-          disabled={props.disabled()}
-          onChange={(v) => setTaskOption(props.taskId, "quest_mode", v)}
-        />
-      </SettingRow>
+        {selectedLabel()}
+      </Text>
+      <ActionButton
+        testID={`opt-${props.taskId}-quest-pick-btn`}
+        label="选择关卡"
+        size="xs"
+        variant="secondary"
+        disabled={props.disabled()}
+        onPress={() => pickerOpen.set(true)}
+      />
+    </View>
+  );
 
-      <If when={mode() === "specific"}>
-        <View class="px-3 py-2 rounded-[7px] border border-black/[0.06] dark:border-white/[0.08] bg-white/80 dark:bg-white/[0.04] flex-row items-center justify-between gap-2">
-          <View class="flex-1 min-w-0 gap-0.5">
-            <Text class="text-[12px] leading-[16px] text-muted-foreground">
-              已选关卡
+  return (
+    <View>
+      <If
+        when={Boolean(props.compact)}
+        else={
+          <SectionBlock>
+            <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
+              关卡目标
             </Text>
-            <Text
-              testID={`opt-${props.taskId}-quest-summary`}
-              class={`text-[13px] leading-[18px] font-semibold ${
-                currentQuestId() > 0 || currentQuestName()
-                  ? "text-foreground"
-                  : "text-[#B45309] dark:text-[#FCD34D]"
-              }`}
-              style={{ numberOfLines: 1 }}
+
+            <SettingRow
+              label="选关方式"
+              subtitle={
+                mode() === "specific"
+                  ? "启动时自动导航至指定关卡后再开刷"
+                  : "默认刷当前关卡列表最上方完整可见行，不滑动列表"
+              }
+              controlWidth="w-[180px]"
             >
-              {selectedLabel()}
-            </Text>
-          </View>
-          <ActionButton
-            testID={`opt-${props.taskId}-quest-pick-btn`}
-            label="选择关卡"
-            size="xs"
-            variant="secondary"
-            disabled={props.disabled()}
-            onPress={() => pickerOpen.set(true)}
-          />
-        </View>
+              <SelectBox
+                testID={`opt-${props.taskId}-quest_mode`}
+                accessibilityLabel="选关方式"
+                items={QUEST_MODE_ITEMS}
+                value={mode()}
+                disabled={props.disabled()}
+                onChange={(v) => setTaskOption(props.taskId, "quest_mode", v)}
+              />
+            </SettingRow>
+
+            <If when={mode() === "specific"}>
+              <View class="px-3 py-2 rounded-[7px] border border-black/[0.06] dark:border-white/[0.08] bg-white/80 dark:bg-white/[0.04] flex-row items-center justify-between gap-2">
+                <View class="flex-1 min-w-0 gap-0.5">
+                  <Text class="text-[12px] leading-[16px] text-muted-foreground">
+                    已选关卡
+                  </Text>
+                  <Text
+                    testID={`opt-${props.taskId}-quest-summary`}
+                    class={`text-[13px] leading-[18px] font-semibold ${
+                      currentQuestId() > 0 || currentQuestName()
+                        ? "text-foreground"
+                        : "text-[#B45309] dark:text-[#FCD34D]"
+                    }`}
+                    style={{ numberOfLines: 1 }}
+                  >
+                    {selectedLabel()}
+                  </Text>
+                </View>
+                <ActionButton
+                  testID={`opt-${props.taskId}-quest-pick-btn`}
+                  label="选择关卡"
+                  size="xs"
+                  variant="secondary"
+                  disabled={props.disabled()}
+                  onPress={() => pickerOpen.set(true)}
+                />
+              </View>
+            </If>
+          </SectionBlock>
+        }
+      >
+        {compactSummaryRow()}
       </If>
 
       <CenteredDialog
@@ -415,29 +449,19 @@ export function QuestTargetControl(props: {
                 onChange={(v) => query.set(v)}
               />
             </View>
-            <Button
+            <Toggle
               testID="quest-picker-free-toggle"
-              selected={freeOnly()}
-              onPress={() => {
-                freeOnly.update((v) => !v);
+              pressed={freeOnly()}
+              onChange={(e) => {
+                freeOnly.set(e.pressed);
                 void loadWars();
               }}
-              class={`h-[30px] px-2.5 rounded-full border items-center justify-center transition-colors ${
-                freeOnly()
-                  ? "bg-[#0067C0]/[0.12] border-[#0067C0]/30 dark:bg-[#3B82F6]/[0.2] dark:border-[#60A5FA]/40"
-                  : "bg-white/60 border-black/[0.06] dark:bg-white/[0.05] dark:border-white/[0.08]"
-              }`}
+              class="group h-[30px] px-2.5 rounded-full border bg-white/60 border-black/[0.06] dark:bg-white/[0.05] dark:border-white/[0.08] aria-pressed:bg-[#0067C0]/[0.12] aria-pressed:border-[#0067C0]/30 dark:aria-pressed:bg-[#3B82F6]/[0.2] dark:aria-pressed:border-[#60A5FA]/40 items-center justify-center transition-colors"
             >
-              <Text
-                class={`text-[12px] leading-[16px] ${
-                  freeOnly()
-                    ? "font-semibold text-[#005A9E] dark:text-[#93C5FD]"
-                    : "font-normal text-muted-foreground"
-                }`}
-              >
+              <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground group-aria-pressed:font-semibold group-aria-pressed:text-[#005A9E] dark:group-aria-pressed:text-[#93C5FD]">
                 {freeOnly() ? "✓ 仅自由关卡" : "含全部类型"}
               </Text>
-            </Button>
+            </Toggle>
           </View>
 
           <If when={recent().length > 0}>
@@ -476,6 +500,6 @@ export function QuestTargetControl(props: {
           </View>
         </View>
       </CenteredDialog>
-    </SectionBlock>
+    </View>
   );
 }

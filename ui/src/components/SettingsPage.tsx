@@ -1,20 +1,26 @@
-import { createMotion, Scroll, Text, View } from "nsh";
+import { appInfo, createMotion, Scroll, signal, Text, View } from "nsh";
 import {
   applyColorScheme,
+  autoConnectLastDevice,
   backendBaseUrl,
   backendMode,
   backendToken,
   captureFrame,
   colorSchemePref,
+  gameShortTag,
   isRunning,
+  lastDeviceSerial,
   reconnectBackend,
   reloadTemplates,
   resetAllCache,
+  serverVersion,
+  setAutoConnectLastDevice,
   startTask,
   wsConnectionState,
   wsLastError,
   type ColorSchemePref,
 } from "../store";
+import { checkAppUpdate } from "../updater";
 import { NotifySettings } from "./NotifySettings";
 import { SchedulerSettings } from "./SchedulerSettings";
 import {
@@ -24,10 +30,29 @@ import {
   SETTING_CARD_CLASS,
   SettingRow,
   StatusBadge,
+  SwitchRow,
 } from "./ui";
 
 export function SettingsPage() {
   const contentMotion = createMotion({ enter: "fadeIn", duration: 180 });
+  const checkingUpdate = signal(false);
+  const info = appInfo();
+  const appVersionLabel = info.version ? `v${info.version}` : "未知版本";
+  const appBuildMeta = [
+    info.build !== null ? `Build ${info.build}` : "",
+    info.development ? "开发构建" : "正式构建",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const handleCheckUpdate = async () => {
+    if (checkingUpdate()) return;
+    checkingUpdate.set(true);
+    try {
+      await checkAppUpdate({ silent: false });
+    } finally {
+      checkingUpdate.set(false);
+    }
+  };
   const schemes: readonly { id: ColorSchemePref; label: string; desc: string }[] = [
     { id: "light", label: "浅色模式（推荐）", desc: "柔纸白底 + 高对比深炭字，减轻散光光晕" },
     { id: "system", label: "跟随系统", desc: "随 Windows 主题自动切换" },
@@ -137,6 +162,17 @@ export function SettingsPage() {
             <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
               连接设置
             </Text>
+            <SwitchRow
+              testID="auto-connect-last-device-switch"
+              label="启动时自动连接上次设备"
+              subtitle={
+                lastDeviceSerial()
+                  ? `上次设备：${lastDeviceSerial()}（仅在该设备就绪且当前未连接时触发）`
+                  : "尚未记录上次连接设备；首次连接成功后自动记住"
+              }
+              checked={autoConnectLastDevice()}
+              onChange={(v) => setAutoConnectLastDevice(v)}
+            />
             <View class={`${SETTING_CARD_CLASS} py-3 gap-2.5 rounded-[8px]`}>
               <View class="flex-row items-center justify-between gap-2">
                 <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
@@ -191,6 +227,44 @@ export function SettingsPage() {
 
           {/* 引擎级定时排程 */}
           <SchedulerSettings />
+
+          {/* 关于与更新 */}
+          <SectionBlock>
+            <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
+              关于与更新
+            </Text>
+            <SettingRow
+              label={`NEO · ${gameShortTag()} ${appVersionLabel}`}
+              subtitle={appBuildMeta}
+            >
+              <ActionButton
+                testID="check-update-btn"
+                label={checkingUpdate() ? "检查中…" : "检查更新"}
+                size="xs"
+                variant="secondary"
+                disabled={checkingUpdate()}
+                onPress={() => void handleCheckUpdate()}
+              />
+            </SettingRow>
+            <SettingRow
+              label="后端引擎"
+              subtitle={
+                serverVersion()
+                  ? `${serverVersion()!.impl || "automation-server"} · 协议 v${serverVersion()!.protocol}`
+                  : backendMode() === "real"
+                    ? "尚未获取到引擎版本信息"
+                    : "Mock 模式（未连接后端）"
+              }
+            >
+              <Text
+                testID="engine-version-text"
+                class="text-[12px] leading-[16px] font-normal text-muted-foreground shrink-0"
+                style={{ fontVariant: ["tabular-nums"] }}
+              >
+                {serverVersion()?.version ? `v${serverVersion()!.version}` : "未连接"}
+              </Text>
+            </SettingRow>
+          </SectionBlock>
         </Scroll>
       </View>
     </View>

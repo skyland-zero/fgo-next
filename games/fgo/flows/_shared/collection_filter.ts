@@ -1,4 +1,5 @@
 import type { FlowContext, Hit, Rect } from "../../types/fgo";
+import { isScrollbarAtTop, scrollToTop, type ScrollOptions } from "./scrollbar";
 
 // 灵基一览 & 灵基保管室共用的筛选面板前置隔离 helpers（模板驱动，fail-closed）：
 // - 从者页签：直接复用 archive/{servant,exp,fou}_btn（实测正 <=0.002、负 >=0.048）
@@ -119,8 +120,30 @@ function waitPanelStill(ctx: FlowContext, maxTries = 6): void {
   }
 }
 
+// 筛选设定面板右侧滚动条（x≈1124）：实测顶部 thumb_top tl=(1124,101)，滚到底 tl=(1124,305)。
+const FILTER_PANEL_SCROLL_OPTS: ScrollOptions = {
+  trackRoi: { x: 1090, y: 80, w: 100, h: 580 } as Rect,
+  topTipRoi: { x: 1090, y: 95, w: 100, h: 40 } as Rect,
+  threshold: 0.02,
+  maxDrags: 3,
+  swipeMs: 280,
+  settleMs: 280,
+};
+
+/// 回顶统一拖动筛选面板右侧滚动条（AGENTS.md 硬规则）；仅滚动条识别/拖动异常时少量回退滑动。
 function scrollFilterToTop(ctx: FlowContext): boolean {
-  for (let i = 0; i < 8; i++) {
+  if (!refreshOk(ctx)) return false;
+  if (isScrollbarAtTop(ctx, FILTER_PANEL_SCROLL_OPTS)) return true;
+  for (let t = 0; t < 3; t++) {
+    if (isScrollbarAtTop(ctx, FILTER_PANEL_SCROLL_OPTS)) return true;
+    const r = scrollToTop(ctx, FILTER_PANEL_SCROLL_OPTS);
+    if (r === "reached" || r === "left_page") return true;
+    ctx.sleep(250);
+    if (!refreshOk(ctx)) return false;
+  }
+  ctx.log("warn", "筛选面板滚动条回顶未确认，回退少量内容滑动");
+  for (let i = 0; i < 4; i++) {
+    if (isScrollbarAtTop(ctx, FILTER_PANEL_SCROLL_OPTS)) return true;
     const before = ctx.snapshot(R.filterInner);
     ctx.swipe(700 / 1280, 190 / 720, 700 / 1280, 520 / 720, 380);
     ctx.sleep(350);

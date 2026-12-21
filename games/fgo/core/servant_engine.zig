@@ -246,6 +246,9 @@ pub const GridLayout = struct {
     y_min: f32 = 125.0,
     y_max: f32 = 676.0,
     pitch_y: f32 = 142.5,
+    /// 固定网格模式的首行格原点 y（>0 时配合 LocateOptions.fixed_grid 跳过行/列自动检测，
+    /// 避免选中高亮边框/序号导致行检测相位偏移）。
+    row0: f32 = 0.0,
 };
 
 /// 技能强化/从者强化/追加技能从者选择列表（最密 4x4 档，图4 实测 2026-12-19）：
@@ -272,6 +275,45 @@ pub const formation_finest = GridLayout{
     .y_min = 125.0,
     .y_max = 676.0,
     .pitch_y = 149.0,
+};
+
+/// 宝具强化 从者/素材选择列表（最密档 7 列，2026-12-21 实拍校准）：格 113x116，列距 133.4，行距 142.5，首行原点 192。
+pub const np_finest = GridLayout{
+    .cols = 7,
+    .x0 = 75.0,
+    .pitch_x = 133.4,
+    .cell_w = 113.0,
+    .cell_h = 116.0,
+    .y_min = 180.0,
+    .y_max = 690.0,
+    .pitch_y = 142.5,
+    .row0 = 192.0,
+};
+
+/// 宝具强化 从者/素材选择列表（大图档，保留兼容）：5 列，头像格 158x158，列距 192，行距 200。
+pub const np_select = GridLayout{
+    .cols = 5,
+    .x0 = 78.0,
+    .pitch_x = 192.0,
+    .cell_w = 158.0,
+    .cell_h = 158.0,
+    .y_min = 180.0,
+    .y_max = 690.0,
+    .pitch_y = 200.0,
+    .row0 = 200.0,
+};
+
+/// 灵基变还 从者选择列表（2026-12-21 实拍校准）：7 列，头像格 117x120，列距 133，行距 143，顶部首行原点 184。
+pub const burn_select = GridLayout{
+    .cols = 7,
+    .x0 = 78.0,
+    .pitch_x = 133.0,
+    .cell_w = 117.0,
+    .cell_h = 120.0,
+    .y_min = 170.0,
+    .y_max = 690.0,
+    .pitch_y = 143.0,
+    .row0 = 184.0,
 };
 
 pub const RowScan = struct {
@@ -503,6 +545,7 @@ pub const LocateOptions = struct {
     margin: f32 = default_margin,
     require_margin: bool = true,
     banned: []const BanPoint = &.{},
+    fixed_grid: bool = false,
 };
 
 pub const LocateResult = struct {
@@ -644,22 +687,33 @@ pub fn locateOnGrid(img: *const vision.RgbaImage, stems: []const TemplateStem, o
     }
     if (!any) return res;
     const layout = opts.layout;
-    const row_scan = detectRows(img, layout);
-    res.rows_detected = row_scan.count;
-    const col_fit = fitColumns(img, layout, row_scan.rows[0..row_scan.count]);
-
+    var row_scan = RowScan{};
+    var col_fit = ColFit{ .x0 = layout.x0, .pitch_x = layout.pitch_x };
     var rows_buf: [160]f64 = undefined;
     var rows_n: usize = 0;
-    if (row_scan.count > 0) {
-        for (0..row_scan.count) |i| rows_buf[i] = row_scan.rows[i];
-        rows_n = row_scan.count;
-    } else {
-        // 行间空白检测失败时退回 4px 步进扫描（正确性优先）。
-        var yy: f64 = @floatCast(layout.y_min);
+    if (opts.fixed_grid and layout.row0 > 0.0) {
+        var yy: f64 = @floatCast(layout.row0);
         const ymax: f64 = @floatCast(layout.y_max);
-        while (yy <= ymax and rows_n < rows_buf.len) : (yy += 4.0) {
+        while (yy <= ymax + 2.0 and rows_n < rows_buf.len) : (yy += @as(f64, @floatCast(layout.pitch_y))) {
             rows_buf[rows_n] = yy;
             rows_n += 1;
+        }
+        res.rows_detected = rows_n;
+    } else {
+        row_scan = detectRows(img, layout);
+        res.rows_detected = row_scan.count;
+        col_fit = fitColumns(img, layout, row_scan.rows[0..row_scan.count]);
+        if (row_scan.count > 0) {
+            for (0..row_scan.count) |i| rows_buf[i] = row_scan.rows[i];
+            rows_n = row_scan.count;
+        } else {
+            // 行间空白检测失败时退回 4px 步进扫描（正确性优先）。
+            var yy: f64 = @floatCast(layout.y_min);
+            const ymax: f64 = @floatCast(layout.y_max);
+            while (yy <= ymax and rows_n < rows_buf.len) : (yy += 4.0) {
+                rows_buf[rows_n] = yy;
+                rows_n += 1;
+            }
         }
     }
 

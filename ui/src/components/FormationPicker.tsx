@@ -108,11 +108,8 @@ export function FormationPicker(props: {
   catalogLoading: () => boolean;
   onChangeMode: (mode: PickerMode) => void;
   onReloadCatalog: () => void;
-  onPickServant: (id: string) => void;
-  onPickEquip: (id: string) => void;
-  onClearEquip: () => void;
+  onApplySlot: (servantId: string, equipId: string) => void;
   onSetSupport: () => void;
-  onClearSlot: () => void;
   onClose: () => void;
 }) {
   const query = signal("");
@@ -121,27 +118,34 @@ export function FormationPicker(props: {
   const classSel = signal("all");
   const tagSel = signal("all");
   const sortSel = signal("owned_first");
-  const previewServantId = signal("");
-  const previewEquipId = signal("");
+  const draftServantId = signal("");
+  const draftEquipId = signal("");
 
   const isOpen = computed(() => props.target() !== null);
   const switched = signal(false);
-  let prevKey = "";
+  let prevSlotKey = "";
+  let prevModeKey = "";
   effect(() => {
     const t = props.target();
-    const key = t ? `${t.index}:${t.mode}` : "";
+    const slotKey = t ? String(t.index) : "";
+    const modeKey = t ? t.mode : "";
     if (!t) switched.set(false);
-    if (key !== prevKey) {
-      prevKey = key;
+    if (slotKey !== prevSlotKey || modeKey !== prevModeKey) {
+      const slotChanged = slotKey !== prevSlotKey;
+      prevSlotKey = slotKey;
+      prevModeKey = modeKey;
       query.set("");
       raritySel.set("all");
       ownedSel.set("all");
       classSel.set("all");
       tagSel.set("all");
       sortSel.set("owned_first");
-      if (t) {
-        previewServantId.set(props.slot().servant_id || "");
-        previewEquipId.set(props.slot().equip_id || "");
+      if (t && slotChanged) {
+        draftServantId.set(props.slot().servant_id || "");
+        draftEquipId.set(props.slot().equip_id || "");
+      } else if (!t) {
+        draftServantId.set("");
+        draftEquipId.set("");
       }
     }
   });
@@ -295,21 +299,15 @@ export function FormationPicker(props: {
   const visibleEquips = computed(() => matchedEquips().slice(0, GRID_LIMIT));
 
   const previewServant = computed<ServantCatalogItem | undefined>(() => {
-    const id = previewServantId();
-    if (id) {
-      const found = props.servants().find((s) => s.id === id);
-      if (found) return found;
-    }
-    return visibleServants()[0];
+    const id = draftServantId();
+    if (!id) return undefined;
+    return props.servants().find((s) => s.id === id);
   });
 
   const previewEquip = computed<EquipCatalogItem | undefined>(() => {
-    const id = previewEquipId();
-    if (id) {
-      const found = props.equips().find((e) => e.id === id);
-      if (found) return found;
-    }
-    return visibleEquips()[0];
+    const id = draftEquipId();
+    if (!id) return undefined;
+    return props.equips().find((e) => e.id === id);
   });
 
   const servantCatalogErr = () => {
@@ -360,7 +358,7 @@ export function FormationPicker(props: {
                 accessibilityLabel="切换到选择从者"
                 selected={mode() === "servant"}
                 onPress={() => switchMode("servant")}
-                class="h-[26px] px-2.5 rounded-[5px] items-center justify-center"
+                class="h-[26px] px-2.5 rounded-[5px] flex-row items-center justify-center gap-1"
               >
                 <Text
                   class={`text-[12px] leading-[16px] transition-colors duration-150 ${
@@ -371,13 +369,16 @@ export function FormationPicker(props: {
                 >
                   从者
                 </Text>
+                <If when={Boolean(draftServantId())}>
+                  <View class="size-1.5 rounded-full bg-primary shrink-0" />
+                </If>
               </Tab>
               <Tab
                 testID="formation-picker-mode-equip"
                 accessibilityLabel="切换到选择礼装"
                 selected={mode() === "equip"}
                 onPress={() => switchMode("equip")}
-                class="h-[26px] px-2.5 rounded-[5px] items-center justify-center"
+                class="h-[26px] px-2.5 rounded-[5px] flex-row items-center justify-center gap-1"
               >
                 <Text
                   class={`text-[12px] leading-[16px] transition-colors duration-150 ${
@@ -388,14 +389,18 @@ export function FormationPicker(props: {
                 >
                   礼装
                 </Text>
+                <If when={Boolean(draftEquipId())}>
+                  <View class="size-1.5 rounded-full bg-primary shrink-0" />
+                </If>
               </Tab>
             </Tabs>
           </View>
           <ActionButton
             testID="formation-picker-close-btn"
-            label="关闭"
+            label="✕"
             size="xs"
             variant="ghost"
+            accessibilityLabel="关闭弹框"
             onPress={() => props.onClose()}
           />
         </View>
@@ -513,20 +518,21 @@ export function FormationPicker(props: {
                   <Each of={visibleServants()} key={(s) => s.id}>
                     {(item) => {
                       const s = () => item();
-                      const isPreview = () => previewServant()?.id === s().id;
+                      const isSelected = () => draftServantId() === s().id;
                       const isCurrent = () => props.slot().servant_id === s().id;
                       const usedAt = () => usedElsewhere(s().id);
                       return (
                         <Button
                           testID={`formation-picker-servant-${s().id}`}
-                          accessibilityLabel={`预览从者 ${s().name}`}
+                          accessibilityLabel={`选中从者 ${s().name}`}
+                          selected={isSelected()}
                           disabled={usedAt() > 0}
-                          onPress={() => previewServantId.set(s().id)}
+                          onPress={() => draftServantId.set(s().id)}
                           class={`w-[72px] p-1 rounded-[7px] items-center gap-0.5 border transition-colors ${
-                            isPreview()
-                              ? "bg-accent border-primary/50"
+                            isSelected()
+                              ? "bg-accent border-primary/60"
                               : isCurrent()
-                                ? "bg-accent/50 border-primary/30"
+                                ? "bg-accent/40 border-primary/25"
                                 : "bg-transparent border-transparent hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
                           } disabled:opacity-45`}
                         >
@@ -587,35 +593,45 @@ export function FormationPicker(props: {
               </Scroll>
 
                 <View class="w-[176px] h-full shrink-0 gap-2">
-                <SafeImage
-                  src={
-                    previewServant()
-                      ? catalogImageUrl(
-                          props.baseUrl(),
-                          "servant_card",
-                          previewServant()!.id,
-                        )
-                      : ""
+                <If
+                  when={Boolean(previewServant())}
+                  else={
+                    <View class="w-full h-[246px] rounded-[8px] border border-dashed border-border bg-black/[0.02] dark:bg-white/[0.03] items-center justify-center gap-1 px-3">
+                      <Text class="text-[13px] leading-[18px] font-medium text-muted-foreground">
+                        {draftServantId() ? `从者 #${draftServantId()}` : "暂未选择从者"}
+                      </Text>
+                      <Text class="text-[12px] leading-[16px] text-muted-foreground/80 text-center">
+                        点击左侧头像选中
+                      </Text>
+                    </View>
                   }
-                  fallbackSrc={
-                    previewServant()?.image
-                      ? catalogImageUrl(
-                          props.baseUrl(),
-                          "servant",
-                          previewServant()!.id,
-                        )
-                      : ""
-                  }
-                  label={previewServant()?.name ?? "?"}
-                  objectFit="contain"
-                  class="w-full h-[218px] rounded-[8px] border border-border"
-                />
+                >
+                  <SafeImage
+                    src={catalogImageUrl(
+                      props.baseUrl(),
+                      "servant_card",
+                      previewServant()!.id,
+                    )}
+                    fallbackSrc={
+                      previewServant()?.image
+                        ? catalogImageUrl(
+                            props.baseUrl(),
+                            "servant",
+                            previewServant()!.id,
+                          )
+                        : ""
+                    }
+                    label={previewServant()!.name}
+                    objectFit="contain"
+                    class="w-full h-[246px] rounded-[8px] border border-border"
+                  />
+                </If>
                 <View class="gap-0.5">
                   <Text
                     class="text-[14px] leading-[20px] font-semibold text-foreground"
                     style={{ numberOfLines: 1 }}
                   >
-                    {previewServant()?.name ?? "未选择"}
+                    {previewServant()?.name ?? (draftServantId() ? `从者 #${draftServantId()}` : "未选择从者")}
                   </Text>
                   <Text
                     class="text-[12px] leading-[16px] text-muted-foreground"
@@ -623,35 +639,24 @@ export function FormationPicker(props: {
                   >
                     {previewServant()
                       ? `${previewServant()!.class} · #${previewServant()!.collection_no} · ${starText(previewServant()!.rarity)}`
-                      : "点击左侧头像预览卡面"}
+                      : "点击左侧头像选择从者"}
                   </Text>
                 </View>
-                <If when={Boolean(previewServant())}>
-                  <View class="flex-row">
+                <View class="flex-row items-center gap-1.5 flex-wrap">
+                  <If when={Boolean(previewServant())}>
                     <StatusBadge
                       text={previewServant()!.owned ? "已拥有" : "未拥有"}
                       tone={previewServant()!.owned ? "ok" : "neutral"}
                       class="px-1.5 py-0"
                     />
-                  </View>
-                </If>
-                <ActionButton
-                  testID="formation-picker-confirm-servant"
-                  label="选择此从者"
-                  size="sm"
-                  variant="primary"
-                  disabled={
-                    !props.canEdit() ||
-                    !previewServant() ||
-                    usedElsewhere(previewServant()!.id) > 0
-                  }
-                  onPress={() => {
-                    const p = previewServant();
-                    if (!p) return;
-                    props.onPickServant(p.id);
-                    props.onClose();
-                  }}
-                />
+                  </If>
+                  <Text
+                    class="text-[11px] leading-[16px] text-muted-foreground flex-1 min-w-0"
+                    style={{ numberOfLines: 1 }}
+                  >
+                    {`礼装：${previewEquip()?.name ?? (draftEquipId() ? `#${draftEquipId()}` : "未选")}`}
+                  </Text>
+                </View>
               </View>
               </PickerTabScene>
             </If>
@@ -667,18 +672,19 @@ export function FormationPicker(props: {
                   <Each of={visibleEquips()} key={(e) => e.id}>
                     {(item) => {
                       const e = () => item();
-                      const isPreview = () => previewEquip()?.id === e().id;
+                      const isSelected = () => draftEquipId() === e().id;
                       const isCurrent = () => props.slot().equip_id === e().id;
                       return (
                         <Button
                           testID={`formation-picker-equip-${e().id}`}
-                          accessibilityLabel={`预览礼装 ${e().name}`}
-                          onPress={() => previewEquipId.set(e().id)}
+                          accessibilityLabel={`选中礼装 ${e().name}`}
+                          selected={isSelected()}
+                          onPress={() => draftEquipId.set(e().id)}
                           class={`w-[108px] p-1 rounded-[7px] items-center gap-0.5 border transition-colors ${
-                            isPreview()
-                              ? "bg-accent border-primary/50"
+                            isSelected()
+                              ? "bg-accent border-primary/60"
                               : isCurrent()
-                                ? "bg-accent/50 border-primary/30"
+                                ? "bg-accent/40 border-primary/25"
                                 : "bg-transparent border-transparent hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
                           }`}
                         >
@@ -733,26 +739,40 @@ export function FormationPicker(props: {
               </Scroll>
 
                 <View class="w-[176px] h-full shrink-0 gap-2">
-                <SafeImage
-                  src={
-                    previewEquip()?.image
-                      ? catalogImageUrl(
-                          props.baseUrl(),
-                          "equip",
-                          previewEquip()!.id,
-                        )
-                      : ""
+                <If
+                  when={Boolean(previewEquip())}
+                  else={
+                    <View class="w-full h-[82px] rounded-[8px] border border-dashed border-border bg-black/[0.02] dark:bg-white/[0.03] items-center justify-center gap-0.5 px-2">
+                      <Text class="text-[12px] leading-[16px] font-medium text-muted-foreground">
+                        {draftEquipId() ? `礼装 #${draftEquipId()}` : "暂未选择礼装"}
+                      </Text>
+                      <Text class="text-[11px] leading-[14px] text-muted-foreground/80">
+                        点击左侧卡面选中
+                      </Text>
+                    </View>
                   }
-                  label={previewEquip()?.name ?? "?"}
-                  objectFit="cover"
-                  class="w-full h-[82px] rounded-[8px] border border-border"
-                />
+                >
+                  <SafeImage
+                    src={
+                      previewEquip()?.image
+                        ? catalogImageUrl(
+                            props.baseUrl(),
+                            "equip",
+                            previewEquip()!.id,
+                          )
+                        : ""
+                    }
+                    label={previewEquip()!.name}
+                    objectFit="cover"
+                    class="w-full h-[82px] rounded-[8px] border border-border"
+                  />
+                </If>
                 <View class="gap-0.5">
                   <Text
                     class="text-[14px] leading-[20px] font-semibold text-foreground"
                     style={{ numberOfLines: 2 }}
                   >
-                    {previewEquip()?.name ?? "未选择"}
+                    {previewEquip()?.name ?? (draftEquipId() ? `礼装 #${draftEquipId()}` : "未选择礼装")}
                   </Text>
                   <Text
                     class="text-[12px] leading-[16px] text-muted-foreground"
@@ -760,49 +780,31 @@ export function FormationPicker(props: {
                   >
                     {previewEquip()
                       ? `#${previewEquip()!.collection_no}${previewEquip()!.filter_tag ? ` · ${previewEquip()!.filter_tag}` : ""} · ${starText(previewEquip()!.rarity)}`
-                      : "点击左侧卡面预览礼装"}
+                      : "点击左侧卡面选择礼装"}
                   </Text>
                 </View>
-                <If when={Boolean(previewEquip())}>
-                  <View class="flex-row">
+                <View class="flex-row items-center gap-1.5 flex-wrap">
+                  <If when={Boolean(previewEquip())}>
                     <StatusBadge
                       text={previewEquip()!.owned ? "已拥有" : "未拥有"}
                       tone={previewEquip()!.owned ? "ok" : "neutral"}
                       class="px-1.5 py-0"
                     />
-                  </View>
-                </If>
-                <ActionButton
-                  testID="formation-picker-confirm-equip"
-                  label="选择此礼装"
-                  size="sm"
-                  variant="primary"
-                  disabled={!props.canEdit() || !previewEquip()}
-                  onPress={() => {
-                    const p = previewEquip();
-                    if (!p) return;
-                    props.onPickEquip(p.id);
-                    props.onClose();
-                  }}
-                />
-                <ActionButton
-                  testID="formation-picker-equip-clear"
-                  label="卸下礼装"
-                  size="sm"
-                  variant="secondary"
-                  disabled={!props.canEdit() || !props.slot().equip_id}
-                  onPress={() => {
-                    props.onClearEquip();
-                    props.onClose();
-                  }}
-                />
+                  </If>
+                  <Text
+                    class="text-[11px] leading-[16px] text-muted-foreground flex-1 min-w-0"
+                    style={{ numberOfLines: 1 }}
+                  >
+                    {`从者：${previewServant()?.name ?? (draftServantId() ? `#${draftServantId()}` : "未选")}`}
+                  </Text>
+                </View>
               </View>
               </PickerTabScene>
             </If>
           </View>
 
-        {/* 底部操作 */}
-        <View class="flex-row items-center justify-between gap-1.5 pt-1 border-t border-border flex-wrap">
+        {/* 底部统一操作栏：左侧卡位维护，右侧取消/确定（同时应用从者与礼装） */}
+        <View class="flex-row items-center justify-between gap-2 pt-2 border-t border-border flex-wrap">
           <View class="flex-row items-center gap-1.5 flex-wrap">
             <If when={!props.slot().support}>
               <ActionButton
@@ -814,22 +816,51 @@ export function FormationPicker(props: {
                 onPress={() => props.onSetSupport()}
               />
             </If>
+            <If when={mode() === "equip"}>
+              <ActionButton
+                testID="formation-picker-equip-clear"
+                label="卸下礼装"
+                size="xs"
+                variant="secondary"
+                disabled={!props.canEdit() || !draftEquipId()}
+                onPress={() => draftEquipId.set("")}
+              />
+            </If>
             <ActionButton
               testID="formation-picker-clear-slot"
               label={props.slot().support ? "清空助战指定" : "清除卡位"}
               size="xs"
               variant="ghost"
-              disabled={!props.canEdit()}
-              onPress={() => props.onClearSlot()}
+              disabled={!props.canEdit() || (!draftServantId() && !draftEquipId())}
+              onPress={() => {
+                draftServantId.set("");
+                draftEquipId.set("");
+              }}
             />
           </View>
-          <ActionButton
-            testID="formation-picker-done"
-            label="完成"
-            size="xs"
-            variant="secondary"
-            onPress={() => props.onClose()}
-          />
+          <View class="flex-row items-center gap-2 shrink-0">
+            <ActionButton
+              testID="formation-picker-done"
+              label="取消"
+              size="sm"
+              variant="secondary"
+              onPress={() => props.onClose()}
+            />
+            <ActionButton
+              testID="formation-picker-confirm-btn"
+              label="确定"
+              size="sm"
+              variant="primary"
+              disabled={
+                !props.canEdit() ||
+                (Boolean(draftServantId()) && usedElsewhere(draftServantId()) > 0)
+              }
+              onPress={() => {
+                props.onApplySlot(draftServantId(), draftEquipId());
+                props.onClose();
+              }}
+            />
+          </View>
         </View>
       </View>
     </CenteredDialog>

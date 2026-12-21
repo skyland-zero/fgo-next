@@ -19,7 +19,7 @@ const ATTACK_ROI: Rect = { x: 1155, y: 635, w: 55, h: 47 };
 const flow: FlowModule = {
   run(ctx: FlowContext): void {
     const times = Math.max(0, asInt(ctx.options.times, 1));
-    const maxTurn = Math.max(1, asInt(ctx.options.max_turn, 40));
+    const maxTurn = Math.max(0, asInt(ctx.options.max_turn, 0));
     const settleMs = Math.max(10_000, asInt(ctx.options.settle_ms, 60_000));
     let applesLeft = Math.max(0, asInt(ctx.options.apples, 0));
     const appleKind = asInt(ctx.options.apple_kind, 0);

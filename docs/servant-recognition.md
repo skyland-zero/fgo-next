@@ -147,3 +147,14 @@
 - 排障可设 `AUTOMATION_OCR_BOX_DEBUG=1` 输出 `[ocrbox]`（各框坐标/文本）与 `[ocrtime] total=.. det=.. rec=..`；
   `AUTOMATION_RECOG_LOG=1` 输出每格 `roster cell oy=.. x=.. best=.. score=.. margin=.. accepted=..`；
   或用 automation-mcp `ocr_area` 看多行框。
+
+
+## 6. `flow:bag_scan` 列表直读从者数值（2026-12-21，替换详情页扫描）
+
+- **目标字段**：仅 等级/等级上限、牵绊等级、宝具等级；不再打开从者详情页、不读技能/追加技能（旧 `_shared/servant_detail.ts` / `servant_detail_capture.ts` 已移除）。
+- **排序切换**（`_shared/collection_sort.ts`）：`inventory/sort_btn_{level,bond,np}` 识别当前排序并打开弹窗，`inventory/sort_opt_*` 蓝底未选中态模板点击目标（选中白底后蓝底模板消失），`sort_dialog_title/decide/cancel` 确认弹窗开闭；三趟结束恢复初始排序。全部为静态 UI 带 mask/整块模板（正负样本见 `games/fgo/templates/README.md`）。
+- **列表角标直读**（`fgo.collection-page-scan labels=level|bond|np`）：对每页命中格在卡相对 ROI `(x+49,y+8,67,18)` 做近白字芯连通域隔离（`mn>=160`、色差 `<=95`、字芯相对卡顶 y=9..24、几何 8..12×2..9、紧邻 1px 黑描边环 `>=15%`、拒绝触边块、字芯最高 `mn>=225` 排除卡画浅色块）→ 与最右数字连成字形簇（间隙 `<=7px`），按簇内底边/顶边中位数过滤偏离的卡画杂块（容忍子像素滚动造成的 1px 字形变化；3 组件时避免众数落到斜杠上）→ 斜杠由簇内相对几何识别（最矮且像素数严格最少的组件，必须唯一）→ 68×18 白底黑字合成图 → 单次 `textBatch` 批量识别；解析时只提取数字（归一化全角数字与 `U/O→0` 误读，忽略斜杠/噪声字符），要求数字个数与簇内数字组件数一致，再按几何斜杠位置拼成 `N/N` 并按模式校验范围（等级 1..120、den 20..120 且为 5 的倍数或圣杯 +2 后的偶数（含 102/108，挡住 1/40→1/4 丢位）；牵绊 0..15、den 10..15；宝具 1..5、den==5），失败记 `label_ok=false`（附 `label_raw`）由流程 fail-closed 计入缺失。首次解析失败且已有字形组件时，仅对这些失败项用去斜杠紧凑数字图重试一次 OCR（斜杠位置已由几何确定），正常项不付额外开销。
+- **相位探测与空槽门控**：每个候选相位只在一条完整可见行上探测，按命中数/得分排序，仅全页评估最佳及并列相位；探测不足阈值时回退评估 top2，避免每页全评估 6 个候选。空槽/背景拒绝由亮度标准差改为平均亮度梯度门控（`grad >= 2.2`，空槽背景约 0.7~1.7、暗色真实卡模板约 3.2+），并对低分候选要求更高唯一性余量（`score >= 0.55` 或 `score >= 0.50 且 margin >= 0.12`），避免空槽背景高分误命中。
+- **三趟与检查点 v2**（`_shared/servant_list_stats.ts`）：`{version:2, modes:{level,bond,np}, entries:{...}}`；每趟用独立 `InstanceCounter` 校验 ID 集合与副本数一致，重复 id 每项取最大值；等级趟每次重扫当前库存，牵绊/宝具趟在检查点已完成且覆盖当前全部 id 时跳过；全部成功才清空检查点。
+- **兼容**：审计 `collection_audit.json` 保持 `schema_version=1`，保留 `detail_read` / `np_level`（未读出为 null）/ `detail_failures`，移除 `skills` / `append_skills` / `skills_locked`；`detail_read` 仅在三项数值均有效时为 true，未读全时仍保留已读出的单项值；`min_rarity` 只控制是否计入 `detail_failures`。`bag_tidy` / `cleanup_policy.ts` 的 `detail_read === true && np_level 1..5` 判定不变。
+- **实机验证（2026-12-21，MCP mumu:0，ReleaseFast）**：`scan_held=true, scan_archive=false, scan_items=false, resume=false` 完整扫描：所持栏位 395/232/263/159（和=1049，`held_tab_ok=true`）；所持从者 27 页/156 种/395 副本，三趟排序 ID 集合与副本数一致，`detail_read=156/156`、`detail_failures=[]`、`scan_complete.detail=true`；0★ 安哥拉曼纽亦读全（Lv25/25、牵绊0、宝具5）；抽查 4000100 Lv120/120 牵绊11 宝具3、901400 Lv108/108 牵绊11 宝具2、2300500 Lv102/102 牵绊12 宝具1、303200 Lv100/100 牵绊6 宝具1、501500 Lv1/20 牵绊4 宝具1、2800700 Lv1/40 牵绊0 宝具1。扫描结束恢复初始排序（等级顺序）并回到终端；`flow:bag_tidy dry_run=true` 规划通过（156 名全部 KEEP、0 动作、0 warnings）。性能 `logs/perf/perf-1-20261220-192240.meta.json`：wall 373.2s、CPU 均值 1.55%（峰值 8.20%）、内存均值 155.9 MB（峰值 172.3 MB）、OCR 均值 14.54s、taps 50（旧详情扫描基线 CPU 均值 7.46%、峰值 16.40%、内存均值 217.7 MB）。所持真礼装 171 种/611 副本仍为既有不完整段（`EquipFaces` 未覆盖卡面/识别异常），不影响从者数值审计。

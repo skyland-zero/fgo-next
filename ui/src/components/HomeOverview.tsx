@@ -21,6 +21,7 @@ import heroBannerOberon from "../assets/hero_banner_oberon.png";
 import heroBannerSaber from "../assets/hero_banner_saber.png";
 import heroBannerStarCastoria from "../assets/hero_banner_star_castoria.png";
 import heroBannerStarEresh from "../assets/hero_banner_star_eresh.png";
+import heroBannerStarIshtar from "../assets/hero_banner_star_ishtar.png";
 import heroBannerStarJalter from "../assets/hero_banner_star_jalter.png";
 import heroBannerStarMash from "../assets/hero_banner_star_mash.png";
 import heroBannerStarVoyager from "../assets/hero_banner_star_voyager.png";
@@ -31,6 +32,7 @@ import masterFaceM from "../assets/master_face_m.png";
 const HERO_BANNERS = [
   { id: "star_castoria", label: "英灵星行 · 阿尔托莉雅·卡斯特", src: heroBannerStarCastoria },
   { id: "star_eresh", label: "英灵星行 · 埃列什基伽勒", src: heroBannerStarEresh },
+  { id: "star_ishtar", label: "英灵星行 · 伊什塔尔", src: heroBannerStarIshtar },
   { id: "star_mash", label: "英灵星行 · 玛修·基列莱特", src: heroBannerStarMash },
   { id: "star_voyager", label: "英灵星行 · 旅行者", src: heroBannerStarVoyager },
   { id: "star_jalter", label: "英灵星行 · 贞德〔Alter〕", src: heroBannerStarJalter },
@@ -135,6 +137,9 @@ function HeroBanner(props: { bannerId: string }) {
       </If>
       <If when={props.bannerId === "star_eresh"}>
         <BannerSlide src={heroBannerStarEresh} />
+      </If>
+      <If when={props.bannerId === "star_ishtar"}>
+        <BannerSlide src={heroBannerStarIshtar} />
       </If>
       <If when={props.bannerId === "star_mash"}>
         <BannerSlide src={heroBannerStarMash} />
@@ -363,7 +368,8 @@ export function HomeOverview() {
 
   const farmSummary = () => {
     const map = taskOptsMap();
-    const opts = map.farm ?? map["flow:farm"] ?? {};
+    // 优先读新版 TS 外层 flow:farm 参数，兼容旧缓存回退读 farm。
+    const opts = map["flow:farm"] ?? map.farm ?? {};
     const times = opts.times || "1";
     const strat = opts.strategy || "auto";
     const prof = opts.battle_profile === "safe" ? "稳健高难" : "极限速刷";
@@ -682,7 +688,7 @@ export function HomeOverview() {
               <Button
                 testID="home-goto-farm-btn"
                 accessibilityLabel="前往自动刷本"
-                onPress={() => selectTask("farm")}
+                onPress={() => selectTask("flow:farm")}
                 class="flex-1 rounded-[8px] p-3 bg-white/68 hover:bg-white/90 dark:bg-white/[0.055] dark:hover:bg-white/[0.09] border border-black/[0.06] hover:border-black/[0.1] dark:border-white/[0.08] transition-all duration-150 ease-out active:scale-[0.985] gap-2"
               >
                 <View class="flex-row items-center justify-between">

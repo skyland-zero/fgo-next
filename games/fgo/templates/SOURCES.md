@@ -56,3 +56,6 @@
   来自 **MaaFgo**（AGPL-3.0）`assets/resource/base/image/NarrowFigures/` 与 `assets/resource/base/image/EquipFaces/team/`，逐字节复制。
   用于编队界面从者槽位（NarrowFigures，配合 `games/fgo/tables/servantlist.tsv` 的 `images` stem 做库存候选收窄）与概念礼装槽位（EquipFaces/team，配合 `games/fgo/tables/equiplist.tsv`）识别/导入与写入后复核；打包分发需保留 AGPL-3.0 声明。
 
+
+- `inventory/sort_*.png`（`sort_btn_{level,bond,np}`、`sort_opt_{level,bond,np}`、`sort_dialog_title`、`sort_cancel`、`sort_decide`，共 9 张）:
+  从本项目 2026-12-20 MuMu 国服实机截图（`debug/mcp/observations/bag_list_*.jpg`、`bag_sort_dialog_*.jpg`）自采裁剪/字芯 mask，无第三方来源；游戏 UI 版权归 TYPE-MOON / Delight Works，仅作个人自动化工具使用。

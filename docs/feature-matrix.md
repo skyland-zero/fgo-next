@@ -1,6 +1,6 @@
 # 功能矩阵：MaaFgo / BBChannel / 本项目对照
 
-> 状态：**2026-12-20 更新**。当前工作树共 26 个 TS 流程（`games/fgo/flows/<id>`，含新骨架 `craft_essence` / `ordeal_call` / `event_quest` / `prism_shop` / `free_clear` / `bond_cycle`，以及 `servant_enhance` 的种火补给闭环、`farm` 的战后掉落统计/计数停）；native 注册表（`games/fgo/native/task_defs.zig`）仅保留 5 条：`preview`、`close-game`、`screenshot`、`farm`、`interlude`。引擎级定时排程（`framework/engine/scheduler.zig` + REST/MCP/UI）已落地，仅在 `automation-server` 启工作线程。UI 任务目录已全量接入 5 native + 26 flow：`/api/tasks` 合并输出、`ui/src/taskCatalog.generated.ts` 由 flow.json 生成，308 个 flow 选项均带 help/分组/枚举中文标题，流程说明/阶段/风险提示与排程任务下拉已在 UI 展示。当前测试结论与 TODO 汇总见 [todo.md](todo.md)；2026-12-20 维护后 MCP 实机验证明细（含修复项与剩余失败）见 todo.md 第 3 节首条。
+> 状态：**2026-12-21 更新**。当前工作树共 26 个 TS 流程（`games/fgo/flows/<id>`，含新骨架 `craft_essence` / `ordeal_call` / `event_quest` / `prism_shop` / `free_clear` / `bond_cycle`，以及 `servant_enhance` 的种火补给闭环、`farm` 的战后掉落统计/计数停）；native 注册表（`games/fgo/native/task_defs.zig`）仅保留 5 条：`preview`、`close-game`、`screenshot`、`farm`、`interlude`。引擎级定时排程（`framework/engine/scheduler.zig` + REST/MCP/UI）已落地，仅在 `automation-server` 启工作线程。UI 任务目录已全量接入 5 native + 26 flow：`/api/tasks` 合并输出、`ui/src/taskCatalog.generated.ts` 由 flow.json 生成，314 个 flow 选项均带 help/分组/枚举中文标题，流程说明/阶段/风险提示与排程任务下拉已在 UI 展示。当前测试结论与 TODO 汇总见 [todo.md](todo.md)；2026-12-20 维护后 MCP 实机验证明细（含修复项与剩余失败）见 todo.md 第 3 节首条。
 >
 > 来源：MaaFgo `assets/tasks/*.json`（35 个任务文件）、BBChannel 公开功能说明。
 >
@@ -15,9 +15,9 @@ MaaFgo 按用途分四组：基础流程 / 战斗相关 / 日常行为 / 其他�
 | 登录 | 基础 | `flow:login` | flows/login + _shared/login.ts | 🧪 一键日常链路曾跑通；TS 版待实机复验 |
 | 关闭游戏 | 基础 | `close-game` | native tasks.zig | 🛠 仅 ADB 通道可强停，待真机点验 |
 | 地图导航 | 基础 | `flow:map_nav` | flows/map_nav + _shared/{map_nav,nav_data,special_nav}.ts | 🧪 旧 Zig `map-nav`/`navigate.zig` 已移除；2026-12-20 维护后实机冬木 1-0-0 到助战页通过，自由关卡列表默认选最上方完整可见行 `@y=220` 不滑动（run 21）；Atlas 分流待复验 |
-| 构建个人从者礼装库 | 基础 | `flow:bag_scan` / `flow:bond_fill` 依赖 inventory JSON | flows/bag_scan + _shared/collection_*.ts；旧 native `inventory-scan`/`roster-scan` 已由全面盘点替代 | 🧪 旧版 139 从者 + 166 礼装曾跑通；v2 盘点维护后复验中（礼装 `9403990` 待查） |
-| —（扩展）全面盘点（背包+保管室） | 基础 | `flow:bag_scan` | flows/bag_scan + _shared/{collection_nav,collection_filter,collection_count,stock_sidebar,archive_nav,servant_detail_capture}.ts，识别走只读能力 `fgo.collection-page-scan`（含按 kind 懒加载 + 单格 `verify`）与 `fgo.stock-sidebar-read` | 🛠 2026-12-20 维护后实机（run 13，`include_detail=false`）：所持栏位直读 351/228/263/157（`held_tab_ok=true`）；顶部 999/1000、916/1000；所持从者 25 页/132 种/342 副本 vs 351（差 9，`held_servants=false`）；真礼装 27 页/122 种/280 副本、经验卡 0；保管室 1100/1100、132/1100，真从者 3 种/8 副本、芙芙 42（`exact=false`，6 页）、种火互补 1050、真礼装 0/经验卡 132；`强化选择页退出失败`、道具段未标定。待查副本少 9、芙芙精确计数与单格 `verify` 详情 |
-| —（扩展）安全仓库整理规划（白名单） | 基础 | `flow:bag_tidy` | flows/bag_tidy + _shared/cleanup_policy.ts | 🛠 `dry_run` 规划器已完成并本地验证（严格白名单制 + 硬锁代码化，见 [cleanup-policy.md](cleanup-policy.md)）；实机变还 `execute` 待维护后标定弹窗/锁态模板 |
+| 构建个人从者礼装库 | 基础 | `flow:bag_scan` / `flow:bond_fill` 依赖 inventory JSON | flows/bag_scan + _shared/collection_*.ts；旧 native `inventory-scan`/`roster-scan` 已由全面盘点替代 | 🧪 旧版 139 从者 + 166 礼装曾跑通；v2 盘点维护后复验通过（2026-12-21 所持从者 156 种/395 副本全读全，见 todo.md；礼装 `9403990` 待查） |
+| —（扩展）全面盘点（背包+保管室） | 基础 | `flow:bag_scan` | flows/bag_scan + _shared/{collection_nav,collection_filter,collection_count,collection_sort,servant_list_stats,stock_sidebar,archive_nav}.ts，识别走只读能力 `fgo.collection-page-scan`（按 kind 懒加载 + `labels=level\|bond\|np` 列表角标直读）与 `fgo.stock-sidebar-read` | 🛠 2026-12-20/21 改造：移除详情页扫描与技能/追加技能识别，改为切换 等级/牵绊/宝具 排序从卡片角标直读数值（三趟排序结束后恢复初始排序，检查点 v2，重复 id 各指标取 max）；相位探测仅全评估最佳/并列候选；空槽改亮度梯度门控。实机：所持栏位直读 395/232/263/159（和=1049，`held_tab_ok=true`）；所持从者 27 页/156 种/395 副本，`detail_read=156/156`、`detail_failures=[]`、三趟一致；0★ 安哥拉曼纽亦读全；真礼装 171 种/611 副本仍不完整，保管室/道具段为既有遗留项 |
+| —（扩展）安全仓库整理（白名单，`bag_tidy`） | 基础 | `flow:bag_tidy` | flows/bag_tidy + _shared/{cleanup_policy,list_scale,scrollbar,screen}.ts；native `fgo.servant-locate`（含 `fixed_grid`） | ✅ 2026-12-21 实机验证：最密列表 + 滚动条回顶 + 慢拖翻页；NP 强化 44 名（含高等级基底优先）；灵基变还强制游戏筛选「★1/★2/★3 + 种类从者」，确认框 OCR 校验 QP/魔力棱镜（3★ 1000+3、2★ 500+0），「已强化」警告框 fail-closed；累计变还 68 份多余副本（4★/5★ 零触碰，保留份完整）；见 [cleanup-policy.md](cleanup-policy.md) |
 | 启动bbc / 关闭bbc | 基础 | — | 非目标 | BBC 为闭源运行时，不集成；由原生战斗替代 |
 | 日常战斗 | 战斗 | `flow:farm` + native `farm` 并存 | flows/farm + _shared/quest_prep.ts → Zig `fgo.battle-once` | 🧪 2026-12-20 维护后实机：TS 外层 2 场（3 AP 关、2 回合/场，run 25）与 native 1 场（run 26）均通过；起手/战后自由关卡列表默认选最上方完整可见行（`@y=220/@y=214`）不滑动；修复 quest_prep 滑动归一化、开战 ROI、确认页误判助战；新增 `teapot`/`bond_stop`/`record_stats` 骨架选项待模板 |
 | 直接战斗 | 战斗 | `flow:farm` | 当前画面直接开始 | quest_title 仅用于策略匹配 |
@@ -95,7 +95,7 @@ TS 流程（`games/fgo/flows/<id>/`，26 个）：如下表。
 | `flow:servant_enhance` / `flow:servant_skill` | 日常 | 🧪/🛠 | 2026-12-20 强化 `stop_after=enter` 与技能 `check_only`（skill）实机通过（run 39/41）；追加技能界面标题模板待重标（run 43/44）；完整强化/升级闭环待跑 |
 | `flow:mail` / `flow:lottery` | 日常 | 🛠 | 礼物盒整理；活动奖池单箱/无限池连抽（**仅活动池，不含搓丸子**） |
 | `flow:craft_essence` | 日常 | ⚪ 骨架 | 搓丸子/概念礼装强化：纯规划器 fast/qp_efficient 与安全约束已实现；`craft_essence/` 模板与页面适配待实机采集；默认 `dry_run=true` |
-| `flow:bag_scan` / `flow:bag_tidy` | 基础 | 🛠 | 2026-12-20 `bag_scan` 实机（run 13）库存校验差 9、芙芙非精确、道具段未标定；`bag_tidy dry_run` 规划通过（run 4），execute 未开放 |
+| `flow:bag_scan` / `flow:bag_tidy` | 基础 | 🧪/✅ | 2026-12-21 `bag_scan` 改为三排序列表直读等级/牵绊/宝具；`bag_tidy` 实机完成 NP 强化 + 灵基变还（从者 918→850 页签、369→196 副本，变还 68 份，保留 4★/5★ 95 副本完整）；最终审计校验和通过、dry_run 计划 BURN=0/FEED_NP=0；真礼装/保管室/道具段为既有遗留项 |
 | `flow:formation_import` / `flow:bond_fill` | 其他 | 🛠 | 游戏编队只读导入、空槽羁绊礼装补齐 |
 | `flow:map_nav` | 基础 | 🧪 | 章节/地点/关卡导航；2026-12-20 冬木 1-0-0 实机通过（run 21）并验证最上方完整可见关卡 `@y=220` 不滑动；Atlas 分流与白纸化地球待复验 |
 | `flow:spike_demo` | 其他 | 🧪 | Flow 运行时烟测示例 |

@@ -382,7 +382,7 @@ export function runQuestBattleTS(ctx: FlowContext, opts: QuestBattleOptions): Qu
 
   const battleArgs: Record<string, unknown> = {
     strategy: opts.strategy || "auto",
-    max_turns: Math.max(1, opts.maxTurn ?? 40),
+    max_turns: Math.max(0, opts.maxTurn ?? 0),
     profile: opts.battleProfile || "fast",
     skip_story: opts.skipStory !== false,
     forced_npc: forcedNpc,

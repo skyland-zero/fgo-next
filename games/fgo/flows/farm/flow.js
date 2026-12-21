@@ -2761,7 +2761,7 @@ function runQuestBattleTS(ctx, opts) {
   }
   const battleArgs = {
     strategy: opts.strategy || "auto",
-    max_turns: Math.max(1, opts.maxTurn ?? 40),
+    max_turns: Math.max(0, opts.maxTurn ?? 0),
     profile: opts.battleProfile || "fast",
     skip_story: opts.skipStory !== false,
     forced_npc: forcedNpc
@@ -2938,7 +2938,7 @@ var ATTACK_ROI2 = { x: 1155, y: 635, w: 55, h: 47 };
 var flow = {
   run(ctx) {
     const times = Math.max(0, asInt(ctx.options.times, 1));
-    const maxTurn = Math.max(1, asInt(ctx.options.max_turn, 40));
+    const maxTurn = Math.max(0, asInt(ctx.options.max_turn, 0));
     const settleMs = Math.max(1e4, asInt(ctx.options.settle_ms, 60000));
     let applesLeft = Math.max(0, asInt(ctx.options.apples, 0));
     const appleKind = asInt(ctx.options.apple_kind, 0);

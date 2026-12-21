@@ -6,7 +6,7 @@ export const GENERATED_FLOW_TASKS: MockTaskMeta[] = [
   {
     "id": "flow:bag_scan",
     "name": "全面盘点（背包+保管室）",
-    "description": "只读全面盘点当前账号全部资产：先读从者强化选择页「持有从者」与右侧「所持栏位」三页签（种火/ATK芙芙/HP芙芙）8×5 精确矩阵；再进灵基一览按「种类=从者」前置筛选并单趟原地读详情（缓存页内坐标 + 单格 verify 校验），礼装页排除经验值礼装扫描真礼装；最后进灵基保管室读顶部总数，按「从者/芙芙」前置筛选并用互补减法精确算种火总数，礼装页排除经验值礼装扫描。产物 collection_audit.json 含 held_stock 与 checksums 校验和；不点击取出/贩卖，不消耗任何道具。",
+    "description": "只读全面盘点当前账号全部资产：先读从者强化选择页「持有从者」与右侧「所持栏位」三页签（种火/ATK芙芙/HP芙芙）8×5 精确矩阵；再进灵基一览按「种类=从者」前置筛选，依次切换「等级顺序/牵绊等级顺序/宝具等级顺序」从卡片角标列表直读等级、牵绊等级、宝具等级（不打开从者详情页、不读技能/追加技能），礼装页排除经验值礼装扫描真礼装；最后进灵基保管室读顶部总数，按「从者/芙芙」前置筛选并用互补减法精确算种火总数，礼装页排除经验值礼装扫描。产物 collection_audit.json 含 held_stock 与 checksums 校验和；不点击取出/贩卖，不消耗任何道具。",
     "group": "基础流程",
     "implemented": true,
     "phase": "待校准",
@@ -36,19 +36,19 @@ export const GENERATED_FLOW_TASKS: MockTaskMeta[] = [
         "section": "扫描范围与断点"
       },
       {
-        "key": "include_detail",
-        "label": "逐名读取从者详情（等级/宝具/技能）",
+        "key": "read_servant_stats",
+        "label": "列表直读从者数值（等级/牵绊/宝具）",
         "type": "bool",
         "default": "true",
-        "help": "逐名读取从者详情（等级/宝具/技能），更精确但耗时更长。",
+        "help": "在灵基一览切换 等级顺序/牵绊等级顺序/宝具等级顺序 排序，从卡片左上角角标直读等级、牵绊等级、宝具等级；不打开从者详情页，不读取技能/追加技能。",
         "section": "扫描范围与断点"
       },
       {
         "key": "min_rarity",
-        "label": "详情最低星级(1-5)",
+        "label": "数值最低星级(1-5)",
         "type": "number",
         "default": "1",
-        "help": "读取详情的最低星级过滤（1-5）。",
+        "help": "要求读取到完整数值的最低星级过滤（1-5）。",
         "section": "扫描范围与断点"
       },
       {
@@ -62,10 +62,10 @@ export const GENERATED_FLOW_TASKS: MockTaskMeta[] = [
       },
       {
         "key": "resume",
-        "label": "从检查点恢复已读详情（断点续扫）",
+        "label": "从检查点恢复已读数值（断点续扫）",
         "type": "bool",
         "default": "true",
-        "help": "从上次检查点恢复已读取详情，支持断点续扫。",
+        "help": "从上次检查点恢复已读取的从者数值；等级趟仍会重扫当前库存，牵绊/宝具趟在检查点已覆盖当前全部从者时跳过。",
         "section": "扫描范围与断点",
         "advanced": true
       }
@@ -74,26 +74,42 @@ export const GENERATED_FLOW_TASKS: MockTaskMeta[] = [
   },
   {
     "id": "flow:bag_tidy",
-    "name": "安全仓库整理规划（白名单）",
-    "description": "严格白名单制的仓库整理规划流程：读取 collection_audit.json 与 cleanup_policy.json（缺失时按全空白名单运行，不碰任何资产），生成 cleanup_plan.json（KEEP/FEED_NP/BURN/BOMB/REVIEW_MLB/REVIEW_ARCHIVE/DEFERRED_CAP）。硬锁 4★/5★ 从者、800100 玛修、5★ 种火、全部芙芙、4★/5★ 礼装、礼装经验卡与未识别 ID；支持 0★~3★ 低星按白名单自动化升满宝并保留自定义数量（keep_counts / keep_lv1_ids，例如 0★ 1100100 留 1 个满宝）。当前仅开放 dry_run=true 只读规划；实机宝具强化与灵基变还页面待维护结束后标定再开放 execute。",
+    "name": "安全仓库整理（白名单）",
+    "description": "严格白名单制的仓库整理流程：读取 collection_audit.json 与 cleanup_policy.json（缺失时按全空白名单运行，不碰任何资产），生成 cleanup_plan.json（KEEP/FEED_NP/BURN/BOMB/REVIEW_MLB/REVIEW_ARCHIVE/DEFERRED_CAP）。硬锁 4★/5★ 从者、800100 玛修、5★ 种火、全部芙芙、4★/5★ 礼装、礼装经验卡与未识别 ID；支持 0★~3★ 低星按白名单自动化升满宝并保留自定义数量（keep_counts / keep_lv1_ids，例如 0★ 1100100 留 1 个满宝）。dry_run=true 仅规划零点击；dry_run=false 且 confirm_burn=true 才允许实机执行：phase=np 先对 FEED_NP 项执行从者宝具强化（只吃同 ID、Lv.1 副本），phase=burn 再对 BURN 项执行灵基变还（只选同 ID、Lv.1 副本，逐卡 OCR 等级并二次确认）；两阶段之间必须重跑 flow:bag_scan 复扫确认 NP=5。",
     "group": "基础流程",
     "implemented": true,
     "phase": "待校准",
     "options": [
       {
         "key": "dry_run",
-        "label": "仅生成计划不点击变还（安全默认）",
+        "label": "仅生成计划不点击强化/变还（安全默认）",
         "type": "bool",
         "default": "true",
-        "help": "仅生成 cleanup_plan.json 规划文件，不执行任何灵基变还/宝具强化；当前仅开放 dry_run=true。",
+        "help": "仅生成 cleanup_plan.json 规划文件，不执行任何宝具强化/灵基变还。",
+        "section": "规划与安全"
+      },
+      {
+        "key": "phase",
+        "label": "实机执行阶段",
+        "type": "select",
+        "default": "np",
+        "choices": [
+          "np",
+          "burn"
+        ],
+        "choice_titles": [
+          "宝具强化（FEED_NP）",
+          "灵基变还（BURN）"
+        ],
+        "help": "dry_run=false 时执行阶段：np=从者宝具强化（FEED_NP）；burn=灵基变还（BURN）。burn 前必须重新运行 flow:bag_scan 复扫确认 NP=5。",
         "section": "规划与安全"
       },
       {
         "key": "confirm_burn",
-        "label": "显式确认允许执行变还（待标定，当前拒绝）",
+        "label": "显式确认允许执行强化/变还",
         "type": "bool",
         "default": "false",
-        "help": "显式确认允许执行灵基变还；待实机标定，当前实现仍拒绝执行。",
+        "help": "显式确认允许实机执行宝具强化/灵基变还；必须与 dry_run=false 同时设置，否则 fail-closed 拒绝点击。",
         "section": "规划与安全"
       },
       {
@@ -106,7 +122,7 @@ export const GENERATED_FLOW_TASKS: MockTaskMeta[] = [
         "advanced": true
       }
     ],
-    "hint": "严格白名单规划；当前仅开放 dry_run=true 只读规划，变还 execute 待实机标定后开放。"
+    "hint": "严格白名单规划；dry_run=true 零点击。实机执行需 dry_run=false + confirm_burn=true，先 phase=np 宝具强化，复扫确认 NP=5 后再 phase=burn 变还多余副本。"
   },
   {
     "id": "flow:bond_cycle",
@@ -899,6 +915,59 @@ export const GENERATED_FLOW_TASKS: MockTaskMeta[] = [
     "hint": "默认 mode=free 只使用免费资源；paid_story/confirm_paid_fp/confirm_tickets 需显式开启并二次确认。"
   },
   {
+    "id": "flow:equip_scan",
+    "name": "概念礼装全面盘点（只读）",
+    "description": "只读盘点概念礼装：所持/保管室分「真礼装（含 1~4★ 低星）」与「礼装经验卡」两段扫描；逐卡识别锁定、装备中、满破状态并按卡面指纹按种归类，未收录在 EquipFaces 图鉴的卡会打开详情页只读 OCR 名称（不点击强化/解除/变还，不消耗任何道具）。产物 equip_audit.json + equip_checklist.md；扫描前后以顶部页签总数做校验和。",
+    "group": "基础流程",
+    "implemented": true,
+    "phase": "待校准",
+    "options": [
+      {
+        "key": "scan_held",
+        "label": "扫描所持栏位概念礼装",
+        "type": "bool",
+        "default": "true",
+        "help": "扫描灵基一览「概念礼装」页签，按种类筛选拆分真礼装与礼装经验卡。",
+        "section": "扫描范围"
+      },
+      {
+        "key": "scan_archive",
+        "label": "扫描灵基保管室概念礼装",
+        "type": "bool",
+        "default": "true",
+        "help": "扫描灵基保管室「概念礼装」页签；保管室中礼装按区域单独输出。",
+        "section": "扫描范围"
+      },
+      {
+        "key": "resolve_unknown",
+        "label": "未收录礼装打开详情页只读识别名称",
+        "type": "bool",
+        "default": "true",
+        "help": "卡面不在 EquipFaces 图鉴时，点开该卡详情页只读 OCR 标题（随后关闭返回列表），用于生成可核对清单；不会修改锁定/装备/强化状态。",
+        "section": "识别"
+      },
+      {
+        "key": "max_pages",
+        "label": "每段最多扫描页数",
+        "type": "number",
+        "default": "400",
+        "help": "每个筛选段最多翻页数上限，防止异常时死循环。",
+        "section": "扫描范围",
+        "advanced": true
+      },
+      {
+        "key": "max_unknown_taps",
+        "label": "未收录礼装最多只读详情次数",
+        "type": "number",
+        "default": "80",
+        "help": "限制自动打开详情页的次数；超过后只在清单标记「未识别名称」，不再点击。",
+        "section": "识别",
+        "advanced": true
+      }
+    ],
+    "hint": "只读：不强化、不变还、不解除锁定；扫描前请停在可进入灵基一览的界面。"
+  },
+  {
     "id": "flow:event_quest",
     "name": "通用活动流程（TS 骨架）",
     "description": "TS 骨架：活动入口 → 选关 → 战斗（_shared/quest_prep.ts 调用 Zig fgo.battle-once）→ 结算（_shared/settle.ts）→ 活动任务/点数阶梯奖励领取；可选活动白名单商店（默认关闭、默认 shop_dry_run=true，复用 _shared/shop_plan.ts，不盲换）。活动页/任务页/选关适配器与 event_quest/ 模板待实机按当期活动校准，缺模板 fail-closed。",
@@ -1192,10 +1261,10 @@ export const GENERATED_FLOW_TASKS: MockTaskMeta[] = [
       },
       {
         "key": "max_turn",
-        "label": "单场回合上限",
+        "label": "单场回合上限(0=不限制)",
         "type": "number",
-        "default": "40",
-        "help": "单场战斗最多允许的回合数，超过上限按失败/超时处理。",
+        "default": "0",
+        "help": "单场战斗最多允许的回合数；0 表示不限制（默认），超过上限按失败/超时处理。",
         "section": "基础战斗"
       },
       {

@@ -1,12 +1,13 @@
-import { createMotion, effect, mount, Text, View, windowSize, type JSX } from "nsh";
-import { Button, ResizablePanel, ResizablePanelGroup, Tab, Tabs } from "nsh/base";
+import { createMotion, effect, mount, signal, Text, View, windowSize, type JSX } from "nsh";
+import { Button, Progress, ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { isAvailable as desktopAvailable, Window } from "nsh/desktop";
 import { FormationPage } from "./src/components/FormationPage";
 import { HomeOverview } from "./src/components/HomeOverview";
 import { MonitorPane } from "./src/components/MonitorPane";
+import { PerfPage } from "./src/components/PerfPage";
 import { SettingsPage } from "./src/components/SettingsPage";
 import { TaskSidebar } from "./src/components/TaskSidebar";
-import { TaskWorkbench } from "./src/components/TaskWorkbench";
+import { TaskHeader, TaskWorkbench } from "./src/components/TaskWorkbench";
 import { TitleBarBar } from "./src/components/TitleBarBar";
 import { ToastHost } from "./src/components/ToastHost";
 import { initAppUpdater } from "./src/updater";
@@ -14,9 +15,11 @@ import {
   activePage,
   applyLivePreviewWant,
   applyLogWant,
+  applyPerfWant,
   backendMode,
   compactTab,
   formatElapsed,
+  gameShortTag,
   hydrateNotify,
   hydratePersistedState,
   initBackendConnection,
@@ -27,9 +30,11 @@ import {
   monitorWidth,
   runMetrics,
   selectedTaskId,
+  selectTask,
   sidebarCollapsed,
   sidebarWidth,
   status,
+  stopTask,
   taskProgressRatio,
   updatePanelSizes,
   windowVisible,
@@ -37,93 +42,171 @@ import {
 } from "./src/store";
 
 const WIDE_SPLIT_WIDTH = 960;
+const runBarExpanded = signal(false);
 
 function TaskStatusBar() {
   const latestLog = () => {
     const list = logs();
     return list.length > 0 ? list[list.length - 1] : null;
   };
+  const recentLogs = () => logs().slice(-4);
   const m = () => runMetrics();
   const s = () => status();
+  const ratio = () => {
+    const r = taskProgressRatio();
+    if (r !== null) return Math.max(0, Math.min(1, r));
+    const cur = m();
+    if (cur.targetRuns > 0 && cur.currentRun > 0) {
+      return Math.max(0, Math.min(1, cur.currentRun / cur.targetRuns));
+    }
+    return null;
+  };
   const progressBadge = () => {
     if (m().targetRuns > 0) return `第 ${m().currentRun}/${m().targetRuns} 场`;
     if (m().currentRun > 0) return `第 ${m().currentRun} 场`;
     if (s().progress) return s().progress;
     return "";
   };
-  const stageText = () => {
-    if (isRunning()) return s().stage || "运行中";
-    if (m().lastOutcome) return m().lastOutcome;
-    return s().stage || "待命";
+  const openMonitor = () => {
+    const runningId = s().task_id;
+    if (runningId) selectTask(runningId);
+    else activePage.set("task");
+    compactTab.set("monitor");
   };
 
   return (
-    <Button
+    <View
       testID="task-status-bar"
-      accessibilityLabel="打开运行监控"
-      tooltip="点击切换到「运行监控」视图"
-      onPress={() => compactTab.set("monitor")}
-      class="min-h-[34px] px-3.5 py-1 border-t border-black/[0.06] dark:border-white/[0.08] bg-white/40 dark:bg-white/[0.025] hover:bg-white/65 dark:hover:bg-white/[0.06] transition-colors duration-150 flex-row items-center justify-between gap-2 shrink-0"
+      class="border-t border-black/[0.06] dark:border-white/[0.08] bg-white/75 dark:bg-white/[0.045] shrink-0 overflow-hidden"
     >
-      <View class="flex-1 min-w-0 flex-row items-center gap-1.5">
-        <View
-          class={`size-1.5 rounded-full shrink-0 ${
-            !s().connected
-              ? "bg-[#DC2626]"
-              : isRunning()
-                ? "bg-[#16A34A]"
-                : "bg-[#94A3B8]"
-          }`}
+      <If when={ratio() !== null}>
+        <Progress
+          value={(ratio() ?? 0) * 100}
+          class="w-full"
+          trackClass="h-[2px] w-full bg-black/[0.05] dark:bg-white/[0.08]"
+          indicatorClass="h-full bg-primary transition-all duration-300 ease-out"
         />
-        <Text
-          class="text-[12px] leading-[16px] font-semibold text-foreground shrink-0"
-          style={{ fontVariant: ["tabular-nums"] }}
+      </If>
+
+      <View class="min-h-[34px] px-3.5 py-1 flex-row items-center justify-between gap-2">
+        <Button
+          testID="task-status-bar-toggle"
+          accessibilityLabel={runBarExpanded() ? "收起运行进度" : "展开运行进度"}
+          tooltip={runBarExpanded() ? "收起进度详情与近期日志" : "展开进度详情与近期日志"}
+          onPress={() => runBarExpanded.update((v) => !v)}
+          class="flex-1 min-w-0 flex-row items-center gap-1.5 hover:opacity-85 transition-opacity"
         >
-          {stageText()}
-        </Text>
-        <If when={Boolean(progressBadge())}>
+          <View class="size-1.5 rounded-full bg-[#16A34A] shrink-0" />
           <Text
-            class="text-[12px] leading-[16px] font-semibold text-primary shrink-0"
-            style={{ fontVariant: ["tabular-nums"] }}
+            class="text-[12px] leading-[16px] font-semibold text-foreground shrink-0"
+            style={{ numberOfLines: 1 }}
           >
-            {progressBadge()}
+            {s().task_name || "任务执行中"}
           </Text>
-        </If>
-        <If when={s().turn > 0}>
-          <Text
-            class="text-[12px] leading-[16px] font-normal text-muted-foreground shrink-0"
-            style={{ fontVariant: ["tabular-nums"] }}
+          <If when={Boolean(progressBadge())}>
+            <Text
+              class="text-[12px] leading-[16px] font-semibold text-primary shrink-0"
+              style={{ fontVariant: ["tabular-nums"] }}
+            >
+              {progressBadge()}
+            </Text>
+          </If>
+          <If when={s().turn > 0}>
+            <Text
+              class="text-[12px] leading-[16px] font-normal text-muted-foreground shrink-0"
+              style={{ fontVariant: ["tabular-nums"] }}
+            >
+              T{s().turn}
+            </Text>
+          </If>
+          <If when={m().startedAtMs !== null}>
+            <Text
+              class="text-[12px] leading-[16px] font-normal text-muted-foreground shrink-0"
+              style={{ fontVariant: ["tabular-nums"] }}
+            >
+              {formatElapsed(m().elapsedSec)}
+            </Text>
+          </If>
+          <If when={!runBarExpanded() && Boolean(latestLog()?.message)}>
+            <Text class="text-[12px] leading-[16px] text-muted-foreground shrink-0">·</Text>
+            <Text
+              class="text-[12px] leading-[16px] font-normal text-muted-foreground flex-1 min-w-0"
+              style={{ numberOfLines: 1 }}
+            >
+              {latestLog()?.message ?? ""}
+            </Text>
+          </If>
+          <Text class="text-[11px] leading-[14px] text-muted-foreground shrink-0 pl-0.5">
+            {runBarExpanded() ? "▾" : "▴"}
+          </Text>
+        </Button>
+
+        <View class="flex-row items-center gap-2 shrink-0">
+          <Button
+            testID="runbar-stop-btn"
+            accessibilityLabel="停止当前任务"
+            onPress={() => stopTask()}
+            class="h-[22px] px-2 rounded-[5px] border border-[#DC2626]/30 bg-[#FEF2F2] hover:bg-[#FEE2E2] dark:bg-[#DC2626]/15 dark:hover:bg-[#DC2626]/25 items-center justify-center transition-colors"
           >
-            T{s().turn}
-          </Text>
-        </If>
-        <If when={m().startedAtMs !== null}>
-          <Text
-            class="text-[12px] leading-[16px] font-normal text-muted-foreground shrink-0"
-            style={{ fontVariant: ["tabular-nums"] }}
+            <Text class="text-[11px] leading-[14px] font-medium text-[#DC2626]">停止</Text>
+          </Button>
+          <Button
+            testID="runbar-monitor-btn"
+            accessibilityLabel="打开运行监控"
+            onPress={openMonitor}
+            class="h-[22px] px-1 items-center justify-center hover:opacity-80 transition-opacity"
           >
-            {formatElapsed(m().elapsedSec)}
-          </Text>
-        </If>
-        <Text class="text-[12px] leading-[16px] text-muted-foreground shrink-0">·</Text>
-        <Text
-          class="text-[12px] leading-[16px] font-normal text-muted-foreground flex-1 min-w-0"
-          style={{ numberOfLines: 1 }}
-        >
-          {latestLog()?.message ?? "暂无日志"}
-        </Text>
+            <Text class="text-[12px] leading-[16px] font-medium text-primary">运行监控 ›</Text>
+          </Button>
+        </View>
       </View>
 
-      <View class="flex-row items-center gap-1.5 shrink-0">
-        <Text
-          class="text-[12px] leading-[16px] font-normal text-[#949CA6] dark:text-[#7D8590]"
-          style={{ fontVariant: ["tabular-nums"] }}
+      <If when={runBarExpanded()}>
+        <View
+          testID="task-status-bar-details"
+          class="border-t border-black/[0.05] dark:border-white/[0.07] px-3.5 py-2 gap-1.5 bg-white/45 dark:bg-white/[0.02]"
         >
-          {logs().length}条
-        </Text>
-        <Text class="text-[12px] leading-[16px] font-normal text-primary">运行监控 ›</Text>
-      </View>
-    </Button>
+          <View class="flex-row items-center justify-between gap-2">
+            <Text class="text-[12px] leading-[16px] text-foreground">
+              当前阶段：{s().stage || "执行中"}
+            </Text>
+            <Text
+              class="text-[12px] leading-[16px] text-muted-foreground"
+              style={{ fontVariant: ["tabular-nums"] }}
+            >
+              {ratio() !== null ? `${Math.round((ratio() ?? 0) * 100)}% · ` : ""}
+              {logs().length} 条日志
+            </Text>
+          </View>
+          <View class="gap-0.5">
+            <Each of={recentLogs()} key={(l) => l.id}>
+              {(entry) => (
+                <View class="flex-row items-center gap-2">
+                  <Text
+                    class="text-[11px] leading-[15px] text-[#949CA6] dark:text-[#7D8590] shrink-0 w-[56px]"
+                    style={{ fontVariant: ["tabular-nums"] }}
+                  >
+                    {entry().time}
+                  </Text>
+                  <Text
+                    class={`text-[11px] leading-[15px] flex-1 min-w-0 ${
+                      entry().level === "error"
+                        ? "text-[#DC2626]"
+                        : entry().level === "warn"
+                          ? "text-[#B45309]"
+                          : "text-muted-foreground"
+                    }`}
+                    style={{ numberOfLines: 1 }}
+                  >
+                    {entry().message}
+                  </Text>
+                </View>
+              )}
+            </Each>
+          </View>
+        </View>
+      </If>
+    </View>
   );
 }
 
@@ -146,6 +229,14 @@ function WorkbenchShell() {
   const wideSplit = () => width() >= WIDE_SPLIT_WIDTH;
   const showSidebar = () => !compactSidebar() && !sidebarCollapsed();
   const isPreviewTask = () => selectedTaskId() === "preview";
+  const showGlobalRunBar = () => {
+    if (!isRunning()) return false;
+    if (activePage() === "task") {
+      if (isPreviewTask()) return false;
+      if (wideSplit() || compactTab() === "monitor") return false;
+    }
+    return true;
+  };
 
   return (
     <View
@@ -173,82 +264,36 @@ function WorkbenchShell() {
                 when={activePage() === "formation"}
                 else={
                   <If
-                    when={activePage() === "settings"}
+                    when={activePage() === "perf"}
                     else={
+                      <If
+                        when={activePage() === "settings"}
+                        else={
                       <If
                         when={isPreviewTask()}
                         else={
                           <If
                             when={wideSplit()}
                             else={
-                          /* 默认两栏模式（< 960px）：单画布内 Tab 切换「任务配置 / 画面与日志」+ 底部状态条 */
+                          /* 默认两栏模式（< 960px）：单行一体化顶栏（标题 + Tab + 启停操作）+ 下方视图 */
                           <View class="flex-1 flex-col">
-                            <View class="px-4 pt-2 border-b border-black/[0.06] dark:border-white/[0.08] flex-row items-center justify-between gap-2 shrink-0">
-                              <Tabs
-                                orientation="horizontal"
-                                class="flex-row gap-5"
-                                indicatorClass="bottom-0 h-[2px] bg-primary rounded-full"
-                                accessibilityLabel="工作区视图切换"
-                              >
-                                <Tab
-                                  testID="tab-task-config"
-                                  selected={compactTab() === "config"}
-                                  onPress={() => compactTab.set("config")}
-                                  class="pb-2 px-0.5"
-                                >
-                                  <Text
-                                    class={`text-[14px] leading-[20px] transition-colors duration-150 ${
-                                      compactTab() === "config"
-                                        ? "font-semibold text-foreground"
-                                        : "font-normal text-muted-foreground"
-                                    }`}
-                                  >
-                                    任务配置
-                                  </Text>
-                                </Tab>
-                                <Tab
-                                  testID="tab-task-monitor"
-                                  selected={compactTab() === "monitor"}
-                                  onPress={() => compactTab.set("monitor")}
-                                  class="pb-2 px-0.5 flex-row items-center gap-1.5"
-                                >
-                                  <Text
-                                    class={`text-[14px] leading-[20px] transition-colors duration-150 ${
-                                      compactTab() === "monitor"
-                                        ? "font-semibold text-foreground"
-                                        : "font-normal text-muted-foreground"
-                                    }`}
-                                  >
-                                    运行监控
-                                  </Text>
-                                  <If when={isRunning()}>
-                                    <View class="size-1.5 rounded-full bg-[#16A34A]" />
-                                  </If>
-                                </Tab>
-                              </Tabs>
-
-                              <If when={!compactSidebar()}>
-                                <Text
-                                  class="pb-1.5 text-[12px] leading-[16px] font-normal text-muted-foreground"
-                                  style={{ fontVariant: ["tabular-nums"] }}
-                                >
-                                  拉宽窗口可同屏并排
-                                </Text>
-                              </If>
-                            </View>
+                            <TaskHeader
+                              showTabs={() => true}
+                              activeTab={compactTab}
+                              onSelectTab={(t) => compactTab.set(t)}
+                            />
 
                             <View class="flex-1 min-h-0 overflow-hidden">
                               <If
                                 when={compactTab() === "config"}
                                 else={
                                   <TabScene from="right">
-                                    <MonitorPane />
+                                    <MonitorPane hideActions={() => true} />
                                   </TabScene>
                                 }
                               >
                                 <TabScene from="left">
-                                  <TaskWorkbench />
-                                  <TaskStatusBar />
+                                  <TaskWorkbench hideHeader={() => true} />
                                 </TabScene>
                               </If>
                             </View>
@@ -287,6 +332,10 @@ function WorkbenchShell() {
                   >
                     <SettingsPage />
                   </If>
+                    }
+                  >
+                    <PerfPage />
+                  </If>
                 }
               >
                 <FormationPage />
@@ -294,6 +343,10 @@ function WorkbenchShell() {
             }
           >
             <HomeOverview />
+          </If>
+
+          <If when={showGlobalRunBar()}>
+            <TaskStatusBar />
           </If>
         </View>
       </View>
@@ -321,7 +374,9 @@ function App() {
       wsConnectionState() === "connected" &&
       windowVisible();
     applyLivePreviewWant(livePreviewEnabled() && realReady && monitorRendered);
-    applyLogWant(logSubscriptionEnabled() && realReady && onTask);
+    applyLogWant(logSubscriptionEnabled() && realReady && (onTask || isRunning()));
+    applyPerfWant(activePage() === "perf" && windowVisible());
+    if (!isRunning()) runBarExpanded.set(false);
   });
 
   const windowProgress = () => {
@@ -335,7 +390,7 @@ function App() {
     return (
       <Window
         id="automation-workbench-v1"
-        title="automation"
+        title={`NEO · ${gameShortTag()}`}
         titleBar={{ style: "hidden", height: 36 }}
         backdrop="sidebar"
         defaultSize={{ width: 740, height: 615 }}

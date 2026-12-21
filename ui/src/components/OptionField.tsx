@@ -8,7 +8,9 @@ import {
 import { setTaskOption } from "../store";
 import type { OptionDef } from "../types";
 import {
+  CompactNumberInput,
   FieldInput,
+  ROW_DIVIDER_CLASS,
   SelectBox,
   SETTING_CARD_CLASS,
   SettingRow,
@@ -30,6 +32,8 @@ export function OptionField(props: {
   subtitle?: string;
   placeholder?: string;
   controlWidth?: string;
+  grouped?: boolean;
+  divider?: boolean;
   onChange?: (value: string) => void;
 }) {
   const { taskId, opt } = props;
@@ -47,6 +51,8 @@ export function OptionField(props: {
         label={displayLabel}
         subtitle={props.subtitle ?? tip}
         tooltip={tip}
+        grouped={props.grouped}
+        divider={props.divider}
         checked={props.value === "true" || props.value === "1"}
         disabled={props.disabled}
         onChange={(checked) => emit(checked ? "true" : "false")}
@@ -72,6 +78,8 @@ export function OptionField(props: {
         label={displayLabel}
         subtitle={props.subtitle ?? tip}
         tooltip={tip}
+        grouped={props.grouped}
+        divider={props.divider}
         controlWidth={props.controlWidth ?? "w-[192px]"}
       >
         <SelectBox
@@ -80,6 +88,7 @@ export function OptionField(props: {
           items={items}
           value={props.value}
           disabled={props.disabled}
+          triggerClass={props.grouped ? "h-[30px]" : undefined}
           onChange={(v) => emit(v)}
         />
       </SettingRow>
@@ -88,13 +97,26 @@ export function OptionField(props: {
 
   if (opt.type === "textarea") {
     return (
-      <View tooltip={tip} class={`gap-1.5 ${SETTING_CARD_CLASS} py-2`}>
+      <View
+        tooltip={tip}
+        class={
+          props.grouped
+            ? `px-3.5 py-2.5 gap-1.5 ${props.divider ? ROW_DIVIDER_CLASS : ""}`
+            : `gap-1.5 ${SETTING_CARD_CLASS} py-2`
+        }
+      >
         <View class="flex-row items-baseline justify-between gap-2">
-          <Text class="text-[14px] leading-[20px] font-normal text-foreground">
+          <Text
+            class={
+              props.grouped
+                ? "text-[13px] leading-[18px] font-medium text-foreground"
+                : "text-[14px] leading-[20px] font-normal text-foreground"
+            }
+          >
             {displayLabel}
           </Text>
           <If when={Boolean(props.subtitle)}>
-            <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
+            <Text class="text-[11px] leading-[15px] font-normal text-muted-foreground">
               {props.subtitle}
             </Text>
           </If>
@@ -110,11 +132,34 @@ export function OptionField(props: {
           onChange={(v) => emit(v)}
         />
         <If when={Boolean(opt.help)}>
-          <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
+          <Text class="text-[11px] leading-[15px] font-normal text-muted-foreground">
             {opt.help}
           </Text>
         </If>
       </View>
+    );
+  }
+
+  if (opt.type === "number") {
+    return (
+      <SettingRow
+        label={displayLabel}
+        subtitle={props.subtitle ?? tip}
+        tooltip={tip}
+        grouped={props.grouped}
+        divider={props.divider}
+        controlWidth={props.controlWidth ?? "w-[116px]"}
+      >
+        <CompactNumberInput
+          testID={`opt-${taskId}-${opt.key}`}
+          accessibilityLabel={displayLabel}
+          value={props.value}
+          step={1}
+          placeholder={props.placeholder ?? (opt.default ? opt.default : "0")}
+          disabled={props.disabled}
+          onChange={(v) => emit(v)}
+        />
+      </SettingRow>
     );
   }
 
@@ -123,15 +168,14 @@ export function OptionField(props: {
       label={displayLabel}
       subtitle={props.subtitle ?? tip}
       tooltip={tip}
-      controlWidth={
-        props.controlWidth ?? (opt.type === "number" ? "w-[96px]" : "w-[172px]")
-      }
+      grouped={props.grouped}
+      divider={props.divider}
+      controlWidth={props.controlWidth ?? "w-[184px]"}
     >
       <FieldInput
         testID={`opt-${taskId}-${opt.key}`}
         accessibilityLabel={displayLabel}
         value={props.value}
-        numeric={opt.type === "number"}
         monospace={
           opt.key === "support" ||
           opt.key === "plan" ||

@@ -404,7 +404,7 @@ function LogsSection(props: {
   );
 }
 
-function RunStatusPanel(props: { compact?: boolean; withPreview?: boolean }) {
+function RunStatusPanel(props: { compact?: boolean; withPreview?: boolean; hideActions?: boolean }) {
   const m = () => runMetrics();
   const s = () => status();
   const curTask = () => currentTask();
@@ -534,7 +534,7 @@ function RunStatusPanel(props: { compact?: boolean; withPreview?: boolean }) {
             <StatusBadge text={badgeText()} tone={badgeTone()} class="px-1.5" />
           </View>
 
-          <If when={!props.compact}>
+          <If when={!props.compact && !props.hideActions}>
             <View class="flex-row items-center gap-1.5 shrink-0">
               <ActionButton
                 testID="monitor-stop-task-btn"
@@ -603,6 +603,7 @@ function RunStatusPanel(props: { compact?: boolean; withPreview?: boolean }) {
 export function MonitorPane(props: {
   compact?: () => boolean;
   isPreviewTask?: () => boolean;
+  hideActions?: () => boolean;
 }) {
   let scrollRef: ScrollRef | undefined;
   const fullOnlyPreviewHeight = signal<number>(308);
@@ -625,7 +626,7 @@ export function MonitorPane(props: {
       {/* 方案 1 默认运行监控：顶栏进度 + 中排「左 2×2 指标 ｜ 右小预览」+ 下排全宽日志 */}
       <If when={!isPreviewTask() && !compact()}>
         <View class="flex-1 min-h-0 flex-col">
-          <RunStatusPanel withPreview />
+          <RunStatusPanel withPreview hideActions={Boolean(props.hideActions?.())} />
           <LogsSection
             setScrollRef={(r) => {
               scrollRef = r;

@@ -23,13 +23,25 @@ import {
 } from "../_shared/stock_sidebar";
 import { InstanceCounter, type PageHitInfo } from "../_shared/collection_count";
 import { ensureFinestList } from "../_shared/list_scale";
-import { captureServantDetail, detailRecordValid, type ServantDetailRecord } from "../_shared/servant_detail_capture";
+import { detectSortMode, switchSortMode, SORT_LABELS, type SortMode } from "../_shared/collection_sort";
+import {
+  emptyStatCheckpoint,
+  loadStatCheckpoint,
+  mergeLabeledHit,
+  entryComplete,
+  hasModeValue,
+  STAT_MODES,
+  type StatMode,
+  type StatCheckpoint,
+  type ServantStatEntry,
+} from "../_shared/servant_list_stats";
 
 // 全面盘点 v2（只读，绝不点击取出/贩卖，不消耗任何道具）：
 // 1. 从者强化选择页：直读左上「持有从者 X/Y」与右侧「所持栏位」三页签 8×5 矩阵
 //    （exp/atk/hp，3 帧搞定，零扫卡，精确到职阶×星级×攻防）。
-// 2. 灵基一览从者页签：前置筛选「种类=从者」彻底跳过种火/芙芙；单帧静止门控 + 单趟原地
-//    读详情（缓存当页坐标 + 单格 verify 核对）；以「实扫副本数 == 持有从者」与「总数恒等式」闭环校验。
+// 2. 灵基一览从者页签：前置筛选「种类=从者」彻底跳过种火/芙芙；依次切换 等级顺序/牵绊等级顺序/
+//    宝具等级顺序 排序，从卡片角标列表直读等级、牵绊等级、宝具等级（不打开详情页、不读技能）；
+//    以「实扫副本数 == 持有从者」与「总数恒等式」闭环校验，结束后恢复初始排序。
 // 3. 灵基一览礼装页签：前置筛选排除「经验值礼装」扫真礼装，另查「仅经验值礼装」是否为空/计数。
 // 4. 灵基保管室：读顶部页签总数（从者/礼装），从者页前置筛选「种类=从者」与「种类=芙芙」，
 //    用互补减法精确算种火总数（零扫种火）；礼装页前置筛选排除「经验值礼装」扫真礼装。
@@ -60,15 +72,6 @@ interface PageScanResult {
   error?: string;
   origins?: number[];
   hits?: PageHitInfo[];
-}
-
-interface VerifyResult {
-  found: boolean;
-  matched: boolean;
-  id?: string;
-  score?: number;
-  cx?: number;
-  cy?: number;
 }
 
 function refreshOk(ctx: FlowContext): boolean {
@@ -109,12 +112,19 @@ function normalizeHits(rawHits: unknown[]): PageHitInfo[] {
     col: typeof h.col === "number" ? h.col : 0,
     row: typeof h.row === "number" ? h.row : 0,
     hitId: typeof h.hitId === "number" ? h.hitId : undefined,
+    labelOk: typeof h.label_ok === "boolean" ? h.label_ok : undefined,
+    level: typeof h.level === "number" ? h.level : undefined,
+    levelCap: typeof h.level_cap === "number" ? h.level_cap : undefined,
+    bondLevel: typeof h.bond_level === "number" ? h.bond_level : undefined,
+    npLevel: typeof h.np_level === "number" ? h.np_level : undefined,
+    labelRaw: typeof h.label_raw === "string" ? h.label_raw : undefined,
   }));
 }
 
-function callPageScan(ctx: FlowContext, kind: string, layout?: string, reuseFrame = false): PageScanResult | null {
+function callPageScan(ctx: FlowContext, kind: string, layout?: string, reuseFrame = false, labels?: string): PageScanResult | null {
   const args: Record<string, unknown> = { kind };
   if (layout) args.layout = layout;
+  if (labels) args.labels = labels;
   if (reuseFrame) args.reuse_frame = true;
   let raw: unknown = null;
   try {
@@ -131,21 +141,6 @@ function callPageScan(ctx: FlowContext, kind: string, layout?: string, reuseFram
   return r;
 }
 
-function verifyCell(ctx: FlowContext, id: string, cx: number, cy: number): boolean {
-  let raw: unknown = null;
-  try {
-    raw = ctx.callNative(
-      "fgo.collection-page-scan",
-      JSON.stringify({ kind: "servants", reuse_frame: true, verify: { id, cx, cy } }),
-    );
-  } catch (e) {
-    return false;
-  }
-  if (!raw || typeof raw !== "object") return false;
-  const r = raw as VerifyResult;
-  return r.found === true && r.matched === true;
-}
-
 /** 静止门控：用廉价 diffRatio 确认列表像素不再变化后再取帧识别。 */
 function waitRegionSettled(ctx: FlowContext, region: Rect, maxTries = 4): boolean {
   for (let i = 0; i < maxTries; i++) {
@@ -157,9 +152,9 @@ function waitRegionSettled(ctx: FlowContext, region: Rect, maxTries = 4): boolea
   return false;
 }
 
-function settledScan(ctx: FlowContext, kind: string, region: Rect, layout?: string): { found: boolean; hits: PageHitInfo[]; origins: number[] } {
+function settledScan(ctx: FlowContext, kind: string, region: Rect, layout?: string, labels?: string): { found: boolean; hits: PageHitInfo[]; origins: number[] } {
   waitRegionSettled(ctx, region);
-  let res = callPageScan(ctx, kind, layout, true);
+  let res = callPageScan(ctx, kind, layout, true, labels);
   // 翻页后列表可能已停在目标位置，但新进入视口的卡面图标尚未加载完成（空白/半加载帧会整页
   // 0 命中）。此时绝不能直接翻下一页，否则既漏计实例又污染跨帧滚动量估计；保持原位重试到
   // 卡面可识别（或重试耗尽后按识别结果继续由外层 fail-closed 收口）。
@@ -167,7 +162,7 @@ function settledScan(ctx: FlowContext, kind: string, region: Rect, layout?: stri
     ctx.sleep(240);
     if (!refreshOk(ctx)) break;
     waitRegionSettled(ctx, region, 2);
-    res = callPageScan(ctx, kind, layout, true);
+    res = callPageScan(ctx, kind, layout, true, labels);
     ctx.log("debug", "scan " + kind + " 低命中重试 " + (attempt + 1) + ": hits=" + (res?.hits?.length ?? 0));
   }
   if (!res || !res.found) return { found: false, hits: [], origins: [] };
@@ -216,6 +211,7 @@ function tabSelectedOrange(ctx: FlowContext, roi: Rect): boolean {
 interface ListScanOptions {
   kind: string;
   layout?: string;
+  labels?: string;
   swipeX?: number;
   pseudo?: readonly { tpl: string; id: string; name: string; rarity: number; th: number }[];
   colX0?: number;
@@ -250,7 +246,7 @@ function scanListPages(ctx: FlowContext, opts: ListScanOptions): ListScanResult 
       ctx.log("warn", opts.label + " 页面守卫丢失（" + opts.guardLabel + "），停该段扫描");
       return { complete: false, pages, firstPageHits, failed: true };
     }
-    const scan = settledScan(ctx, opts.kind, opts.region, opts.layout);
+    const scan = settledScan(ctx, opts.kind, opts.region, opts.layout, opts.labels);
     if (!scan.found) {
       nullStreak++;
       if (pages === 0 && nullStreak >= 3) {
@@ -302,6 +298,12 @@ function scanListPages(ctx: FlowContext, opts: ListScanOptions): ListScanResult 
       return { complete: false, pages: pages + 1, firstPageHits, failed: true };
     }
     pages++;
+    ctx.log(
+      "debug",
+      opts.label + " page=" + pages + " hits=" + (hits.length + pseudoHits.length) + " added=" + added +
+        " total=" + opts.counter.total + " scrollY=" + Math.round(opts.counter.scrollY) +
+        " origins=" + scan.origins.slice(0, 4).join(","),
+    );
     const before = ctx.snapshot(opts.region);
     swipeScanDown(ctx, opts.swipeX);
     ctx.sleep(SCAN_SWIPE.sleepMs);
@@ -382,33 +384,27 @@ function scanArchiveFouCount(ctx: FlowContext, maxPages: number, guard: () => bo
   return { total: fouCounter.total, exact: false, pages, complete: false };
 }
 
-type DetailMap = Record<string, ServantDetailRecord>;
-
-function loadCheckpoint(ctx: FlowContext, enabled: boolean): DetailMap {
-  if (!enabled) return {};
+function loadStatsCheckpoint(ctx: FlowContext, enabled: boolean): StatCheckpoint {
+  if (!enabled) return emptyStatCheckpoint();
   try {
     const raw = ctx.readData(CHECKPOINT_FILE);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as { details?: DetailMap };
-    if (parsed && typeof parsed === "object" && parsed.details && typeof parsed.details === "object") {
-      const kept: DetailMap = {};
-      let dropped = 0;
-      for (const [id, rec] of Object.entries(parsed.details)) {
-        if (rec && rec.np_level > 0 && rec.level > 0) kept[id] = rec;
-        else dropped++;
-      }
-      ctx.log("info", "从检查点恢复 " + Object.keys(kept).length + " 名已读详情" + (dropped > 0 ? "（丢弃 " + dropped + " 条不完整重读）" : ""));
-      return kept;
+    const r = loadStatCheckpoint(raw);
+    if (r.legacyIgnored) {
+      ctx.log("info", "检查点 v1（旧详情格式）已忽略，将重新列表直读");
+    } else if (r.entries > 0) {
+      const done = STAT_MODES.filter((m) => r.cp.modes[m]);
+      ctx.log("info", "从检查点恢复 " + r.entries + " 名从者数值（已完成排序: " + (done.length > 0 ? done.join(",") : "无") + "）");
     }
+    return r.cp;
   } catch (e) {
-    ctx.log("warn", "检查点解析失败，忽略: " + String(e));
+    ctx.log("warn", "检查点读取失败，忽略: " + String(e));
+    return emptyStatCheckpoint();
   }
-  return {};
 }
 
-function writeCheckpoint(ctx: FlowContext, details: DetailMap): void {
+function writeStatsCheckpoint(ctx: FlowContext, cp: StatCheckpoint): void {
   try {
-    ctx.writeData(CHECKPOINT_FILE, JSON.stringify({ version: 1, details }));
+    ctx.writeData(CHECKPOINT_FILE, JSON.stringify(cp));
   } catch (e) {
     ctx.log("warn", "检查点写入失败: " + String(e));
   }
@@ -418,7 +414,7 @@ interface BagOptions {
   scanHeld: boolean;
   scanArchive: boolean;
   scanItems: boolean;
-  includeDetail: boolean;
+  readServantStats: boolean;
   minRarity: number;
   maxPages: number;
   resume: boolean;
@@ -432,7 +428,7 @@ function runBagScan(ctx: FlowContext): void {
     scanHeld: asBool(o.scan_held, true),
     scanArchive: asBool(o.scan_archive, true),
     scanItems: asBool(o.scan_items, true),
-    includeDetail: asBool(o.include_detail, true),
+    readServantStats: asBool(o.read_servant_stats, asBool(o.include_detail, true)),
     minRarity: clamp(asInt(o.min_rarity, 1), 1, 5),
     maxPages: Math.max(1, asInt(o.max_pages, 400)),
     resume: asBool(o.resume, true),
@@ -441,10 +437,13 @@ function runBagScan(ctx: FlowContext): void {
   const notes: string[] = [
     "筛选口径：前置按种类隔离（从者页签筛「从者/芙芙」；礼装页签排除「经验值礼装」）；所持种火/芙芙直读从者强化选择页右侧「所持栏位」三页签 8×5 矩阵",
   ];
-  const details = loadCheckpoint(ctx, opts.resume);
-  const failedDetailIds = new Set<string>();
-  let detailAborted = false;
-  let doneSinceCheckpoint = 0;
+  const statCp = loadStatsCheckpoint(ctx, opts.resume);
+  const statEntries = statCp.entries;
+  let statAborted = false;
+  let statsConsistent = true;
+  let failedStatsIds: string[] = [];
+  let statsPassesRun = 0;
+  const statsSkippedPasses: StatMode[] = [];
 
   let heldStock: HeldStockSnapshot | null = null;
   let heldServantsTab: { count: number; cap: number } | null = null;
@@ -475,86 +474,55 @@ function runBagScan(ctx: FlowContext): void {
     items: false,
   };
 
-  // 单趟原地读取当页所需的从者详情：缓存当页 (cx, cy)，每次详情返回后仅跑 1 格 verifyCell。
-  const capturePageDetails = (pageHits: PageHitInfo[]): boolean => {
-    let queue: PageHitInfo[] = [];
-    const queuedIds = new Set<string>();
-    for (const h of pageHits) {
-      if ((h.rarity ?? 0) < opts.minRarity) continue;
-      if (details[h.id] || failedDetailIds.has(h.id) || queuedIds.has(h.id)) continue;
-      queuedIds.add(h.id);
-      queue.push(h);
-    }
-    if (queue.length === 0) return true;
-    queue.sort((a, b) => a.cy - b.cy || a.cx - b.cx);
+  const writeCp = (): void => writeStatsCheckpoint(ctx, { version: 2, modes: statCp.modes, entries: statEntries });
 
-    let needVerify = false;
-    while (queue.length > 0 && !ctx.cancelled()) {
-      let target = queue[0];
-      if (needVerify) {
-        if (!refreshOk(ctx) || !smallIconsVisible(ctx) || filterModalOpen(ctx)) {
-          ctx.log("error", "详情返回后不在灵基一览列表，停详情段");
-          writeCheckpoint(ctx, details);
-          detailAborted = true;
-          return false;
-        }
-        if (!verifyCell(ctx, target.id, target.cx, target.cy)) {
-          ctx.log("warn", "单格锚点核对未匹配(" + target.id + ")，重扫当页视口刷新坐标");
-          const rescan = settledScan(ctx, "servants", LIST_REGION);
-          if (!rescan.found) {
-            detailAborted = true;
-            return false;
-          }
-          const refreshed: PageHitInfo[] = [];
-          const seen = new Set<string>();
-          for (const h of rescan.hits) {
-            if ((h.rarity ?? 0) < opts.minRarity) continue;
-            if (details[h.id] || failedDetailIds.has(h.id) || seen.has(h.id)) continue;
-            seen.add(h.id);
-            refreshed.push(h);
-          }
-          refreshed.sort((a, b) => a.cy - b.cy || a.cx - b.cx);
-          queue = refreshed;
-          needVerify = false;
-          if (queue.length === 0) break;
-          target = queue[0];
-        }
-      }
-
-      const tap = (): void => {
-        ctx.tapRoi({ x: target.cx, y: target.cy, w: 1, h: 1 });
-      };
-      let cap = captureServantDetail(ctx, target.id, tap);
-      if (cap && cap.closed && !detailRecordValid(cap.record)) {
-        ctx.log("warn", "详情字段不完整（" + target.id + " Lv" + cap.record.level + " NP" + cap.record.np_level + "），重开补扫一次");
-        cap = captureServantDetail(ctx, target.id, tap);
-      }
-      if (cap && !cap.closed) {
-        if (!details[target.id]) details[target.id] = cap.record;
-        writeCheckpoint(ctx, details);
-        detailAborted = true;
-        return false;
-      }
-      if (cap) {
-        details[target.id] = cap.record;
-        doneSinceCheckpoint++;
-        if (doneSinceCheckpoint >= 10) {
-          doneSinceCheckpoint = 0;
-          writeCheckpoint(ctx, details);
-          try {
-            ctx.checkpoint({ phase: "detail", done: Object.keys(details).length });
-          } catch (e) {
-            // 写文件检查点已保底
-          }
-        }
-      } else {
-        failedDetailIds.add(target.id);
-        ctx.log("warn", "详情读取失败，标记不完整: " + target.id);
-      }
-      queue.shift();
-      needVerify = true;
+  // 单趟排序扫描：切换排序 → 回顶 → 列表逐页身份+角标直读（失败 fail-closed 记入缺失）。
+  const runStatPass = (mode: StatMode, counter: InstanceCounter, label: string): { complete: boolean; pages: number; firstPageHits: number; failed: boolean } => {
+    const sw = switchSortMode(ctx, mode);
+    if (!sw.ok) {
+      ctx.log("error", "[" + label + "] 切换排序 " + SORT_LABELS[mode] + " 失败: " + sw.reason);
+      notes.push(label + " 切换排序 " + SORT_LABELS[mode] + " 失败: " + sw.reason);
+      statAborted = true;
+      return { complete: false, pages: 0, firstPageHits: 0, failed: true };
     }
-    return true;
+    if (!ensureListTop(ctx)) {
+      ctx.log("error", "[" + label + "] 回顶失败");
+      notes.push(label + " 回顶失败");
+      statAborted = true;
+      return { complete: false, pages: 0, firstPageHits: 0, failed: true };
+    }
+    let passOk = 0;
+    let passFail = 0;
+    const r = scanListPages(ctx, {
+      kind: "servants",
+      labels: mode,
+      colX0: 83,
+      colPitch: 140,
+      counter,
+      guard: () => smallIconsVisible(ctx) && !filterModalOpen(ctx) && detectSortMode(ctx) === mode,
+      guardLabel: "小图标列表/" + SORT_LABELS[mode],
+      maxPages: opts.maxPages,
+      firstPageZeroOk: false,
+      region: LIST_REGION,
+      label,
+      onPageHits: (hits) => {
+        for (const h of hits) {
+          if (mergeLabeledHit(statEntries, h, mode)) passOk++;
+          else passFail++;
+        }
+        writeCp();
+        return true;
+      },
+    });
+    if (r.complete && !r.failed) statCp.modes[mode] = true;
+    if (r.failed) statAborted = true;
+    writeCp();
+    ctx.log(
+      "debug",
+      "[" + label + "] 趟完成: pages=" + r.pages + " hits=" + r.firstPageHits + " complete=" + r.complete + " failed=" + r.failed +
+        " 角标ok=" + passOk + " 角标失败=" + passFail,
+    );
+    return r;
   };
 
   try {
@@ -585,13 +553,13 @@ function runBagScan(ctx: FlowContext): void {
         notes.push("未能进入从者强化选择页，未读取所持栏位矩阵");
       }
 
-      // ---------- Phase 2: 灵基一览（前置筛选「种类=从者」+ 单趟原地详情） ----------
+      // ---------- Phase 2: 灵基一览（前置筛选「种类=从者」+ 三趟排序列表直读数值） ----------
       if (refreshOk(ctx) && stockSidebarVisible(ctx)) {
         ctx.log("error", "仍停留在从者强化选择页，拒绝误进灵基一览段");
         notes.push("仍停留在从者强化选择页，跳过灵基一览");
       } else if (!enterServantList(ctx) || stockSidebarVisible(ctx) || archiveTitleVisible(ctx)) {
         ctx.log("error", "未能进入灵基一览小图标页，所持段跳过");
-        notes.push("未能进入灵基一览，所持从者/礼装/详情未扫");
+        notes.push("未能进入灵基一览，所持从者/礼装/数值未扫");
       } else {
         if (refreshOk(ctx)) {
           heldServantsTab = readTabCount(ctx, INV_TAB_COUNT_ROIS.servant);
@@ -610,37 +578,141 @@ function runBagScan(ctx: FlowContext): void {
           ctx.log("error", "所持从者页回顶失败");
           notes.push("所持从者页回顶失败");
         } else {
-          const r = scanListPages(ctx, {
-            kind: "servants",
-            colX0: 83,
-            colPitch: 140,
-            counter: heldCounter,
-            guard: () => smallIconsVisible(ctx) && !filterModalOpen(ctx),
-            guardLabel: "小图标列表",
-            maxPages: opts.maxPages,
-            firstPageZeroOk: false,
-            region: LIST_REGION,
-            label: "[盘点·所持从者]",
-            onPageHits: opts.includeDetail ? capturePageDetails : undefined,
-          });
           const expectedServ = heldStock?.heldServantsTotal ?? null;
-          const copiesOk = expectedServ === null || heldCounter.total === expectedServ;
-          if (!copiesOk) {
-            ctx.log("warn", "校验差异：所持从者实扫副本=" + heldCounter.total + " vs 持有从者=" + expectedServ + "（差 " + (expectedServ - heldCounter.total) + "）");
-            notes.push(
-              "所持从者副本校验差异：实扫 " + heldCounter.total + " vs 持有从者 " + expectedServ +
-                "（差异可能含图鉴缺头像模板的新从者，保持 fail-closed 不猜 ID）",
-            );
-          }
-          sections.held_servants = r.complete && copiesOk;
-          if (opts.includeDetail) {
-            sections.detail = !detailAborted && failedDetailIds.size === 0 && r.complete;
-            if (!detailAborted) writeCheckpoint(ctx, details);
-            ctx.log("info", "详情原地扫描完成: 已读=" + Object.keys(details).length + " 失败=" + failedDetailIds.size + " 完整=" + sections.detail);
+          let copiesOk = true;
+          if (!opts.readServantStats) {
+            const r = scanListPages(ctx, {
+              kind: "servants",
+              colX0: 83,
+              colPitch: 140,
+              counter: heldCounter,
+              guard: () => smallIconsVisible(ctx) && !filterModalOpen(ctx),
+              guardLabel: "小图标列表",
+              maxPages: opts.maxPages,
+              firstPageZeroOk: false,
+              region: LIST_REGION,
+              label: "[盘点·所持从者]",
+            });
+            copiesOk = expectedServ === null || heldCounter.total === expectedServ;
+            if (!copiesOk) {
+              ctx.log("warn", "校验差异：所持从者实扫副本=" + heldCounter.total + " vs 持有从者=" + expectedServ + "（差 " + ((expectedServ ?? 0) - heldCounter.total) + "）");
+              notes.push(
+                "所持从者副本校验差异：实扫 " + heldCounter.total + " vs 持有从者 " + expectedServ +
+                  "（差异可能含图鉴缺头像模板的新从者，保持 fail-closed 不猜 ID）",
+              );
+            }
+            sections.held_servants = r.complete && copiesOk;
+            notes.push("read_servant_stats=false，未读从者数值");
+            ctx.log("info", "所持从者扫描完成: 页=" + r.pages + " 种类=" + heldCounter.countsById().size + " 副本=" + heldCounter.total + " 完整=" + sections.held_servants);
           } else {
-            notes.push("include_detail=false，未读从者详情");
+            const initialSort = detectSortMode(ctx);
+            if (!initialSort) notes.push("未识别到初始排序按钮（切换排序时复核）");
+            const rLevel = runStatPass("level", heldCounter, "[盘点·所持从者·等级]");
+            statsPassesRun++;
+            copiesOk = expectedServ === null || heldCounter.total === expectedServ;
+            if (!copiesOk) {
+              ctx.log("warn", "校验差异：所持从者实扫副本=" + heldCounter.total + " vs 持有从者=" + expectedServ + "（差 " + ((expectedServ ?? 0) - heldCounter.total) + "）");
+              notes.push(
+                "所持从者副本校验差异：实扫 " + heldCounter.total + " vs 持有从者 " + expectedServ +
+                  "（差异可能含图鉴缺头像模板的新从者，保持 fail-closed 不猜 ID）",
+              );
+            }
+            sections.held_servants = rLevel.complete && !rLevel.failed && copiesOk;
+            let passesOk = rLevel.complete && !rLevel.failed;
+            const currentIds = new Set(heldCounter.countsById().keys());
+            const syncEntryMeta = (): void => {
+              const counts = heldCounter.countsById();
+              const firstHits = heldCounter.firstHitById();
+              for (const [id, c] of counts) {
+                let e = statEntries[id];
+                const fh = firstHits.get(id);
+                if (!e) {
+                  e = {
+                    id,
+                    collection_no: fh?.collectionNo ?? 0,
+                    name: fh?.name ?? "",
+                    class: fh?.className ?? "",
+                    rarity: fh?.rarity ?? 0,
+                    copies: c,
+                    score: fh?.score ?? 0,
+                    template: fh?.template ?? "",
+                  };
+                  statEntries[id] = e;
+                } else {
+                  e.copies = c;
+                  if (fh) {
+                    e.collection_no = fh.collectionNo ?? e.collection_no;
+                    e.name = fh.name ?? e.name;
+                    e.class = fh.className ?? e.class;
+                    e.rarity = fh.rarity ?? e.rarity;
+                    e.score = fh.score ?? e.score;
+                    e.template = fh.template ?? e.template;
+                  }
+                }
+              }
+            };
+            syncEntryMeta();
+            for (const mode of ["bond", "np"] as const) {
+              if (!passesOk) break;
+              const haveAll = currentIds.size > 0 && Array.from(currentIds).every((id) => hasModeValue(statEntries[id], mode));
+              if (opts.resume && statCp.modes[mode] && haveAll) {
+                statsSkippedPasses.push(mode);
+                ctx.log("info", "[盘点·所持从者·" + SORT_LABELS[mode] + "] 检查点已覆盖全部当前从者，跳过该排序趟");
+                continue;
+              }
+              const passCounter = new InstanceCounter("held_servants_" + mode);
+              const rMode = runStatPass(mode, passCounter, "[盘点·所持从者·" + SORT_LABELS[mode] + "]");
+              statsPassesRun++;
+              if (!rMode.complete || rMode.failed) {
+                passesOk = false;
+                notes.push("所持从者 " + SORT_LABELS[mode] + " 排序趟未完成/失败");
+                break;
+              }
+              const passIds = new Set(passCounter.countsById().keys());
+              let sameSet = passIds.size === currentIds.size;
+              if (sameSet) {
+                for (const id of currentIds) {
+                  if (!passIds.has(id)) {
+                    sameSet = false;
+                    break;
+                  }
+                }
+              }
+              if (!sameSet || passCounter.total !== heldCounter.total) {
+                statsConsistent = false;
+                const msg = "所持从者 " + SORT_LABELS[mode] + " 趟与等级趟不一致: 副本 " + passCounter.total + " vs " + heldCounter.total + " 种类 " + passIds.size + " vs " + currentIds.size;
+                ctx.log("warn", msg);
+                notes.push(msg);
+              }
+              syncEntryMeta();
+              writeCp();
+            }
+            syncEntryMeta();
+            const requiredIds: string[] = [];
+            for (const id of currentIds) {
+              const e = statEntries[id];
+              if (e && e.rarity >= opts.minRarity) requiredIds.push(id);
+            }
+            failedStatsIds = requiredIds.filter((id) => !entryComplete(statEntries[id]));
+            if (initialSort) {
+              const restore = switchSortMode(ctx, initialSort);
+              if (!restore.ok) {
+                ctx.log("warn", "恢复初始排序 " + SORT_LABELS[initialSort] + " 失败: " + restore.reason);
+                notes.push("恢复初始排序失败: " + restore.reason);
+              }
+            }
+            const allModesDone = STAT_MODES.every((m) => statCp.modes[m]);
+            sections.detail = !statAborted && passesOk && statsConsistent && rLevel.complete && !rLevel.failed && allModesDone && failedStatsIds.length === 0;
+            if (failedStatsIds.length > 0) notes.push("列表直读数值缺失 " + failedStatsIds.length + " 名（见 detail_failures）");
+            ctx.log(
+              "info",
+              "所持从者数值直读完成: 页(等级)=" + rLevel.pages + " 种类=" + heldCounter.countsById().size + " 副本=" + heldCounter.total +
+                " 完成排序=" + STAT_MODES.filter((m) => statCp.modes[m]).join(",") +
+                " 跳过=" + (statsSkippedPasses.join(",") || "无") + " 趟数=" + statsPassesRun +
+                " 缺失=" + failedStatsIds.length + " 一致=" + statsConsistent + " 完整=" + sections.detail,
+            );
+            writeCp();
           }
-          ctx.log("info", "所持从者扫描完成: 页=" + r.pages + " 种类=" + heldCounter.countsById().size + " 副本=" + heldCounter.total + " 完整=" + sections.held_servants);
         }
 
         // ---------- Phase 3: 灵基一览礼装（排除「经验值礼装」） ----------
@@ -866,33 +938,15 @@ function runBagScan(ctx: FlowContext): void {
     notes.push("所持总数校验未过: 持有从者(" + heldServantsExpected + ")+种火(" + heldEmbersTotal + ")+ATK芙芙(" + heldAtkFouTotal + ")+HP芙芙(" + heldHpFouTotal + ")=" + heldSum + " vs 灵基一览=" + heldServantsTab.count);
   }
 
-  const buildServants = (counter: InstanceCounter, withDetail: boolean) => {
+  const buildServants = (counter: InstanceCounter, withStats: boolean) => {
     const counts = counter.countsById();
     const first = counter.firstHitById();
-    if (withDetail) {
-      let unionAdded = 0;
-      for (const id of Object.keys(details)) {
-        if (!first.has(id)) {
-          unionAdded++;
-          let nm = "";
-          let cls = "";
-          let rar = 0;
-          try {
-            const info = ctx.callNative("fgo.servant-info", JSON.stringify({ servant_id: id })) as { name?: string; class?: string; rarity?: number };
-            nm = typeof info?.name === "string" ? info.name : "";
-            cls = typeof info?.class === "string" ? info.class : "";
-            rar = typeof info?.rarity === "number" ? info.rarity : 0;
-          } catch (e) {
-            // 图鉴元数据缺省不影响详情
-          }
-          first.set(id, { id, name: nm, className: cls, rarity: rar, collectionNo: 0, score: 0, template: "", cx: 0, cy: 0, col: 0, row: 0 });
-        }
-      }
-      if (unionAdded > 0) notes.push("检查点并集补回 " + unionAdded + " 名本轮未扫到实例的从者（copies=0）");
-    }
     const arr = Array.from(first.values()).sort((a, b) => (a.collectionNo ?? 0) - (b.collectionNo ?? 0) || (a.id < b.id ? -1 : 1));
     return arr.map((h) => {
-      const d: ServantDetailRecord | undefined = withDetail ? details[h.id] : undefined;
+      const e: ServantStatEntry | undefined = withStats ? statEntries[h.id] : undefined;
+      // detail_read 反映该从者三项数值是否实际读全；min_rarity 只控制是否计入缺失失败项。
+      // 未读全时保留已知的单项数值（np_level 未读出为 null），供审计与 fail-closed 策略使用。
+      const ok = withStats && entryComplete(e);
       return {
         id: h.id,
         collection_no: h.collectionNo ?? 0,
@@ -900,14 +954,11 @@ function runBagScan(ctx: FlowContext): void {
         class: h.className ?? "",
         rarity: h.rarity ?? 0,
         copies: counts.get(h.id) ?? 0,
-        level: d ? d.level : 0,
-        level_cap: d ? d.level_cap : 0,
-        np_level: d ? d.np_level : null,
-        skills: d ? d.skills : [0, 0, 0],
-        skills_locked: d ? d.skills_locked : [false, false, false],
-        append_skills: d ? d.append_skills : [0, 0, 0, 0, 0],
-        bond_level: d ? d.bond_level : 0,
-        detail_read: !!d,
+        level: e?.level ?? 0,
+        level_cap: e?.level_cap ?? 0,
+        np_level: e?.np_level ?? null,
+        bond_level: e?.bond_level ?? 0,
+        detail_read: ok,
         matched_template: h.template ?? "",
         match_score: h.score ?? 0,
       };
@@ -958,7 +1009,7 @@ function runBagScan(ctx: FlowContext): void {
       archive_fou_exact: archiveFouExact,
       archive_equip_exp_total: archiveEquipExpTotal,
     },
-    held_servants: buildServants(heldCounter, true),
+    held_servants: buildServants(heldCounter, opts.readServantStats),
     held_equips: buildEquips(heldEquipCounter),
     archive_servants: buildServants(archiveCounter, false),
     archive_equips: buildEquips(archiveEquipCounter),
@@ -967,7 +1018,7 @@ function runBagScan(ctx: FlowContext): void {
     held_embers_total: heldEmbersTotal,
     held_fou_total: heldFouTotal,
     items: [] as unknown[],
-    detail_failures: Array.from(failedDetailIds),
+    detail_failures: failedStatsIds,
     notes,
     totals: {
       held_servants_tab: heldServantsTab?.count ?? null,
@@ -1000,9 +1051,9 @@ function runBagScan(ctx: FlowContext): void {
   } catch (e) {
     ctx.log("error", "审计文件写入失败: " + String(e));
   }
-  if (opts.includeDetail && Object.keys(details).length > 0 && sections.detail && sections.held_servants) {
+  if (opts.readServantStats && sections.detail && sections.held_servants) {
     try {
-      ctx.writeData(CHECKPOINT_FILE, JSON.stringify({ version: 1, details: {} }));
+      writeStatsCheckpoint(ctx, emptyStatCheckpoint());
     } catch (e) {
       // 检查点清理失败不影响审计
     }
@@ -1027,7 +1078,7 @@ function runBagScan(ctx: FlowContext): void {
       ctx.tapHit(closeHit);
       ctx.sleep(800);
     }
-    returnToMain(ctx, { maxSteps: 6, stepSleepMs: 900, refresh: refreshOk });
+    returnToMain(ctx, { maxSteps: 6, stepSleepMs: 900, refresh: () => refreshOk(ctx) });
   } catch (e) {
     // 回主界面失败不影响审计结论
   }

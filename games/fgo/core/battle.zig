@@ -24,8 +24,8 @@ pub const TurnHook = struct {
 };
 
 pub const Options = struct {
-    /// 单场回合上限（源统一默认 40）：超过即停并报告（fail-closed）。
-    max_turns: i64 = 40,
+    /// 单场回合上限（默认 0 = 不限制；>0 时超过即停并报告）。
+    max_turns: i64 = 0,
     poll_ms: u64 = 65,
     profile: BattleProfile = .fast,
     skip_story: bool = true,
@@ -142,8 +142,8 @@ fn applyTurnHookDecision(self: *Battle, ctx: *context.Context, raw: []const u8) 
                 return .failed;
             }
         } else if (std.mem.eql(u8, key, "max_turns")) {
-            if (val != .integer or val.integer < 1 or val.integer > 100_000) {
-                ctx.log("error", "流程 onTurn.max_turns 必须是 1..100000 的整数，停止战斗");
+            if (val != .integer or val.integer < 0 or val.integer > 100_000) {
+                ctx.log("error", "流程 onTurn.max_turns 必须是 0..100000 的整数（0=不限制），停止战斗");
                 return .failed;
             }
             self.opts.max_turns = val.integer;
@@ -276,7 +276,7 @@ pub const Battle = struct {
                 unknown_ticks = 0;
                 story_blocked_tries = 0;
                 result.turns += 1;
-                if (result.turns > self.opts.max_turns) {
+                if (self.opts.max_turns > 0 and result.turns > self.opts.max_turns) {
                     ctx.logf("error", "超过单场回合上限 {d}，停机", .{self.opts.max_turns});
                     result.exceeded = true;
                     result.won = false;

@@ -2,7 +2,7 @@
 // 所有操作提示统一走 Toast；编辑先存草稿，点击「保存编队」后生效。
 
 import { computed, createMotion, effect, Scroll, signal, Text, View, windowSize } from "nsh";
-import { Button, Input } from "nsh/base";
+import { Button, Dialog, Input } from "nsh/base";
 import {
   catalogImageUrl,
   fetchEquipCatalog,
@@ -14,7 +14,13 @@ import {
   saveFormations,
   startFormationImport,
 } from "../api";
-import { appendLog, backendBaseUrl, backendToken } from "../store";
+import {
+  appendLog,
+  backendBaseUrl,
+  backendToken,
+  sidebarCollapsed,
+  sidebarWidth,
+} from "../store";
 import { pushToast } from "../toast";
 import type {
   EquipCatalogItem,
@@ -53,6 +59,7 @@ export function FormationPage() {
   const loadError = signal("");
   const saving = signal(false);
   const importing = signal(false);
+  const importConfirmOpen = signal(false);
   const importStage = signal("");
   const version = signal(1);
   const formations = signal<Formation[]>(defaultFormations());
@@ -74,7 +81,13 @@ export function FormationPage() {
 
   const busy = () => saving() || importing();
   const dirty = () => JSON.stringify(formations()) !== baseline();
-  const sixUp = () => (windowSize().width || 740) >= 960;
+  const contentWidth = () => {
+    const w = windowSize().width || 740;
+    const compact = w < 660;
+    const sb = !compact && !sidebarCollapsed() ? sidebarWidth() + 6 : 0;
+    return w - sb;
+  };
+  const sixUp = () => contentWidth() >= 660;
   const inventoryReady = () => {
     const inv = inventory();
     return Boolean(inv && inv.servants_ready && inv.equips_ready);
@@ -290,28 +303,14 @@ export function FormationPage() {
     );
   }
 
-  function pickServant(id: string): void {
+  function applyPickerSlot(servantId: string, equipId: string): void {
     const t = pickerTarget();
     if (!t) return;
-    mutateSlot(t.index, (s) => ({ ...s, servant_id: id }));
-  }
-
-  function pickEquip(id: string): void {
-    const t = pickerTarget();
-    if (!t) return;
-    mutateSlot(t.index, (s) => ({ ...s, equip_id: id }));
-  }
-
-  function clearEquip(): void {
-    const t = pickerTarget();
-    if (!t) return;
-    mutateSlot(t.index, (s) => ({ ...s, equip_id: "" }));
-  }
-
-  function clearSlot(): void {
-    const t = pickerTarget();
-    if (!t) return;
-    mutateSlot(t.index, (s) => ({ servant_id: "", equip_id: "", support: s.support }));
+    mutateSlot(t.index, (s) => ({
+      ...s,
+      servant_id: servantId,
+      equip_id: equipId,
+    }));
   }
 
   function setSupportSlot(): void {
@@ -473,6 +472,8 @@ export function FormationPage() {
       servantOf={(id) => servantMap().get(id)}
       equipOf={(id) => equipMap().get(id)}
       inventoryReady={() => inventoryReady()}
+      compact={() => true}
+      layout={() => (sixUp() ? "vertical" : "horizontal")}
     />
   );
 
@@ -583,7 +584,9 @@ export function FormationPage() {
                 size="xs"
                 variant="secondary"
                 disabled={busy() || loading()}
-                onPress={() => void importFromGame()}
+                onPress={() => {
+                  if (!busy() && !loading()) importConfirmOpen.set(true);
+                }}
               />
             </View>
           </View>
@@ -643,7 +646,7 @@ export function FormationPage() {
         <Scroll
           scrollbar={false}
           class="flex-1"
-          contentClass="px-4 py-3 gap-3"
+          contentClass={`${sixUp() ? "px-4 py-3 gap-3" : "px-3.5 py-2 gap-1.5"}`}
         >
           <If when={Boolean(loadError())}>
             <View class="px-3 py-2 rounded-[8px] bg-[#FDE8E8]/90 dark:bg-[#3F1919] border border-[#FCA5A5]/45 flex-row items-center justify-between gap-2">
@@ -681,32 +684,30 @@ export function FormationPage() {
           <If
             when={sixUp()}
             else={
-              <View class="gap-3">
-                <View class="gap-1.5">
-                  <View class="flex-row items-center justify-between px-0.5">
-                    <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
-                      前排（第一 ~ 第三）
-                    </Text>
-                    <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
-                      {selectedSlot() === SMART_SLOT
-                        ? "只读预览"
-                        : "点击卡位编辑 · 保存后生效"}
-                    </Text>
-                  </View>
-                  <View class="flex-row items-stretch gap-2">
+              <View class="flex-row items-stretch gap-2">
+                <View class="flex-1 min-w-0 gap-1.5">
+                  <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground px-0.5">
+                    前排（第一 ~ 第三）
+                  </Text>
+                  <View class="gap-1.5">
                     <Each of={FRONT_INDICES} key={(i) => String(i)}>
                       {(i) => renderSlot(i())}
                     </Each>
                   </View>
                 </View>
 
-                <View class="gap-1.5">
+                <View class="w-[1px] mt-5 mb-1 bg-black/[0.08] dark:bg-white/[0.1]" />
+
+                <View class="flex-1 min-w-0 gap-1.5">
                   <View class="flex-row items-center justify-between px-0.5">
                     <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
                       后排（第四 ~ 第六）
                     </Text>
+                    <Text class="text-[11px] leading-[16px] text-muted-foreground/80">
+                      {selectedSlot() === SMART_SLOT ? "只读预览" : "点击编辑"}
+                    </Text>
                   </View>
-                  <View class="flex-row items-stretch gap-2">
+                  <View class="gap-1.5">
                     <Each of={BACK_INDICES} key={(i) => String(i)}>
                       {(i) => renderSlot(i())}
                     </Each>
@@ -716,8 +717,8 @@ export function FormationPage() {
             }
           >
             <View class="gap-1.5">
-              <View class="flex-row items-center justify-between px-0.5">
-                <View class="flex-row items-center gap-2">
+              <View class="flex-row items-center justify-between gap-2 px-0.5">
+                <View class="flex-row items-center gap-1.5 shrink-0">
                   <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
                     前排（第一 ~ 第三）
                   </Text>
@@ -726,13 +727,11 @@ export function FormationPage() {
                     后排（第四 ~ 第六）
                   </Text>
                 </View>
-                <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground">
-                  {selectedSlot() === SMART_SLOT
-                    ? "只读预览"
-                    : "点击卡位编辑 · 保存后生效"}
+                <Text class="text-[12px] leading-[16px] font-normal text-muted-foreground shrink-0">
+                  {selectedSlot() === SMART_SLOT ? "只读预览" : "点击卡位编辑"}
                 </Text>
               </View>
-              <View class="flex-row items-stretch gap-2">
+              <View class="flex-row items-stretch gap-1.5">
                 <Each of={FRONT_INDICES} key={(i) => String(i)}>
                   {(i) => renderSlot(i())}
                 </Each>
@@ -747,7 +746,7 @@ export function FormationPage() {
           <If when={selectedSlot() !== SMART_SLOT}>
             <View
               testID="formation-mystic-code-bar"
-              class="px-3 py-2 rounded-[8px] border border-black/[0.06] dark:border-white/[0.08] bg-white/65 dark:bg-white/[0.04] flex-row items-center justify-between gap-2.5"
+              class={`px-3 ${sixUp() ? "py-2" : "py-1.5"} rounded-[8px] border border-black/[0.06] dark:border-white/[0.08] bg-white/65 dark:bg-white/[0.04] flex-row items-center justify-between gap-2.5`}
             >
               <View class="flex-row items-center gap-2.5 min-w-0 flex-1">
                 <View class="w-[34px] h-[34px] rounded-[6px] overflow-hidden border border-black/[0.08] dark:border-white/[0.1] shrink-0 bg-black/[0.04] items-center justify-center">
@@ -886,11 +885,8 @@ export function FormationPage() {
           if (t) pickerTarget.set({ index: t.index, mode: m });
         }}
         onReloadCatalog={() => void loadCatalogs()}
-        onPickServant={pickServant}
-        onPickEquip={pickEquip}
-        onClearEquip={clearEquip}
+        onApplySlot={applyPickerSlot}
         onSetSupport={setSupportSlot}
-        onClearSlot={clearSlot}
         onClose={() => pickerTarget.set(null)}
       />
 
@@ -920,6 +916,63 @@ export function FormationPage() {
         onSelect={setMysticCode}
         onClose={() => mcPickerOpen.set(false)}
       />
+
+      <Dialog
+        testID="formation-import-confirm-dialog"
+        open={importConfirmOpen()}
+        role="alertdialog"
+        animation="fade"
+        accessibilityLabel="确认从游戏读取编队"
+        accessibilityDescription="读取完成后将覆盖本地当前的全部编队配置（第 1–10 栏）。"
+        onOpenChange={(e) => importConfirmOpen.set(e.open)}
+        backdropClass="bg-black/25 transition-opacity duration-150 ease-out"
+        class="m-auto max-w-[92%] w-[400px] bg-card border border-border rounded-[10px] shadow-xl overflow-hidden"
+      >
+        <View class="p-4 gap-3">
+          <View class="gap-1.5">
+            <Text class="text-[16px] leading-[22px] font-semibold text-foreground">
+              确认从游戏读取编队？
+            </Text>
+            <Text class="text-[14px] leading-[20px] text-muted-foreground">
+              将依次读取游戏内第 1–10 栏编队（含从者、礼装、助战位与御主礼装）。读取完成后会覆盖当前的全部编队配置，且无法撤销。
+            </Text>
+          </View>
+
+          <If when={dirty()}>
+            <View class="px-3 py-2 rounded-[7px] bg-[#FEF3C7] dark:bg-[#3A2B12] border border-[#D97706]/30 dark:border-[#F59E0B]/35">
+              <Text class="text-[12px] leading-[16px] text-[#92400E] dark:text-[#FCD34D]">
+                检测到当前有未保存的本地修改，继续读取后这些修改也会被覆盖。
+              </Text>
+            </View>
+          </If>
+
+          <View class="flex-row items-center justify-end gap-2 pt-1">
+            <Button
+              testID="formation-import-cancel-btn"
+              accessibilityLabel="取消读取"
+              onPress={() => importConfirmOpen.set(false)}
+              class="h-[32px] px-3.5 rounded-[6px] border border-border bg-white hover:bg-[#F7F9FC] active:bg-[#EFF2F6] dark:bg-white/[0.06] dark:hover:bg-white/[0.1] items-center justify-center transition-colors duration-150"
+            >
+              <Text class="text-[14px] leading-[20px] font-normal text-foreground">
+                取消
+              </Text>
+            </Button>
+            <Button
+              testID="formation-import-confirm-btn"
+              accessibilityLabel="确认读取并覆盖"
+              onPress={() => {
+                importConfirmOpen.set(false);
+                void importFromGame();
+              }}
+              class="h-[32px] px-3.5 rounded-[6px] bg-destructive hover:bg-destructive/90 active:opacity-90 items-center justify-center transition-all duration-150"
+            >
+              <Text class="text-[14px] leading-[20px] font-semibold text-white">
+                确认读取并覆盖
+              </Text>
+            </Button>
+          </View>
+        </View>
+      </Dialog>
     </View>
   );
 }
