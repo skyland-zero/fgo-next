@@ -11,7 +11,7 @@ import {
 } from "./nav_data";
 import { dismissSafePopups } from "./popup";
 import { QUEST_LIST_ROI, questRowBounds, selectTopmostVisibleQuest } from "./quest_list_select";
-import { isScrollbarAtBottom, scrollToTop } from "./scrollbar";
+import { getScrollbarThumbPos, isScrollbarAtBottom, jumpScrollbarToRatio, scrollToTop } from "./scrollbar";
 import { handleNetworkError, isMainInterface, returnToMain } from "./screen";
 import {
   ATLAS_KEY_TO_WAR_ID,
@@ -263,8 +263,84 @@ function tapEntranceConfirmed(ctx: FlowContext, templateName: string, initialHit
   return findEntranceOnScreen(ctx, templateName) === null;
 }
 
+const TERMINAL_SCROLL_CACHE_FILE = "terminal_scrollbar_cache.json";
+
+/**
+ * 终端（及主线记录 1 内部）入口的通用默认滚动条归一化位置（0..1，按全通关/第2部终章前国服实机扫屏居中值录制）。
+ * - 运行时 `terminal_scrollbar_cache.json` 优先级更高，进度不同导致未命中时会自动回顶扫描并覆写本地缓存。
+ * - 无模板的卡片（仅供后续补模参考）：终章≈0.132、终章_序≈0.15、奏章Ⅳ≈0.27、奏章Ⅲ≈0.30、奏章Ⅱ≈0.34、奏章Ⅰ≈0.37、序/2018≈0.72。
+ */
+export const DEFAULT_TERMINAL_SCROLL_RATIOS: Readonly<Record<string, number>> = {
+  "map/entrance/0": 0.205, // 迦勒底之门
+  "chaldea_gate/主界面页签-迦勒底之门": 0.2035, // 迦勒底之门（页签模板）
+  "grand/entry": 0.2328, // 冠位戴冠战
+  "map/entrance/5": 0.4088, // Ordeal Call（白纸化地球）
+  "map/entrance/3-7": 0.4414, // Lostbelt No.7 纳维·米克特兰
+  "map/entrance/3-6": 0.476, // Lostbelt No.6 阿瓦隆·勒·菲
+  "map/entrance/3-5": 0.5106, // Lostbelt No.5 奥林波斯
+  "map/entrance/3-4": 0.5452, // Lostbelt No.5 亚特兰蒂斯
+  "map/entrance/3-3": 0.5792, // Lostbelt No.4 由伽·刹多罗
+  "map/entrance/3-2": 0.614, // Lostbelt No.3 SIN
+  "map/entrance/3-1": 0.6484, // Lostbelt No.2 诸神黄昏
+  "map/entrance/3-0": 0.683, // Lostbelt No.1 阿纳斯塔西娅
+  "map/entrance/2": 0.7539, // 主线记录 1.5
+  "map/entrance/1": 0.7878, // 主线记录 1
+  "map/entrance/4": 0.8214, // 主线物语
+  // 子列表（主线记录 1 内部，非终端首页）：全通关时冬木位于底部附近。
+  "map/entrance/1-0": 0.6904, // 特异点F 冬木
+};
+
+interface ScrollCacheEntry {
+  ratio: number;
+  hitY: number;
+  updatedAt: number;
+}
+
+interface ScrollCacheStore {
+  version: number;
+  entries: Record<string, ScrollCacheEntry>;
+}
+
+function readScrollCache(ctx: FlowContext): ScrollCacheStore {
+  try {
+    const raw = ctx.readData(TERMINAL_SCROLL_CACHE_FILE);
+    if (!raw) return { version: 1, entries: {} };
+    const parsed = JSON.parse(raw) as Partial<ScrollCacheStore>;
+    if (!parsed || typeof parsed !== "object" || !parsed.entries || typeof parsed.entries !== "object") {
+      return { version: 1, entries: {} };
+    }
+    return { version: 1, entries: { ...parsed.entries } };
+  } catch {
+    return { version: 1, entries: {} };
+  }
+}
+
+function saveScrollCacheEntry(ctx: FlowContext, templateName: string, hit: Hit): void {
+  const pos = getScrollbarThumbPos(ctx);
+  if (!pos || !Number.isFinite(pos.ratio)) return;
+  const store = readScrollCache(ctx);
+  const prev = store.entries[templateName];
+  const centerDist = Math.abs(hit.y - 360);
+  const prevDist = prev && Number.isFinite(prev.hitY) ? Math.abs(prev.hitY - 360) : Number.POSITIVE_INFINITY;
+  const shifted = prev ? Math.abs(pos.ratio - prev.ratio) > 0.08 : true;
+  // 仅当首次记录、位置明显位移（列表变化）、或本次入口更接近屏幕中央时覆盖缓存。
+  if (!prev || shifted || centerDist < prevDist - 12) {
+    store.entries[templateName] = {
+      ratio: Number(pos.ratio.toFixed(4)),
+      hitY: Math.round(hit.y),
+      updatedAt: Date.now(),
+    };
+    try {
+      ctx.writeData(TERMINAL_SCROLL_CACHE_FILE, JSON.stringify(store));
+      ctx.log("info", `map_nav: 记录入口 ${templateName} 滚动条位置 ratio=${pos.ratio.toFixed(3)} (hitY=${Math.round(hit.y)})`);
+    } catch {
+      // 未声明 data 权限的调用方静默跳过缓存写入，不影响正常导航。
+    }
+  }
+}
+
 function tryTapChapter(ctx: FlowContext, templateName: string, maxScrolls: number): "tapped" | "missing" | "cancelled" {
-  // 先等展开动画落定并在当前可视屏检索（命中免滚动），未命中再用右侧滚动条回顶后逐屏下滑。
+  // 先等展开动画落定并在当前可视屏检索（命中免滚动）。
   waitChapterAreaSettled(ctx, 200);
   const pollEnd = Date.now() + 1000;
   while (!ctx.cancelled()) {
@@ -272,12 +348,36 @@ function tryTapChapter(ctx: FlowContext, templateName: string, maxScrolls: numbe
     if (handleNetworkError(ctx)) continue;
     const immediate = findEntranceOnScreen(ctx, templateName);
     if (immediate) {
+      saveScrollCacheEntry(ctx, templateName, immediate);
       if (tapEntranceConfirmed(ctx, templateName, immediate)) return "tapped";
       ctx.log("warn", `map_nav: 点击入口 ${templateName} 后未确认进入，继续重试`);
       return "missing";
     }
     if (Date.now() >= pollEnd) break;
     ctx.sleep(250);
+  }
+
+  // 优先用本地缓存滚动条位置，否则用内置通用默认位置；点击轨道直跳，未命中再回顶顺序扫描。
+  const cached = readScrollCache(ctx).entries[templateName];
+  const validCached =
+    cached && Number.isFinite(cached.ratio) && cached.ratio >= 0 && cached.ratio <= 1
+      ? cached.ratio
+      : undefined;
+  const targetRatio = validCached ?? DEFAULT_TERMINAL_SCROLL_RATIOS[templateName];
+  if (targetRatio !== undefined && Number.isFinite(targetRatio) && targetRatio >= 0 && targetRatio <= 1) {
+    const srcLabel = validCached !== undefined ? "缓存" : "默认";
+    ctx.log("info", `map_nav: 尝试跳转到 ${templateName} ${srcLabel}滚动条位置 ratio=${targetRatio.toFixed(3)}`);
+    if (jumpScrollbarToRatio(ctx, targetRatio, { swipeMs: 320, holdMs: 120, settleMs: 400 })) {
+      waitChapterAreaSettled(ctx, 200);
+      const jumped = findEntranceOnScreen(ctx, templateName);
+      if (jumped) {
+        saveScrollCacheEntry(ctx, templateName, jumped);
+        if (tapEntranceConfirmed(ctx, templateName, jumped)) return "tapped";
+        ctx.log("warn", `map_nav: 跳转后点击入口 ${templateName} 未确认进入，继续回顶扫描`);
+      } else {
+        ctx.log("info", `map_nav: ${srcLabel}位置未见 ${templateName}，回退回顶往下扫描`);
+      }
+    }
   }
 
   scrollToTop(ctx);
@@ -292,6 +392,7 @@ function tryTapChapter(ctx: FlowContext, templateName: string, maxScrolls: numbe
     }
     const hit = findEntranceOnScreen(ctx, templateName);
     if (hit) {
+      saveScrollCacheEntry(ctx, templateName, hit);
       if (tapEntranceConfirmed(ctx, templateName, hit)) return "tapped";
       ctx.log("warn", `map_nav: 点击入口 ${templateName} 后原入口仍在屏幕上`);
       return "missing";

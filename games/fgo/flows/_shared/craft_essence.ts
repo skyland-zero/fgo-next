@@ -269,7 +269,7 @@ export const CRAFT_ESSENCE_TMPL = {
 } as const;
 
 export const CRAFT_ESSENCE_ROI = {
-  full: { x: 0, y: 0, w: 1280, h: 720 } as Rect,
+  probe: { x: 80, y: 60, w: 1120, h: 600 } as Rect,
 } as const;
 
 export const CRAFT_ESSENCE_TH = {
@@ -303,7 +303,7 @@ export function runCraftEssence(ctx: FlowContext, opts: CraftEssenceOptions): Cr
   );
   let probeError = "";
   try {
-    ctx.match(CRAFT_ESSENCE_TMPL.entry, CRAFT_ESSENCE_TH.ui, CRAFT_ESSENCE_ROI.full);
+    ctx.match(CRAFT_ESSENCE_TMPL.entry, CRAFT_ESSENCE_TH.ui, CRAFT_ESSENCE_ROI.probe);
   } catch (e) {
     probeError = String(e);
   }

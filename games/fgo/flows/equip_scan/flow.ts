@@ -26,6 +26,7 @@ import { scrollToTop, isScrollbarAtTop, isScrollbarAtBottom, type ScrollOptions 
 //   4. 产物 equip_audit.json + equip_checklist.md，绝不强化/变还/解锁定。
 
 const FULL: Rect = { x: 0, y: 0, w: 1280, h: 720 };
+const DETAIL_ABILITY_ROI: Rect = { x: 470, y: 90, w: 250, h: 120 };
 const LIST_REGION: Rect = { x: 70, y: 165, w: 1160, h: 530 };
 const ARCHIVE_LIST_REGION: Rect = { x: 50, y: 160, w: 1000, h: 560 };
 const HELD_COLS = [83, 223, 362, 502, 642, 781, 921, 1061] as const;
@@ -822,7 +823,7 @@ function closeDetail(ctx: FlowContext, guard: () => boolean): boolean {
     }
     ctx.sleep(650);
     if (!refreshOk(ctx)) return false;
-    if (guard() && ctx.match("equip_ui/detail_ability", DETAIL_TH) === null) return true;
+    if (guard() && ctx.match("equip_ui/detail_ability", DETAIL_TH, DETAIL_ABILITY_ROI) === null) return true;
   }
   return false;
 }
@@ -849,7 +850,7 @@ function tryResolveUnknown(
     for (let i = 0; i < 4; i++) {
       ctx.sleep(260);
       if (!refreshOk(ctx)) return false;
-      if (ctx.match("equip_ui/detail_ability", DETAIL_TH) !== null) {
+      if (ctx.match("equip_ui/detail_ability", DETAIL_TH, DETAIL_ABILITY_ROI) !== null) {
         detailOpen = true;
         break;
       }

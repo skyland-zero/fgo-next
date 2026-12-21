@@ -582,7 +582,8 @@ var FORMATION_ROI = {
   cost: { x: 915, y: 671, w: 154, h: 43 },
   filterToggle: { x: 972, y: 122, w: 19, h: 10 },
   filterPanelTop: { x: 1135, y: 99, w: 1, h: 1 },
-  back: { x: 0, y: 0, w: 300, h: 140 }
+  back: { x: 0, y: 0, w: 300, h: 140 },
+  autoFormation: { x: 0, y: 400, w: 720, h: 320 }
 };
 var SERVANT_SLOTS = [
   { x: 41, y: 160, w: 187, h: 276 },
@@ -600,7 +601,6 @@ var EQUIP_SLOTS = [
   { x: 854, y: 436, w: 187, h: 120 },
   { x: 1055, y: 436, w: 188, h: 120 }
 ];
-var FULL = { x: 0, y: 0, w: 1280, h: 720 };
 var BTN_TH = 0.06;
 var FILTER_TH = 0.14;
 var SMART_SLOT = 10;
@@ -916,7 +916,7 @@ function useBuiltinAutoFormation(ctx) {
   }
   if (!onFormationEditPage(ctx))
     return false;
-  if (!tapHit(ctx, "formation/auto_formation", FULL, FILTER_TH)) {
+  if (!tapHit(ctx, "formation/auto_formation", FORMATION_ROI.autoFormation, FILTER_TH)) {
     abortEditSafely(ctx);
     return false;
   }

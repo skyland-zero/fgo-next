@@ -63,6 +63,63 @@ export function findScrollbarThumb(ctx: FlowContext, opts?: ScrollOptions, prefe
   return ctx.match(first, o.threshold, o.trackRoi) || ctx.match(second, o.threshold, o.trackRoi);
 }
 
+export interface ScrollbarThumbPos {
+  readonly x: number;
+  readonly centerY: number;
+  /** 归一化滚动条位置（0 = 轨道顶沿，1 = 轨道底沿）。 */
+  readonly ratio: number;
+}
+
+/**
+ * 读取当前右侧滚动条滑块中心与归一化位置（0..1）。
+ * 同时匹配上下尖端模板取几何中心；仅命中单尖端时退回该尖端中心。
+ */
+export function getScrollbarThumbPos(ctx: FlowContext, opts?: ScrollOptions): ScrollbarThumbPos | null {
+  const o = resolve(opts);
+  const top = ctx.match(FGO_SCROLLBAR_TOP_TEMPLATE, o.threshold, o.trackRoi);
+  const bottom = ctx.match(FGO_SCROLLBAR_BOTTOM_TEMPLATE, o.threshold, o.trackRoi);
+  if (!top && !bottom) return null;
+  const x = top ? top.x : bottom!.x;
+  const centerY =
+    top && bottom && bottom.y >= top.y
+      ? (top.y + bottom.y) / 2
+      : (top ? top.y : bottom!.y);
+  const trackTop = o.topTipRoi.y;
+  const trackBottom = o.bottomTipRoi.y + o.bottomTipRoi.h;
+  const span = Math.max(1, trackBottom - trackTop);
+  const ratio = Math.max(0, Math.min(1, (centerY - trackTop) / span));
+  return { x, centerY, ratio };
+}
+
+/**
+ * 拖动右侧滚动条滑块跳转到目标归一化位置（0..1）。
+ * 必须先识别到滑块获得实时轨道 X/Y 坐标（零写死坐标）；FGO Unity 点击轨道按整页步进容易过冲，
+ * 改用闭环拖动（最多 2 次修正触控死区误差）。
+ */
+export function jumpScrollbarToRatio(ctx: FlowContext, ratio: number, opts?: ScrollOptions): boolean {
+  const o = resolve(opts);
+  const trackTop = o.topTipRoi.y;
+  const trackBottom = o.bottomTipRoi.y + o.bottomTipRoi.h;
+  const clamped = Math.max(0, Math.min(1, ratio));
+  const rawY = trackTop + clamped * Math.max(1, trackBottom - trackTop);
+  const targetY = Math.round(Math.max(trackTop + 10, Math.min(trackBottom - 10, rawY)));
+  let moved = false;
+  for (let i = 0; i < 2; i++) {
+    if (ctx.cancelled()) throw new Error("flow cancelled");
+    ctx.refresh();
+    if (o.shouldContinue && !o.shouldContinue()) return false;
+    const cur = getScrollbarThumbPos(ctx, o);
+    if (!cur) return moved;
+    // 已在目标附近（<=28px）时免拖动。
+    if (Math.abs(cur.centerY - targetY) <= 28) return true;
+    ctx.swipe(cur.x / 1280, cur.centerY / 720, cur.x / 1280, targetY / 720, o.swipeMs, o.holdMs);
+    moved = true;
+    ctx.sleep(o.settleMs);
+  }
+  ctx.refresh();
+  return moved;
+}
+
 /**
  * 拖动 FGO 右侧滚动条回顶部：已在顶部时零滑动返回 "reached"；
  * 否则拖到 topTipRoi 顶沿（避免停在中心偏下留 8~11px 欠拖）并复核。

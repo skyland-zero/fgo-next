@@ -184,7 +184,7 @@ var BOND_CYCLE_TMPL = {
   servantConfirm: "bond_cycle/servant_confirm"
 };
 var BOND_CYCLE_ROI = {
-  full: { x: 0, y: 0, w: 1280, h: 720 },
+  probe: { x: 80, y: 60, w: 1120, h: 600 },
   attackBtn: { x: 1155, y: 635, w: 55, h: 47 }
 };
 var BOND_CYCLE_TH = {
@@ -194,14 +194,14 @@ function probeBondCycleTemplates(ctx, action) {
   try {
     ctx.refresh();
     if (action === "dreamfire") {
-      ctx.match(BOND_CYCLE_TMPL.bondCapUnlock, BOND_CYCLE_TH.ui, BOND_CYCLE_ROI.full);
-      ctx.match(BOND_CYCLE_TMPL.dreamfireUse, BOND_CYCLE_TH.ui, BOND_CYCLE_ROI.full);
-      ctx.match(BOND_CYCLE_TMPL.dreamfireConfirm, BOND_CYCLE_TH.ui, BOND_CYCLE_ROI.full);
-      ctx.match(BOND_CYCLE_TMPL.bondCapRaised, BOND_CYCLE_TH.ui, BOND_CYCLE_ROI.full);
+      ctx.match(BOND_CYCLE_TMPL.bondCapUnlock, BOND_CYCLE_TH.ui, BOND_CYCLE_ROI.probe);
+      ctx.match(BOND_CYCLE_TMPL.dreamfireUse, BOND_CYCLE_TH.ui, BOND_CYCLE_ROI.probe);
+      ctx.match(BOND_CYCLE_TMPL.dreamfireConfirm, BOND_CYCLE_TH.ui, BOND_CYCLE_ROI.probe);
+      ctx.match(BOND_CYCLE_TMPL.bondCapRaised, BOND_CYCLE_TH.ui, BOND_CYCLE_ROI.probe);
     } else {
-      ctx.match(BOND_CYCLE_TMPL.formationEdit, BOND_CYCLE_TH.ui, BOND_CYCLE_ROI.full);
-      ctx.match(BOND_CYCLE_TMPL.servantSelect, BOND_CYCLE_TH.ui, BOND_CYCLE_ROI.full);
-      ctx.match(BOND_CYCLE_TMPL.servantConfirm, BOND_CYCLE_TH.ui, BOND_CYCLE_ROI.full);
+      ctx.match(BOND_CYCLE_TMPL.formationEdit, BOND_CYCLE_TH.ui, BOND_CYCLE_ROI.probe);
+      ctx.match(BOND_CYCLE_TMPL.servantSelect, BOND_CYCLE_TH.ui, BOND_CYCLE_ROI.probe);
+      ctx.match(BOND_CYCLE_TMPL.servantConfirm, BOND_CYCLE_TH.ui, BOND_CYCLE_ROI.probe);
     }
     return null;
   } catch (e) {

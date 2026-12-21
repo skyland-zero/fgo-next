@@ -79,7 +79,7 @@ export const FREE_CLEAR_TMPL = {
 } as const;
 
 export const FREE_CLEAR_ROI = {
-  full: { x: 0, y: 0, w: 1280, h: 720 } as Rect,
+  probe: { x: 80, y: 60, w: 1120, h: 600 } as Rect,
   attackBtn: { x: 1155, y: 635, w: 55, h: 47 } as Rect,
 } as const;
 
@@ -124,9 +124,9 @@ function saveLedger(ctx: FlowContext, ledger: FirstClearLedger): void {
 export function probeFreeClearTemplates(ctx: FlowContext): string | null {
   try {
     ctx.refresh();
-    ctx.match(FREE_CLEAR_TMPL.questDetailAnchor, FREE_CLEAR_TH.ui, FREE_CLEAR_ROI.full);
-    ctx.match(FREE_CLEAR_TMPL.apZeroBadge, FREE_CLEAR_TH.ui, FREE_CLEAR_ROI.full);
-    ctx.match(FREE_CLEAR_TMPL.clearedBadge, FREE_CLEAR_TH.ui, FREE_CLEAR_ROI.full);
+    ctx.match(FREE_CLEAR_TMPL.questDetailAnchor, FREE_CLEAR_TH.ui, FREE_CLEAR_ROI.probe);
+    ctx.match(FREE_CLEAR_TMPL.apZeroBadge, FREE_CLEAR_TH.ui, FREE_CLEAR_ROI.probe);
+    ctx.match(FREE_CLEAR_TMPL.clearedBadge, FREE_CLEAR_TH.ui, FREE_CLEAR_ROI.probe);
     return null;
   } catch (e) {
     return String(e);

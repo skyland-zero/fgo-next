@@ -24,6 +24,7 @@ const sf = fgo_game.core.servant_face;
 const se = fgo_game.core.servant_engine;
 const ef = fgo_game.core.equip_face;
 const vision = fgo_next.vision;
+const opencv_shim = fgo_next.opencv_shim;
 
 const WriteCb = *const fn (?*anyopaque, ?*anyopaque, c_int) callconv(.c) void;
 extern "c" fn stbi_load_from_memory(
@@ -955,6 +956,302 @@ fn buildServantPacks(
     return stats;
 }
 
+const scan_fine_w: usize = 48;
+const scan_fine_h: usize = 38;
+const scan_fine_len: usize = scan_fine_w * scan_fine_h * 3;
+const scan_coarse_w: usize = 12;
+const scan_coarse_h: usize = 12;
+const scan_coarse_len: usize = scan_coarse_w * scan_coarse_h;
+const scan_regions = [_]struct { x1: i32, y1: i32, x2: i32, y2: i32 }{
+    .{ .x1 = 33, .y1 = 33, .x2 = 118, .y2 = 76 },
+    .{ .x1 = 33, .y1 = 33, .x2 = 118, .y2 = 64 },
+};
+
+/// Replicates `task_scan.normalizedVectorInto`: OpenCV resize -> channel mean subtract -> L2 normalize.
+fn normalizedVectorShim(
+    api: *const opencv_shim.Api,
+    work: std.mem.Allocator,
+    img: *const vision.RgbaImage,
+    w: u32,
+    h: u32,
+    gray: bool,
+    out: []f32,
+) bool {
+    const channels: usize = if (gray) 1 else 3;
+    const n: usize = @as(usize, w) * h * channels;
+    if (out.len < n) return false;
+    var scaled = opencv_shim.resizeRgba(api, work, img, w, h) catch return false;
+    defer scaled.deinit(work);
+    if (scaled.width != w or scaled.height != h) return false;
+    var sum: f64 = 0;
+    for (0..@as(usize, w) * h) |i| {
+        if (gray) {
+            const p = scaled.pix[i * 4 ..][0..3];
+            const g: f64 = (@as(f64, @floatFromInt(p[0])) + @as(f64, @floatFromInt(p[1])) + @as(f64, @floatFromInt(p[2]))) / 3.0;
+            out[i] = @floatCast(g);
+            sum += g;
+        } else {
+            const p = scaled.pix[i * 4 ..][0..3];
+            for (0..3) |c| {
+                const x: f64 = @floatFromInt(p[c]);
+                out[i * 3 + c] = @floatCast(x);
+                sum += x;
+            }
+        }
+    }
+    const mean = sum / @as(f64, @floatFromInt(n));
+    var norm_sq: f64 = 0;
+    for (out[0..n]) |*x| {
+        x.* -= @floatCast(mean);
+        norm_sq += @as(f64, x.*) * x.*;
+    }
+    if (norm_sq <= 1e-12) return false;
+    const norm = @sqrt(norm_sq);
+    for (out[0..n]) |*x| x.* /= @floatCast(norm);
+    return true;
+}
+
+fn canReuseScanWhole(
+    files: []const SourceFile,
+    existing: *const fp.LoadedPack,
+    cache: *const CacheStore,
+    pack_file: []const u8,
+) bool {
+    if (existing.dtype != .i8_scaled) return false;
+    const total = std.math.mul(usize, files.len, 2) catch return false;
+    if (existing.count != total) return false;
+    var key_buf: [512]u8 = undefined;
+    for (files, 0..) |f, i| {
+        const k0 = std.fmt.bufPrint(&key_buf, "{s}/0", .{f.stem}) catch return false;
+        if (!std.mem.eql(u8, existing.keys[i * 2], k0)) return false;
+        const k1 = std.fmt.bufPrint(&key_buf, "{s}/1", .{f.stem}) catch return false;
+        if (!std.mem.eql(u8, existing.keys[i * 2 + 1], k1)) return false;
+        const cm = cache.getEntry(pack_file, f.stem) orelse return false;
+        if (cm.size != f.size or cm.mtime_ns != f.mtime_ns) return false;
+    }
+    return true;
+}
+
+/// Precomputes `task_scan` avatar scan features from `servant_face_cn/*.png`.
+/// Runtime geometry is mirrored exactly: OpenCV INTER_CUBIC 118x118 resize, static crop,
+/// then OpenCV resize to 48x38x3 (fine) and 12x12 gray (coarse), i8_scaled encoded.
+fn buildServantScanPacks(
+    alloc: std.mem.Allocator,
+    io: std.Io,
+    templates_dir: []const u8,
+    out_dir: []const u8,
+    cache: *const CacheStore,
+    force_full: bool,
+    cache_out: *std.ArrayList(u8),
+) ![2]PackStats {
+    const sub_dir = "servant_face_cn";
+    const src_dir = try std.fs.path.join(alloc, &.{ templates_dir, sub_dir });
+    defer alloc.free(src_dir);
+    const files = try scanSources(alloc, io, src_dir);
+    defer freeSources(alloc, files);
+    const src_bytes = sumSourceBytes(files);
+
+    const fine_file = fp.packFilename(.servant_scan_fine);
+    const coarse_file = fp.packFilename(.servant_scan_coarse);
+    const fine_path = try std.fs.path.join(alloc, &.{ out_dir, fine_file });
+    defer alloc.free(fine_path);
+    const coarse_path = try std.fs.path.join(alloc, &.{ out_dir, coarse_file });
+    defer alloc.free(coarse_path);
+
+    var existing_fine = if (force_full) LoadedExistingFeat{} else LoadedExistingFeat.load(alloc, io, fine_path, scan_fine_len);
+    defer existing_fine.deinit(alloc);
+    var existing_coarse = if (force_full) LoadedExistingFeat{} else LoadedExistingFeat.load(alloc, io, coarse_path, scan_coarse_len);
+    defer existing_coarse.deinit(alloc);
+
+    const fine_pack_opt: ?*const fp.LoadedPack = if (existing_fine.pack) |*p| p else null;
+    const coarse_pack_opt: ?*const fp.LoadedPack = if (existing_coarse.pack) |*p| p else null;
+    const fine_skip = !force_full and (if (fine_pack_opt) |p| canReuseScanWhole(files, p, cache, fine_file) else false);
+    const coarse_skip = !force_full and (if (coarse_pack_opt) |p| canReuseScanWhole(files, p, cache, coarse_file) else false);
+
+    var stats: [2]PackStats = undefined;
+    var all_stems: std.ArrayList([]const u8) = .empty;
+    defer all_stems.deinit(alloc);
+
+    if (fine_skip and coarse_skip) {
+        try all_stems.ensureTotalCapacity(alloc, files.len);
+        for (files) |f| all_stems.appendAssumeCapacity(f.stem);
+        const fine_pack = fine_pack_opt.?;
+        const fine_err = cache.getErr(fine_file);
+        try appendCacheEntries(alloc, cache_out, fine_file, files, all_stems.items, fine_err, null);
+        stats[0] = .{
+            .file = fine_file,
+            .format = "AGFEAT01",
+            .source_dir = sub_dir,
+            .dtype = "i8_scaled",
+            .dim = scan_fine_len,
+            .count = fine_pack.count,
+            .source_bytes = src_bytes,
+            .bin_bytes = fine_pack.raw.len,
+            .payload_hash = fp.hashPayload(fine_pack.raw[fp.header_size..]),
+            .max_cosine_err = fine_err,
+            .skipped = true,
+            .decoded_count = 0,
+            .reused_count = fine_pack.count,
+        };
+        const coarse_pack = coarse_pack_opt.?;
+        const coarse_err = cache.getErr(coarse_file);
+        try appendCacheEntries(alloc, cache_out, coarse_file, files, all_stems.items, coarse_err, null);
+        stats[1] = .{
+            .file = coarse_file,
+            .format = "AGFEAT01",
+            .source_dir = sub_dir,
+            .dtype = "i8_scaled",
+            .dim = scan_coarse_len,
+            .count = coarse_pack.count,
+            .source_bytes = src_bytes,
+            .bin_bytes = coarse_pack.raw.len,
+            .payload_hash = fp.hashPayload(coarse_pack.raw[fp.header_size..]),
+            .max_cosine_err = coarse_err,
+            .skipped = true,
+            .decoded_count = 0,
+            .reused_count = coarse_pack.count,
+        };
+        return stats;
+    }
+
+    const api = opencv_shim.load(io, alloc, null) catch |err| {
+        std.debug.print("[pack] ERROR: opencv shim unavailable for {s}: {s}\n", .{ fine_file, @errorName(err) });
+        return err;
+    };
+
+    var fine_keys: std.ArrayList([]const u8) = .empty;
+    defer {
+        for (fine_keys.items) |k| alloc.free(k);
+        fine_keys.deinit(alloc);
+    }
+    var coarse_keys: std.ArrayList([]const u8) = .empty;
+    defer {
+        for (coarse_keys.items) |k| alloc.free(k);
+        coarse_keys.deinit(alloc);
+    }
+    var fine_records: std.ArrayList(u8) = .empty;
+    defer fine_records.deinit(alloc);
+    var coarse_records: std.ArrayList(u8) = .empty;
+    defer coarse_records.deinit(alloc);
+
+    var fine_feat: [scan_fine_len]f32 = undefined;
+    var fine_recon: [scan_fine_len]f32 = undefined;
+    var coarse_feat: [scan_coarse_len]f32 = undefined;
+    var coarse_recon: [scan_coarse_len]f32 = undefined;
+    var fine_rec: [4 + scan_fine_len]u8 = undefined;
+    var coarse_rec: [4 + scan_coarse_len]u8 = undefined;
+    var fine_max_err: f64 = 0;
+    var coarse_max_err: f64 = 0;
+    var decoded_count: usize = 0;
+
+    var scratch = std.heap.ArenaAllocator.init(alloc);
+    defer scratch.deinit();
+
+    for (files) |f| {
+        var produced_regions: usize = 0;
+        {
+            defer _ = scratch.reset(.retain_capacity);
+            const work = scratch.allocator();
+            var dec = decodeImageFile(work, io, f.full_path) orelse continue;
+            defer dec.deinit();
+
+            const square = opencv_shim.resizeRgba(api, work, &dec.img, 118, 118) catch continue;
+            const r0 = scan_regions[0];
+            const crop0 = opencv_shim.cropRgba(api, work, &square, .{
+                .x = r0.x1,
+                .y = r0.y1,
+                .w = r0.x2 - r0.x1,
+                .h = r0.y2 - r0.y1,
+            }) catch continue;
+
+            for (scan_regions, 0..) |reg, ri| {
+                const sub_h: u32 = @intCast(reg.y2 - reg.y1);
+                if (sub_h > crop0.height) continue;
+                const crop_img = if (ri == 0)
+                    crop0
+                else
+                    vision.RgbaImage{
+                        .width = crop0.width,
+                        .height = sub_h,
+                        .pix = crop0.pix[0 .. @as(usize, crop0.width) * sub_h * 4],
+                    };
+                if (!normalizedVectorShim(api, work, &crop_img, @intCast(scan_fine_w), @intCast(scan_fine_h), false, &fine_feat)) continue;
+                if (!normalizedVectorShim(api, work, &crop_img, @intCast(scan_coarse_w), @intCast(scan_coarse_h), true, &coarse_feat)) continue;
+
+                const fe = encodeWithCheck(.i8_scaled, &fine_feat, &fine_recon, &fine_rec);
+                if (fe > fine_max_err) fine_max_err = fe;
+                const ce = encodeWithCheck(.i8_scaled, &coarse_feat, &coarse_recon, &coarse_rec);
+                if (ce > coarse_max_err) coarse_max_err = ce;
+
+                const kf = try std.fmt.allocPrint(alloc, "{s}/{d}", .{ f.stem, ri });
+                fine_keys.append(alloc, kf) catch |err| {
+                    alloc.free(kf);
+                    return err;
+                };
+                const kc = try std.fmt.allocPrint(alloc, "{s}/{d}", .{ f.stem, ri });
+                coarse_keys.append(alloc, kc) catch |err| {
+                    alloc.free(kc);
+                    return err;
+                };
+                try fine_records.appendSlice(alloc, &fine_rec);
+                try coarse_records.appendSlice(alloc, &coarse_rec);
+                produced_regions += 1;
+            }
+        }
+        if (produced_regions == scan_regions.len) {
+            try all_stems.append(alloc, f.stem);
+            decoded_count += 1;
+        }
+    }
+
+    if (fine_keys.items.len == 0 or coarse_keys.items.len == 0) return error.ServantScanNoFeatures;
+    if (fine_max_err > max_cosine_err_i8 or coarse_max_err > max_cosine_err_i8) {
+        std.debug.print("[pack] ERROR: scan quantization exceeded: fine={d:.6} coarse={d:.6} > {d:.6}\n", .{ fine_max_err, coarse_max_err, max_cosine_err_i8 });
+        return error.ServantScanQuantizationError;
+    }
+
+    const fine_packed = try packFeatPayload(alloc, fine_keys.items, .i8_scaled, scan_fine_len, fine_records.items);
+    defer alloc.free(fine_packed.buf);
+    try writeFileAtomic(alloc, io, fine_path, fine_packed.buf);
+    try appendCacheEntries(alloc, cache_out, fine_file, files, all_stems.items, fine_max_err, null);
+    stats[0] = .{
+        .file = fine_file,
+        .format = "AGFEAT01",
+        .source_dir = sub_dir,
+        .dtype = "i8_scaled",
+        .dim = scan_fine_len,
+        .count = fine_keys.items.len,
+        .source_bytes = src_bytes,
+        .bin_bytes = fine_packed.buf.len,
+        .payload_hash = fine_packed.hash,
+        .max_cosine_err = fine_max_err,
+        .skipped = false,
+        .decoded_count = decoded_count,
+        .reused_count = 0,
+    };
+
+    const coarse_packed = try packFeatPayload(alloc, coarse_keys.items, .i8_scaled, scan_coarse_len, coarse_records.items);
+    defer alloc.free(coarse_packed.buf);
+    try writeFileAtomic(alloc, io, coarse_path, coarse_packed.buf);
+    try appendCacheEntries(alloc, cache_out, coarse_file, files, all_stems.items, coarse_max_err, null);
+    stats[1] = .{
+        .file = coarse_file,
+        .format = "AGFEAT01",
+        .source_dir = sub_dir,
+        .dtype = "i8_scaled",
+        .dim = scan_coarse_len,
+        .count = coarse_keys.items.len,
+        .source_bytes = src_bytes,
+        .bin_bytes = coarse_packed.buf.len,
+        .payload_hash = coarse_packed.hash,
+        .max_cosine_err = coarse_max_err,
+        .skipped = false,
+        .decoded_count = decoded_count,
+        .reused_count = 0,
+    };
+    return stats;
+}
+
 fn writeManifest(alloc: std.mem.Allocator, io: std.Io, path: []const u8, stats: []const PackStats) !void {
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(alloc);
@@ -1020,13 +1317,16 @@ pub fn main(init: std.process.Init) !void {
     var cache_out: std.ArrayList(u8) = .empty;
     defer cache_out.deinit(alloc);
 
-    var all_stats: [5]PackStats = undefined;
+    var all_stats: [7]PackStats = undefined;
     all_stats[0] = try buildSingleRectPack(alloc, io, templates_dir, out_dir, .equipfaces_list_48x20, "EquipFaces/list", &cache, force_full, &cache_out);
     all_stats[1] = try buildSingleRectPack(alloc, io, templates_dir, out_dir, .equipfaces_cn_48x20, "equipfaces_cn", &cache, force_full, &cache_out);
     all_stats[2] = try buildSingleRectPack(alloc, io, templates_dir, out_dir, .narrow_figures_48x20, "NarrowFigures", &cache, force_full, &cache_out);
     const s_stats = try buildServantPacks(alloc, io, templates_dir, out_dir, &cache, force_full, &cache_out);
     all_stats[3] = s_stats[0];
     all_stats[4] = s_stats[1];
+    const scan_stats = try buildServantScanPacks(alloc, io, templates_dir, out_dir, &cache, force_full, &cache_out);
+    all_stats[5] = scan_stats[0];
+    all_stats[6] = scan_stats[1];
 
     try writeFileAtomic(alloc, io, cache_path, cache_out.items);
     try writeManifest(alloc, io, manifest_path, &all_stats);

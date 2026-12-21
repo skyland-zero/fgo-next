@@ -567,28 +567,6 @@ pub fn equipsCatalogJson(allocator: std.mem.Allocator, io: std.Io) ![]u8 {
     return aw.toOwnedSlice();
 }
 
-/// 从者/礼装模板名（供缩略图接口回溯）。servant -> servant_face_cn/<img>；equip -> equipfaces_cn/<img>。
-pub fn templateNameForCatalogId(allocator: std.mem.Allocator, kind: []const u8, id: []const u8) ?[]u8 {
-    if (std.mem.eql(u8, kind, "servant")) {
-        const row = tables.lookupServantListById(id) orelse return null;
-        return std.fmt.allocPrint(allocator, "servant_face_cn/{s}", .{firstImageStem(row.images_raw)}) catch null;
-    }
-    if (std.mem.eql(u8, kind, "equip")) {
-        const row = tables.lookupEquipListById(id) orelse return null;
-        return std.fmt.allocPrint(allocator, "equipfaces_cn/{s}", .{firstImageStem(row.images_raw)}) catch null;
-    }
-    return null;
-}
-
-/// 从者立绘卡图本地资源：game 包内 cards/<id>.jpg（templates 目录同级；games/fgo/tools/download_cards.mjs 下载到 assets/cards-src 后由 convert_cards.ps1 转 JPG）。
-/// id 必须在图鉴表中（防路径穿越）；文件缺失返回 error.FileNotFound，端点回 404 由前端回落脸图。
-pub fn servantCardBytes(allocator: std.mem.Allocator, io: std.Io, templates_dir: []const u8, id: []const u8) ![]u8 {
-    if (tables.lookupServantListById(id) == null) return error.FileNotFound;
-    const path = try std.fmt.allocPrint(allocator, "{s}/../cards/{s}.jpg", .{ templates_dir, id });
-    defer allocator.free(path);
-    return std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(4 << 20));
-}
-
 test "默认编队与 JSON 往返" {
     const testing = std.testing;
     const alloc = testing.allocator;

@@ -13,6 +13,8 @@ const detect_mod = @import("detect.zig");
 const keys = @import("keys.zig");
 const vision = @import("fgo_next").vision;
 const templates_mod = @import("fgo_next").templates;
+const stb = @import("fgo_next").stb;
+const asset_pack = @import("asset_pack.zig");
 const mystic_code = @import("mystic_code.zig");
 const formations_mod = @import("formations.zig");
 
@@ -959,30 +961,116 @@ fn detectCeMlbStar(img: *const vision.RgbaImage, hit_y: i32) bool {
 
 const CePrecomp = struct {
     spec: SupportCeSpec,
-    tmpl: *const vision.Template,
+    tmpl: vision.Template,
     coarse: CeTemplateStats,
     fine: ?CeTemplateStats,
+
+    fn deinit(self: *CePrecomp, alloc: std.mem.Allocator) void {
+        vision.deinitTemplate(alloc, &self.tmpl);
+        self.* = undefined;
+    }
 };
 
-fn buildCePrecomp(store: *templates_mod.TemplateStore, out: *[support_ce_catalog.len]?CePrecomp) void {
+const DecodedAssetRgba = struct {
+    api: *const stb.Api,
+    ptr: [*]u8,
+    img: vision.RgbaImage,
+
+    fn deinit(self: *DecodedAssetRgba) void {
+        self.api.image_free(self.ptr);
+        self.* = undefined;
+    }
+};
+
+fn decodeAssetRgba(alloc: std.mem.Allocator, io: std.Io, templates_dir: []const u8, key: []const u8) ?DecodedAssetRgba {
+    const asset = asset_pack.lookupOwned(alloc, io, templates_dir, .catalog_images, key) orelse return null;
+    defer alloc.free(asset.bytes);
+    if (asset.bytes.len == 0 or asset.bytes.len > std.math.maxInt(c_int)) return null;
+    const api = stb.get(alloc) orelse return null;
+    var w: c_int = 0;
+    var h: c_int = 0;
+    var ch: c_int = 0;
+    const ptr = api.load_from_memory(asset.bytes.ptr, @intCast(asset.bytes.len), &w, &h, &ch, 4) orelse return null;
+    if (w <= 0 or h <= 0) {
+        api.image_free(ptr);
+        return null;
+    }
+    const len = @as(usize, @intCast(w)) * @as(usize, @intCast(h)) * 4;
+    return .{
+        .api = api,
+        .ptr = ptr,
+        .img = .{ .width = @intCast(w), .height = @intCast(h), .pix = ptr[0..len] },
+    };
+}
+
+fn makeRgbTemplate(alloc: std.mem.Allocator, img: *const vision.RgbaImage) !vision.Template {
+    if (img.width == 0 or img.height == 0) return error.EmptyMask;
+    const n = @as(usize, img.width) * img.height;
+    const rgb = try alloc.alloc(u8, n * 3);
+    errdefer alloc.free(rgb);
+    var i: usize = 0;
+    while (i < n) : (i += 1) {
+        rgb[i * 3] = img.pix[i * 4];
+        rgb[i * 3 + 1] = img.pix[i * 4 + 1];
+        rgb[i * 3 + 2] = img.pix[i * 4 + 2];
+    }
+    return .{ .name = "", .width = img.width, .height = img.height, .rgb = rgb, .mask = &.{} };
+}
+
+/// 礼装模板图优先来自 catalog_images.bin（equip/<id>）无损/高质 WebP 解码；
+/// 开发态资产包缺失时回退原始 equipfaces_cn PNG（发行包不携带该源图目录）。
+fn loadCeTemplate(
+    alloc: std.mem.Allocator,
+    io: std.Io,
+    store: *templates_mod.TemplateStore,
+    equip_id: []const u8,
+    raw_name: []const u8,
+) ?vision.Template {
+    var key_buf: [64]u8 = undefined;
+    if (std.fmt.bufPrint(&key_buf, "equip/{s}", .{equip_id})) |key| {
+        if (decodeAssetRgba(alloc, io, store.dir, key)) |dec0| {
+            var dec = dec0;
+            defer dec.deinit();
+            if (makeRgbTemplate(alloc, &dec.img)) |tmpl| return tmpl else |_| {}
+        }
+    } else |_| {}
+    var img = store.loadImage(raw_name) catch return null;
+    defer img.deinit(store.allocator);
+    return makeRgbTemplate(alloc, &img) catch null;
+}
+
+fn equipIdForTemplateStem(stem: []const u8) ?[]const u8 {
+    for (tables_mod.getEquipList()) |row| {
+        if (std.mem.eql(u8, formations_mod.firstImageStem(row.images_raw), stem)) return row.id;
+    }
+    return null;
+}
+
+fn buildCePrecomp(ctx: *const context.Context, out: *[support_ce_catalog.len]?CePrecomp) void {
+    const store = ctx.deps.templates orelse return;
+    const alloc = ctx.deps.allocator;
+    const prefix = "equipfaces_cn/";
     for (support_ce_catalog, 0..) |spec, i| {
-        const tmpl = store.loadPinned(spec.tmpl) catch {
-            out[i] = null;
+        const stem = if (std.mem.startsWith(u8, spec.tmpl, prefix)) spec.tmpl[prefix.len..] else continue;
+        const equip_id = equipIdForTemplateStem(stem) orelse continue;
+        var tmpl = loadCeTemplate(alloc, ctx.deps.io, store, equip_id, spec.tmpl) orelse continue;
+        const coarse = computeCeTemplateStats(&tmpl, 4) orelse {
+            vision.deinitTemplate(alloc, &tmpl);
             continue;
         };
-        const coarse = computeCeTemplateStats(tmpl, 4) orelse {
-            out[i] = null;
-            continue;
-        };
-        const fine = computeCeTemplateStats(tmpl, 2);
-        // 助战礼装仅读取 .rgb 做条纹 NCC，释放 .mask 省 25% 原始字节。
-        store.dropMask(spec.tmpl);
+        const fine = computeCeTemplateStats(&tmpl, 2);
         out[i] = .{
             .spec = spec,
             .tmpl = tmpl,
             .coarse = coarse,
             .fine = fine,
         };
+    }
+}
+
+fn deinitCePrecompArray(alloc: std.mem.Allocator, out: *[support_ce_catalog.len]?CePrecomp) void {
+    for (out) |*entry| {
+        if (entry.*) |*e| e.deinit(alloc);
     }
 }
 
@@ -998,7 +1086,7 @@ fn scanCardCraftEssence(
     var best_spec: ?SupportCeSpec = null;
     for (precomp) |entry_opt| {
         const entry = entry_opt orelse continue;
-        const tmpl = entry.tmpl;
+        const tmpl = &entry.tmpl;
         var coarse_best: f64 = -1;
         var best_fx: i32 = 55;
         var best_fy: i32 = card.hit.y + 89;
@@ -1099,9 +1187,10 @@ fn scanVisibleSupportCards(
         alloc.free(ocr);
     }
 
-    // 整屏共享预计算礼装模板与粗/细统计（避免每张卡重复锁 TemplateStore 与重算 22 个礼装统计）。
+    // 整屏共享预计算礼装模板与粗/细统计（避免每张卡重复整理解码并重算 22 个礼装统计）。
     var ce_precomp: [support_ce_catalog.len]?CePrecomp = @splat(null);
-    if (ctx.deps.templates) |store| buildCePrecomp(store, &ce_precomp);
+    buildCePrecomp(ctx, &ce_precomp);
+    defer deinitCePrecompArray(ctx.deps.allocator, &ce_precomp);
     const ce_frame = ctx.frame();
 
     // 第二阶段：整屏可见卡片的姓名/NP/等级/技能一次批 OCR（同宽 ROI 跨卡片成组）。
@@ -1216,17 +1305,21 @@ fn tapSupportCardHit(ctx: *context.Context, hit: detect_mod.HitPoint) bool {
     return true;
 }
 
-fn buildTargetCePrecomp(store: *templates_mod.TemplateStore, equip_id: []const u8) ?CePrecomp {
+fn buildTargetCePrecomp(ctx: *const context.Context, equip_id: []const u8) ?CePrecomp {
     if (equip_id.len == 0) return null;
+    const store = ctx.deps.templates orelse return null;
     const row = tables_mod.lookupEquipListById(equip_id) orelse return null;
     const stem = formations_mod.firstImageStem(row.images_raw);
     if (stem.len == 0) return null;
     var path_buf: [96]u8 = undefined;
-    const tmpl_name = std.fmt.bufPrint(&path_buf, "equipfaces_cn/{s}", .{stem}) catch return null;
-    const tmpl = store.loadPinned(tmpl_name) catch return null;
-    const coarse = computeCeTemplateStats(tmpl, 4) orelse return null;
-    const fine = computeCeTemplateStats(tmpl, 2);
-    store.dropMask(tmpl_name);
+    const raw_name = std.fmt.bufPrint(&path_buf, "equipfaces_cn/{s}", .{stem}) catch return null;
+    const alloc = ctx.deps.allocator;
+    var tmpl = loadCeTemplate(alloc, ctx.deps.io, store, row.id, raw_name) orelse return null;
+    const coarse = computeCeTemplateStats(&tmpl, 4) orelse {
+        vision.deinitTemplate(alloc, &tmpl);
+        return null;
+    };
+    const fine = computeCeTemplateStats(&tmpl, 2);
     return .{
         .spec = .{ .tmpl = "", .name = row.name, .kind = .none },
         .tmpl = tmpl,
@@ -1241,7 +1334,7 @@ fn scoreCardTargetEquip(
     hit_y: i32,
 ) f64 {
     if (hit_y + 132 > @as(i32, @intCast(img.height))) return -1;
-    const tmpl = entry.tmpl;
+    const tmpl = &entry.tmpl;
     var coarse_best: f64 = -1;
     var best_fx: i32 = 55;
     var best_fy: i32 = hit_y + 89;
@@ -1281,21 +1374,59 @@ const ManualCardMatch = struct {
     ce_name: []const u8 = "",
 };
 
+fn faceTemplateFromPackOrRaw(
+    alloc: std.mem.Allocator,
+    io: std.Io,
+    store: *templates_mod.TemplateStore,
+    stem: []const u8,
+    raw_name: []const u8,
+) ?vision.Template {
+    var key_buf: [128]u8 = undefined;
+    if (std.fmt.bufPrint(&key_buf, "face/{s}", .{stem})) |key| {
+        if (decodeAssetRgba(alloc, io, store.dir, key)) |dec0| {
+            var dec = dec0;
+            defer dec.deinit();
+            if (vision.makeTemplate(alloc, &dec.img, "")) |tmpl| return tmpl else |_| {}
+        }
+    } else |_| {}
+    var img = store.loadImage(raw_name) catch return null;
+    defer img.deinit(store.allocator);
+    return vision.makeTemplate(alloc, &img, "") catch null;
+}
+
+fn faceMatchesInRoi(
+    ctx: *const context.Context,
+    stem: []const u8,
+    raw_name: []const u8,
+    card_roi: vision.Rect,
+) bool {
+    const store = ctx.deps.templates orelse return false;
+    const alloc = ctx.deps.allocator;
+    var tmpl = faceTemplateFromPackOrRaw(alloc, ctx.deps.io, store, stem, raw_name) orelse return false;
+    defer vision.deinitTemplate(alloc, &tmpl);
+    return ctx.matchEphemeralTemplate(&tmpl, card_roi) < 0.04;
+}
+
 fn cardMatchesServantFace(
-    detect: *const detect_mod.Detect,
+    ctx: *const context.Context,
     card_roi: vision.Rect,
     servant_id: i32,
     row_opt: ?*const tables_mod.ServantListRow,
 ) bool {
-    var name_buf: [64]u8 = undefined;
-    const direct_name = std.fmt.bufPrint(&name_buf, "servant_face_cn/f_{d}", .{servant_id}) catch "";
-    if (direct_name.len > 0 and detect.find(direct_name, card_roi, 0.04) != null) return true;
+    var stem_buf: [64]u8 = undefined;
+    if (std.fmt.bufPrint(&stem_buf, "f_{d}", .{servant_id})) |direct_stem| {
+        var raw_buf: [96]u8 = undefined;
+        if (std.fmt.bufPrint(&raw_buf, "servant_face_cn/{s}", .{direct_stem})) |raw_name| {
+            if (faceMatchesInRoi(ctx, direct_stem, raw_name, card_roi)) return true;
+        } else |_| {}
+    } else |_| {}
     const row = row_opt orelse return false;
+    var raw_buf: [96]u8 = undefined;
     var imgs = std.mem.splitScalar(u8, row.images_raw, ',');
     while (imgs.next()) |stem| {
         if (stem.len == 0) continue;
-        const tname = std.fmt.bufPrint(&name_buf, "servant_face_cn/{s}", .{stem}) catch continue;
-        if (detect.find(tname, card_roi, 0.04) != null) return true;
+        const raw_name = std.fmt.bufPrint(&raw_buf, "servant_face_cn/{s}", .{stem}) catch continue;
+        if (faceMatchesInRoi(ctx, stem, raw_name, card_roi)) return true;
     }
     return false;
 }
@@ -1315,7 +1446,8 @@ fn scanVisibleManualMatch(
 
     const alloc = ctx.deps.allocator;
     const s_row = if (want_s) resolveManualServant(lrows, servant_id) else null;
-    const target_ce = if (want_e and ctx.deps.templates != null) buildTargetCePrecomp(ctx.deps.templates.?, equip_id) else null;
+    var target_ce: ?CePrecomp = if (want_e) buildTargetCePrecomp(ctx, equip_id) else null;
+    defer if (target_ce) |*tc| tc.deinit(alloc);
     const frame_opt = ctx.frame();
 
     var fallback_s = ManualCardMatch{};
@@ -1328,7 +1460,7 @@ fn scanVisibleManualMatch(
 
         var s_ok = false;
         if (want_s) {
-            s_ok = cardMatchesServantFace(detect, card_roi, servant_id, s_row);
+            s_ok = cardMatchesServantFace(ctx, card_roi, servant_id, s_row);
             if (!s_ok and allow_ocr and s_row != null) {
                 const name_y = hit.y + 62;
                 if (name_y + 20 <= 720) {
@@ -1355,8 +1487,10 @@ fn scanVisibleManualMatch(
         }
 
         var e_ok = false;
-        if (want_e and target_ce != null and frame_opt != null) {
-            e_ok = scoreCardTargetEquip(frame_opt.?, &target_ce.?, hit.y) >= 0.68;
+        if (want_e and frame_opt != null) {
+            if (target_ce) |*tc| {
+                e_ok = scoreCardTargetEquip(frame_opt.?, tc, hit.y) >= 0.68;
+            }
         }
 
         const cand = ManualCardMatch{
@@ -1366,7 +1500,7 @@ fn scanVisibleManualMatch(
             .hit = hit,
             .name = if (s_ok and s_row != null) s_row.?.name else "",
             .collection_no = if (s_ok and s_row != null) s_row.?.collection_no else 0,
-            .ce_name = if (e_ok and target_ce != null) target_ce.?.spec.name else "",
+            .ce_name = if (e_ok) (if (target_ce) |tc| tc.spec.name else "") else "",
         };
 
         if (want_s and want_e) {

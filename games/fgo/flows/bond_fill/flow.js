@@ -184,8 +184,9 @@ function scrollToTop(ctx, opts) {
 }
 
 // games/fgo/flows/bond_fill/flow.ts
-var FULL = { x: 0, y: 0, w: 1280, h: 720 };
+var FILTER_PANEL_ROI = { x: 150, y: 130, w: 980, h: 480 };
 var FILTER_BOTTOM_ROI = { x: 0, y: 580, w: 1280, h: 130 };
+var UNEQUIP_ROI = { x: 30, y: 350, w: 1220, h: 365 };
 var TH2 = 0.14;
 var FILTER_TH = 0.14;
 var CONFIRM_BTN_ROI = { x: 160, y: 640, w: 125, h: 75 };
@@ -356,11 +357,11 @@ function applyEquipFilter(ctx, rarity, filterTag) {
     return false;
   ctx.sleep(700);
   ctx.refresh();
-  if (!tapHit(ctx, starTpl, FULL, FILTER_TH))
+  if (!tapHit(ctx, starTpl, FILTER_PANEL_ROI, FILTER_TH))
     return false;
   ctx.sleep(500);
   ctx.refresh();
-  if (!tapHit(ctx, `EquipFaces/礼装类别筛选项/${tag}`, FULL, FILTER_TH))
+  if (!tapHit(ctx, `EquipFaces/礼装类别筛选项/${tag}`, FILTER_PANEL_ROI, FILTER_TH))
     return false;
   ctx.sleep(500);
   ctx.refresh();
@@ -487,7 +488,7 @@ var flow = {
       if (!isEmpty && allowReplace) {
         ctx.tapRoi(EQUIP_SLOTS[i]);
         ctx.sleep(900);
-        if (tapHit(ctx, "bond_fill/unequip", FULL, 0.22)) {
+        if (tapHit(ctx, "bond_fill/unequip", UNEQUIP_ROI, 0.22)) {
           ctx.sleep(400);
           ctx.refresh();
           tapHit(ctx, "bond_fill/equip_confirm", EQUIP_CONFIRM_ROI, 0.06);

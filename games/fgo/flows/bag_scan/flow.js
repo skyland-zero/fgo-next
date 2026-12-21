@@ -478,7 +478,6 @@ function switchToEquipPage(ctx) {
 
 // games/fgo/flows/_shared/archive_nav.ts
 var R2 = {
-  full: { x: 0, y: 0, w: 1280, h: 720 },
   mainMenu: { x: 1104, y: 613, w: 163, h: 63 },
   formationEntry: { x: 185, y: 521, w: 235, h: 178 },
   entry: { x: 600, y: 300, w: 680, h: 400 },
@@ -541,7 +540,7 @@ function openArchive(ctx, optsIn) {
   }
   if (!openedMenu)
     return fail("主界面菜单未能打开");
-  const formHit = ctx.match("inventory/formation", TH3.button);
+  const formHit = ctx.match("inventory/formation", TH3.button, R2.formationEntry);
   if (!formHit)
     return fail("菜单中未找到「编队」入口");
   ctx.tapHit(formHit);

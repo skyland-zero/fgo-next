@@ -15,6 +15,7 @@
   - **静态 UI**（标题/按钮/弹窗文案/标签/提示横幅等固定外观）一律用带 alpha mask 的模板/特征识别；禁止对静态 UI 使用 OCR，禁止「模板优先 + OCR 兜底」双路径。
   - **动态内容**才用 OCR：HP/NP/等级/数值/COST/计数、从者与敌方名字、列表行标题与进度、详情面板等。
   - 文字类模板须做 **mask**（只保留字芯或字芯+深色描边，alpha > 127 为掩膜），多外观用多模板，不靠放宽阈值；新模板须用实拍正/负样本对拍后启用，缺失/异常 fail-closed。
+  - **禁止全屏识别**：严禁对 1280×720 全屏做模板匹配或 OCR；所有 `ctx.match` / `matchAny` / `matchAll` / `waitFor` 与 `ctx.ocr` / `ocrLines` 必须显式传入局部 ROI（禁止省略 ROI 使用默认全屏，禁止定义或复用 `FULL_SCREEN`/`FULL` 之类全屏尺寸常量）。新界面先按实测位置给宽松局部 ROI，再逐步收窄。
 - **点击**：全项目禁止写死坐标点击；所有点击必须识别驱动（模板命中中心 / 已识别矩形中心 / OCR 列与区域中心），点击前须有识别证据（预设失败回退、fail-closed）。FGO-py KEYMAP 仅作矩形来源（见 [docs/best-practices.md](docs/best-practices.md) 第 3 节）。
 - **列表回顶（有滚动条）**：界面/列表/筛选面板右侧有滚动条时，回到顶部**统一拖动滚动条**（复用 `games/fgo/flows/_shared/scrollbar.ts` 的 `scrollToTop`，按界面传入实测 `trackRoi/topTipRoi`），禁止用连续内容滑动回顶；仅当确认无滚动条（条目不足一屏）或滚动条识别失败时才允许少量回退滑动，且必须有上限。
 - **UI 组件（`ui/`，nsh 优先）**：前端页面与表单优先使用 `nsh` / `nsh/base` 原生组件（完整清单以 `ui/.nsh/types/nsh/base.d.ts` 为准，如 `ToggleGroup`/`Toggle`、`Collapsible`、`NumberInput`、`Accordion`、`Select`、`Switch`、`Dialog`、`Tabs`、`Progress`）；**仅当 `nsh` 确实没有对应原语时**（如 `Card`/`Badge`/通用 `Separator`）才允许用 `View` + `Text` 自行实现。

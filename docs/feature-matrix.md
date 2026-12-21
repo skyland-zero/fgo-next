@@ -32,8 +32,8 @@ MaaFgo 按用途分四组：基础流程 / 战斗相关 / 日常行为 / 其他�
 | 芥雏子学姐连续代打 | 战斗 | `farm` | task_farm.zig | 指定次数连打预设；编队限制关处理待细化 |
 | Chaldea一键战斗 | 战斗 | `farm` | task_farm.zig + plan.zig | Chaldea 数据经 plan 接入 |
 | 自动幕间副本 | 战斗 | `interlude` | task_interlude.zig + detect_interlude.zig | ✅ 已实机测试（多轮 0 AP 幕间连刷、智能/受限编队、撤退跳关、结算推进）；遗留项见 [interlude-known-issues.md](interlude-known-issues.md) |
-| 自动清free本 | 战斗 | `flow:free_clear`（0 AP 多章连清骨架） / `flow:story_push(mode=free_quest)` | flows/free_clear + _shared/{free_clear,free_clear_plan}.ts；flows/story_push + _shared/story_phase.ts | ⚪ `free_clear` 骨架：离线 22 章/261 关队列 + 首通台账 `first_clear_ledger.json` + 进本前 0 AP 硬门控/连续非 0 熔断；`free_clear/` 模板与 AP/奖励确认适配待实机校准。旧 story free_quest 仍待补 `story/` 模板 |
-| 自动推主线（beta） | 战斗 | `flow:story_push` | flows/story_push + _shared/story_phase.ts | 🚧 同上，缺 4 个 `story/` 实拍模板待维护后补齐 |
+| 自动清free本 | 战斗 | `flow:free_clear`（0 AP 多章连清骨架） / `flow:story_push(mode=free_quest)` | flows/free_clear + _shared/{free_clear,free_clear_plan}.ts；flows/story_push + _shared/story_phase.ts | ⚪ `free_clear` 骨架：离线 22 章/261 关队列 + 首通台账 `first_clear_ledger.json` + 进本前 0 AP 硬门控/连续非 0 熔断；`free_clear/` 模板与 AP/奖励确认适配待实机校准。旧 story free_quest 仍待补 `story/{skip_yes,reward_continue}` 模板 |
+| 自动推主线（beta） | 战斗 | `flow:story_push` | flows/story_push + _shared/story_phase.ts | 🚧 同上，缺 2 个 `story/` 实拍模板（skip_yes / reward_continue）待补齐 |
 | 自动主线物语 | 战斗 | `flow:story_push` | flows/story_push + _shared/story_phase.ts | 🚧 同上（跨章自动重定位/首通台账未做） |
 | 免费友情10连 | 日常 | `flow:daily_summon` | flows/daily_summon + _shared/daily_summon.ts | 🧪 旧版曾跑通；TS 版多池绕圈待实机复验 |
 | 每日1石 | 日常 | `flow:daily_summon(mode=paid_story)` | _shared/daily_summon.ts | 🛠 旧 Zig `task_daily.zig` 已移除；显式 `paid_story: true` 硬门控，默认关闭 |
@@ -82,7 +82,7 @@ TS 流程（`games/fgo/flows/<id>/`，27 个）：如下表。
 | `flow:rankup_quest` | 战斗 | ✅ 已实机测试 | 强化任务关卡（12 关连刷 + 滚动条拖动回顶通过） |
 | `farm` / `flow:farm` | 战斗 | 🧪 部分实机验证 | native/TS 2026-12-20 维护后实机各跑通（3 场共 9 AP），起手/战后回列表选最上方完整可见行不滑动；新增 `teapot` / `bond_stop` / `record_stats` / `drop_stop_rules` 骨架选项待模板 |
 | `flow:grand_duel` | 战斗 | 🛠 已实现待校准 | 冠位戴冠战：选职阶/难度/风暴罐策略；`probe_only` 与 AP 不足安全取消已实机（run 28），完整战斗待跑 |
-| `flow:story_push` | 战斗 | 🚧 第一步接真 | 主线/主线物语/0 AP Free 本；缺 4 个 `story/` 模板，跨章队列/首通台账未做 |
+| `flow:story_push` | 战斗 | 🚧 第一步接真 | 主线/主线物语/0 AP Free 本；静态状态已改小 ROI 模板，缺 `story/{skip_yes,reward_continue}` 2 个模板，跨章队列/首通台账未做 |
 | `flow:event_quest` | 战斗 | ⚪ 骨架 | 通用活动：选项/预检/战斗循环骨架（quest_prep → `fgo.battle-once` → settle）；`event_preset` 支持 generic/hell_trial/raid，新增点数阶梯领取钩子与活动白名单商店规划（默认关闭、`shop_dry_run=true`）；活动适配器与 `event_quest/` 模板待实机校准 |
 | `flow:prism_shop` | 日常 | ⚪ 骨架 | 魔力棱镜商店白名单（风暴罐/呼符/兽足/梦火/传承结晶）；默认 `dry_run=true`，月账本幂等，缺 `prism_shop/` 模板 fail-closed，报价/确认适配待实机校准 |
 | `flow:free_clear` | 战斗 | ⚪ 骨架 | 0 AP 自由本多章连清：离线 22 章/261 关 + 首通台账 + 0 AP 硬门控/连续非 0 熔断 + quest_prep/settle 循环；`free_clear/` 模板与适配待校准，`dry_run=true` 可离线校验 |

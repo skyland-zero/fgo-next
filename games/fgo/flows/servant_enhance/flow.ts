@@ -1,7 +1,7 @@
 import type { FlowContext, Hit, NativeHit, Rect } from "../../types/fgo";
 import { asBool, asInt, asNonEmptyStr } from "../_shared/opts";
 import { swipeRect } from "../_shared/list_nav";
-import { FULL_SCREEN, isNetworkError } from "../_shared/screen";
+import { isNetworkError } from "../_shared/screen";
 import { isScrollbarAtBottom, isScrollbarAtTop, scrollToTop } from "../_shared/scrollbar";
 import { ensureDenseList, ensureFinestList } from "../_shared/list_scale";
 import { runGiftbox } from "../_shared/giftbox";
@@ -30,7 +30,11 @@ const ROI = {
   // 合成页（短列表，仅约 85px 滚动量）滑块上沿实测 tl.y=100（强化任务列表为 94），
   // 默认 topTip 装不下，放宽到 tl.y<=108；顶部/底部滑块相距 85px，不会和滚动态混淆。
   synthTopTip: { x: 1230, y: 84, w: 50, h: 44 },
-  full: { x: 0, y: 0, w: 1280, h: 720 },
+  confirmAction: { x: 650, y: 520, w: 500, h: 170 },
+  centerMessage: { x: 240, y: 160, w: 800, h: 520 },
+  ascendBtn: { x: 880, y: 500, w: 320, h: 130 },
+  completeMark: { x: 0, y: 480, w: 560, h: 240 },
+  allDoneSlot: { x: 40, y: 250, w: 340, h: 320 },
   level: { x: 396, y: 450, w: 200, h: 47 },
   levelNumber: { x: 442, y: 451, w: 152, h: 46 },
   slot: { x: 394, y: 194, w: 80, h: 84 },
@@ -926,7 +930,7 @@ function clearPreselected(ctx: FlowContext): boolean {
     ctx.log("error", "清除预选素材后未能确认计数为 0（OCR=" + n + "），停机；请在游戏中手动清除后重试");
     return false;
   }
-  if (!tap(ctx, "enhance/confirm_btn", TH.default, ROI.full)) {
+  if (!tap(ctx, "enhance/confirm_btn", TH.default, ROI.confirmAction)) {
     // 无预选时「决定」置灰不命中模板：点左上「关闭」退出素材页。
     tap(ctx, "enhance/close_btn", TH.default, ROI.closeBtnWide);
   }
@@ -1026,7 +1030,7 @@ function selectMaterialsManual(ctx: FlowContext, opts: Opts): FeedOutcome {
   if (ctx.cancelled()) return "failed";
   if (selected === 0) return "empty";
   ctx.log("info", "手动选材完成：已选 " + selected + " 张，点决定");
-  if (!tap(ctx, "enhance/confirm_btn", TH.default, ROI.full)) {
+  if (!tap(ctx, "enhance/confirm_btn", TH.default, ROI.confirmAction)) {
     ctx.log("error", "手动选材后未找到决定按钮，停机保留现场");
     return "failed";
   }
@@ -1181,7 +1185,7 @@ function selectMaterialsPlan(
     return { outcome: "budget", cards: 0, qp: 0 };
   }
   ctx.log("info", "plan 选材完成：已选 " + selected + " 张，预测等级=" + (targetReached ? "达标" : "未达标") + "，预计消耗 QP=" + qp + "，点决定");
-  if (!tap(ctx, "enhance/confirm_btn", TH.default, ROI.full)) {
+  if (!tap(ctx, "enhance/confirm_btn", TH.default, ROI.confirmAction)) {
     ctx.log("error", "plan 选材后未找到决定按钮，停机保留现场");
     return { outcome: "failed", cards: 0, qp: 0 };
   }
@@ -1798,7 +1802,7 @@ function materialStop(ctx: FlowContext, includeNoMaterial = true): StopReason | 
   // 仅在提交前/点不到强化按钮时检测；skipResult 回到空槽强化页后按钮必然置灰，不可误判。
   if (includeNoMaterial && hit(ctx, "enhance/no_material", TH.default, ROI.upgradeBtn)) return "material_short";
   if (hit(ctx, "enhance/item_short", TH.default, ROI.itemShort)) return "material_short";
-  if (hit(ctx, "enhance/level_full", TH.default, ROI.full)) return "level_full";
+  if (hit(ctx, "enhance/level_full", TH.default, ROI.centerMessage)) return "level_full";
   return null;
 }
 
@@ -1813,11 +1817,11 @@ function upgradeOnce(ctx: FlowContext): StopReason {
   let confirmed = false;
   for (let t = 0; t < 6 && !confirmed; t++) {
     if (!refreshOk(ctx)) return "failed";
-    confirmed = tap(ctx, "enhance/confirm_btn", TH.default, ROI.full);
+    confirmed = tap(ctx, "enhance/confirm_btn", TH.default, ROI.confirmAction);
     if (!confirmed) ctx.sleep(700);
   }
   if (!confirmed) {
-    const wide = hit(ctx, "enhance/confirm_btn_wide", TH.confirmWide, ROI.full);
+    const wide = hit(ctx, "enhance/confirm_btn_wide", TH.confirmWide, ROI.confirmAction);
     if (wide) {
       ctx.tapHit(wide);
       confirmed = true;
@@ -1827,14 +1831,14 @@ function upgradeOnce(ctx: FlowContext): StopReason {
   ctx.sleep(1200);
   if (!refreshOk(ctx)) return "failed";
   // 限时从者等二次确认框：先刷新画面避免匹配旧帧。
-  tap(ctx, "enhance/execute_btn", TH.default, ROI.full);
+  tap(ctx, "enhance/execute_btn", TH.default, ROI.confirmAction);
   skipResult(ctx);
   if (!refreshOk(ctx)) return "failed";
-  if (hit(ctx, "enhance/all_done", TH.allDone, ROI.full)) return "all_done";
-  if (hit(ctx, "enhance/complete_mark", TH.default, ROI.full) || hit(ctx, "enhance/breakthrough_done", TH.default, ROI.full)) return "reached";
+  if (hit(ctx, "enhance/all_done", TH.allDone, ROI.allDoneSlot)) return "all_done";
+  if (hit(ctx, "enhance/complete_mark", TH.default, ROI.completeMark) || hit(ctx, "enhance/breakthrough_done", TH.default, ROI.breakthroughDone)) return "reached";
   const why = materialStop(ctx, false);
   if (why) return why;
-  if (isNetworkError(ctx, { template: "summon/network_error", threshold: TH.networkError, roi: FULL_SCREEN })) {
+  if (isNetworkError(ctx, { template: "summon/network_error", threshold: TH.networkError, roi: ROI.centerMessage })) {
     ctx.log("warn", "疑似断网弹窗（严格阈值命中），停机保留现场");
     return "failed";
   }
@@ -2030,12 +2034,12 @@ export default {
 
       const caps = rarity !== null ? ascendCaps(rarity) : null;
       const atCap = caps !== null && caps.indexOf(level) >= 0 && level < target;
-      if (atCap && hit(ctx, "enhance/ascend_btn", TH.default, ROI.full)) {
+      if (atCap && hit(ctx, "enhance/ascend_btn", TH.default, ROI.ascendBtn)) {
         if (opts.stopAtCap) {
           ctx.log("info", "已达当前再临阶段上限，按设置停机（stop_at_cap）");
           break;
         }
-        if (!tap(ctx, "enhance/ascend_btn", TH.default, ROI.full)) break;
+        if (!tap(ctx, "enhance/ascend_btn", TH.default, ROI.ascendBtn)) break;
         if (!waitUntil(ctx, () => onAscendPage(ctx), 3000, 100)) {
           ctx.fail("点击灵基再临按钮后未确认进入再临页，停机保留现场");
         }
@@ -2050,11 +2054,11 @@ export default {
         let ascConfirmed = false;
         for (let t = 0; t < 6 && !ascConfirmed; t++) {
           if (!refreshOk(ctx)) ctx.fail("再临确认刷新失败，停机保留现场");
-          ascConfirmed = tap(ctx, "enhance/confirm_btn", TH.default, ROI.full);
+          ascConfirmed = tap(ctx, "enhance/confirm_btn", TH.default, ROI.confirmAction);
           if (!ascConfirmed) ctx.sleep(700);
         }
         if (!ascConfirmed) {
-          const wide = hit(ctx, "enhance/confirm_btn_wide", TH.confirmWide, ROI.full);
+          const wide = hit(ctx, "enhance/confirm_btn_wide", TH.confirmWide, ROI.confirmAction);
           if (wide) {
             ctx.tapHit(wide);
             ascConfirmed = true;
@@ -2128,7 +2132,7 @@ export default {
             ctx.sleep(700);
             if (!refreshOk(ctx)) ctx.fail("自动配置刷新失败，停机保留现场");
           }
-          const exec = hit(ctx, "enhance/recommend_execute", TH.default, ROI.full);
+          const exec = hit(ctx, "enhance/recommend_execute", TH.default, ROI.confirmAction);
           if (exec) {
             ctx.tapHit(exec);
             ctx.sleep(1200);

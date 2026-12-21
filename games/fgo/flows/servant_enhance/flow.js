@@ -108,7 +108,6 @@ function isRegionStill(ctx, snapshotId, roi, maxDiffRatio = 0.01) {
 }
 
 // games/fgo/flows/_shared/screen.ts
-var FULL_SCREEN = { x: 0, y: 0, w: 1280, h: 720 };
 var SCREEN_ROI = {
   mainMenu: { x: 1104, y: 613, w: 163, h: 63 },
   backBtn: { x: 0, y: 0, w: 230, h: 100 },
@@ -1115,7 +1114,6 @@ function runGiftbox(ctx, optsIn) {
 
 // games/fgo/flows/_shared/archive_nav.ts
 var R2 = {
-  full: { x: 0, y: 0, w: 1280, h: 720 },
   mainMenu: { x: 1104, y: 613, w: 163, h: 63 },
   formationEntry: { x: 185, y: 521, w: 235, h: 178 },
   entry: { x: 600, y: 300, w: 680, h: 400 },
@@ -1175,7 +1173,7 @@ function openArchive(ctx, optsIn) {
   }
   if (!openedMenu)
     return fail("主界面菜单未能打开");
-  const formHit = ctx.match("inventory/formation", TH2.button);
+  const formHit = ctx.match("inventory/formation", TH2.button, R2.formationEntry);
   if (!formHit)
     return fail("菜单中未找到「编队」入口");
   ctx.tapHit(formHit);
@@ -1246,7 +1244,8 @@ function openArchive(ctx, optsIn) {
 
 // games/fgo/flows/_shared/archive_embers.ts
 var R3 = {
-  full: { x: 0, y: 0, w: 1280, h: 720 },
+  dialogConfirm: { x: 650, y: 520, w: 500, h: 170 },
+  giftboxFull: { x: 300, y: 180, w: 680, h: 360 },
   mainMenu: { x: 1104, y: 613, w: 163, h: 63 },
   formationEntry: { x: 185, y: 521, w: 235, h: 178 },
   entry: { x: 600, y: 300, w: 680, h: 400 },
@@ -1257,7 +1256,8 @@ var R3 = {
   listLabels: { x: 50, y: 160, w: 1000, h: 560 },
   selectedCount: { x: 370, y: 105, w: 280, h: 45 },
   panelRegion: { x: 200, y: 150, w: 900, h: 470 },
-  starRow: { x: 0, y: 0, w: 1280, h: 720 },
+  filterPanel: { x: 150, y: 130, w: 980, h: 480 },
+  starRow: { x: 180, y: 130, w: 940, h: 200 },
   filterDecide: { x: 900, y: 580, w: 350, h: 120 },
   mainDecide: { x: 1010, y: 615, w: 250, h: 95 }
 };
@@ -1434,7 +1434,7 @@ function runArchiveEmbers(ctx, optsIn) {
   for (let i = 0;i < 5 && !classHit; i++) {
     if (!refresh())
       return result;
-    classHit = ctx.match(classTpl, TH3.kind, R3.full);
+    classHit = ctx.match(classTpl, TH3.kind, R3.filterPanel);
     if (!classHit) {
       ctx.swipe(700 / 1280, 480 / 720, 700 / 1280, 360 / 720, 300);
       ctx.sleep(300);
@@ -1449,7 +1449,7 @@ function runArchiveEmbers(ctx, optsIn) {
   ctx.sleep(220);
   if (!refresh())
     return result;
-  if (ctx.match(classTpl, TH3.kind, R3.full) !== null) {
+  if (ctx.match(classTpl, TH3.kind, R3.filterPanel) !== null) {
     result.reason = "职阶按钮点击后仍为未选中态 " + opts.servantClass;
     log("error", result.reason);
     return result;
@@ -1458,7 +1458,7 @@ function runArchiveEmbers(ctx, optsIn) {
   for (let i = 0;i < 18 && !expHit; i++) {
     if (!refresh())
       return result;
-    expHit = ctx.match("archive/exp_btn", TH3.kind, R3.full);
+    expHit = ctx.match("archive/exp_btn", TH3.kind, R3.filterPanel);
     if (!expHit) {
       ctx.swipe(700 / 1280, 480 / 720, 700 / 1280, 240 / 720, 300);
       ctx.sleep(280);
@@ -1473,7 +1473,7 @@ function runArchiveEmbers(ctx, optsIn) {
   ctx.sleep(250);
   if (!refresh())
     return result;
-  if (ctx.match("archive/exp_btn", TH3.kind, R3.full) !== null) {
+  if (ctx.match("archive/exp_btn", TH3.kind, R3.filterPanel) !== null) {
     result.reason = "「经验值」种类按钮点击后仍为未选中态";
     log("error", result.reason);
     return result;
@@ -1556,7 +1556,7 @@ function runArchiveEmbers(ctx, optsIn) {
   if (!refresh())
     return result;
   for (let i = 0;i < 3; i++) {
-    const okHit = ctx.match("enhance/confirm_btn", TH3.button, R3.full) || ctx.match("giftbox/领取确认按钮", TH3.button, { x: 700, y: 518, w: 271, h: 79 });
+    const okHit = ctx.match("enhance/confirm_btn", TH3.button, R3.dialogConfirm) || ctx.match("giftbox/领取确认按钮", TH3.button, { x: 700, y: 518, w: 271, h: 79 });
     if (okHit) {
       ctx.tapHit(okHit);
       ctx.sleep(1200);
@@ -1570,7 +1570,7 @@ function runArchiveEmbers(ctx, optsIn) {
   }
   if (!refresh())
     return result;
-  if (ctx.match("giftbox/礼物盒已满提示", TH3.button, R3.full) !== null) {
+  if (ctx.match("giftbox/礼物盒已满提示", TH3.button, R3.giftboxFull) !== null) {
     result.reason = "所持栏位已达上限，无法继续取出";
     log("warn", result.reason);
     ctx.tapRoi({ x: 640, y: 560, w: 1, h: 1 });
@@ -1705,7 +1705,7 @@ var EMBER_FARM_TMPL = {
   apRecovery: "tree/sapling_btn"
 };
 var EMBER_FARM_ROI = {
-  full: { x: 0, y: 0, w: 1280, h: 720 }
+  probe: { x: 80, y: 60, w: 1120, h: 600 }
 };
 var EMBER_FARM_TH = {
   ui: 0.08
@@ -1713,9 +1713,9 @@ var EMBER_FARM_TH = {
 function probeEmberFarmTemplates(ctx) {
   try {
     ctx.refresh();
-    ctx.match(EMBER_FARM_TMPL.gateTab, EMBER_FARM_TH.ui, EMBER_FARM_ROI.full);
-    ctx.match(EMBER_FARM_TMPL.emberCategory, EMBER_FARM_TH.ui, EMBER_FARM_ROI.full);
-    ctx.match(EMBER_FARM_TMPL.difficultyRow, EMBER_FARM_TH.ui, EMBER_FARM_ROI.full);
+    ctx.match(EMBER_FARM_TMPL.gateTab, EMBER_FARM_TH.ui, EMBER_FARM_ROI.probe);
+    ctx.match(EMBER_FARM_TMPL.emberCategory, EMBER_FARM_TH.ui, EMBER_FARM_ROI.probe);
+    ctx.match(EMBER_FARM_TMPL.difficultyRow, EMBER_FARM_TH.ui, EMBER_FARM_ROI.probe);
     return null;
   } catch (e) {
     return String(e);
@@ -1774,7 +1774,9 @@ var ROI = {
   synthTitle: { x: 1100, y: 0, w: 180, h: 110 },
   skillTitle: { x: 900, y: 0, w: 380, h: 120 },
   enhanceMark: { x: 77, y: 293, w: 240, h: 216 },
+  enhanceJudge: { x: 40, y: 85, w: 170, h: 90 },
   bars: { x: 620, y: 80, w: 620, h: 620 },
+  filterPanel: { x: 150, y: 130, w: 980, h: 480 },
   menuIcon: { x: 300, y: 500, w: 400, h: 220 },
   noticeClose: { x: 1180, y: 0, w: 100, h: 110 },
   closeBtn: { x: 0, y: 0, w: 260, h: 110 },
@@ -1782,7 +1784,11 @@ var ROI = {
   mainMenu: { x: 1104, y: 613, w: 163, h: 63 },
   invMenu: { x: 1089, y: 599, w: 191, h: 86 },
   synthTopTip: { x: 1230, y: 84, w: 50, h: 44 },
-  full: { x: 0, y: 0, w: 1280, h: 720 },
+  confirmAction: { x: 650, y: 520, w: 500, h: 170 },
+  centerMessage: { x: 240, y: 160, w: 800, h: 520 },
+  ascendBtn: { x: 880, y: 500, w: 320, h: 130 },
+  completeMark: { x: 0, y: 480, w: 560, h: 240 },
+  allDoneSlot: { x: 40, y: 250, w: 340, h: 320 },
   level: { x: 396, y: 450, w: 200, h: 47 },
   levelNumber: { x: 442, y: 451, w: 152, h: 46 },
   slot: { x: 394, y: 194, w: 80, h: 84 },
@@ -1813,7 +1819,7 @@ var ROI = {
   previewAtkLeft: { x: 1050, y: 598, w: 110, h: 24 },
   filterDecide: { x: 900, y: 580, w: 350, h: 120 },
   mainDecide: { x: 1010, y: 615, w: 250, h: 95 },
-  starRow: { x: 0, y: 0, w: 1280, h: 720 },
+  starRow: { x: 180, y: 130, w: 940, h: 200 },
   filterCancel: { x: 650, y: 580, w: 600, h: 130 }
 };
 var TH4 = {
@@ -1926,7 +1932,7 @@ function isMaterialScreen(ctx) {
   return hit(ctx, "enhance/clear_all", TH4.default, ROI.clearAll) !== null;
 }
 function isEnhancePage(ctx) {
-  return hit(ctx, "enhance/interface_mark", TH4.enhanceMark, ROI.enhanceMark) !== null || hit(ctx, "enhance/interface_judge", TH4.enhanceJudge, ROI.full) !== null || hit(ctx, "enhance/page_title_servant", TH4.pageTitleServant, ROI.full) !== null;
+  return hit(ctx, "enhance/interface_mark", TH4.enhanceMark, ROI.enhanceMark) !== null || hit(ctx, "enhance/interface_judge", TH4.enhanceJudge, ROI.enhanceJudge) !== null || hit(ctx, "enhance/page_title_servant", TH4.pageTitleServant, ROI.skillTitle) !== null;
 }
 function onAscendPage(ctx) {
   return hit(ctx, "enhance/back_menu_btn", TH4.backMenu, ROI.backMenu) !== null;
@@ -2075,7 +2081,7 @@ function navigateToEnhancePage(ctx) {
       continue;
     }
     if (isSynthPage(ctx)) {
-      const bar = hit(ctx, "enhance/servant_up_bar", TH4.bar, ROI.full);
+      const bar = hit(ctx, "enhance/servant_up_bar", TH4.bar, ROI.bars);
       if (bar) {
         ctx.tapHit(bar);
         ctx.sleep(1200);
@@ -2206,7 +2212,7 @@ function applyServantSelectFilter(ctx, info) {
     ctx.fail("选人筛选面板滚动条回顶失败，停机保留现场");
   let starHit = null;
   for (let pass = 0;pass < 2; pass++) {
-    starHit = hit(ctx, starTpl, 0.02, ROI.full);
+    starHit = hit(ctx, starTpl, 0.02, ROI.starRow);
     if (starHit && !hitIsLight(ctx, starHit))
       break;
     if (pass === 0) {
@@ -2224,19 +2230,19 @@ function applyServantSelectFilter(ctx, info) {
   if (hitIsLight(ctx, starHit))
     ctx.fail("选人筛选重置后星级按钮仍为选中态 " + starTpl + "，停机保留现场");
   ctx.tapHit(starHit);
-  if (!waitUntil(ctx, () => hit(ctx, starTpl, 0.02, ROI.full) === null, 900, 70)) {
+  if (!waitUntil(ctx, () => hit(ctx, starTpl, 0.02, ROI.starRow) === null, 900, 70)) {
     ctx.fail("选人筛选星级按钮未确认切换为选中态 " + starTpl + "，停机保留现场");
   }
   if (!waitUntil(ctx, () => hitIsLight(ctx, starHit), 600, 70)) {
     ctx.fail("选人筛选星级按钮颜色未变亮 " + starTpl + "，停机保留现场");
   }
-  const clsHit = hit(ctx, classTpl, 0.015, ROI.full);
+  const clsHit = hit(ctx, classTpl, 0.015, ROI.filterPanel);
   if (!clsHit)
     ctx.fail("选人筛选面板未找到职阶按钮 " + classTpl + "，停机保留现场");
   if (hitIsLight(ctx, clsHit))
     ctx.fail("选人筛选重置后职阶按钮仍为选中态 " + classTpl + "，停机保留现场");
   ctx.tapHit(clsHit);
-  if (!waitUntil(ctx, () => hit(ctx, classTpl, 0.015, ROI.full) === null, 900, 70)) {
+  if (!waitUntil(ctx, () => hit(ctx, classTpl, 0.015, ROI.filterPanel) === null, 900, 70)) {
     ctx.fail("选人筛选职阶按钮未确认切换为选中态 " + classTpl + "，停机保留现场");
   }
   if (!waitUntil(ctx, () => hitIsLight(ctx, clsHit), 600, 70)) {
@@ -2588,7 +2594,7 @@ function clearPreselected(ctx) {
     ctx.log("error", "清除预选素材后未能确认计数为 0（OCR=" + n + "），停机；请在游戏中手动清除后重试");
     return false;
   }
-  if (!tap(ctx, "enhance/confirm_btn", TH4.default, ROI.full)) {
+  if (!tap(ctx, "enhance/confirm_btn", TH4.default, ROI.confirmAction)) {
     tap(ctx, "enhance/close_btn", TH4.default, ROI.closeBtnWide);
   }
   ctx.sleep(1000);
@@ -2598,7 +2604,7 @@ function clearPreselected(ctx) {
     ctx.log("error", "清除后仍停留在素材选择页，停机保留现场");
     return false;
   }
-  return hit(ctx, "enhance/page_title_servant", TH4.pageTitleServant, ROI.full) !== null;
+  return hit(ctx, "enhance/page_title_servant", TH4.pageTitleServant, ROI.skillTitle) !== null;
 }
 function isFirstCardUnselectable(ctx) {
   if (hit(ctx, "enhance/card_cap_unselectable", TH4.cardUnselectable, ROI.firstCard) !== null)
@@ -2697,7 +2703,7 @@ function selectMaterialsManual(ctx, opts) {
   if (selected === 0)
     return "empty";
   ctx.log("info", "手动选材完成：已选 " + selected + " 张，点决定");
-  if (!tap(ctx, "enhance/confirm_btn", TH4.default, ROI.full)) {
+  if (!tap(ctx, "enhance/confirm_btn", TH4.default, ROI.confirmAction)) {
     ctx.log("error", "手动选材后未找到决定按钮，停机保留现场");
     return "failed";
   }
@@ -2855,7 +2861,7 @@ function selectMaterialsPlan(ctx, opts, target, maxCardsAllowed, qpSpent) {
     return { outcome: "budget", cards: 0, qp: 0 };
   }
   ctx.log("info", "plan 选材完成：已选 " + selected + " 张，预测等级=" + (targetReached ? "达标" : "未达标") + "，预计消耗 QP=" + qp + "，点决定");
-  if (!tap(ctx, "enhance/confirm_btn", TH4.default, ROI.full)) {
+  if (!tap(ctx, "enhance/confirm_btn", TH4.default, ROI.confirmAction)) {
     ctx.log("error", "plan 选材后未找到决定按钮，停机保留现场");
     return { outcome: "failed", cards: 0, qp: 0 };
   }
@@ -3022,7 +3028,7 @@ function scrollFilterPanelTop(ctx) {
 function scrollFilterPanelToKinds(ctx) {
   if (!refreshOk(ctx))
     return false;
-  if (hit(ctx, "archive/fou_btn", KIND_BLUE_TH, ROI.full) !== null)
+  if (hit(ctx, "archive/fou_btn", KIND_BLUE_TH, ROI.filterPanel) !== null)
     return true;
   for (let attempt = 0;attempt < 3; attempt++) {
     const thumb = hit(ctx, "scrollbar/thumb_top", 0.02, PANEL_SCROLL_OPTS.trackRoi);
@@ -3033,7 +3039,7 @@ function scrollFilterPanelToKinds(ctx) {
     const targetY = 243 + attempt * 8;
     ctx.log("info", "筛选面板滚动到种类：滑块中心=(" + thumb.x + "," + thumb.y + ") 目标 y=" + targetY);
     ctx.swipe(thumb.x / 1280, thumb.y / 720, thumb.x / 1280, targetY / 720, 320, 70);
-    if (waitUntil(ctx, () => hit(ctx, "archive/fou_btn", KIND_BLUE_TH, ROI.full) !== null, 600, 60))
+    if (waitUntil(ctx, () => hit(ctx, "archive/fou_btn", KIND_BLUE_TH, ROI.filterPanel) !== null, 600, 60))
       return true;
     const t2 = hit(ctx, "scrollbar/thumb_top", 0.02, PANEL_SCROLL_OPTS.trackRoi);
     ctx.log("info", "筛选面板滚动到种类：拖动后滑块中心=" + (t2 ? "(" + t2.x + "," + t2.y + ")" : "null"));
@@ -3155,9 +3161,9 @@ function applyFou3Filter(ctx) {
   }
   if (!refreshOk(ctx))
     return false;
-  const expHit = hit(ctx, "archive/exp_btn", KIND_BLUE_TH, ROI.full);
-  const svtHit = hit(ctx, "archive/servant_btn", KIND_BLUE_TH, ROI.full);
-  const fouHit = hit(ctx, "archive/fou_btn", KIND_BLUE_TH, ROI.full);
+  const expHit = hit(ctx, "archive/exp_btn", KIND_BLUE_TH, ROI.filterPanel);
+  const svtHit = hit(ctx, "archive/servant_btn", KIND_BLUE_TH, ROI.filterPanel);
+  const fouHit = hit(ctx, "archive/fou_btn", KIND_BLUE_TH, ROI.filterPanel);
   if (!expHit || !svtHit || !fouHit) {
     ctx.log("error", "1~3★芙芙：未定位到未选中态从者/经验值/芙芙种类按钮，拒绝继续");
     return false;
@@ -3167,7 +3173,7 @@ function applyFou3Filter(ctx) {
     return false;
   }
   ctx.tapHit(fouHit);
-  if (!waitUntil(ctx, () => hit(ctx, "archive/fou_btn", KIND_BLUE_TH, ROI.full) === null, 900, 70)) {
+  if (!waitUntil(ctx, () => hit(ctx, "archive/fou_btn", KIND_BLUE_TH, ROI.filterPanel) === null, 900, 70)) {
     ctx.log("error", "1~3★芙芙：芙芙种类未确认切换为选中态，拒绝继续");
     return false;
   }
@@ -3175,7 +3181,7 @@ function applyFou3Filter(ctx) {
     ctx.log("error", "1~3★芙芙：芙芙种类按钮颜色未变亮，拒绝继续");
     return false;
   }
-  if (hit(ctx, "archive/exp_btn", KIND_BLUE_TH, ROI.full) === null || hit(ctx, "archive/servant_btn", KIND_BLUE_TH, ROI.full) === null) {
+  if (hit(ctx, "archive/exp_btn", KIND_BLUE_TH, ROI.filterPanel) === null || hit(ctx, "archive/servant_btn", KIND_BLUE_TH, ROI.filterPanel) === null) {
     ctx.log("error", "1~3★芙芙：从者/经验值状态发生异常，立即中止");
     return false;
   }
@@ -3425,7 +3431,7 @@ function skipResult(ctx) {
       tap(ctx, "enhance/detail_close", TH4.detail, ROI.detail);
       continue;
     }
-    if (i >= 8 && hit(ctx, "enhance/slot_mark", TH4.default, ROI.slot) !== null && hit(ctx, "enhance/page_title_servant", TH4.pageTitleServant, ROI.full) !== null && !onTapHint(ctx)) {
+    if (i >= 8 && hit(ctx, "enhance/slot_mark", TH4.default, ROI.slot) !== null && hit(ctx, "enhance/page_title_servant", TH4.pageTitleServant, ROI.skillTitle) !== null && !onTapHint(ctx)) {
       return;
     }
     if (i >= 8 && onAscendPage(ctx))
@@ -3440,7 +3446,7 @@ function materialStop(ctx, includeNoMaterial = true) {
     return "material_short";
   if (hit(ctx, "enhance/item_short", TH4.default, ROI.itemShort))
     return "material_short";
-  if (hit(ctx, "enhance/level_full", TH4.default, ROI.full))
+  if (hit(ctx, "enhance/level_full", TH4.default, ROI.centerMessage))
     return "level_full";
   return null;
 }
@@ -3455,12 +3461,12 @@ function upgradeOnce(ctx) {
   for (let t = 0;t < 6 && !confirmed; t++) {
     if (!refreshOk(ctx))
       return "failed";
-    confirmed = tap(ctx, "enhance/confirm_btn", TH4.default, ROI.full);
+    confirmed = tap(ctx, "enhance/confirm_btn", TH4.default, ROI.confirmAction);
     if (!confirmed)
       ctx.sleep(700);
   }
   if (!confirmed) {
-    const wide = hit(ctx, "enhance/confirm_btn_wide", TH4.confirmWide, ROI.full);
+    const wide = hit(ctx, "enhance/confirm_btn_wide", TH4.confirmWide, ROI.confirmAction);
     if (wide) {
       ctx.tapHit(wide);
       confirmed = true;
@@ -3471,18 +3477,18 @@ function upgradeOnce(ctx) {
   ctx.sleep(1200);
   if (!refreshOk(ctx))
     return "failed";
-  tap(ctx, "enhance/execute_btn", TH4.default, ROI.full);
+  tap(ctx, "enhance/execute_btn", TH4.default, ROI.confirmAction);
   skipResult(ctx);
   if (!refreshOk(ctx))
     return "failed";
-  if (hit(ctx, "enhance/all_done", TH4.allDone, ROI.full))
+  if (hit(ctx, "enhance/all_done", TH4.allDone, ROI.allDoneSlot))
     return "all_done";
-  if (hit(ctx, "enhance/complete_mark", TH4.default, ROI.full) || hit(ctx, "enhance/breakthrough_done", TH4.default, ROI.full))
+  if (hit(ctx, "enhance/complete_mark", TH4.default, ROI.completeMark) || hit(ctx, "enhance/breakthrough_done", TH4.default, ROI.breakthroughDone))
     return "reached";
   const why = materialStop(ctx, false);
   if (why)
     return why;
-  if (isNetworkError(ctx, { template: "summon/network_error", threshold: TH4.networkError, roi: FULL_SCREEN })) {
+  if (isNetworkError(ctx, { template: "summon/network_error", threshold: TH4.networkError, roi: ROI.centerMessage })) {
     ctx.log("warn", "疑似断网弹窗（严格阈值命中），停机保留现场");
     return "failed";
   }
@@ -3682,12 +3688,12 @@ var flow_default = {
       }
       const caps = rarity !== null ? ascendCaps(rarity) : null;
       const atCap = caps !== null && caps.indexOf(level) >= 0 && level < target;
-      if (atCap && hit(ctx, "enhance/ascend_btn", TH4.default, ROI.full)) {
+      if (atCap && hit(ctx, "enhance/ascend_btn", TH4.default, ROI.ascendBtn)) {
         if (opts.stopAtCap) {
           ctx.log("info", "已达当前再临阶段上限，按设置停机（stop_at_cap）");
           break;
         }
-        if (!tap(ctx, "enhance/ascend_btn", TH4.default, ROI.full))
+        if (!tap(ctx, "enhance/ascend_btn", TH4.default, ROI.ascendBtn))
           break;
         if (!waitUntil(ctx, () => onAscendPage(ctx), 3000, 100)) {
           ctx.fail("点击灵基再临按钮后未确认进入再临页，停机保留现场");
@@ -3704,12 +3710,12 @@ var flow_default = {
         for (let t = 0;t < 6 && !ascConfirmed; t++) {
           if (!refreshOk(ctx))
             ctx.fail("再临确认刷新失败，停机保留现场");
-          ascConfirmed = tap(ctx, "enhance/confirm_btn", TH4.default, ROI.full);
+          ascConfirmed = tap(ctx, "enhance/confirm_btn", TH4.default, ROI.confirmAction);
           if (!ascConfirmed)
             ctx.sleep(700);
         }
         if (!ascConfirmed) {
-          const wide = hit(ctx, "enhance/confirm_btn_wide", TH4.confirmWide, ROI.full);
+          const wide = hit(ctx, "enhance/confirm_btn_wide", TH4.confirmWide, ROI.confirmAction);
           if (wide) {
             ctx.tapHit(wide);
             ascConfirmed = true;
@@ -3793,7 +3799,7 @@ var flow_default = {
             if (!refreshOk(ctx))
               ctx.fail("自动配置刷新失败，停机保留现场");
           }
-          const exec = hit(ctx, "enhance/recommend_execute", TH4.default, ROI.full);
+          const exec = hit(ctx, "enhance/recommend_execute", TH4.default, ROI.confirmAction);
           if (exec) {
             ctx.tapHit(exec);
             ctx.sleep(1200);

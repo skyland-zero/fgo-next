@@ -159,7 +159,7 @@ var EVENT_QUEST_TMPL = {
   questLocked: "event_quest/quest_locked"
 };
 var EVENT_QUEST_ROI = {
-  full: { x: 0, y: 0, w: 1280, h: 720 },
+  probe: { x: 80, y: 60, w: 1120, h: 600 },
   attackBtn: { x: 1155, y: 635, w: 55, h: 47 }
 };
 var EVENT_QUEST_TH = {
@@ -175,7 +175,7 @@ function probeEventQuest(ctx, opts) {
   }
   try {
     ctx.refresh();
-    ctx.match(EVENT_QUEST_TMPL.pageAnchor, EVENT_QUEST_TH.ui, EVENT_QUEST_ROI.full);
+    ctx.match(EVENT_QUEST_TMPL.pageAnchor, EVENT_QUEST_TH.ui, EVENT_QUEST_ROI.probe);
   } catch (e) {
     return { ok: false, reason: "templates_pending", detail: String(e) };
   }

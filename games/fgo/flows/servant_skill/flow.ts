@@ -9,7 +9,6 @@ import { ensureFinestList } from "../_shared/list_scale";
 type SkillKind = "skill" | "append";
 type StopReason = "none" | "reached" | "material_short" | "level_full" | "all_done" | "failed";
 
-const FULL: Rect = { x: 0, y: 0, w: 1280, h: 720 };
 const TH = 0.14;
 const MENU_ROI: Rect = { x: 1089, y: 599, w: 191, h: 86 };
 const ENHANCE_MARK_ROI: Rect = { x: 77, y: 293, w: 240, h: 216 };
@@ -35,6 +34,11 @@ const FILTER_ROI: Rect = { x: 860, y: 90, w: 170, h: 70 };
 const RESET_ROI: Rect = { x: 80, y: 590, w: 300, h: 90 };
 const DECIDE_ROI: Rect = { x: 900, y: 590, w: 300, h: 90 };
 const ITEM_SHORT_ROI: Rect = { x: 330, y: 60, w: 400, h: 100 };
+const CONFIRM_ACTION_ROI: Rect = { x: 650, y: 520, w: 500, h: 170 };
+const CENTER_MESSAGE_ROI: Rect = { x: 240, y: 160, w: 800, h: 520 };
+const HELP_MARK_ROI: Rect = { x: 0, y: 480, w: 560, h: 240 };
+const ALL_DONE_ROI: Rect = { x: 40, y: 250, w: 340, h: 320 };
+const BREAKTHROUGH_DONE_ROI: Rect = { x: 850, y: 200, w: 400, h: 175 };
 
 const SKILL_LEVEL_ROIS: readonly Rect[] = [
   { x: 535, y: 291, w: 138, h: 34 },
@@ -349,8 +353,8 @@ function skipResult(ctx: FlowContext): void {
 function materialStop(ctx: FlowContext, kind: SkillKind): StopReason | null {
   if (ctx.match("enhance/no_material", TH, UPGRADE_BTN_ROI) !== null) return "material_short";
   if (ctx.match("enhance/item_short", TH, ITEM_SHORT_ROI) !== null) return "material_short";
-  if (ctx.match("enhance/level_full", TH, FULL) !== null) return "level_full";
-  if (kind === "append" && ctx.match("enhance/coin_short", TH, FULL) !== null) return "material_short";
+  if (ctx.match("enhance/level_full", TH, CENTER_MESSAGE_ROI) !== null) return "level_full";
+  if (kind === "append" && ctx.match("enhance/coin_short", TH, CENTER_MESSAGE_ROI) !== null) return "material_short";
   return null;
 }
 
@@ -363,22 +367,22 @@ function upgradeOnce(ctx: FlowContext, kind: SkillKind): StopReason {
   let confirmed = false;
   for (let t = 0; t < 6 && !confirmed && !ctx.cancelled(); t++) {
     ctx.refresh();
-    confirmed = tapHit(ctx, "enhance/confirm_btn", FULL);
+    confirmed = tapHit(ctx, "enhance/confirm_btn", CONFIRM_ACTION_ROI);
     if (!confirmed) ctx.sleep(700);
   }
-  if (!confirmed) confirmed = tapHit(ctx, "enhance/confirm_btn_wide", FULL, 0.08);
+  if (!confirmed) confirmed = tapHit(ctx, "enhance/confirm_btn_wide", CONFIRM_ACTION_ROI, 0.08);
   if (!confirmed) return "failed";
   ctx.sleep(1200);
   skipResult(ctx);
   ctx.refresh();
-  if (ctx.match("enhance/all_done", 0.08, FULL) !== null) return "all_done";
+  if (ctx.match("enhance/all_done", 0.08, ALL_DONE_ROI) !== null) return "all_done";
   if (
-    ctx.match("enhance/complete_mark", TH, FULL) !== null ||
-    ctx.match("enhance/breakthrough_done", TH, FULL) !== null
+    ctx.match("enhance/complete_mark", TH, HELP_MARK_ROI) !== null ||
+    ctx.match("enhance/breakthrough_done", TH, BREAKTHROUGH_DONE_ROI) !== null
   ) return "reached";
   const stop = materialStop(ctx, kind);
   if (stop) return stop;
-  if (ctx.match("summon/network_error", 0.03, FULL) !== null) {
+  if (ctx.match("summon/network_error", 0.03, CENTER_MESSAGE_ROI) !== null) {
     ctx.log("warn", "疑似断网弹窗（严格阈值命中），停机保留现场");
     return "failed";
   }
@@ -465,7 +469,7 @@ function runServantSkill(ctx: FlowContext): void {
     let miss = 0;
     while (actions < cap && !ctx.cancelled()) {
       ctx.refresh();
-      if (ctx.match("enhance/all_done", 0.08, FULL) !== null) {
+      if (ctx.match("enhance/all_done", 0.08, ALL_DONE_ROI) !== null) {
         reason = "all_done";
         stopAll = true;
         break;
@@ -496,16 +500,16 @@ function runServantSkill(ctx: FlowContext): void {
         reason = "item_short";
         break;
       }
-      if (kind === "append" && ctx.match("enhance/unlock_btn", TH, FULL) !== null) {
+      if (kind === "append" && ctx.match("enhance/unlock_btn", TH, CENTER_MESSAGE_ROI) !== null) {
         if (!unlockAllowed) {
           ctx.log("info", "追加技能未解锁且未开启解放，跳过该技能");
           reason = "locked_skip";
           break;
         }
-        tapHit(ctx, "enhance/unlock_btn", FULL);
+        tapHit(ctx, "enhance/unlock_btn", CENTER_MESSAGE_ROI);
         ctx.sleep(500);
         ctx.refresh();
-        tapHit(ctx, "enhance/confirm_btn", FULL);
+        tapHit(ctx, "enhance/confirm_btn", CONFIRM_ACTION_ROI);
         ctx.sleep(800);
         ctx.refresh();
       }

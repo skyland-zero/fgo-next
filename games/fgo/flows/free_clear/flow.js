@@ -266,7 +266,7 @@ var FREE_CLEAR_TMPL = {
   claimButton: "free_clear/claim_button"
 };
 var FREE_CLEAR_ROI = {
-  full: { x: 0, y: 0, w: 1280, h: 720 },
+  probe: { x: 80, y: 60, w: 1120, h: 600 },
   attackBtn: { x: 1155, y: 635, w: 55, h: 47 }
 };
 var FREE_CLEAR_TH = {
@@ -285,9 +285,9 @@ function loadLedger(ctx) {
 function probeFreeClearTemplates(ctx) {
   try {
     ctx.refresh();
-    ctx.match(FREE_CLEAR_TMPL.questDetailAnchor, FREE_CLEAR_TH.ui, FREE_CLEAR_ROI.full);
-    ctx.match(FREE_CLEAR_TMPL.apZeroBadge, FREE_CLEAR_TH.ui, FREE_CLEAR_ROI.full);
-    ctx.match(FREE_CLEAR_TMPL.clearedBadge, FREE_CLEAR_TH.ui, FREE_CLEAR_ROI.full);
+    ctx.match(FREE_CLEAR_TMPL.questDetailAnchor, FREE_CLEAR_TH.ui, FREE_CLEAR_ROI.probe);
+    ctx.match(FREE_CLEAR_TMPL.apZeroBadge, FREE_CLEAR_TH.ui, FREE_CLEAR_ROI.probe);
+    ctx.match(FREE_CLEAR_TMPL.clearedBadge, FREE_CLEAR_TH.ui, FREE_CLEAR_ROI.probe);
     return null;
   } catch (e) {
     return String(e);

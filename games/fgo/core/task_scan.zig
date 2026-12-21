@@ -17,6 +17,7 @@ const std = @import("std");
 const api = @import("fgo_next").api;
 const context = @import("fgo_next").context;
 const detect_mod = @import("detect.zig");
+const feature_pack = @import("feature_pack.zig");
 const vision = @import("fgo_next").vision;
 const tables = @import("tables.zig");
 const templates_mod = @import("fgo_next").templates;
@@ -285,6 +286,8 @@ fn initDb(ctx: *context.Context, catalog: []const tables.ServantListRow) !Db {
     var loader = templates_mod.TemplateStore.BatchLoader.init(store);
     defer loader.deinit();
     const pa = std.heap.page_allocator;
+    const use_pack = feature_pack.hasPack(ctx.deps.io, store.dir, .servant_scan_fine) and
+        feature_pack.hasPack(ctx.deps.io, store.dir, .servant_scan_coarse);
     // 临时解码/缩放/归一化全部走可复用 page_allocator scratch，避免在高频跨分桶循环中触发 Zig 0.17 SmpAllocator slab 漂移泄漏。
     var scratch = std.heap.ArenaAllocator.init(pa);
     defer scratch.deinit();
@@ -302,6 +305,8 @@ fn initDb(ctx: *context.Context, catalog: []const tables.ServantListRow) !Db {
             r_gid[ri].deinit(pa);
         }
     }
+    var scan_fine_f32: [@as(usize, feature_w) * feature_h * 3]f32 = undefined;
+    var scan_coarse_f32: [coarse_dim]f32 = undefined;
     var covered: usize = 0;
     var missing: usize = 0;
     var name_buf: [128]u8 = undefined;
@@ -311,6 +316,31 @@ fn initDb(ctx: *context.Context, catalog: []const tables.ServantListRow) !Db {
         var images = std.mem.splitScalar(u8, row.images_raw, ',');
         while (images.next()) |stem| {
             if (stem.len == 0) continue;
+            if (use_pack) {
+                var key_buf: [160]u8 = undefined;
+                const norm_stem = feature_pack.normalizeStem(stem);
+                for (0..2) |ri| {
+                    const key = std.fmt.bufPrint(&key_buf, "{s}/{d}", .{ norm_stem, ri }) catch continue;
+                    if (!feature_pack.lookupInto(ctx.deps.io, store.dir, .servant_scan_fine, key, &scan_fine_f32)) continue;
+                    if (!feature_pack.lookupInto(ctx.deps.io, store.dir, .servant_scan_coarse, key, &scan_coarse_f32)) continue;
+                    const fine = arena.allocSlice(f16, scan_fine_f32.len) catch continue;
+                    for (scan_fine_f32, 0..) |x, k| fine[k] = @floatCast(x);
+                    const vi: u32 = @intCast(list.items.len);
+                    list.append(pa, .{
+                        .id = row.id,
+                        .template = stem,
+                        .region = ri,
+                        .fine = fine,
+                    }) catch continue;
+                    const start_len = r_coarse[ri].items.len;
+                    r_coarse[ri].resize(pa, start_len + coarse_dim) catch continue;
+                    for (scan_coarse_f32, 0..) |x, k| r_coarse[ri].items[start_len + k] = @floatCast(x);
+                    r_vidx[ri].append(pa, vi) catch continue;
+                    r_gid[ri].append(pa, gid) catch continue;
+                    found = true;
+                }
+                continue;
+            }
             defer _ = scratch.reset(.retain_capacity);
             const work = scratch.allocator();
             const name = std.fmt.bufPrint(&name_buf, "servant_face_cn/{s}", .{stem}) catch continue;
@@ -367,7 +397,12 @@ fn initDb(ctx: *context.Context, catalog: []const tables.ServantListRow) !Db {
             .id_group = try arena.dupe(u32, r_gid[ri].items),
         };
     }
-    ctx.techLogf("info", "头像特征库就绪：{d} 个变体，图鉴覆盖 {d}，缺图 {d}", .{ variants.len, covered, missing });
+    ctx.techLogf("info", "头像特征库就绪：{d} 个变体，图鉴覆盖 {d}，缺图 {d}（{s}）", .{
+        variants.len,
+        covered,
+        missing,
+        if (use_pack) "bin" else "raw",
+    });
     return .{ .arena = arena, .variants = variants, .coarse_regions = coarse_regions, .covered = covered, .missing = missing };
 }
 

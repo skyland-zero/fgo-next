@@ -6,7 +6,7 @@ export default {
     ctx.log("info", "flow spike: start (runId=" + ctx.runId + ")");
     const frame = await ctx.refresh();
     ctx.log("info", "flow spike: frame seq=" + frame.seq + " " + frame.width + "x" + frame.height);
-    const hit = await ctx.match("summon/free_1");
+    const hit = await ctx.match("summon/free_1", 0, { x: 400, y: 200, w: 480, h: 320 });
     if (hit) {
       ctx.log("info", "flow spike: match " + hit.name + " score=" + hit.score + " center=" + hit.x + "," + hit.y);
       await ctx.tapHit(hit);

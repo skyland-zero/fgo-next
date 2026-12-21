@@ -208,12 +208,17 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = optimize,
             .strip = strip,
+            .link_libc = true,
             .imports = &.{
                 .{ .name = "fgo_next", .module = mod },
                 .{ .name = "fgo_game", .module = fgo_game_mod },
             },
         }),
     });
+    // 运行期模板（face/equip）存 JPEG，打包工具直接内嵌 stb 编解码（无 ffmpeg 依赖）。
+    build_asset_packs_exe.root_module.addIncludePath(b.path("third_party"));
+    build_asset_packs_exe.root_module.addCSourceFile(.{ .file = b.path("third_party/stb_image_impl.c"), .flags = &.{} });
+    build_asset_packs_exe.root_module.addCSourceFile(.{ .file = b.path("third_party/stb_image_write_impl.c"), .flags = &.{} });
     const build_asset_packs_install = b.addInstallArtifact(build_asset_packs_exe, .{});
     const build_asset_packs_step = b.step("build-asset-packs", "Build offline display-asset packer (automation-build-asset-packs)");
     build_asset_packs_step.dependOn(&build_asset_packs_install.step);

@@ -29,7 +29,7 @@ export const TEAPOT_TMPL = {
 export const TEAPOT_ROI = {
   /** 初始 ROI 参考 MaaFgo 文档的 1280×720 编队页自动道具栏坐标，待国服实机校准。 */
   autoItems: { x: 750, y: 640, w: 185, h: 77 } as Rect,
-  full: { x: 0, y: 0, w: 1280, h: 720 } as Rect,
+  popup: { x: 250, y: 100, w: 780, h: 520 } as Rect,
 } as const;
 
 export const TEAPOT_TH = {
@@ -80,10 +80,10 @@ function probeTemplates(ctx: FlowContext): string | null {
     { name: TEAPOT_TMPL.barOn, roi: TEAPOT_ROI.autoItems },
     { name: TEAPOT_TMPL.barOff, roi: TEAPOT_ROI.autoItems },
     { name: TEAPOT_TMPL.emptyBar, roi: TEAPOT_ROI.autoItems },
-    { name: TEAPOT_TMPL.popupTitle, roi: TEAPOT_ROI.full },
-    { name: TEAPOT_TMPL.switchOn, roi: TEAPOT_ROI.full },
-    { name: TEAPOT_TMPL.switchOff, roi: TEAPOT_ROI.full },
-    { name: TEAPOT_TMPL.popupClose, roi: TEAPOT_ROI.full },
+    { name: TEAPOT_TMPL.popupTitle, roi: TEAPOT_ROI.popup },
+    { name: TEAPOT_TMPL.switchOn, roi: TEAPOT_ROI.popup },
+    { name: TEAPOT_TMPL.switchOff, roi: TEAPOT_ROI.popup },
+    { name: TEAPOT_TMPL.popupClose, roi: TEAPOT_ROI.popup },
   ];
   for (const c of checks) {
     const p = tryMatch(ctx, c.name, TEAPOT_TH.ui, c.roi);
@@ -93,7 +93,7 @@ function probeTemplates(ctx: FlowContext): string | null {
 }
 
 function closePopup(ctx: FlowContext): boolean {
-  const close = tryMatch(ctx, TEAPOT_TMPL.popupClose, TEAPOT_TH.ui, TEAPOT_ROI.full);
+  const close = tryMatch(ctx, TEAPOT_TMPL.popupClose, TEAPOT_TH.ui, TEAPOT_ROI.popup);
   if (!close.ok || !close.hit) return false;
   ctx.tapHit(close.hit);
   ctx.sleep(350);
@@ -147,10 +147,10 @@ export function ensureTeapotForBattle(ctx: FlowContext, mode: TeapotMode): Teapo
   ctx.sleep(450);
   ctx.refresh();
 
-  const popupTitle = ctx.match(TEAPOT_TMPL.popupTitle, TEAPOT_TH.ui, TEAPOT_ROI.full);
+  const popupTitle = ctx.match(TEAPOT_TMPL.popupTitle, TEAPOT_TH.ui, TEAPOT_ROI.popup);
   if (popupTitle) {
-    const swOn = tryMatch(ctx, TEAPOT_TMPL.switchOn, TEAPOT_TH.ui, TEAPOT_ROI.full);
-    const swOff = tryMatch(ctx, TEAPOT_TMPL.switchOff, TEAPOT_TH.ui, TEAPOT_ROI.full);
+    const swOn = tryMatch(ctx, TEAPOT_TMPL.switchOn, TEAPOT_TH.ui, TEAPOT_ROI.popup);
+    const swOff = tryMatch(ctx, TEAPOT_TMPL.switchOff, TEAPOT_TH.ui, TEAPOT_ROI.popup);
     if (!swOn.ok || !swOff.ok) {
       closePopup(ctx);
       return { ok: false, outcome: "failed", reason: "templates_pending: teapot/switch_*" };
@@ -173,8 +173,8 @@ export function ensureTeapotForBattle(ctx: FlowContext, mode: TeapotMode): Teapo
       ctx.tapHit(swHit);
       ctx.sleep(450);
       ctx.refresh();
-      const reOn = ctx.match(TEAPOT_TMPL.switchOn, TEAPOT_TH.ui, TEAPOT_ROI.full);
-      const reOff = ctx.match(TEAPOT_TMPL.switchOff, TEAPOT_TH.ui, TEAPOT_ROI.full);
+      const reOn = ctx.match(TEAPOT_TMPL.switchOn, TEAPOT_TH.ui, TEAPOT_ROI.popup);
+      const reOff = ctx.match(TEAPOT_TMPL.switchOff, TEAPOT_TH.ui, TEAPOT_ROI.popup);
       if ((reOn !== null) === (reOff !== null) || (reOn !== null) !== wantOn) {
         closePopup(ctx);
         return { ok: false, outcome: "failed", reason: "switch_verify_failed" };

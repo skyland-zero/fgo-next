@@ -89,6 +89,9 @@
       "fgo.nav-query"
     ],
     "ocr": true,
+    "data": [
+      "terminal_scrollbar_cache.json"
+    ],
     "limits": {
       "memory_mb": 32,
       "stack_kb": 256,

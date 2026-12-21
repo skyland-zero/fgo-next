@@ -102,7 +102,7 @@ export const PRISM_SHOP_TMPL = {
 } as const;
 
 export const PRISM_SHOP_ROI = {
-  full: { x: 0, y: 0, w: 1280, h: 720 } as Rect,
+  probe: { x: 80, y: 60, w: 1120, h: 600 } as Rect,
   list: { x: 560, y: 80, w: 680, h: 560 } as Rect,
   balance: { x: 260, y: 640, w: 160, h: 50 } as Rect,
 } as const;
@@ -141,7 +141,7 @@ function loadLedger(ctx: FlowContext): ShopLedger {
 function probeTemplates(ctx: FlowContext): string | null {
   try {
     ctx.refresh();
-    ctx.match(PRISM_SHOP_TMPL.entry, PRISM_SHOP_TH.ui, PRISM_SHOP_ROI.full);
+    ctx.match(PRISM_SHOP_TMPL.entry, PRISM_SHOP_TH.ui, PRISM_SHOP_ROI.probe);
   } catch (e) {
     return String(e);
   }

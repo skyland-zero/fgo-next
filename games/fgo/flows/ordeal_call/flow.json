@@ -296,7 +296,8 @@
     "data": [
       "formations.json",
       "servant_inventory.json",
-      "servant_inventory_equips.json"
+      "servant_inventory_equips.json",
+      "terminal_scrollbar_cache.json"
     ],
     "limits": {
       "memory_mb": 32,

@@ -137,10 +137,10 @@ function ensureFinestList(ctx) {
 }
 
 // games/fgo/flows/servant_skill/flow.ts
-var FULL = { x: 0, y: 0, w: 1280, h: 720 };
 var TH2 = 0.14;
 var MENU_ROI = { x: 1089, y: 599, w: 191, h: 86 };
 var ENHANCE_MARK_ROI = { x: 77, y: 293, w: 240, h: 216 };
+var ENHANCE_JUDGE_ROI = { x: 40, y: 85, w: 170, h: 90 };
 var SLOT_ROI = { x: 394, y: 194, w: 80, h: 84 };
 var RESULT_TOUCH_ROI = { x: 390, y: 640, w: 525, h: 65 };
 var UPGRADE_BTN_ROI = { x: 1000, y: 600, w: 260, h: 100 };
@@ -162,6 +162,11 @@ var FILTER_ROI = { x: 860, y: 90, w: 170, h: 70 };
 var RESET_ROI = { x: 80, y: 590, w: 300, h: 90 };
 var DECIDE_ROI = { x: 900, y: 590, w: 300, h: 90 };
 var ITEM_SHORT_ROI = { x: 330, y: 60, w: 400, h: 100 };
+var CONFIRM_ACTION_ROI = { x: 650, y: 520, w: 500, h: 170 };
+var CENTER_MESSAGE_ROI = { x: 240, y: 160, w: 800, h: 520 };
+var HELP_MARK_ROI = { x: 0, y: 480, w: 560, h: 240 };
+var ALL_DONE_ROI = { x: 40, y: 250, w: 340, h: 320 };
+var BREAKTHROUGH_DONE_ROI = { x: 850, y: 200, w: 400, h: 175 };
 var SKILL_LEVEL_ROIS = [
   { x: 535, y: 291, w: 138, h: 34 },
   { x: 822, y: 293, w: 135, h: 30 },
@@ -224,7 +229,7 @@ function tapDerived(ctx, roi, dx, dy) {
   ctx.tapRoi({ x: cx - 8, y: cy - 8, w: 16, h: 16 });
 }
 function onEnhancePage(ctx) {
-  return ctx.match("enhance/interface_mark", TH2, ENHANCE_MARK_ROI) !== null || ctx.match("enhance/interface_judge", 0.08, FULL) !== null || ctx.match("enhance/page_title_servant", 0.02, FULL) !== null;
+  return ctx.match("enhance/interface_mark", TH2, ENHANCE_MARK_ROI) !== null || ctx.match("enhance/interface_judge", 0.08, ENHANCE_JUDGE_ROI) !== null || ctx.match("enhance/page_title_servant", 0.02, SKILL_TITLE_ROI) !== null;
 }
 function onAscendPage(ctx) {
   return ctx.match("enhance/back_menu_btn", 0.05, BACKMENU_ROI) !== null;
@@ -316,8 +321,8 @@ function selectServant(ctx, servantId, name, kind, expBonus) {
     let opened = tapHit(ctx, "enhance/reselect_btn", RESELECT_ROI);
     if (!opened)
       opened = tapHit(ctx, "enhance/servant_select_plus", PANEL_ROI);
-    if (!opened && ctx.match("enhance/servant_up_bar", 0.02, FULL) !== null) {
-      tapHit(ctx, "enhance/servant_up_bar", FULL);
+    if (!opened && ctx.match("enhance/servant_up_bar", 0.02, BARS_ROI) !== null) {
+      tapHit(ctx, "enhance/servant_up_bar", BARS_ROI);
       ctx.sleep(1500);
       ctx.refresh();
       opened = tapHit(ctx, "enhance/servant_select_plus", PANEL_ROI);
@@ -377,7 +382,7 @@ function selectServant(ctx, servantId, name, kind, expBonus) {
         banned.push({ x: loc.center.x, y: loc.center.y });
       }
       ctx.refresh();
-      if (ctx.match(interfaceName, 0.08, FULL) !== null) {
+      if (ctx.match(interfaceName, 0.08, SKILL_TITLE_ROI) !== null) {
         if (tapHit(ctx, "enhance/reselect_btn", RESELECT_ROI) || tapHit(ctx, "enhance/servant_select_plus", PANEL_ROI)) {
           ctx.sleep(1200);
         } else {
@@ -409,7 +414,7 @@ function skipResult(ctx) {
       continue;
     if (tapHit(ctx, "enhance/detail_close", DETAIL_CLOSE_ROI, 0.05))
       continue;
-    if (i >= 8 && ctx.match("enhance/slot_mark", TH2, SLOT_ROI) !== null && ctx.match("enhance/page_title_servant", TH2, FULL) !== null && !onTapHint(ctx))
+    if (i >= 8 && ctx.match("enhance/slot_mark", TH2, SLOT_ROI) !== null && ctx.match("enhance/page_title_servant", TH2, SKILL_TITLE_ROI) !== null && !onTapHint(ctx))
       return;
     if (i >= 8 && onAscendPage(ctx))
       return;
@@ -423,9 +428,9 @@ function materialStop(ctx, kind) {
     return "material_short";
   if (ctx.match("enhance/item_short", TH2, ITEM_SHORT_ROI) !== null)
     return "material_short";
-  if (ctx.match("enhance/level_full", TH2, FULL) !== null)
+  if (ctx.match("enhance/level_full", TH2, CENTER_MESSAGE_ROI) !== null)
     return "level_full";
-  if (kind === "append" && ctx.match("enhance/coin_short", TH2, FULL) !== null)
+  if (kind === "append" && ctx.match("enhance/coin_short", TH2, CENTER_MESSAGE_ROI) !== null)
     return "material_short";
   return null;
 }
@@ -439,25 +444,25 @@ function upgradeOnce(ctx, kind) {
   let confirmed = false;
   for (let t = 0;t < 6 && !confirmed && !ctx.cancelled(); t++) {
     ctx.refresh();
-    confirmed = tapHit(ctx, "enhance/confirm_btn", FULL);
+    confirmed = tapHit(ctx, "enhance/confirm_btn", CONFIRM_ACTION_ROI);
     if (!confirmed)
       ctx.sleep(700);
   }
   if (!confirmed)
-    confirmed = tapHit(ctx, "enhance/confirm_btn_wide", FULL, 0.08);
+    confirmed = tapHit(ctx, "enhance/confirm_btn_wide", CONFIRM_ACTION_ROI, 0.08);
   if (!confirmed)
     return "failed";
   ctx.sleep(1200);
   skipResult(ctx);
   ctx.refresh();
-  if (ctx.match("enhance/all_done", 0.08, FULL) !== null)
+  if (ctx.match("enhance/all_done", 0.08, ALL_DONE_ROI) !== null)
     return "all_done";
-  if (ctx.match("enhance/complete_mark", TH2, FULL) !== null || ctx.match("enhance/breakthrough_done", TH2, FULL) !== null)
+  if (ctx.match("enhance/complete_mark", TH2, HELP_MARK_ROI) !== null || ctx.match("enhance/breakthrough_done", TH2, BREAKTHROUGH_DONE_ROI) !== null)
     return "reached";
   const stop = materialStop(ctx, kind);
   if (stop)
     return stop;
-  if (ctx.match("summon/network_error", 0.03, FULL) !== null) {
+  if (ctx.match("summon/network_error", 0.03, CENTER_MESSAGE_ROI) !== null) {
     ctx.log("warn", "疑似断网弹窗（严格阈值命中），停机保留现场");
     return "failed";
   }
@@ -501,7 +506,7 @@ function runServantSkill(ctx) {
     }
   } else {
     ctx.refresh();
-    if (ctx.match(interfaceName, TH2, FULL) === null) {
+    if (ctx.match(interfaceName, TH2, SKILL_TITLE_ROI) === null) {
       ctx.fail(`当前不在${slotLabel}强化界面且未指定 servant_id，停机保留现场`);
     }
   }
@@ -537,7 +542,7 @@ function runServantSkill(ctx) {
     let miss = 0;
     while (actions < cap && !ctx.cancelled()) {
       ctx.refresh();
-      if (ctx.match("enhance/all_done", 0.08, FULL) !== null) {
+      if (ctx.match("enhance/all_done", 0.08, ALL_DONE_ROI) !== null) {
         reason = "all_done";
         stopAll = true;
         break;
@@ -568,16 +573,16 @@ function runServantSkill(ctx) {
         reason = "item_short";
         break;
       }
-      if (kind === "append" && ctx.match("enhance/unlock_btn", TH2, FULL) !== null) {
+      if (kind === "append" && ctx.match("enhance/unlock_btn", TH2, CENTER_MESSAGE_ROI) !== null) {
         if (!unlockAllowed) {
           ctx.log("info", "追加技能未解锁且未开启解放，跳过该技能");
           reason = "locked_skip";
           break;
         }
-        tapHit(ctx, "enhance/unlock_btn", FULL);
+        tapHit(ctx, "enhance/unlock_btn", CENTER_MESSAGE_ROI);
         ctx.sleep(500);
         ctx.refresh();
-        tapHit(ctx, "enhance/confirm_btn", FULL);
+        tapHit(ctx, "enhance/confirm_btn", CONFIRM_ACTION_ROI);
         ctx.sleep(800);
         ctx.refresh();
       }

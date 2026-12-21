@@ -30,7 +30,6 @@ export const DROP_TRACKER_ROI = {
   lootTitle: { x: 0, y: 20, w: 900, h: 100 } as Rect,
   /** 掉落条目 OCR 区域；初值占位，必须按 1280×720 实机战利品页校准。 */
   lootGrid: { x: 80, y: 120, w: 1120, h: 470 } as Rect,
-  full: { x: 0, y: 0, w: 1280, h: 720 } as Rect,
 } as const;
 
 export const DROP_TRACKER_TH = {
@@ -43,7 +42,7 @@ export function probeDropTrackerTemplates(ctx: FlowContext): string | null {
   try {
     ctx.refresh();
     ctx.match(DROP_TRACKER_TMPL.lootTitle, DROP_TRACKER_TH.ui, DROP_TRACKER_ROI.lootTitle);
-    ctx.match(DROP_TRACKER_TMPL.gridAnchor, DROP_TRACKER_TH.anchor, DROP_TRACKER_ROI.full);
+    ctx.match(DROP_TRACKER_TMPL.gridAnchor, DROP_TRACKER_TH.anchor, DROP_TRACKER_ROI.lootGrid);
     return null;
   } catch (e) {
     return String(e);
@@ -106,7 +105,7 @@ export function createDropTrackerGuard(opts: DropTrackerOptions): DropTracker {
     if (lastRecordedKey === key) return "continue";
 
     // 确认掉落网格锚点模板存在（预检已通过；仍在此强制校验一次，防漏配）。
-    ctx.match(DROP_TRACKER_TMPL.gridAnchor, DROP_TRACKER_TH.anchor, DROP_TRACKER_ROI.full);
+    ctx.match(DROP_TRACKER_TMPL.gridAnchor, DROP_TRACKER_TH.anchor, DROP_TRACKER_ROI.lootGrid);
 
     // 战利品页刚出现时网格可能有渐显动画：短时间内空 OCR 多次重试，避免把本轮永久记成 0 掉落。
     let rawLines: string[] = [];

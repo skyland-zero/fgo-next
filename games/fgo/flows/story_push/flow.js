@@ -95,20 +95,6 @@ var POPUP_TH = {
   confirmText: 0.1,
   confirmYes: 0.08
 };
-var AP_DANGER_WORDS = ["体力恢复", "恢复AP", "行动力恢复", "AP恢复", "golden_apple"];
-var REVIVE_DANGER_WORDS = ["圣晶石", "令咒", "撤退", "续关", "继续挑战"];
-function classifyDangerText(text) {
-  const s = text.replace(/\s+/g, "");
-  for (let i = 0;i < REVIVE_DANGER_WORDS.length; i++) {
-    if (s.indexOf(REVIVE_DANGER_WORDS[i]) >= 0)
-      return "defeat_or_revive";
-  }
-  for (let i = 0;i < AP_DANGER_WORDS.length; i++) {
-    if (s.indexOf(AP_DANGER_WORDS[i]) >= 0)
-      return "ap_recovery";
-  }
-  return null;
-}
 function findTopRightClose(ctx) {
   return ctx.match("lottery/draw100_help_close_cn", POPUP_TH.close, POPUP_ROI.topClose) || ctx.match("cross", POPUP_TH.closeText, POPUP_ROI.topClose);
 }
@@ -493,7 +479,8 @@ var FORMATION_ROI = {
   cost: { x: 915, y: 671, w: 154, h: 43 },
   filterToggle: { x: 972, y: 122, w: 19, h: 10 },
   filterPanelTop: { x: 1135, y: 99, w: 1, h: 1 },
-  back: { x: 0, y: 0, w: 300, h: 140 }
+  back: { x: 0, y: 0, w: 300, h: 140 },
+  autoFormation: { x: 0, y: 400, w: 720, h: 320 }
 };
 var SERVANT_SLOTS = [
   { x: 41, y: 160, w: 187, h: 276 },
@@ -511,7 +498,6 @@ var EQUIP_SLOTS = [
   { x: 854, y: 436, w: 187, h: 120 },
   { x: 1055, y: 436, w: 188, h: 120 }
 ];
-var FULL = { x: 0, y: 0, w: 1280, h: 720 };
 var BTN_TH = 0.06;
 var FILTER_TH = 0.14;
 var SMART_SLOT = 10;
@@ -827,7 +813,7 @@ function useBuiltinAutoFormation(ctx) {
   }
   if (!onFormationEditPage(ctx))
     return false;
-  if (!tapHit(ctx, "formation/auto_formation", FULL, FILTER_TH)) {
+  if (!tapHit(ctx, "formation/auto_formation", FORMATION_ROI.autoFormation, FILTER_TH)) {
     abortEditSafely(ctx);
     return false;
   }
@@ -1567,7 +1553,34 @@ function phaseNext(route, obs) {
 }
 
 // games/fgo/flows/story_push/flow.ts
-var FULL2 = { x: 0, y: 0, w: 1280, h: 720 };
+var STORY_TMPL = {
+  defeated: "defeated",
+  battleContinue: "battlecontinue",
+  apEmpty: "apempty",
+  retreatDecide: "battle/retreat_decide",
+  retreatedTitle: "battle/retreated_title",
+  skip: "battle/跳过文字",
+  skipYes: "story/skip_yes",
+  startConfirm: "battle/开始",
+  rewardContinue: "story/reward_continue",
+  questDoneTitle: "settle/quest_done_title",
+  rewardGotTitle: "settle/reward_got_title"
+};
+var STORY_ROI = {
+  defeated: { x: 603, y: 100, w: 87, h: 76 },
+  battleContinue: { x: 704, y: 530, w: 272, h: 88 },
+  apEmpty: { x: 522, y: 582, w: 236, h: 70 },
+  retreatDecide: { x: 700, y: 300, w: 420, h: 130 },
+  retreatedTitle: { x: 420, y: 80, w: 450, h: 100 },
+  skip: { x: 1148, y: 16, w: 118, h: 48 },
+  skipYes: { x: 600, y: 450, w: 300, h: 160 },
+  startConfirm: { x: 680, y: 500, w: 300, h: 120 },
+  completionTitleLeft: { x: 150, y: 40, w: 450, h: 150 },
+  completionTitleRight: { x: 680, y: 40, w: 470, h: 150 },
+  rewardContinue: { x: 400, y: 500, w: 500, h: 180 },
+  supportHeader: { x: 0, y: 0, w: 450, h: 120 },
+  attack: { x: 1155, y: 635, w: 55, h: 47 }
+};
 var LIST_HEADER_ROI = { x: 0, y: 0, w: 400, h: 110 };
 var LIST_BODY = { x: 600, y: 95, w: 640, h: 470 };
 var LIST_BOTTOM_ROI = { x: 0, y: 600, w: 1280, h: 120 };
@@ -1655,7 +1668,10 @@ function scanStoryList(ctx) {
     atBottom: hasAny(bottom, ["没有", "无任务", "已到底"])
   };
 }
-function observe(ctx) {
+function hitPoint(h) {
+  return { x: h.x - Math.trunc(h.w / 2), y: h.y - Math.trunc(h.h / 2), w: h.w, h: h.h };
+}
+function observe(ctx, route) {
   const obs = {
     screen: "unknown",
     defeatPrompt: false,
@@ -1666,44 +1682,47 @@ function observe(ctx) {
     rewardContinueOnly: null,
     listVisible: false
   };
-  const fullText = ctx.ocr(FULL2);
-  if (classifyDangerText(fullText) !== null || hasAny(fullText, ["续关", "复活"])) {
+  if (ctx.match(STORY_TMPL.defeated, 0.05, STORY_ROI.defeated) !== null || ctx.match(STORY_TMPL.battleContinue, 0.05, STORY_ROI.battleContinue) !== null || ctx.match(STORY_TMPL.retreatDecide, 0.1, STORY_ROI.retreatDecide) !== null || ctx.match(STORY_TMPL.retreatedTitle, 0.1, STORY_ROI.retreatedTitle) !== null) {
     obs.defeatPrompt = true;
     return obs;
   }
-  if (hasAny(fullText, ["AP 恢复", "行动力恢复", "体力恢复"])) {
+  if (ctx.match(STORY_TMPL.apEmpty, 0.08, STORY_ROI.apEmpty) !== null) {
     obs.screen = "ap_recovery";
     return obs;
   }
-  if (ctx.match("support/header_select", 0.08, { x: 0, y: 0, w: 450, h: 120 }) !== null) {
+  if (ctx.match("support/header_select", 0.08, STORY_ROI.supportHeader) !== null) {
     obs.screen = "support_select";
     return obs;
   }
-  if (ctx.match("attack", 0.05, { x: 1155, y: 635, w: 55, h: 47 }) !== null) {
+  if (ctx.match("attack", 0.05, STORY_ROI.attack) !== null) {
     obs.screen = "attack";
     return obs;
   }
-  if (hasAny(fullText, ["跳过", "SKIP"])) {
+  if (route.skipConfirmSent || route.storySkipTapsWithoutConfirm > 0) {
+    const yes = ctx.match(STORY_TMPL.skipYes, 0.05, STORY_ROI.skipYes);
+    if (yes) {
+      obs.screen = "interlude_story";
+      obs.storySkipYes = hitPoint(yes);
+      return obs;
+    }
+  }
+  const skip = ctx.match(STORY_TMPL.skip, 0.015, STORY_ROI.skip);
+  if (skip) {
     obs.screen = "interlude_story";
-    const skip = ctx.match("story/skip", 0.05, { x: 1000, y: 0, w: 280, h: 90 });
-    if (skip)
-      obs.storySkip = { x: skip.x - Math.trunc(skip.w / 2), y: skip.y - Math.trunc(skip.h / 2), w: skip.w, h: skip.h };
-    const yes = ctx.match("story/skip_yes", 0.05, { x: 600, y: 450, w: 300, h: 160 });
-    if (yes)
-      obs.storySkipYes = { x: yes.x - Math.trunc(yes.w / 2), y: yes.y - Math.trunc(yes.h / 2), w: yes.w, h: yes.h };
+    obs.storySkip = hitPoint(skip);
     return obs;
   }
-  const start = ctx.match("story/start_confirm", 0.05, { x: 600, y: 450, w: 400, h: 180 });
+  const start = ctx.match(STORY_TMPL.startConfirm, 0.08, STORY_ROI.startConfirm);
   if (start) {
-    obs.startConfirm = { x: start.x - Math.trunc(start.w / 2), y: start.y - Math.trunc(start.h / 2), w: start.w, h: start.h };
+    obs.startConfirm = hitPoint(start);
   }
-  const mid = ctx.ocr({ x: 300, y: 80, w: 700, h: 560 });
-  if (hasAny(mid, ["通关", "获得", "完成"])) {
+  const doneTitle = ctx.match(STORY_TMPL.questDoneTitle, 0.02, STORY_ROI.completionTitleLeft) || ctx.match(STORY_TMPL.rewardGotTitle, 0.02, STORY_ROI.completionTitleRight);
+  if (doneTitle) {
     obs.screen = "interlude_completion";
-    const cont = ctx.match("story/reward_continue", 0.05, { x: 400, y: 500, w: 500, h: 180 });
+    const cont = ctx.match(STORY_TMPL.rewardContinue, 0.05, STORY_ROI.rewardContinue);
     if (cont) {
       obs.completionTap = {
-        point: { x: cont.x - Math.trunc(cont.w / 2), y: cont.y - Math.trunc(cont.h / 2), w: cont.w, h: cont.h },
+        point: hitPoint(cont),
         message: "按通关提示继续"
       };
     }
@@ -1781,7 +1800,7 @@ var flow = {
       let settled = false;
       for (let step = 0;step < 200 && !ctx.cancelled() && !settled; step++) {
         ctx.refresh();
-        const obs = observe(ctx);
+        const obs = observe(ctx, route);
         const act = phaseNext(route, obs);
         if (act.kind === "pause")
           ctx.fail(`剧情推进暂停: ${act.reason}`);

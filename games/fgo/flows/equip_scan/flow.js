@@ -449,7 +449,6 @@ function switchToEquipPage(ctx) {
 
 // games/fgo/flows/_shared/archive_nav.ts
 var R2 = {
-  full: { x: 0, y: 0, w: 1280, h: 720 },
   mainMenu: { x: 1104, y: 613, w: 163, h: 63 },
   formationEntry: { x: 185, y: 521, w: 235, h: 178 },
   entry: { x: 600, y: 300, w: 680, h: 400 },
@@ -512,7 +511,7 @@ function openArchive(ctx, optsIn) {
   }
   if (!openedMenu)
     return fail("主界面菜单未能打开");
-  const formHit = ctx.match("inventory/formation", TH3.button);
+  const formHit = ctx.match("inventory/formation", TH3.button, R2.formationEntry);
   if (!formHit)
     return fail("菜单中未找到「编队」入口");
   ctx.tapHit(formHit);
@@ -1004,6 +1003,7 @@ class InstanceCounter {
 
 // games/fgo/flows/equip_scan/flow.ts
 var FULL = { x: 0, y: 0, w: 1280, h: 720 };
+var DETAIL_ABILITY_ROI = { x: 470, y: 90, w: 250, h: 120 };
 var LIST_REGION = { x: 70, y: 165, w: 1160, h: 530 };
 var ARCHIVE_LIST_REGION = { x: 50, y: 160, w: 1000, h: 560 };
 var HELD_COLS = [83, 223, 362, 502, 642, 781, 921, 1061];
@@ -1666,7 +1666,7 @@ function closeDetail(ctx, guard) {
     ctx.sleep(650);
     if (!refreshOk3(ctx))
       return false;
-    if (guard() && ctx.match("equip_ui/detail_ability", DETAIL_TH) === null)
+    if (guard() && ctx.match("equip_ui/detail_ability", DETAIL_TH, DETAIL_ABILITY_ROI) === null)
       return true;
   }
   return false;
@@ -1689,7 +1689,7 @@ function tryResolveUnknown(ctx, u, opts, guard) {
       ctx.sleep(260);
       if (!refreshOk3(ctx))
         return false;
-      if (ctx.match("equip_ui/detail_ability", DETAIL_TH) !== null) {
+      if (ctx.match("equip_ui/detail_ability", DETAIL_TH, DETAIL_ABILITY_ROI) !== null) {
         detailOpen = true;
         break;
       }

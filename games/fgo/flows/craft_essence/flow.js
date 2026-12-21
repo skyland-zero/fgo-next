@@ -118,7 +118,7 @@ var CRAFT_ESSENCE_TMPL = {
   resultClose: "craft_essence/result_close"
 };
 var CRAFT_ESSENCE_ROI = {
-  full: { x: 0, y: 0, w: 1280, h: 720 }
+  probe: { x: 80, y: 60, w: 1120, h: 600 }
 };
 var CRAFT_ESSENCE_TH = {
   ui: 0.08
@@ -127,7 +127,7 @@ function runCraftEssence(ctx, opts) {
   ctx.log("info", `craft_essence: mode=${opts.mode} target_level=${opts.targetLevel} max_rounds=${opts.maxRounds} dry_run=${opts.dryRun}（TS 骨架，战斗无关）`);
   let probeError = "";
   try {
-    ctx.match(CRAFT_ESSENCE_TMPL.entry, CRAFT_ESSENCE_TH.ui, CRAFT_ESSENCE_ROI.full);
+    ctx.match(CRAFT_ESSENCE_TMPL.entry, CRAFT_ESSENCE_TH.ui, CRAFT_ESSENCE_ROI.probe);
   } catch (e) {
     probeError = String(e);
   }

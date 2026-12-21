@@ -90,7 +90,7 @@
   - [ ] `formation-import`（读取游戏编队）：10 栏全量只读导入实机验证。
   - [ ] `daily-story`（每日 1 石）：显式有偿石门控与实抽流程（默认关闭）。
 - [ ] **主线 / Free / 地图导航**
-  - [ ] `story-push` / `free-quest`：补充 `story/{start_confirm,skip,skip_yes,reward_continue}` 实拍模板，校准列表 ROI/阈值并验证 Free 本与主线差异。
+  - [ ] `story-push` / `free-quest`：补充缺失的 `story/{skip_yes,reward_continue}` 实拍模板（败北/AP恢复/跳过/开始/通关标题已改用 `defeated`、`battlecontinue`、`apempty`、`battle/跳过文字`、`battle/开始`、`settle/{quest_done_title,reward_got_title}` 小 ROI 模板），校准列表与战斗/确认 ROI/阈值并验证 Free 本与主线差异。
   - [ ] `map-nav`：校准 atlas 匹配阈值（0.5）、章节入口阈值（0.05）、列表搜索预算，以及 Mictlan / Ordael 固定点序列。
   - [~] 自由关卡列表「默认选可视最上方完整可见行、不滑动列表」（`_shared/quest_list_select.ts` + `core/quest_list.zig`，已接入 `flow:farm` / native `farm` / `map_nav`）：已用实拍帧 `nf-node-selected.jpg` / `after-quicklink.jpg` 校验模板几何与纯排序/裁剪过滤/两帧稳定逻辑；实机 `flow:map_nav`（冬木 1-0-0）确认默认选中 @y=220 不滑动（run 21）；实机 `flow:farm` 2 场确认起手 @y=220 与战后回列表 @y=214 连刷（run 25），native `farm` 1 场确认起手 y=214（run 26）。滚动到中/底部后的选择行为待复验。
 - [ ] **战斗策略 v3 与 `safe` 档校准**（详见 [quest-strategy-coverage.md](quest-strategy-coverage.md)）

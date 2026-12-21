@@ -1,6 +1,6 @@
 {
   "format": "hybrid_v2",
-  "generatedAt": 1797854021,
+  "generatedAt": 1797867488,
   "packs": [
     {
       "file": "equipfaces_list_48x20.bin",
@@ -61,6 +61,30 @@
       "binBytes": 7316894,
       "payloadHash": "0x431164ac9b98bf97",
       "maxCosineErr": 0.001985161
+    },
+    {
+      "file": "servant_scan_fine.bin",
+      "format": "AGFEAT01",
+      "sourceDir": "servant_face_cn",
+      "dtype": "i8_scaled",
+      "dim": 5472,
+      "count": 3906,
+      "sourceBytes": 65204771,
+      "binBytes": 21440776,
+      "payloadHash": "0x51cb07bb1baf1e41",
+      "maxCosineErr": 0.000181585
+    },
+    {
+      "file": "servant_scan_coarse.bin",
+      "format": "AGFEAT01",
+      "sourceDir": "servant_face_cn",
+      "dtype": "i8_scaled",
+      "dim": 144,
+      "count": 3906,
+      "sourceBytes": 65204771,
+      "binBytes": 629608,
+      "payloadHash": "0x47af09e9699cdf8c",
+      "maxCosineErr": 0.000098386
     }
   ]
 }

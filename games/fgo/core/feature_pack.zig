@@ -30,9 +30,11 @@ pub const PackId = enum(u8) {
     equipfaces_cn_48x20 = 1,
     narrow_figures_48x20 = 2,
     servant_face_coarse = 3,
+    servant_scan_fine = 4,
+    servant_scan_coarse = 5,
 };
 
-pub const pack_count: usize = 4;
+pub const pack_count: usize = 6;
 
 pub fn packFilename(id: PackId) []const u8 {
     return switch (id) {
@@ -40,6 +42,8 @@ pub fn packFilename(id: PackId) []const u8 {
         .equipfaces_cn_48x20 => "equipfaces_cn_48x20.bin",
         .narrow_figures_48x20 => "narrow_figures_48x20.bin",
         .servant_face_coarse => "servant_face_coarse.bin",
+        .servant_scan_fine => "servant_scan_fine.bin",
+        .servant_scan_coarse => "servant_scan_coarse.bin",
     };
 }
 
@@ -402,6 +406,14 @@ pub fn lookupInto(io: std.Io, templates_dir: []const u8, id: PackId, stem: []con
     const p = loadPackLocked(io, templates_dir, id) orelse return false;
     if (p.dim > out.len) return false;
     return p.lookupInto(stem, out);
+}
+
+/// 仅检查特征包是否可加载（不读取记录）；用于选择 bin 优先路径或开发态 raw 回退。
+pub fn hasPack(io: std.Io, templates_dir: []const u8, id: PackId) bool {
+    if (templates_dir.len == 0) return false;
+    g_mutex.lockUncancelable(io);
+    defer g_mutex.unlock(io);
+    return loadPackLocked(io, templates_dir, id) != null;
 }
 
 /// 去掉可能携带的 `.png` / `.jpg` 后缀（大小写不敏感），便于与 `.bin` 键表对齐。

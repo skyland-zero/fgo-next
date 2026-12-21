@@ -76,7 +76,7 @@ export const EMBER_FARM_TMPL = {
 } as const;
 
 export const EMBER_FARM_ROI = {
-  full: { x: 0, y: 0, w: 1280, h: 720 } as Rect,
+  probe: { x: 80, y: 60, w: 1120, h: 600 } as Rect,
 } as const;
 
 export const EMBER_FARM_TH = {
@@ -105,9 +105,9 @@ export interface EmberRefillResult {
 export function probeEmberFarmTemplates(ctx: FlowContext): string | null {
   try {
     ctx.refresh();
-    ctx.match(EMBER_FARM_TMPL.gateTab, EMBER_FARM_TH.ui, EMBER_FARM_ROI.full);
-    ctx.match(EMBER_FARM_TMPL.emberCategory, EMBER_FARM_TH.ui, EMBER_FARM_ROI.full);
-    ctx.match(EMBER_FARM_TMPL.difficultyRow, EMBER_FARM_TH.ui, EMBER_FARM_ROI.full);
+    ctx.match(EMBER_FARM_TMPL.gateTab, EMBER_FARM_TH.ui, EMBER_FARM_ROI.probe);
+    ctx.match(EMBER_FARM_TMPL.emberCategory, EMBER_FARM_TH.ui, EMBER_FARM_ROI.probe);
+    ctx.match(EMBER_FARM_TMPL.difficultyRow, EMBER_FARM_TH.ui, EMBER_FARM_ROI.probe);
     return null;
   } catch (e) {
     return String(e);

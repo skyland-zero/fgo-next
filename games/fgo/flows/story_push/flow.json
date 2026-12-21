@@ -1,6 +1,6 @@
 {
   "title": "自动推主线 / 自由关（TS）",
-  "description": "TS 驱动的 0 AP 主线物语与自由关推进流程（替代 native story-push / free-quest）：列表 OCR 识别、纯决策推进、防续关/防苹果门控与结算推进均在 TS，战斗委托 fgo.quest-battle。需先停在对应列表页起步；缺 story/{start_confirm,skip,skip_yes,reward_continue} 模板待维护后实拍补齐。",
+  "description": "TS 驱动的 0 AP 主线物语与自由关推进流程（替代 native story-push / free-quest）：列表 OCR 识别、纯决策推进、防续关/防苹果门控与结算推进均在 TS，战斗委托 fgo.quest-battle。需先停在对应列表页起步；静态状态已模板化（败北/AP恢复/跳过/开始/通关标题复用 battle/、apempty、settle/ 模板），仍缺 story/{skip_yes,reward_continue} 实拍模板待补齐。",
   "group": "战斗相关",
   "options": [
     {
@@ -134,6 +134,8 @@
       "support/",
       "battle",
       "battlebegin",
+      "battlecontinue",
+      "defeated",
       "attack",
       "apempty",
       "nofriend",
@@ -173,5 +175,5 @@
     }
   },
   "phase": "待校准",
-  "hint": "需先停在对应 0 AP 剧情/自由本列表页；缺 story/ 模板待维护后实拍补齐，默认严禁苹果。"
+  "hint": "需先停在对应 0 AP 剧情/自由本列表页；缺 story/{skip_yes,reward_continue} 模板待补齐，默认严禁苹果。"
 }

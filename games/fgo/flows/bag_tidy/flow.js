@@ -1040,10 +1040,14 @@ function planCleanup(audit, policy, opts) {
 }
 
 // games/fgo/flows/bag_tidy/flow.ts
-var FULL = { x: 0, y: 0, w: 1280, h: 720 };
 var LIST_ROI = { x: 70, y: 170, w: 1160, h: 520 };
 var R = {
   mainMenu: { x: 1089, y: 599, w: 191, h: 86 },
+  npTitle: { x: 960, y: 0, w: 320, h: 120 },
+  dialogCancel: { x: 240, y: 520, w: 500, h: 170 },
+  dialogConfirm: { x: 650, y: 520, w: 500, h: 170 },
+  completeMark: { x: 0, y: 480, w: 560, h: 240 },
+  allDoneSlot: { x: 40, y: 250, w: 340, h: 320 },
   menuEnhance: { x: 300, y: 500, w: 400, h: 220 },
   menuShop: { x: 700, y: 500, w: 220, h: 180 },
   menuClose: { x: 1050, y: 400, w: 230, h: 130 },
@@ -1255,12 +1259,12 @@ function ensureTerminal(ctx) {
       ctx.sleep(1000);
       continue;
     }
-    if (tapTemplate(ctx, "enhance/np_confirm_cancel", TH2.cancel, FULL)) {
+    if (tapTemplate(ctx, "enhance/np_confirm_cancel", TH2.cancel, R.dialogCancel)) {
       ctx.log("info", "[终端恢复] 取消宝具强化确认框");
       ctx.sleep(700);
       continue;
     }
-    if (tapTemplate(ctx, "shop/burn_confirm_cancel", TH2.burnConfirm, FULL)) {
+    if (tapTemplate(ctx, "shop/burn_confirm_cancel", TH2.burnConfirm, R.dialogCancel)) {
       ctx.log("info", "[终端恢复] 取消灵基变还确认框");
       ctx.sleep(700);
       continue;
@@ -1388,7 +1392,7 @@ function enterNpScreen(ctx) {
   return waitFor(ctx, () => isNpEmpty(ctx), 6000);
 }
 function isNpTitle(ctx) {
-  return hit(ctx, "enhance/np_title", TH2.npTitle, FULL) !== null;
+  return hit(ctx, "enhance/np_title", TH2.npTitle, R.npTitle) !== null;
 }
 function isNpEmpty(ctx) {
   return isNpTitle(ctx) && hit(ctx, "enhance/np_pick_servant", TH2.npPick, R.npPick) !== null;
@@ -1403,7 +1407,7 @@ function isNpMaterialSelect(ctx) {
   return isNpTitle(ctx) && hit(ctx, "enhance/np_material_hint", TH2.npMatHint, R.hintLeft) !== null;
 }
 function isNpConfirm(ctx) {
-  return hit(ctx, "enhance/np_confirm_cancel", TH2.cancel, FULL) !== null && hit(ctx, "enhance/confirm_btn", TH2.confirm, R.confirmBtn) !== null;
+  return hit(ctx, "enhance/np_confirm_cancel", TH2.cancel, R.dialogCancel) !== null && hit(ctx, "enhance/confirm_btn", TH2.confirm, R.confirmBtn) !== null;
 }
 function swipeListDown(ctx) {
   ctx.swipe(600 / 1280, 600 / 720, 600 / 1280, 240 / 720, 850, 300);
@@ -1869,7 +1873,7 @@ function waitNpUpgradeResult(ctx) {
       ctx.sleep(700);
       continue;
     }
-    if (hit(ctx, "enhance/complete_mark", TH2.complete, FULL) || hit(ctx, "enhance/all_done", TH2.allDone, FULL)) {
+    if (hit(ctx, "enhance/complete_mark", TH2.complete, R.completeMark) || hit(ctx, "enhance/all_done", TH2.allDone, R.allDoneSlot)) {
       ctx.tapRoi(R.resultTouch);
       ctx.sleep(700);
       continue;
@@ -1947,7 +1951,7 @@ function executeOneNpUpgrade(ctx, item) {
   const oldNp = item.np_level ?? 0;
   const newNp = Math.min(5, oldNp + item.count);
   if (!verifyNpConfirm(ctx, oldNp, newNp, item.count)) {
-    tapTemplate(ctx, "enhance/np_confirm_cancel", TH2.cancel, FULL);
+    tapTemplate(ctx, "enhance/np_confirm_cancel", TH2.cancel, R.dialogCancel);
     ctx.sleep(700);
     ctx.log("error", "宝具强化确认框 NP 结果校验失败，已取消");
     return false;
@@ -1994,7 +1998,7 @@ function isBurnTitle(ctx) {
   return hit(ctx, "shop/burn_title", TH2.burnTitle, R.burnTitle) !== null;
 }
 function isBurnConfirm(ctx) {
-  return hit(ctx, "shop/burn_confirm_cancel", TH2.burnConfirm, FULL) !== null && hit(ctx, "shop/burn_confirm_exec", TH2.burnConfirm, FULL) !== null;
+  return hit(ctx, "shop/burn_confirm_cancel", TH2.burnConfirm, R.dialogCancel) !== null && hit(ctx, "shop/burn_confirm_exec", TH2.burnConfirm, R.dialogConfirm) !== null;
 }
 function enterBurnScreen(ctx) {
   for (let attempt = 0;attempt < 4; attempt++) {
@@ -2482,7 +2486,7 @@ function waitAfterBurnConfirm(ctx) {
       ctx.sleep(700);
       continue;
     }
-    if (hit(ctx, "enhance/complete_mark", TH2.complete, FULL) || hit(ctx, "enhance/all_done", TH2.allDone, FULL)) {
+    if (hit(ctx, "enhance/complete_mark", TH2.complete, R.completeMark) || hit(ctx, "enhance/all_done", TH2.allDone, R.allDoneSlot)) {
       ctx.tapRoi(R.resultTouch);
       ctx.sleep(700);
       continue;
@@ -2612,7 +2616,7 @@ function executeBurnPhase(ctx, plan, audit, report) {
       dialogKind = "normal";
       break;
     }
-    const cancelOnly = hit(ctx, "shop/burn_confirm_cancel", TH2.burnConfirm, FULL) !== null && hit(ctx, "shop/burn_confirm_exec", TH2.burnConfirm, FULL) === null;
+    const cancelOnly = hit(ctx, "shop/burn_confirm_cancel", TH2.burnConfirm, R.dialogCancel) !== null && hit(ctx, "shop/burn_confirm_exec", TH2.burnConfirm, R.dialogConfirm) === null;
     if (cancelOnly) {
       enhancedStreak++;
       if (enhancedStreak >= 2) {
@@ -2628,7 +2632,7 @@ function executeBurnPhase(ctx, plan, audit, report) {
   }
   if (dialogKind === "enhanced") {
     ctx.log("error", "灵基变还弹出「包含已经完成强化的灵基」警告：选中项含已强化副本（可能误选 Lv1 NP5 基底），已取消并停机");
-    if (tapTemplate(ctx, "shop/burn_confirm_cancel", TH2.burnConfirm, FULL)) {
+    if (tapTemplate(ctx, "shop/burn_confirm_cancel", TH2.burnConfirm, R.dialogCancel)) {
       ctx.sleep(700);
     }
     return false;
@@ -2639,12 +2643,12 @@ function executeBurnPhase(ctx, plan, audit, report) {
   }
   if (!verifyBurnDialog(ctx, actualQp, actualPrisms)) {
     ctx.log("error", "灵基变还确认框数量/收益校验失败，已取消");
-    if (tapTemplate(ctx, "shop/burn_confirm_cancel", TH2.burnConfirm, FULL)) {
+    if (tapTemplate(ctx, "shop/burn_confirm_cancel", TH2.burnConfirm, R.dialogCancel)) {
       ctx.sleep(700);
     }
     return false;
   }
-  if (!tapTemplate(ctx, "shop/burn_confirm_exec", TH2.burnConfirm, FULL)) {
+  if (!tapTemplate(ctx, "shop/burn_confirm_exec", TH2.burnConfirm, R.dialogConfirm)) {
     ctx.log("error", "未找到灵基变还确认执行按钮");
     return false;
   }

@@ -305,7 +305,7 @@ var PRISM_SHOP_TMPL = {
   balanceLabel: "prism_shop/balance_label"
 };
 var PRISM_SHOP_ROI = {
-  full: { x: 0, y: 0, w: 1280, h: 720 },
+  probe: { x: 80, y: 60, w: 1120, h: 600 },
   list: { x: 560, y: 80, w: 680, h: 560 },
   balance: { x: 260, y: 640, w: 160, h: 50 }
 };
@@ -325,7 +325,7 @@ function loadLedger(ctx) {
 function probeTemplates(ctx) {
   try {
     ctx.refresh();
-    ctx.match(PRISM_SHOP_TMPL.entry, PRISM_SHOP_TH.ui, PRISM_SHOP_ROI.full);
+    ctx.match(PRISM_SHOP_TMPL.entry, PRISM_SHOP_TH.ui, PRISM_SHOP_ROI.probe);
   } catch (e) {
     return String(e);
   }

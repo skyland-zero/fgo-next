@@ -7,7 +7,8 @@ import { openArchive } from "./archive_nav";
 // 安全约束：筛选未确认/选中计数为 0/未识别到经验值标签时绝不点击决定；绝不贩卖、不改动从者/礼装。
 
 const R = {
-  full: { x: 0, y: 0, w: 1280, h: 720 } as Rect,
+  dialogConfirm: { x: 650, y: 520, w: 500, h: 170 } as Rect,
+  giftboxFull: { x: 300, y: 180, w: 680, h: 360 } as Rect,
   mainMenu: { x: 1104, y: 613, w: 163, h: 63 } as Rect,
   formationEntry: { x: 185, y: 521, w: 235, h: 178 } as Rect,
   entry: { x: 600, y: 300, w: 680, h: 400 } as Rect,
@@ -347,7 +348,7 @@ export function runArchiveEmbers(ctx: FlowContext, optsIn: ArchiveOptions): Arch
   // 取出确认弹窗（若存在）：只点确认模板，不盲点。
   for (let i = 0; i < 3; i++) {
     const okHit =
-      ctx.match("enhance/confirm_btn", TH.button, R.full) ||
+      ctx.match("enhance/confirm_btn", TH.button, R.dialogConfirm) ||
       ctx.match("giftbox/领取确认按钮", TH.button, { x: 700, y: 518, w: 271, h: 79 });
     if (okHit) {
       ctx.tapHit(okHit);
@@ -361,7 +362,7 @@ export function runArchiveEmbers(ctx: FlowContext, optsIn: ArchiveOptions): Arch
   if (!refresh()) return result;
 
   // 持有栏位已满提示
-  if (ctx.match("giftbox/礼物盒已满提示", TH.button, R.full) !== null) {
+  if (ctx.match("giftbox/礼物盒已满提示", TH.button, R.giftboxFull) !== null) {
     result.reason = "所持栏位已达上限，无法继续取出";
     log("warn", result.reason);
     ctx.tapRoi({ x: 640, y: 560, w: 1, h: 1 });

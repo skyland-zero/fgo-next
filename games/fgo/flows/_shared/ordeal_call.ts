@@ -93,7 +93,7 @@ export const ORDEAL_CALL_TMPL = {
 } as const;
 
 export const ORDEAL_CALL_ROI = {
-  full: { x: 0, y: 0, w: 1280, h: 720 } as Rect,
+  probe: { x: 80, y: 60, w: 1120, h: 600 } as Rect,
   attackBtn: { x: 1155, y: 635, w: 55, h: 47 } as Rect,
 } as const;
 
@@ -187,7 +187,7 @@ export function probeOrdealCallReadiness(ctx: FlowContext, opts: OrdealCallOptio
 
   try {
     ctx.refresh();
-    ctx.match(ORDEAL_CALL_TMPL.questListAnchor, ORDEAL_CALL_TH.ui, ORDEAL_CALL_ROI.full);
+    ctx.match(ORDEAL_CALL_TMPL.questListAnchor, ORDEAL_CALL_TH.ui, ORDEAL_CALL_ROI.probe);
   } catch (e) {
     return {
       ok: false,

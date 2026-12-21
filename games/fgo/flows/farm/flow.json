@@ -340,7 +340,8 @@
       "formations.json",
       "servant_inventory.json",
       "servant_inventory_equips.json",
-      "settlement_stats.json"
+      "settlement_stats.json",
+      "terminal_scrollbar_cache.json"
     ],
     "limits": {
       "memory_mb": 32,

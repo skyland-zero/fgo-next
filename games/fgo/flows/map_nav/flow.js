@@ -514,6 +514,46 @@ function findScrollbarThumb(ctx, opts, preferBottom = false) {
   const second = preferBottom ? FGO_SCROLLBAR_TOP_TEMPLATE : FGO_SCROLLBAR_BOTTOM_TEMPLATE;
   return ctx.match(first, o.threshold, o.trackRoi) || ctx.match(second, o.threshold, o.trackRoi);
 }
+function getScrollbarThumbPos(ctx, opts) {
+  const o = resolve(opts);
+  const top = ctx.match(FGO_SCROLLBAR_TOP_TEMPLATE, o.threshold, o.trackRoi);
+  const bottom = ctx.match(FGO_SCROLLBAR_BOTTOM_TEMPLATE, o.threshold, o.trackRoi);
+  if (!top && !bottom)
+    return null;
+  const x = top ? top.x : bottom.x;
+  const centerY = top && bottom && bottom.y >= top.y ? (top.y + bottom.y) / 2 : top ? top.y : bottom.y;
+  const trackTop = o.topTipRoi.y;
+  const trackBottom = o.bottomTipRoi.y + o.bottomTipRoi.h;
+  const span = Math.max(1, trackBottom - trackTop);
+  const ratio = Math.max(0, Math.min(1, (centerY - trackTop) / span));
+  return { x, centerY, ratio };
+}
+function jumpScrollbarToRatio(ctx, ratio, opts) {
+  const o = resolve(opts);
+  const trackTop = o.topTipRoi.y;
+  const trackBottom = o.bottomTipRoi.y + o.bottomTipRoi.h;
+  const clamped = Math.max(0, Math.min(1, ratio));
+  const rawY = trackTop + clamped * Math.max(1, trackBottom - trackTop);
+  const targetY = Math.round(Math.max(trackTop + 10, Math.min(trackBottom - 10, rawY)));
+  let moved = false;
+  for (let i = 0;i < 2; i++) {
+    if (ctx.cancelled())
+      throw new Error("flow cancelled");
+    ctx.refresh();
+    if (o.shouldContinue && !o.shouldContinue())
+      return false;
+    const cur = getScrollbarThumbPos(ctx, o);
+    if (!cur)
+      return moved;
+    if (Math.abs(cur.centerY - targetY) <= 28)
+      return true;
+    ctx.swipe(cur.x / 1280, cur.centerY / 720, cur.x / 1280, targetY / 720, o.swipeMs, o.holdMs);
+    moved = true;
+    ctx.sleep(o.settleMs);
+  }
+  ctx.refresh();
+  return moved;
+}
 function scrollToTop(ctx, opts) {
   const o = resolve(opts);
   ctx.refresh();
@@ -800,6 +840,60 @@ function tapEntranceConfirmed(ctx, templateName, initialHit) {
   }
   return findEntranceOnScreen(ctx, templateName) === null;
 }
+var TERMINAL_SCROLL_CACHE_FILE = "terminal_scrollbar_cache.json";
+var DEFAULT_TERMINAL_SCROLL_RATIOS = {
+  "map/entrance/0": 0.205,
+  "chaldea_gate/主界面页签-迦勒底之门": 0.2035,
+  "grand/entry": 0.2328,
+  "map/entrance/5": 0.4088,
+  "map/entrance/3-7": 0.4414,
+  "map/entrance/3-6": 0.476,
+  "map/entrance/3-5": 0.5106,
+  "map/entrance/3-4": 0.5452,
+  "map/entrance/3-3": 0.5792,
+  "map/entrance/3-2": 0.614,
+  "map/entrance/3-1": 0.6484,
+  "map/entrance/3-0": 0.683,
+  "map/entrance/2": 0.7539,
+  "map/entrance/1": 0.7878,
+  "map/entrance/4": 0.8214,
+  "map/entrance/1-0": 0.6904
+};
+function readScrollCache(ctx) {
+  try {
+    const raw = ctx.readData(TERMINAL_SCROLL_CACHE_FILE);
+    if (!raw)
+      return { version: 1, entries: {} };
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || !parsed.entries || typeof parsed.entries !== "object") {
+      return { version: 1, entries: {} };
+    }
+    return { version: 1, entries: { ...parsed.entries } };
+  } catch {
+    return { version: 1, entries: {} };
+  }
+}
+function saveScrollCacheEntry(ctx, templateName, hit) {
+  const pos = getScrollbarThumbPos(ctx);
+  if (!pos || !Number.isFinite(pos.ratio))
+    return;
+  const store = readScrollCache(ctx);
+  const prev = store.entries[templateName];
+  const centerDist = Math.abs(hit.y - 360);
+  const prevDist = prev && Number.isFinite(prev.hitY) ? Math.abs(prev.hitY - 360) : Number.POSITIVE_INFINITY;
+  const shifted = prev ? Math.abs(pos.ratio - prev.ratio) > 0.08 : true;
+  if (!prev || shifted || centerDist < prevDist - 12) {
+    store.entries[templateName] = {
+      ratio: Number(pos.ratio.toFixed(4)),
+      hitY: Math.round(hit.y),
+      updatedAt: Date.now()
+    };
+    try {
+      ctx.writeData(TERMINAL_SCROLL_CACHE_FILE, JSON.stringify(store));
+      ctx.log("info", `map_nav: 记录入口 ${templateName} 滚动条位置 ratio=${pos.ratio.toFixed(3)} (hitY=${Math.round(hit.y)})`);
+    } catch {}
+  }
+}
 function tryTapChapter(ctx, templateName, maxScrolls) {
   waitChapterAreaSettled(ctx, 200);
   const pollEnd = Date.now() + 1000;
@@ -809,6 +903,7 @@ function tryTapChapter(ctx, templateName, maxScrolls) {
       continue;
     const immediate = findEntranceOnScreen(ctx, templateName);
     if (immediate) {
+      saveScrollCacheEntry(ctx, templateName, immediate);
       if (tapEntranceConfirmed(ctx, templateName, immediate))
         return "tapped";
       ctx.log("warn", `map_nav: 点击入口 ${templateName} 后未确认进入，继续重试`);
@@ -817,6 +912,25 @@ function tryTapChapter(ctx, templateName, maxScrolls) {
     if (Date.now() >= pollEnd)
       break;
     ctx.sleep(250);
+  }
+  const cached = readScrollCache(ctx).entries[templateName];
+  const validCached = cached && Number.isFinite(cached.ratio) && cached.ratio >= 0 && cached.ratio <= 1 ? cached.ratio : undefined;
+  const targetRatio = validCached ?? DEFAULT_TERMINAL_SCROLL_RATIOS[templateName];
+  if (targetRatio !== undefined && Number.isFinite(targetRatio) && targetRatio >= 0 && targetRatio <= 1) {
+    const srcLabel = validCached !== undefined ? "缓存" : "默认";
+    ctx.log("info", `map_nav: 尝试跳转到 ${templateName} ${srcLabel}滚动条位置 ratio=${targetRatio.toFixed(3)}`);
+    if (jumpScrollbarToRatio(ctx, targetRatio, { swipeMs: 320, holdMs: 120, settleMs: 400 })) {
+      waitChapterAreaSettled(ctx, 200);
+      const jumped = findEntranceOnScreen(ctx, templateName);
+      if (jumped) {
+        saveScrollCacheEntry(ctx, templateName, jumped);
+        if (tapEntranceConfirmed(ctx, templateName, jumped))
+          return "tapped";
+        ctx.log("warn", `map_nav: 跳转后点击入口 ${templateName} 未确认进入，继续回顶扫描`);
+      } else {
+        ctx.log("info", `map_nav: ${srcLabel}位置未见 ${templateName}，回退回顶往下扫描`);
+      }
+    }
   }
   scrollToTop(ctx);
   let lastFp = "";
@@ -831,6 +945,7 @@ function tryTapChapter(ctx, templateName, maxScrolls) {
     }
     const hit = findEntranceOnScreen(ctx, templateName);
     if (hit) {
+      saveScrollCacheEntry(ctx, templateName, hit);
       if (tapEntranceConfirmed(ctx, templateName, hit))
         return "tapped";
       ctx.log("warn", `map_nav: 点击入口 ${templateName} 后原入口仍在屏幕上`);

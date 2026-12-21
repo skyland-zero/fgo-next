@@ -5,8 +5,6 @@ import type { FlowContext, Hit, Rect } from "../../types/fgo";
 //   "menu", "后退按钮", "enhance/", "networkerror"
 // （若显式传入 template: "summon/network_error"，还需额外包含 "summon/"）。
 
-export const FULL_SCREEN: Rect = { x: 0, y: 0, w: 1280, h: 720 };
-
 export const SCREEN_ROI = {
   mainMenu: { x: 1104, y: 613, w: 163, h: 63 } as Rect,
   backBtn: { x: 0, y: 0, w: 230, h: 100 } as Rect,
@@ -151,8 +149,8 @@ export interface NetworkErrorOptions {
 
 /**
  * 断网弹窗检测。默认匹配根模板 `networkerror`（局部 ROI + 0.05）；
- * 需要更严口径的流程可传 `{ template: "summon/network_error", threshold: 0.03, roi: FULL_SCREEN }`
- *（两套模板待实机正负样本对拍后统一）。
+ * 需要更严口径的流程可传 `{ template: "summon/network_error", threshold: 0.03, roi }`，
+ * 但必须显式给出局部 ROI（禁止全屏 ROI；两套模板待实机正负样本对拍后统一）。
  */
 export function isNetworkError(ctx: FlowContext, opts?: NetworkErrorOptions): boolean {
   const name = opts?.template ?? "networkerror";

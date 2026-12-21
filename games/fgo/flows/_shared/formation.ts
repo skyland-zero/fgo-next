@@ -18,6 +18,7 @@ export const FORMATION_ROI = {
   filterToggle: { x: 972, y: 122, w: 19, h: 10 } as Rect,
   filterPanelTop: { x: 1135, y: 99, w: 1, h: 1 } as Rect,
   back: { x: 0, y: 0, w: 300, h: 140 } as Rect,
+  autoFormation: { x: 0, y: 400, w: 720, h: 320 } as Rect,
 } as const;
 
 const SERVANT_SLOTS: readonly Rect[] = [
@@ -37,7 +38,6 @@ const EQUIP_SLOTS: readonly Rect[] = [
   { x: 1055, y: 436, w: 188, h: 120 },
 ];
 
-const FULL: Rect = { x: 0, y: 0, w: 1280, h: 720 };
 const BTN_TH = 0.06;
 const FILTER_TH = 0.14;
 export const SMART_SLOT = 10;
@@ -393,7 +393,7 @@ export function useBuiltinAutoFormation(ctx: FlowContext): boolean {
     ctx.refresh();
   }
   if (!onFormationEditPage(ctx)) return false;
-  if (!tapHit(ctx, "formation/auto_formation", FULL, FILTER_TH)) {
+  if (!tapHit(ctx, "formation/auto_formation", FORMATION_ROI.autoFormation, FILTER_TH)) {
     abortEditSafely(ctx);
     return false;
   }

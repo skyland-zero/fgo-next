@@ -152,17 +152,7 @@ fn handleCatalogImage(ctx: *http_ext.RouteContext, req: *const http_ext.Request,
                     }
                 } else |_| {}
             }
-            const path = std.fmt.allocPrint(ctx.alloc, "{s}/servant_card_cn/{s}.jpg", .{ ctx.engine.templates.dir, norm }) catch {
-                res.fail(ctx.alloc, .internal_server_error, "内存不足");
-                return;
-            };
-            defer ctx.alloc.free(path);
-            const bytes = std.Io.Dir.cwd().readFileAlloc(ctx.io, path, ctx.alloc, .limited(4 << 20)) catch {
-                res.fail(ctx.alloc, .not_found, "立绘未下载");
-                return;
-            };
-            defer ctx.alloc.free(bytes);
-            res.binary(bytes, "image/jpeg");
+            res.fail(ctx.alloc, .not_found, "图片不存在");
             return;
         }
         if (std.fmt.bufPrint(&key_buf, "servant_card/{s}", .{id})) |key| {
@@ -172,12 +162,7 @@ fn handleCatalogImage(ctx: *http_ext.RouteContext, req: *const http_ext.Request,
                 return;
             }
         } else |_| {}
-        const bytes = core.formations.servantCardBytes(ctx.alloc, ctx.io, ctx.engine.templates.dir, id) catch {
-            res.fail(ctx.alloc, .not_found, "立绘未下载");
-            return;
-        };
-        defer ctx.alloc.free(bytes);
-        res.binary(bytes, "image/jpeg");
+        res.fail(ctx.alloc, .not_found, "图片不存在");
         return;
     }
     if (std.mem.eql(u8, kind, "mystic_code")) {
@@ -213,18 +198,22 @@ fn handleCatalogImage(ctx: *http_ext.RouteContext, req: *const http_ext.Request,
                 return;
             }
         } else |_| {}
+        if (std.mem.eql(u8, kind, "servant")) {
+            if (core.tables.lookupServantListById(id)) |row| {
+                const stem = core.formations.firstImageStem(row.images_raw);
+                if (stem.len > 0) {
+                    if (std.fmt.bufPrint(&key_buf, "face/{s}", .{stem})) |key| {
+                        if (core.asset_pack.lookupOwned(ctx.alloc, ctx.io, ctx.engine.templates.dir, .catalog_images, key)) |asset| {
+                            defer ctx.alloc.free(asset.bytes);
+                            res.binary(asset.bytes, asset.mime);
+                            return;
+                        }
+                    } else |_| {}
+                }
+            }
+        }
     }
-    const tmpl_name = core.formations.templateNameForCatalogId(ctx.alloc, kind, id) orelse {
-        res.fail(ctx.alloc, .not_found, "未找到图像");
-        return;
-    };
-    defer ctx.alloc.free(tmpl_name);
-    const bytes = ctx.engine.templates.readRaw(tmpl_name) catch {
-        res.fail(ctx.alloc, .not_found, "图像文件缺失");
-        return;
-    };
-    defer ctx.alloc.free(bytes);
-    res.binary(bytes, "image/png");
+    res.fail(ctx.alloc, .not_found, "图片不存在");
 }
 
 pub const routes = [_]http_ext.Route{

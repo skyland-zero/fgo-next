@@ -96,7 +96,7 @@ export const EVENT_QUEST_TMPL = {
 } as const;
 
 export const EVENT_QUEST_ROI = {
-  full: { x: 0, y: 0, w: 1280, h: 720 } as Rect,
+  probe: { x: 80, y: 60, w: 1120, h: 600 } as Rect,
   attackBtn: { x: 1155, y: 635, w: 55, h: 47 } as Rect,
 } as const;
 
@@ -128,7 +128,7 @@ export function probeEventQuest(ctx: FlowContext, opts: EventQuestOptions): Even
   }
   try {
     ctx.refresh();
-    ctx.match(EVENT_QUEST_TMPL.pageAnchor, EVENT_QUEST_TH.ui, EVENT_QUEST_ROI.full);
+    ctx.match(EVENT_QUEST_TMPL.pageAnchor, EVENT_QUEST_TH.ui, EVENT_QUEST_ROI.probe);
   } catch (e) {
     return { ok: false, reason: "templates_pending", detail: String(e) };
   }
@@ -168,7 +168,7 @@ export interface EventQuestRunResult {
 
 function eventPageVisible(ctx: FlowContext): boolean {
   try {
-    return ctx.match(EVENT_QUEST_TMPL.pageAnchor, EVENT_QUEST_TH.ui, EVENT_QUEST_ROI.full) !== null;
+    return ctx.match(EVENT_QUEST_TMPL.pageAnchor, EVENT_QUEST_TH.ui, EVENT_QUEST_ROI.probe) !== null;
   } catch (_e) {
     return false;
   }

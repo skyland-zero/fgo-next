@@ -8,7 +8,6 @@ import { isMainInterface, returnToMain } from "./screen";
 // 以 dir_active 模板有无作方向确认（两态互斥切换按钮）。
 
 const R = {
-  full: { x: 0, y: 0, w: 1280, h: 720 } as Rect,
   mainMenu: { x: 1104, y: 613, w: 163, h: 63 } as Rect,
   formationEntry: { x: 185, y: 521, w: 235, h: 178 } as Rect,
   entry: { x: 600, y: 300, w: 680, h: 400 } as Rect,
@@ -82,7 +81,7 @@ export function openArchive(ctx: FlowContext, optsIn?: OpenArchiveOptions): Arch
     openedMenu = ctx.match("inventory/formation", TH.button, R.formationEntry) !== null || ctx.match("archive/entry", TH.entry, R.entry) !== null;
   }
   if (!openedMenu) return fail("主界面菜单未能打开");
-  const formHit = ctx.match("inventory/formation", TH.button);
+  const formHit = ctx.match("inventory/formation", TH.button, R.formationEntry);
   if (!formHit) return fail("菜单中未找到「编队」入口");
   ctx.tapHit(formHit);
   ctx.sleep(1500);

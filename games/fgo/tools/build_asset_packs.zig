@@ -23,6 +23,68 @@ const formations = fgo_game.core.formations;
 
 const max_file_bytes: usize = 16 * 1024 * 1024;
 
+const WriteCb = *const fn (?*anyopaque, ?*anyopaque, c_int) callconv(.c) void;
+extern "c" fn stbi_load_from_memory(
+    buffer: [*]const u8,
+    len: c_int,
+    x: *c_int,
+    y: *c_int,
+    channels_in_file: *c_int,
+    desired_channels: c_int,
+) ?[*]u8;
+extern "c" fn stbi_image_free(retval_from_stbi_load: ?*anyopaque) void;
+extern "c" fn stbi_write_jpg_to_func(
+    cb: WriteCb,
+    ctx: ?*anyopaque,
+    w: c_int,
+    h: c_int,
+    comp: c_int,
+    data: [*]const u8,
+    quality: c_int,
+) c_int;
+
+const JpegSink = struct {
+    alloc: std.mem.Allocator,
+    buf: std.ArrayList(u8) = .empty,
+    failed: bool = false,
+
+    fn deinit(self: *JpegSink) void {
+        self.buf.deinit(self.alloc);
+    }
+
+    fn cb(ctx: ?*anyopaque, data: ?*anyopaque, size: c_int) callconv(.c) void {
+        const self: *JpegSink = @ptrCast(@alignCast(ctx orelse return));
+        if (size <= 0) return;
+        const p: [*]const u8 = @ptrCast(data orelse return);
+        self.buf.appendSlice(self.alloc, p[0..@intCast(size)]) catch {
+            self.failed = true;
+        };
+    }
+};
+
+var jpeg_lock: std.atomic.Value(u8) = .init(0);
+
+fn encodeJpegStb(alloc: std.mem.Allocator, io: std.Io, src_path: []const u8, quality: u8) ![]u8 {
+    const raw = try std.Io.Dir.cwd().readFileAlloc(io, src_path, alloc, .limited(max_file_bytes));
+    defer alloc.free(raw);
+    if (raw.len == 0 or raw.len > std.math.maxInt(c_int)) return error.DecodeFailed;
+    var w: c_int = 0;
+    var h: c_int = 0;
+    var ch: c_int = 0;
+    // 锁内调用 stb，避免第三方 JPEG 编码器的潜在静态状态并发问题。
+    while (jpeg_lock.cmpxchgWeak(0, 1, .acquire, .monotonic) != null) std.atomic.spinLoopHint();
+    defer jpeg_lock.store(0, .release);
+    const ptr = stbi_load_from_memory(raw.ptr, @intCast(raw.len), &w, &h, &ch, 3) orelse return error.DecodeFailed;
+    defer stbi_image_free(ptr);
+    if (w <= 0 or h <= 0) return error.DecodeFailed;
+    var sink = JpegSink{ .alloc = alloc };
+    errdefer sink.deinit();
+    const q: c_int = @intCast(std.math.clamp(quality, 1, 100));
+    if (stbi_write_jpg_to_func(JpegSink.cb, &sink, w, h, 3, ptr, q) == 0 or sink.failed or sink.buf.items.len == 0)
+        return error.EncodeFailed;
+    return sink.buf.toOwnedSlice(alloc);
+}
+
 const AssetItem = struct {
     key: []u8,
     src_path: []u8,
@@ -172,6 +234,7 @@ fn collectCatalogItems(
     cards_dir: []const u8,
     card_q: u8,
     face_q: u8,
+    template_q: u8,
 ) ![]AssetItem {
     var list: std.ArrayList(AssetItem) = .empty;
     errdefer {
@@ -209,6 +272,10 @@ fn collectCatalogItems(
             .mtime_ns = st.mtime.toNanoseconds(),
         });
     }
+    // 全部灵基/灵衣头像模板（助战定向 face 匹配等运行期 SQDIFF 使用；替代源目录 servant_face_cn）。
+    // 全部灵基/灵衣头像模板（助战定向 face 匹配等运行期 SQDIFF 使用；替代源目录 servant_face_cn）。
+    // stb 不支持 WebP 解码，运行期模板统一存 JPEG q=template_q。
+    try appendDirScan(alloc, io, &list, sface_dir, "face/", ".png", .jpeg, template_q);
 
     const eface_dir = try std.fs.path.join(alloc, &.{ templates_dir, "equipfaces_cn" });
     defer alloc.free(eface_dir);
@@ -229,8 +296,8 @@ fn collectCatalogItems(
         try list.append(alloc, .{
             .key = key,
             .src_path = src_path,
-            .mime = .webp,
-            .quality = face_q,
+            .mime = .jpeg,
+            .quality = template_q,
             .size = st.size,
             .mtime_ns = st.mtime.toNanoseconds(),
         });
@@ -399,11 +466,17 @@ fn workerMain(ctx: *WorkerCtx) void {
             ctx.results[idx] = .{ .bytes = raw, .mime = item.mime, .reused = false, .failed = false };
             continue;
         }
-        const webp = encodeWebp(alloc, ctx.io, ctx.ffmpeg_exe, item.src_path, item.quality) catch {
-            ctx.results[idx].failed = true;
-            continue;
+        const encoded = switch (item.mime) {
+            .jpeg => encodeJpegStb(alloc, ctx.io, item.src_path, item.quality) catch {
+                ctx.results[idx].failed = true;
+                continue;
+            },
+            else => encodeWebp(alloc, ctx.io, ctx.ffmpeg_exe, item.src_path, item.quality) catch {
+                ctx.results[idx].failed = true;
+                continue;
+            },
         };
-        ctx.results[idx] = .{ .bytes = webp, .mime = .webp, .reused = false, .failed = false };
+        ctx.results[idx] = .{ .bytes = encoded, .mime = item.mime, .reused = false, .failed = false };
     }
 }
 
@@ -597,14 +670,14 @@ fn buildPack(
     };
 }
 
-fn writeManifest(alloc: std.mem.Allocator, io: std.Io, path: []const u8, stats: []const PackStats, card_q: u8, face_q: u8) !void {
+fn writeManifest(alloc: std.mem.Allocator, io: std.Io, path: []const u8, stats: []const PackStats, card_q: u8, face_q: u8, template_q: u8) !void {
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(alloc);
     const now = std.Io.Timestamp.now(io, .real).toSeconds();
     const head = try std.fmt.allocPrint(
         alloc,
-        "{{\n  \"format\": \"AGPAK01\",\n  \"formatVersion\": 2,\n  \"generatedAt\": {d},\n  \"compressionLevel\": 6,\n  \"cardQuality\": {d},\n  \"faceQuality\": {d},\n  \"packs\": [\n",
-        .{ now, card_q, face_q },
+        "{{\n  \"format\": \"AGPAK01\",\n  \"formatVersion\": 2,\n  \"generatedAt\": {d},\n  \"compressionLevel\": 6,\n  \"cardQuality\": {d},\n  \"faceQuality\": {d},\n  \"templateQuality\": {d},\n  \"packs\": [\n",
+        .{ now, card_q, face_q, template_q },
     );
     defer alloc.free(head);
     try out.appendSlice(alloc, head);
@@ -634,6 +707,7 @@ pub fn main(init: std.process.Init) !void {
     var jobs: usize = 8;
     var card_q: u8 = 65;
     var face_q: u8 = 80;
+    var template_q: u8 = 92;
     var force_full = false;
 
     var i: usize = 1;
@@ -662,8 +736,11 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, a, "--face-q") and i + 1 < args.len) {
             i += 1;
             face_q = std.math.clamp(try std.fmt.parseInt(u8, args[i], 10), 1, 100);
+        } else if (std.mem.eql(u8, a, "--template-q") and i + 1 < args.len) {
+            i += 1;
+            template_q = std.math.clamp(try std.fmt.parseInt(u8, args[i], 10), 1, 100);
         } else if (std.mem.eql(u8, a, "--help") or std.mem.eql(u8, a, "-h")) {
-            std.debug.print("Usage: automation-build-asset-packs [--templates DIR] [--cards DIR] [--out DIR] [--ffmpeg EXE] [--jobs N] [--card-q 65] [--face-q 80] [--full]\n", .{});
+            std.debug.print("Usage: automation-build-asset-packs [--templates DIR] [--cards DIR] [--out DIR] [--ffmpeg EXE] [--jobs N] [--card-q 65] [--face-q 80] [--template-q 92] [--full]\n", .{});
             return;
         } else {
             std.debug.print("Unknown arg: {s}\n", .{a});
@@ -686,7 +763,7 @@ pub fn main(init: std.process.Init) !void {
     var cache_out: std.ArrayList(u8) = .empty;
     defer cache_out.deinit(alloc);
 
-    const catalog_items = try collectCatalogItems(alloc, io, templates_dir, cards_dir, card_q, face_q);
+    const catalog_items = try collectCatalogItems(alloc, io, templates_dir, cards_dir, card_q, face_q, template_q);
     defer freeItems(alloc, catalog_items);
     const extra_cards = try collectExtraCardsItems(alloc, io, templates_dir, cards_dir, card_q);
     defer freeItems(alloc, extra_cards.items);
@@ -696,13 +773,13 @@ pub fn main(init: std.process.Init) !void {
     stats[1] = try buildPack(alloc, io, out_dir, .servant_cards_extra, extra_cards.items, extra_cards.dedup_skipped, ffmpeg_exe, jobs, &cache, force_full, &cache_out);
 
     try writeFileAtomic(alloc, io, cache_path, cache_out.items);
-    try writeManifest(alloc, io, manifest_path, &stats, card_q, face_q);
+    try writeManifest(alloc, io, manifest_path, &stats, card_q, face_q, template_q);
 
     const t1 = std.Io.Timestamp.now(io, .awake).toNanoseconds();
     const elapsed_ms = @as(f64, @floatFromInt(t1 - t0)) / 1_000_000.0;
 
-    std.debug.print("\n=== build-asset-packs v2 ({s}, jobs={d}, m=6, card_q={d}, face_q={d}) ===\n", .{
-        if (force_full) "full" else "incremental", jobs, card_q, face_q,
+    std.debug.print("\n=== build-asset-packs v2 ({s}, jobs={d}, m=6, card_q={d}, face_q={d}, template_q={d}) ===\n", .{
+        if (force_full) "full" else "incremental", jobs, card_q, face_q, template_q,
     });
     var total_failed: usize = 0;
     for (stats) |s| {
