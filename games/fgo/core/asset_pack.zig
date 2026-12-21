@@ -3,9 +3,11 @@
 //! 打包范围：
 //!   - `catalog_images.bin`（基础展示包）：
 //!       - `servant_card/<id>`   ：默认卡面（games/fgo/cards/*.jpg -> WebP 360x509, q65 m6）
-//!       - `servant/<id>`        ：第 1 灵基头像（servant_face_cn -> WebP 128x128, q80 m6）
-//!       - `equip/<id>`          ：第 1 阶段礼装（equipfaces_cn -> WebP 150x68, q80 m6）
+//!       - `servant/<id>`        ：第 1 灵基头像（servant_face_cn -> WebP 128x128, q80 m6，仅展示）
+//!       - `equip/<id>`          ：第 1 阶段礼装（equipfaces_cn -> JPEG 150x68, q85，展示 + 运行期 CE 模板）
+//!       - `face/<stem>`         ：全部灵基/灵衣头像模板（servant_face_cn -> JPEG 128x128, q85，运行期 SQDIFF）
 //!       - `mystic_code/<stem>`  ：御主礼装图标（mystic_codes_cn -> PNG 原样无损）
+//!     （运行期模板必须选 stb_image 可解码的 JPEG/PNG；不能存 WebP。）
 //!   - `servant_cards_extra.bin`（全灵基差分扩展包，去重去掉已含默认卡面）：
 //!       - `card/<stem>`         ：其余灵基/灵衣卡面（servant_card_cn/*.jpg -> WebP 360x509, q65 m6）
 //!   - `servant_eye_strip_68x28.bin`（从者眼带填充裁剪包）：

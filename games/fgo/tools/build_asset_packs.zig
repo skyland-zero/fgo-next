@@ -3,15 +3,18 @@
 //! 产出两个去重后的索引包（支持按需读盘 + 双层热更新 + 增量重建）：
 //!   1. `catalog_images.bin`（基础展示包）：
 //!      - `servant_card/<id>`   ：games/fgo/cards/*.jpg -> WebP 360x509 (q=card_q, m=6)
-//!      - `servant/<id>`        ：servantlist.tsv 首灵基头像 -> WebP 128x128 (q=face_q, m=6)
-//!      - `equip/<id>`          ：equiplist.tsv 首阶段礼装 -> WebP 150x68 (q=face_q, m=6)
+//!      - `servant/<id>`        ：servantlist.tsv 首灵基头像 -> WebP 128x128 (q=face_q, m=6，仅展示)
+//!      - `equip/<id>`          ：equiplist.tsv 首阶段礼装 -> JPEG 150x68 (q=template_q，展示 + CE 模板)
+//!      - `face/<stem>`         ：servant_face_cn/*.png 全部头像模板 -> JPEG 128x128 (q=template_q，运行期 SQDIFF)
 //!      - `mystic_code/<stem>`  ：mystic_codes_cn/*.png -> 原样 PNG（保留透明无损）
 //!   2. `servant_cards_extra.bin`（全灵基差分扩展包，去掉已含在 catalog_images.bin 的 f_<id>0）：
 //!      - `card/<stem>`         ：servant_card_cn/*.jpg（排除已有默认卡面）-> WebP 360x509 (q=card_q, m=6)
 //!
+//! 运行期模板统一为 JPEG/PNG（stb_image 可解码）；展示图可按需用 WebP。
+//!
 //! 用法：
 //!   automation-build-asset-packs.exe [--templates DIR] [--cards DIR] [--out DIR]
-//!                                    [--ffmpeg EXE] [--jobs N] [--card-q 65] [--face-q 80] [--full]
+//!                                    [--ffmpeg EXE] [--jobs N] [--card-q 65] [--face-q 80] [--template-q 85] [--full]
 
 const std = @import("std");
 const fgo_game = @import("fgo_game");
@@ -272,7 +275,6 @@ fn collectCatalogItems(
             .mtime_ns = st.mtime.toNanoseconds(),
         });
     }
-    // 全部灵基/灵衣头像模板（助战定向 face 匹配等运行期 SQDIFF 使用；替代源目录 servant_face_cn）。
     // 全部灵基/灵衣头像模板（助战定向 face 匹配等运行期 SQDIFF 使用；替代源目录 servant_face_cn）。
     // stb 不支持 WebP 解码，运行期模板统一存 JPEG q=template_q。
     try appendDirScan(alloc, io, &list, sface_dir, "face/", ".png", .jpeg, template_q);
@@ -707,7 +709,7 @@ pub fn main(init: std.process.Init) !void {
     var jobs: usize = 8;
     var card_q: u8 = 65;
     var face_q: u8 = 80;
-    var template_q: u8 = 92;
+    var template_q: u8 = 85;
     var force_full = false;
 
     var i: usize = 1;
@@ -740,7 +742,7 @@ pub fn main(init: std.process.Init) !void {
             i += 1;
             template_q = std.math.clamp(try std.fmt.parseInt(u8, args[i], 10), 1, 100);
         } else if (std.mem.eql(u8, a, "--help") or std.mem.eql(u8, a, "-h")) {
-            std.debug.print("Usage: automation-build-asset-packs [--templates DIR] [--cards DIR] [--out DIR] [--ffmpeg EXE] [--jobs N] [--card-q 65] [--face-q 80] [--template-q 92] [--full]\n", .{});
+            std.debug.print("Usage: automation-build-asset-packs [--templates DIR] [--cards DIR] [--out DIR] [--ffmpeg EXE] [--jobs N] [--card-q 65] [--face-q 80] [--template-q 85] [--full]\n", .{});
             return;
         } else {
             std.debug.print("Unknown arg: {s}\n", .{a});

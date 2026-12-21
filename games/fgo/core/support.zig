@@ -1017,7 +1017,7 @@ fn makeRgbTemplate(alloc: std.mem.Allocator, img: *const vision.RgbaImage) !visi
     return .{ .name = "", .width = img.width, .height = img.height, .rgb = rgb, .mask = &.{} };
 }
 
-/// 礼装模板图优先来自 catalog_images.bin（equip/<id>）无损/高质 WebP 解码；
+/// 礼装模板图优先来自 catalog_images.bin（equip/<id>，JPEG，stb 可解码）；
 /// 开发态资产包缺失时回退原始 equipfaces_cn PNG（发行包不携带该源图目录）。
 fn loadCeTemplate(
     alloc: std.mem.Allocator,
@@ -1374,6 +1374,8 @@ const ManualCardMatch = struct {
     ce_name: []const u8 = "",
 };
 
+/// 头像模板图优先来自 catalog_images.bin（face/<stem>，JPEG，stb 可解码）；
+/// 开发态资产包缺失时回退原始 servant_face_cn PNG（发行包不携带该源图目录）。
 fn faceTemplateFromPackOrRaw(
     alloc: std.mem.Allocator,
     io: std.Io,

@@ -6,10 +6,19 @@
 //!   3. `narrow_figures_48x20.bin`      (AGFEAT01 v1, i8_scaled, 48x20x3)
 //!   4. `servant_face_coarse.bin`       (AGFEAT01 v1, i8_scaled, 16x12x3，零解码粗筛)
 //!   5. `servant_eye_strip_68x28.bin`   (AGPAK01  v2, 68x28 4:4:4 JPEG q=98，替代 r0+r1+r2 三份重复包)
+//!   6. `servant_scan_fine.bin`         (AGFEAT01 v1, i8_scaled, 48x38x3；1953 x {r0,r1})
+//!   7. `servant_scan_coarse.bin`       (AGFEAT01 v1, i8_scaled, 12x12 灰度；1953 x {r0,r1})
 //!
-//! 实测精度（7,817 张全量）：
+//! 生成：运行 `automation-build-features.exe`（增量）或加 `--full` 全量重建，
+//! 源模板目录仅用于离线打包，安装包不携带被特征包覆盖的 PNG 源目录。
+//!
+//! 6/7 精确复现 `task_scan.initDb` 运行期几何：OpenCV INTER_CUBIC 118x118 缩放 -> 静态裁剪 ->
+//! OpenCV 缩放 48x38 RGB / 12x12 灰度 -> 去均值 L2 归一化（构建工具通过 OpenCV shim DLL 执行）。
+//!
+//! 实测精度（7,817 张源图全量，含 3,906 条扫描细特征与 3,906 条扫描粗特征）：
 //!   - 三个 48x20 包与 coarse：max cosine err <= 0.00031（误差超 0.002 自动切 f16）；
-//!   - servant_eye_strip_68x28.bin (q=98)：1,953 张全量 r0/r1/r2/coarse 均 0 张超 0.002。
+//!   - servant_eye_strip_68x28.bin (q=98)：1,953 张全量 r0/r1/r2/coarse 均 0 张超 0.002；
+//!   - servant_scan_fine/coarse.bin：max cosine err <= 0.00019（i8_scaled，0 张超 0.002）。
 //!
 //! 用法：
 //!   automation-build-features.exe [--templates games/fgo/templates] [--out games/fgo/features] [--full]

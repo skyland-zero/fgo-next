@@ -1,4 +1,4 @@
-param(
+﻿param(
   [string]$Version = '',
   [int]$Build = 0,
   [string]$Notes = '',
@@ -166,17 +166,71 @@ NEO · FGO v$Version (Windows x64)
   $gameDst = Join-Path $stage 'games\fgo'
   New-Item -ItemType Directory -Force -Path $gameDst | Out-Null
   Copy-Item -Force (Join-Path $gameSrc 'game.json') (Join-Path $gameDst 'game.json')
-  foreach ($dir in @('tables', 'cards', 'templates', 'types')) {
+  foreach ($dir in @('tables', 'types')) {
     Invoke-Robocopy (Join-Path $gameSrc $dir) (Join-Path $gameDst $dir)
   }
   Invoke-Robocopy (Join-Path $gameSrc 'flows') (Join-Path $gameDst 'flows') @('/XF', '*.ts', '*.tsx')
   Invoke-Robocopy (Join-Path $gameSrc 'strategies\dist') (Join-Path $gameDst 'strategies\dist')
-  Invoke-Robocopy (Join-Path $gameSrc 'features') (Join-Path $gameDst 'features') @('/XF', '.cache.tsv', '.asset_cache.tsv', '*.tmp')
+  Invoke-Robocopy (Join-Path $gameSrc 'features') (Join-Path $gameDst 'features') @('/XF', '.cache.tsv', '.asset_cache.tsv', '.gitignore', '*.tmp')
 
+  # 运行期模板白名单：只打包实际运行所需静态模板原图；
+  # 已被 features/*.bin 或 catalog_images.bin 覆盖的源目录不进入安装包。
+  $tplSrc = Join-Path $gameSrc 'templates'
+  $tplDst = Join-Path $gameDst 'templates'
+  New-Item -ItemType Directory -Force -Path $tplDst | Out-Null
+  Get-ChildItem $tplSrc -File -Filter '*.png' | ForEach-Object {
+    Copy-Item -Force $_.FullName (Join-Path $tplDst $_.Name)
+  }
+  $tplAllowedDirs = @(
+    'archive', 'battle', 'bond_fill', 'ce_filter', 'chaldea_gate', 'class', 'class125', 'class75',
+    'class95', 'cn', 'enhance', 'equip_exp', 'equip_ui', 'formation', 'free_quest', 'giftbox', 'grand',
+    'inventory', 'login', 'lottery', 'mail', 'main_story', 'map', 'mission', 'mystic_codes', 'mystic_codes_cn',
+    'popup', 'rankup', 'scrollbar', 'servant', 'settle', 'shop', 'stock', 'summon', 'support', 'tree'
+  )
+  foreach ($d in $tplAllowedDirs) {
+    $srcDir = Join-Path $tplSrc $d
+    if (-not (Test-Path $srcDir)) { throw "missing runtime template dir: games/fgo/templates/$d" }
+    Invoke-Robocopy $srcDir (Join-Path $tplDst $d)
+  }
+  # EquipFaces 只保留列表页原图与类别筛选项；team 源图无引用不打包。
+  $equipFacesSrc = Join-Path $tplSrc 'EquipFaces'
+  Invoke-Robocopy (Join-Path $equipFacesSrc 'list') (Join-Path $tplDst 'EquipFaces\list')
+  Invoke-Robocopy (Join-Path $equipFacesSrc '礼装类别筛选项') (Join-Path $tplDst 'EquipFaces\礼装类别筛选项')
+
+  $forbiddenShippedPaths = @(
+    'cards',
+    'templates/EquipFaces/team',
+    'templates/equipfaces_cn',
+    'templates/NarrowFigures',
+    'templates/servant_card_cn',
+    'templates/servant_command_cn',
+    'templates/servant_face',
+    'templates/servant_face_cn'
+  )
+  foreach ($rel in $forbiddenShippedPaths) {
+    if (Test-Path (Join-Path $gameDst ($rel.Replace('/', '\')))) {
+      throw "forbidden source template shipped in release stage: games/fgo/$rel"
+    }
+  }
+
+  $requiredFeatureBins = @(
+    'equipfaces_list_48x20.bin', 'equipfaces_cn_48x20.bin', 'narrow_figures_48x20.bin',
+    'servant_face_coarse.bin', 'servant_eye_strip_68x28.bin',
+    'servant_scan_fine.bin', 'servant_scan_coarse.bin',
+    'catalog_images.bin', 'servant_cards_extra.bin'
+  )
+  foreach ($bin in $requiredFeatureBins) {
+    $p = Join-Path $gameDst ('features\' + $bin)
+    if (-not (Test-Path $p)) {
+      throw "missing required feature/asset pack: games/fgo/features/$bin (run automation-build-features and automation-build-asset-packs)"
+    }
+  }
   $featureBins = @(Get-ChildItem (Join-Path $gameDst 'features') -Filter '*.bin' -File -ErrorAction SilentlyContinue)
-  if ($featureBins.Count -eq 0) { Write-Warning 'games/fgo/features 中没有 .bin 特征包；请先运行 zig build build-features build-asset-packs' }
+  $templatesBytes = [long]((Get-ChildItem (Join-Path $gameDst 'templates') -Recurse -File | Measure-Object Length -Sum).Sum)
+  $featuresBytes = [long]((Get-ChildItem (Join-Path $gameDst 'features') -Recurse -File | Measure-Object Length -Sum).Sum)
   $flowJs = @(Get-ChildItem (Join-Path $gameDst 'flows') -Recurse -Filter '*.js' -File -ErrorAction SilentlyContinue)
-  if ($flowJs.Count -eq 0) { Write-Warning 'games/fgo/flows 中没有 flow.js；请先运行 bun dev/build_flows.ts' }
+  if ($flowJs.Count -eq 0) { Write-Warning 'games/fgo/flows 没有 flow.js，发布前需先运行 bun dev/build_flows.ts' }
+  Write-Host ("[release] runtime templates {0:N1} MB ({1} files), feature/asset packs {2:N1} MB ({3} bins)" -f ($templatesBytes / 1MB), @(Get-ChildItem (Join-Path $gameDst 'templates') -Recurse -File).Count, ($featuresBytes / 1MB), $featureBins.Count)
 
   # 3. File manifest + hash cache of staged tree
   Write-Host "[release] hashing staged files..."
@@ -284,6 +338,8 @@ NEO · FGO v$Version (Windows x64)
     generated_at = (Get-Date).ToString('o')
     files = $stageFiles.Count
     raw_bytes = $rawBytes
+    templates_bytes = $templatesBytes
+    features_bytes = $featuresBytes
     full = [ordered]@{ file = $pkgName; size = $fullSize; sha256 = $fullHash }
     installer = [ordered]@{ file = $setupName; size = $setupSize; sha256 = (Get-Sha256Hex $setupPath) }
     deltas = $deltaReports

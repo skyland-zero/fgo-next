@@ -7,9 +7,10 @@
 //!     滚动条到底 + 内容静止各 3 轮。
 //!   - 点击一律识别驱动：模板命中中心 / 已确认面板的 UI 矩形派生点；
 //!     OpenCV 不可用或模板缺失即 fail-closed，不写半截结果覆盖旧文件。
-//!   - 头像模板 `servant_face_cn/f_*.png`（2572 张，MaaFgo AGPL-3.0）通过
-//!     图鉴表 `games/fgo/tables/servantlist.tsv`
-//!     由 `games/fgo/tools/gen_servantlist.ps1` 从 MaaFgo `servant_list.json` 生成。
+//!   - 头像源图 `servant_face_cn/f_*.png` 由 `games/fgo/tools/gen_servantlist.ps1`
+//!     按 `games/fgo/tables/servantlist.tsv` 生成并登记（MaaFgo AGPL-3.0）；
+//!     运行期优先读预计算特征包 `servant_scan_fine.bin` / `servant_scan_coarse.bin`
+//!     （发行包不携带源目录，开发态缺包时回退原始 PNG）。
 //!   - MaaFgo 的 CCOEFF 特征相似度与本工程 SQDIFF 模板分数是两套量纲，
 //!     这里按其 Python 的特征矩阵点积语义实现，不做阈值换算。
 

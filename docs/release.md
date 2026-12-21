@@ -14,7 +14,7 @@
   nsh\                     NSH bundle、资源、图标与 capabilities.json
   bin\                     automation-server / automation-mcp / automation-updater + DLL
   assets\ocr\              PP-OCRv4 模型与 onnxruntime.dll
-  games\fgo\               游戏包（game.json / templates / cards / tables / flows / strategies\dist / features / types）
+  games\fgo\               游戏包（game.json / templates / tables / flows / strategies\dist / features / types）
   version.json             {"version":"x.y.z","build":N}
   install.json             安装/更新后的版本与根目录记录
   LICENSE / README.txt / THIRD_PARTY_NOTICES.md
@@ -41,7 +41,25 @@
 
 ## 发布打包
 
-前置：已生成 flow JS（`bun dev/build_flows.ts`）与特征/资源包（`zig build build-features build-asset-packs`）；脚本在缺少时告警。
+前置：已生成 flow JS（`bun dev/build_flows.ts`）与特征/资源包：
+```powershell
+zig build -Doptimize=ReleaseFast build-features build-asset-packs
+zig-out\bin\automation-build-features.exe          # 增量；--full 全量重建 7 个特征包
+zig-out\bin\automation-build-asset-packs.exe       # 增量；--full 全量重编码
+bun dev/build_flows.ts
+```
+`package_release.ps1` 会强校验 9 个必需的 `features\*.bin`（缺包直接失败），并对运行期模板走白名单：只复制根目录 PNG 与运行时用到的静态模板目录；`games\fgo\cards\` 与源目录 `servant_card_cn` / `servant_command_cn` / `servant_face` / `servant_face_cn` / `equipfaces_cn` / `NarrowFigures` / `EquipFaces\team` 不进入安装包。
+
+| 运行期资产 | 发布形态 | 说明 |
+|---|---|---|
+| `servant_face_cn` 源图 | `features\servant_face_coarse.bin` + `servant_eye_strip_68x28.bin` + `servant_scan_fine.bin` + `servant_scan_coarse.bin` | 眼部特征与列表扫描预计算，约 30 MB 替代 62 MB 源图 |
+| `equipfaces_cn` 源图 | `features\equipfaces_cn_48x20.bin` + `catalog_images.bin` 的 `equip/<id>`（JPEG） | 编队槽特征包 + 助战礼装模板 |
+| `NarrowFigures` 源图 | `features\narrow_figures_48x20.bin` | 从者槽与技能列表特征 |
+| `servant_card_cn` 源图 | `features\servant_cards_extra.bin`（WebP） | 全灵基卡面展示图 |
+| `games\fgo\cards` 源图 | `catalog_images.bin` 的 `servant_card/<id>`（WebP） | 默认卡面展示图 |
+| 其他运行期模板 | 白名单原图（`servant/`、`map/`、`EquipFaces/list/`、`EquipFaces/礼装类别筛选项/`、小 UI 模板等） | 这些原图入 bin 不省体积，直接保留源 PNG |
+
+2026-12-21 白名单打包实测：暂存树 3,116 文件 / 263.9 MiB（其中 `templates` 53.5 MiB / 2,984 文件、`features` 123.0 MiB / 9 个 bin），XZ 全量包 194.2 MiB、Setup exe 195.2 MiB（此前整目录携带为 652.9 MiB / 17,424 文件）。
 
 ```powershell
 # 从当前工作树构建 ReleaseFast 并生成全量包、安装包、签名清单（产物在 release/v<Ver>/，已 gitignore）
