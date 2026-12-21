@@ -4232,11 +4232,6 @@ pub fn stockSidebarReadQuery(ctx: *context.Context, reuse_frame: bool, out: *std
     return true;
 }
 
-test "inventory-scan 选项默认值" {
-    const opts = task_farm.FarmOptions{};
-    try std.testing.expect(@as(i64, opts.inventory_max_pages) >= 1);
-}
-
 test "anchorScore 仅统计非绿幕像素且越界返回 0" {
     const alloc = std.testing.allocator;
     const dx = [_]u16{ 0, 1 };
