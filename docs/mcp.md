@@ -7,7 +7,7 @@
 的设备、模板匹配、OCR 和任务控制能力直接暴露给 AI 助手。可以让它自己抓图、量模板
 分数、点一下验证落点、看任务日志，而不用手写 HTTP + 截图文件。
 
-零外部依赖：直接复用 `fgo_next` 模块的 `Engine`，与 `automation-server` 共用同一套设备通道、
+零外部依赖：直接复用 `neo_fgo` 模块的 `Engine`，与 `automation-server` 共用同一套设备通道、
 模板商店、OCR 与任务注册表；不链接 MaaFramework。工具面与坐标约定参考
 [MaaMCP](https://github.com/MaaXYZ/MaaMCP)（AGPL-3.0）的思路，只借鉴，不拷代码。
 

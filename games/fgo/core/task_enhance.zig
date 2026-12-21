@@ -3,8 +3,8 @@
 //! 头像特征模板按 servant_id 进程内缓存，切换目标时释放旧缓存。
 
 const std = @import("std");
-const context = @import("fgo_next").context;
-const vision = @import("fgo_next").vision;
+const context = @import("neo_fgo").context;
+const vision = @import("neo_fgo").vision;
 const tables = @import("tables.zig");
 const servant_face = @import("servant_face.zig");
 const servant_engine = @import("servant_engine.zig");

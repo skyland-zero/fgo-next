@@ -6,9 +6,9 @@
 //! 腐蚀失败（OCR 不可用/无法确认行状态）一律 uncertain → 由任务层 fail-closed 停机。
 
 const std = @import("std");
-const context = @import("fgo_next").context;
+const context = @import("neo_fgo").context;
 const detect_mod = @import("detect.zig");
-const vision = @import("fgo_next").vision;
+const vision = @import("neo_fgo").vision;
 
 pub const Rect = vision.Rect;
 

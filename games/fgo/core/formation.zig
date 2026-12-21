@@ -11,7 +11,7 @@
 //! 所有失败均通过 ctx.log("error", ...) 输出，Engine 的日志适配器会把它转成通知失败事件。
 
 const std = @import("std");
-const context = @import("fgo_next").context;
+const context = @import("neo_fgo").context;
 const detect_mod = @import("detect.zig");
 const keys = @import("keys.zig");
 const formations = @import("formations.zig");

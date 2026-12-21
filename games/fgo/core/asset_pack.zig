@@ -21,7 +21,7 @@
 //!     -> `<templates_dir>/../features/<file>`（内置）。
 
 const std = @import("std");
-const app_paths = @import("fgo_next").app_paths;
+const app_paths = @import("neo_fgo").app_paths;
 
 pub const magic = "AGPAK01\x00";
 pub const format_version: u16 = 2;

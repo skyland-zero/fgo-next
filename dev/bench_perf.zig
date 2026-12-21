@@ -21,14 +21,14 @@
 //! 本工具测的是生产组合路径（refresh+cvtColor+匹配、串行 vs 批 OCR 等）。
 
 const std = @import("std");
-const root = @import("fgo_next");
-const fgo_game = @import("fgo_game");
+const root = @import("neo_fgo");
+const neo_fgo_game = @import("neo_fgo_game");
 
 const vision = root.vision;
 const device = root.device;
 const templates_mod = root.templates;
 const context = root.context;
-const detect_mod = fgo_game.core.detect;
+const detect_mod = neo_fgo_game.core.detect;
 const ort_mod = root.ort;
 const ocr_mod = root.ocr;
 const jpeg_mod = root.jpeg;
@@ -780,7 +780,7 @@ pub fn main(init: std.process.Init) !void {
         defer out_json.deinit(alloc);
         const t0 = nowNs(io);
         const cpu0 = cpuTimeMs();
-        const ok_s = fgo_game.core.task_scan.pageScanQuery(&ctx, "servants", "inventory8", "", true, &out_json);
+        const ok_s = neo_fgo_game.core.task_scan.pageScanQuery(&ctx, "servants", "inventory8", "", true, &out_json);
         const ms_s = @as(f64, @floatFromInt(nowNs(io) - t0)) / 1e6;
         const cpu_s = cpuTimeMs() - cpu0;
         std.debug.print("BENCH page_scan_servants_c{d} ok={} bytes={d} wall_ms={d:.1} cpu_ms={d:.1}\n", .{ cycle + 1, ok_s, out_json.items.len, ms_s, cpu_s });
@@ -790,7 +790,7 @@ pub fn main(init: std.process.Init) !void {
             out_json.clearRetainingCapacity();
             const tw0 = nowNs(io);
             const cpuw0 = cpuTimeMs();
-            _ = fgo_game.core.task_scan.pageScanQuery(&ctx, "servants", "inventory8", "", true, &out_json);
+            _ = neo_fgo_game.core.task_scan.pageScanQuery(&ctx, "servants", "inventory8", "", true, &out_json);
             std.debug.print("AUDIT page_scan_servants_warm wall_ms={d:.1} cpu_ms={d:.1}\n", .{
                 @as(f64, @floatFromInt(nowNs(io) - tw0)) / 1e6,
                 cpuTimeMs() - cpuw0,
@@ -800,7 +800,7 @@ pub fn main(init: std.process.Init) !void {
         out_json.clearRetainingCapacity();
         const t1 = nowNs(io);
         const cpu1 = cpuTimeMs();
-        const ok_e = fgo_game.core.task_scan.pageScanQuery(&ctx, "equips", "inventory8", "", true, &out_json);
+        const ok_e = neo_fgo_game.core.task_scan.pageScanQuery(&ctx, "equips", "inventory8", "", true, &out_json);
         const ms_e = @as(f64, @floatFromInt(nowNs(io) - t1)) / 1e6;
         const cpu_e = cpuTimeMs() - cpu1;
         std.debug.print("BENCH page_scan_equips_c{d} ok={} bytes={d} wall_ms={d:.1} cpu_ms={d:.1}\n", .{ cycle + 1, ok_e, out_json.items.len, ms_e, cpu_e });
@@ -809,7 +809,7 @@ pub fn main(init: std.process.Init) !void {
             out_json.clearRetainingCapacity();
             const tw1 = nowNs(io);
             const cpuw1 = cpuTimeMs();
-            _ = fgo_game.core.task_scan.pageScanQuery(&ctx, "equips", "inventory8", "", true, &out_json);
+            _ = neo_fgo_game.core.task_scan.pageScanQuery(&ctx, "equips", "inventory8", "", true, &out_json);
             std.debug.print("AUDIT page_scan_equips_warm wall_ms={d:.1} cpu_ms={d:.1}\n", .{
                 @as(f64, @floatFromInt(nowNs(io) - tw1)) / 1e6,
                 cpuTimeMs() - cpuw1,
@@ -817,7 +817,7 @@ pub fn main(init: std.process.Init) !void {
         }
 
         // 模拟任务结束清理
-        fgo_game.core.task_scan.releasePageScanCaches();
+        neo_fgo_game.core.task_scan.releasePageScanCaches();
         if (ort_impl) |o| o.trimBuffers();
         store.trimIdle();
         printMem(std.fmt.bufPrint(&lbl_buf, "after_release_c{d}", .{cycle + 1}) catch "release");
@@ -970,7 +970,7 @@ fn runAuditBenchmarks(
 
     // A3) TemplateStore.loadImage vs BatchLoader（200 张真实从者头像）
     {
-        const catalog = fgo_game.core.tables.getServantList();
+        const catalog = neo_fgo_game.core.tables.getServantList();
         var stems: [200][]const u8 = undefined;
         var n_stems: usize = 0;
         for (catalog) |row| {
@@ -1160,7 +1160,7 @@ fn runAuditBenchmarks(
         var out = std.ArrayList(u8).empty;
         defer out.deinit(alloc);
         const t0 = nowNs(io);
-        fgo_game.core.nav_world.queryJson(alloc, io, "games/fgo/templates", "{\"op\":\"stats\"}", &out) catch {};
+        neo_fgo_game.core.nav_world.queryJson(alloc, io, "games/fgo/templates", "{\"op\":\"stats\"}", &out) catch {};
         std.debug.print("AUDIT nav_world_cold_ms={d:.1} bytes={d}\n", .{ @as(f64, @floatFromInt(nowNs(io) - t0)) / 1e6, out.items.len });
     }
     printMem("audit_after_nav_world");
@@ -1168,7 +1168,7 @@ fn runAuditBenchmarks(
     // A6) nav_atlas.Camera 重复 init+locate vs 复用 locate（注意：init 会把全局 OpenCV 线程抬到 4）
     {
         const t0 = nowNs(io);
-        var cam = fgo_game.core.nav_atlas.Camera.init(alloc, io, store, 1, 0) catch null;
+        var cam = neo_fgo_game.core.nav_atlas.Camera.init(alloc, io, store, 1, 0) catch null;
         const init_ms = @as(f64, @floatFromInt(nowNs(io) - t0)) / 1e6;
         if (cam) |*c| {
             defer c.deinit();

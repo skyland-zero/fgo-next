@@ -3,7 +3,7 @@
 //! 通用 http_server 只负责鉴权、CORS 与分派；具体存储/目录逻辑由 FGO 游戏包提供。
 
 const std = @import("std");
-const fgo = @import("fgo_next");
+const fgo = @import("neo_fgo");
 const core = @import("../core/root.zig");
 const http_ext = fgo.http_extension;
 

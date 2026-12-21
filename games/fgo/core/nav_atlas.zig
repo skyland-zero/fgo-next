@@ -7,9 +7,9 @@
 //! 每次 locate 复用同一个 atlas Matcher，只重建 264×96 的小模板。
 
 const std = @import("std");
-const vision = @import("fgo_next").vision;
-const templates_mod = @import("fgo_next").templates;
-const opencv_shim = @import("fgo_next").opencv_shim;
+const vision = @import("neo_fgo").vision;
+const templates_mod = @import("neo_fgo").templates;
+const opencv_shim = @import("neo_fgo").opencv_shim;
 
 pub const InitError = error{ AtlasMissing, MatcherUnavailable, OutOfMemory };
 

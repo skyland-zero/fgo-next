@@ -8,8 +8,8 @@
 //! 固定长度内部表示避免运行期切片生命周期问题；JSON 读写仅用临时 arena。
 
 const std = @import("std");
-const api = @import("fgo_next").api;
-const app_paths = @import("fgo_next").app_paths;
+const api = @import("neo_fgo").api;
+const app_paths = @import("neo_fgo").app_paths;
 const tables = @import("tables.zig");
 
 pub const formation_count: usize = 10;

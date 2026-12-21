@@ -1,7 +1,7 @@
 //! FGO 游戏包模块根。
 //!
 //! 统一导出 FGO 逻辑核心、native 注册、HTTP 路由扩展与 MCP 工具扩展；
-//! 通用 fgo_next 模块不反向依赖本模块。
+//! 通用 neo_fgo 模块不反向依赖本模块。
 
 pub const core = @import("core/root.zig");
 pub const native = @import("native/module.zig");

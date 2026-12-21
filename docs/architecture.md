@@ -11,7 +11,7 @@ Host（games/fgo/host/automation-server / automation-mcp）
        game.json / templates / tables / cards / assets / core Zig 模块 / native 模块 / flows TS / types
 ```
 
-- **Framework 零游戏引用**：不 import games/，不出现 FGO 字段、任务 id、模板名或游戏文档路径。构建上 Framework 是 `fgo_next` 模块（模块名按历史约定保留），FGO 游戏包是独立的 `fgo_game` 模块（只依赖 `fgo_next`）。
+- **Framework 零游戏引用**：不 import games/，不出现 FGO 字段、任务 id、模板名或游戏文档路径。构建上 Framework 是 `neo_fgo` 模块，FGO 游戏包是独立的 `neo_fgo_game` 模块（只依赖 `neo_fgo`）。
 - **任务三种写法**（NSH mixed 模式）：
   - 纯 TS：flow.ts → flow.js → 进程内 QuickJS；改流程不用编 Zig。
   - 纯 Zig：游戏 native 任务/操作；高频/性能敏感逻辑。

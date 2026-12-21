@@ -8,12 +8,12 @@
 
 const std = @import("std");
 const team_mod = @import("team.zig");
-const context = @import("fgo_next").context;
+const context = @import("neo_fgo").context;
 const detect_mod = @import("detect.zig");
 const keys = @import("keys.zig");
-const vision = @import("fgo_next").vision;
-const templates_mod = @import("fgo_next").templates;
-const stb = @import("fgo_next").stb;
+const vision = @import("neo_fgo").vision;
+const templates_mod = @import("neo_fgo").templates;
+const stb = @import("neo_fgo").stb;
 const asset_pack = @import("asset_pack.zig");
 const mystic_code = @import("mystic_code.zig");
 const formations_mod = @import("formations.zig");
@@ -1716,9 +1716,9 @@ pub fn locateVisibleQuery(
         "{{\"found\":{},\"kind\":\"{s}\",\"servant_match\":{},\"equip_match\":{},\"has_ref\":{},\"score\":{d},\"collection_no\":{d},\"np_lv\":{d},\"card_lv\":{d},\"skills_ten\":{d},\"ce_mlb\":{},\"name\":\"",
         .{ found, kind, servant_match, equip_match, has_ref, score, collection_no, np_lv, card_lv, skills_ten, ce_mlb },
     ) catch return false;
-    @import("fgo_next").api.writeJsonStringContent(w, card_name) catch return false;
+    @import("neo_fgo").api.writeJsonStringContent(w, card_name) catch return false;
     w.writeAll("\",\"ce_name\":\"") catch return false;
-    @import("fgo_next").api.writeJsonStringContent(w, ce_name) catch return false;
+    @import("neo_fgo").api.writeJsonStringContent(w, ce_name) catch return false;
     w.print("\",\"center\":{{\"x\":{d},\"y\":{d}}},\"active_tab\":", .{ cx, cy }) catch return false;
     if (cur_tab) |ct| {
         w.print("{d}", .{@backingInt(ct)}) catch return false;
@@ -2157,11 +2157,11 @@ const FakeDevice = struct {
     frame_pix: []const u8,
     taps: std.ArrayList([2]i32) = .empty,
 
-    fn asDevice(self: *FakeDevice) @import("fgo_next").device.Device {
+    fn asDevice(self: *FakeDevice) @import("neo_fgo").device.Device {
         return .{ .ptr = self, .vtable = &vtable };
     }
 
-    const vtable: @import("fgo_next").device.VTable = .{
+    const vtable: @import("neo_fgo").device.VTable = .{
         .screenshot = shotFn,
         .tap = tapFn,
         .swipe = noopSwipe,
@@ -2171,7 +2171,7 @@ const FakeDevice = struct {
         .stop_app = noopApp,
     };
 
-    fn shotFn(ptr: *anyopaque, alloc: std.mem.Allocator) @import("fgo_next").device.CallError!vision.RgbaImage {
+    fn shotFn(ptr: *anyopaque, alloc: std.mem.Allocator) @import("neo_fgo").device.CallError!vision.RgbaImage {
         const self: *FakeDevice = @ptrCast(@alignCast(ptr));
         return .{
             .width = vision.standard_width,
@@ -2180,7 +2180,7 @@ const FakeDevice = struct {
         };
     }
 
-    fn tapFn(ptr: *anyopaque, x: f64, y: f64) @import("fgo_next").device.CallError!void {
+    fn tapFn(ptr: *anyopaque, x: f64, y: f64) @import("neo_fgo").device.CallError!void {
         const self: *FakeDevice = @ptrCast(@alignCast(ptr));
         try self.taps.append(self.alloc, .{
             @intFromFloat(x * @as(f64, @floatFromInt(vision.standard_width))),
@@ -2188,15 +2188,15 @@ const FakeDevice = struct {
         });
     }
 
-    fn noopSwipe(_: *anyopaque, _: f64, _: f64, _: f64, _: f64, _: i32) @import("fgo_next").device.CallError!void {}
-    fn noopKey(_: *anyopaque, _: i32) @import("fgo_next").device.CallError!void {}
-    fn noopText(_: *anyopaque, _: []const u8) @import("fgo_next").device.CallError!void {}
-    fn noopApp(_: *anyopaque, _: []const u8) @import("fgo_next").device.CallError!void {}
+    fn noopSwipe(_: *anyopaque, _: f64, _: f64, _: f64, _: f64, _: i32) @import("neo_fgo").device.CallError!void {}
+    fn noopKey(_: *anyopaque, _: i32) @import("neo_fgo").device.CallError!void {}
+    fn noopText(_: *anyopaque, _: []const u8) @import("neo_fgo").device.CallError!void {}
+    fn noopApp(_: *anyopaque, _: []const u8) @import("neo_fgo").device.CallError!void {}
 };
 
 test "choose 定向从者头像命中并点中心" {
     const alloc = std.testing.allocator;
-    var store = @import("fgo_next").templates.TemplateStore.init(alloc, std.testing.io, "games/fgo/templates");
+    var store = @import("neo_fgo").templates.TemplateStore.init(alloc, std.testing.io, "games/fgo/templates");
     defer store.deinit();
     store.region = "cn";
 
@@ -2216,7 +2216,7 @@ test "choose 定向从者头像命中并点中心" {
         }
     }
     const paste = struct {
-        fn call(a: std.mem.Allocator, s: *@import("fgo_next").templates.TemplateStore, frame: *vision.RgbaImage, name: []const u8, atx: i32, aty: i32) !void {
+        fn call(a: std.mem.Allocator, s: *@import("neo_fgo").templates.TemplateStore, frame: *vision.RgbaImage, name: []const u8, atx: i32, aty: i32) !void {
             var img = try s.loadImage(name);
             defer img.deinit(a);
             var py: u32 = 0;

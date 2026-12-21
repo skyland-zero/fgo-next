@@ -9,8 +9,8 @@
 #>
 param(
     [string]$Catalog = 'D:\Coding\fgo-refs\MaaFgo\agent\battle_editor\data\catalog.json',
-    [string]$ServantDataPath = 'D:\Coding\fgo-next\games\fgo\tables\servantdata.tsv',
-    [string]$OutMeta = 'D:\Coding\fgo-next\games\fgo\tables\skillmeta.tsv'
+    [string]$ServantDataPath = 'D:\Coding\neo-fgo\games\fgo\tables\servantdata.tsv',
+    [string]$OutMeta = 'D:\Coding\neo-fgo\games\fgo\tables\skillmeta.tsv'
 )
 $ErrorActionPreference = 'Stop'
 
@@ -37,7 +37,7 @@ $json = Get-Content -LiteralPath $Catalog -Raw -Encoding UTF8 | ConvertFrom-Json
 
 # 从 servantlist.tsv 补足新从者的 class / rarity 兜底（部分高编号条目 catalog.combat 为空）。
 $slMeta = @{}
-$slPath = 'D:\Coding\fgo-next\games\fgo\tables\servantlist.tsv'
+$slPath = 'D:\Coding\neo-fgo\games\fgo\tables\servantlist.tsv'
 if (Test-Path $slPath) {
     foreach ($r in (Import-Csv -Delimiter "`t" $slPath)) {
         $cno = 0

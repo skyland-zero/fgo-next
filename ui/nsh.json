@@ -85,7 +85,7 @@
     "picker": true,
     "windows": true,
     "process": {
-      "execute": ["automation-server.exe", "D:\\Coding\\fgo-next\\zig-out\\bin\\automation-server.exe"],
+      "execute": ["automation-server.exe", "D:\\Coding\\neo-fgo\\zig-out\\bin\\automation-server.exe"],
       "env": ["AUTOMATION_BACKEND_EXE", "AUTOMATION_GAME_DIR", "AUTOMATION_MOCK"]
     }
   }

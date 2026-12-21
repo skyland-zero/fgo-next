@@ -16,10 +16,10 @@
 //! 后者不能靠 TemplateStore 的 alpha 掩码，必须在本地重建 mask。
 
 const std = @import("std");
-const context = @import("fgo_next").context;
+const context = @import("neo_fgo").context;
 const detect_mod = @import("detect.zig");
 const battlemeta = @import("battlemeta.zig");
-const vision = @import("fgo_next").vision;
+const vision = @import("neo_fgo").vision;
 
 const Rect = vision.Rect;
 
@@ -351,7 +351,7 @@ fn clearEquipCacheLocked() void {
     equip_cache_ready = false;
 }
 
-fn ensureCacheStoreLocked(store: *const @import("fgo_next").templates.TemplateStore) void {
+fn ensureCacheStoreLocked(store: *const @import("neo_fgo").templates.TemplateStore) void {
     const ptr = @intFromPtr(store);
     const ep = store.evictionEpoch();
     if (cached_store == ptr and cached_epoch == ep) return;
@@ -375,7 +375,7 @@ fn prepareWithCacheAlloc(ctx: *context.Context, tmpl: *vision.Template) void {
 
 fn buildEquipCacheLocked(ctx: *context.Context, rows: []const battlemeta.MysticCodeMeta) void {
     const store = ctx.deps.templates orelse return;
-    var loader = @import("fgo_next").templates.TemplateStore.BatchLoader.init(store);
+    var loader = @import("neo_fgo").templates.TemplateStore.BatchLoader.init(store);
     defer loader.deinit();
     for (rows) |row| {
         const icons = [_][]const u8{ row.male_icon, row.female_icon };

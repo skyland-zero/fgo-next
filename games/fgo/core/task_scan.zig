@@ -15,17 +15,17 @@
 //!     这里按其 Python 的特征矩阵点积语义实现，不做阈值换算。
 
 const std = @import("std");
-const api = @import("fgo_next").api;
-const context = @import("fgo_next").context;
+const api = @import("neo_fgo").api;
+const context = @import("neo_fgo").context;
 const detect_mod = @import("detect.zig");
 const feature_pack = @import("feature_pack.zig");
-const vision = @import("fgo_next").vision;
+const vision = @import("neo_fgo").vision;
 const tables = @import("tables.zig");
-const templates_mod = @import("fgo_next").templates;
-const ocr_mod = @import("fgo_next").ocr;
+const templates_mod = @import("neo_fgo").templates;
+const ocr_mod = @import("neo_fgo").ocr;
 const task_farm = @import("task_farm.zig");
 const servant_detail = @import("servant_detail.zig");
-const app_paths = @import("fgo_next").app_paths;
+const app_paths = @import("neo_fgo").app_paths;
 
 pub const task_id = "inventory-scan";
 

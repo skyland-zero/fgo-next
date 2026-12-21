@@ -8,15 +8,15 @@
 
 | 层级 | 文件 | 职责 |
 |---|---|---|
-| 离线数据表 | [world_nav.fnav](file:///D:/Coding/fgo-next/games/fgo/tables/nav/world_nav.fnav)（~228 KB，FNAV v2） | Atlas Academy CN `export/CN/nice_war.json` 离线产物：231 war / 326 map / 5,209 spot（含 `spotAdds` 改名别名与同图重名位）/ 15,353 quest（含 `releaseConditions` 前置）/ 1,134 road |
-| 离线生成脚本 | [gen_world_nav.mjs](file:///D:/Coding/fgo-next/games/fgo/tools/gen_world_nav.mjs) | 拉取（或 `--input` 离线读）Atlas CN JSON 生成 `.fnav` 并自动全量解码回读校验 |
-| Zig 查询层 | [nav_world.zig](file:///D:/Coding/fgo-next/games/fgo/core/nav_world.zig) + `fgo.nav-query` | 懒加载单例 + 文件 `mtime`/`size` 自动热更新 + O(log N) 二分查询，单次 JSON 返回严格 `< 60 KB`（对齐 QuickJS 64 KB 缓冲） |
-| Zig 相机定位 | [nav_atlas.zig](file:///D:/Coding/fgo-next/games/fgo/core/nav_atlas.zig) + `fgo.atlas-locate` | 裁剪当前帧中心 `880×320` 缩放到 `0.3×`，在 `map/atlas/<part>-<sub>.png` 内反查相机坐标 |
-| TS 查询封装 | [nav_data.ts](file:///D:/Coding/fgo-next/games/fgo/flows/_shared/nav_data.ts) | `fgo.nav-query` 类型封装 + 流程内缓存 + `getAllWarSpots` 自动分页 + 地名归一化 |
-| TS 特例覆写 | [special_nav.ts](file:///D:/Coding/fgo-next/games/fgo/flows/_shared/special_nav.ts) | 22 章仿射绑定 + LB7 九层映射 + 白纸化地球槽位 + 迷宫/列表模式 + 终端归属路径例外 |
-| TS 导航入口 | [map_nav.ts](file:///D:/Coding/fgo-next/games/fgo/flows/_shared/map_nav.ts) | 唯一对外入口 `navigateToQuest(ctx, opts)`（支持兼容旧 `chapter/place` 与新 `warId/questId/spotId/spotName`） |
+| 离线数据表 | [world_nav.fnav](file:///D:/Coding/neo-fgo/games/fgo/tables/nav/world_nav.fnav)（~228 KB，FNAV v2） | Atlas Academy CN `export/CN/nice_war.json` 离线产物：231 war / 326 map / 5,209 spot（含 `spotAdds` 改名别名与同图重名位）/ 15,353 quest（含 `releaseConditions` 前置）/ 1,134 road |
+| 离线生成脚本 | [gen_world_nav.mjs](file:///D:/Coding/neo-fgo/games/fgo/tools/gen_world_nav.mjs) | 拉取（或 `--input` 离线读）Atlas CN JSON 生成 `.fnav` 并自动全量解码回读校验 |
+| Zig 查询层 | [nav_world.zig](file:///D:/Coding/neo-fgo/games/fgo/core/nav_world.zig) + `fgo.nav-query` | 懒加载单例 + 文件 `mtime`/`size` 自动热更新 + O(log N) 二分查询，单次 JSON 返回严格 `< 60 KB`（对齐 QuickJS 64 KB 缓冲） |
+| Zig 相机定位 | [nav_atlas.zig](file:///D:/Coding/neo-fgo/games/fgo/core/nav_atlas.zig) + `fgo.atlas-locate` | 裁剪当前帧中心 `880×320` 缩放到 `0.3×`，在 `map/atlas/<part>-<sub>.png` 内反查相机坐标 |
+| TS 查询封装 | [nav_data.ts](file:///D:/Coding/neo-fgo/games/fgo/flows/_shared/nav_data.ts) | `fgo.nav-query` 类型封装 + 流程内缓存 + `getAllWarSpots` 自动分页 + 地名归一化 |
+| TS 特例覆写 | [special_nav.ts](file:///D:/Coding/neo-fgo/games/fgo/flows/_shared/special_nav.ts) | 22 章仿射绑定 + LB7 九层映射 + 白纸化地球槽位 + 迷宫/列表模式 + 终端归属路径例外 |
+| TS 导航入口 | [map_nav.ts](file:///D:/Coding/neo-fgo/games/fgo/flows/_shared/map_nav.ts) | 唯一对外入口 `navigateToQuest(ctx, opts)`（支持兼容旧 `chapter/place` 与新 `warId/questId/spotId/spotName`） |
 
-> 遗留文件：[places.tsv](file:///D:/Coding/fgo-next/games/fgo/tables/places.tsv) / [places_data.ts](file:///D:/Coding/fgo-next/games/fgo/flows/_shared/data/places_data.ts) 仅作旧调用兼容兜底，**新任务不要依赖它们**。
+> 遗留文件：[places.tsv](file:///D:/Coding/neo-fgo/games/fgo/tables/places.tsv) / [places_data.ts](file:///D:/Coding/neo-fgo/games/fgo/flows/_shared/data/places_data.ts) 仅作旧调用兼容兜底，**新任务不要依赖它们**。
 
 ---
 
@@ -24,7 +24,7 @@
 
 ### 2.1 在 `flow.json` 声明白名单
 
-调用 `navigateToQuest` 的 flow 必须在 `capabilities` 中声明（`bun dev/build_flows.ts` 会自动递归校验 [capabilities.json](file:///D:/Coding/fgo-next/games/fgo/flows/_shared/capabilities.json)）：
+调用 `navigateToQuest` 的 flow 必须在 `capabilities` 中声明（`bun dev/build_flows.ts` 会自动递归校验 [capabilities.json](file:///D:/Coding/neo-fgo/games/fgo/flows/_shared/capabilities.json)）：
 
 ```json
 "capabilities": {
@@ -77,7 +77,7 @@ const res = navigateToQuest(ctx, {
 });
 ```
 
-> 参考现有调用：[daily_routine/flow.ts](file:///D:/Coding/fgo-next/games/fgo/flows/daily_routine/flow.ts#L36-L42)、[weekly_missions.ts](file:///D:/Coding/fgo-next/games/fgo/flows/_shared/weekly_missions.ts#L124-L129)。
+> 参考现有调用：[daily_routine/flow.ts](file:///D:/Coding/neo-fgo/games/fgo/flows/daily_routine/flow.ts#L36-L42)、[weekly_missions.ts](file:///D:/Coding/neo-fgo/games/fgo/flows/_shared/weekly_missions.ts#L124-L129)。
 
 ### 2.3 返回值契约（必须区分处理）
 
@@ -110,7 +110,7 @@ const res = navigateToQuest(ctx, {
 
 **自由关卡列表选关（阶段 4）**：未指定 `questName` 时，若当前画面已是自由关卡列表，默认调用 `_shared/quest_list_select.ts` 的 `selectTopmostVisibleQuest`，按 `map/quest_enter` 的 `matchAll` 结果选**当前可视区最上方完整可见行**；不滚动、不翻页、不滑动列表，只有裁切行/布局不稳/模板缺失时 fail-closed。指定 `questName` 时保持只对当前可视列表做 OCR 匹配，不在列表内滚动查找；`expectedMaxAp` 核验改为按所选行起的 `parseDisplayedAp` 窗口读取。
 
-`map_nav.ts` 按以下顺序自动分流（配置在 [special_nav.ts](file:///D:/Coding/fgo-next/games/fgo/flows/_shared/special_nav.ts)）：
+`map_nav.ts` 按以下顺序自动分流（配置在 [special_nav.ts](file:///D:/Coding/neo-fgo/games/fgo/flows/_shared/special_nav.ts)）：
 
 1. **未开放章节（`war.unreleasedCn`）**：当前为终章_序 `406`、终章 `407`（CN `spots=0`），直接返回 `"unavailable"`。等国服开放后重跑 `gen_world_nav.mjs` 即可自动转正，TS 无需改动。
 2. **普通 2D 地图（默认 `mode: "map"`）**：
@@ -161,5 +161,5 @@ node games/fgo/tools/gen_world_nav.mjs --input nice_war.json
 
 ### 补充白纸化地球（`war 401`）或新章节入口
 
-- **白纸化地球自由本**：在实机上确认目标 `spotId`（用 `getNavWar(ctx, 401)` 查）对应的右侧地标 `landmark: 0 | 1 | 2` 与落点 `(x, y)`，登记进 [special_nav.ts](file:///D:/Coding/fgo-next/games/fgo/flows/_shared/special_nav.ts) 的 `ORDEAL_SPOT_OVERRIDES`。
+- **白纸化地球自由本**：在实机上确认目标 `spotId`（用 `getNavWar(ctx, 401)` 查）对应的右侧地标 `landmark: 0 | 1 | 2` 与落点 `(x, y)`，登记进 [special_nav.ts](file:///D:/Coding/neo-fgo/games/fgo/flows/_shared/special_nav.ts) 的 `ORDEAL_SPOT_OVERRIDES`。
 - **无入口模板的新章节（如奏章Ⅱ–Ⅳ / 新活动）**：若需从主界面全自动点进，补采对应 `map/entrance/<key>.png` 模板（经 `automation-mcp` 实拍正/负样本对拍），并在 `WAR_ENTRY_OVERRIDES` 声明国服终端归属路径（`record1` / `record1_5` / `interlude` / `ordeal_call` / `terminal`）。

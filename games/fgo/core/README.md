@@ -1,7 +1,7 @@
 # games/fgo/core 模块对照
 
 FGO 游戏逻辑层：**语义与常量来源以 FGO-py / MaaFgo / MaaFramework 为准**（2026-12-13 来源纠正）。
-通用运行时（Context/Device/Vision/OCR/Flow）在 `framework/`，由 `fgo_next` 模块导出；本目录经 `@import("fgo_next")` 使用。
+通用运行时（Context/Device/Vision/OCR/Flow）在 `framework/`，由 `neo_fgo` 模块导出；本目录经 `@import("neo_fgo")` 使用。
 新建自动化任务默认优先写 TS 流程：先查 [`../flows/_shared/README.md`](../flows/_shared/README.md) 复用通用 TS 积木与 Zig Native 热点（如 `fgo.quest-battle`、`fgo.servant-locate`），仅高频/密集计算才留在 Zig。
 
 | 模块 | 本项目文件 | 阶段 |

@@ -2,7 +2,7 @@
 //! 通用 Context 只提供不透明 user_data；FGO 通过 TaskState 挂载编队画像/苹果上报回调。
 
 const std = @import("std");
-const fgo = @import("fgo_next");
+const fgo = @import("neo_fgo");
 const context_mod = fgo.context;
 
 pub const TeamNeed = enum(u8) {

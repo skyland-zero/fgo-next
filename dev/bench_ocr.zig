@@ -9,7 +9,7 @@
 //! 可选位置参数覆盖：rec_model det_model frame_raw dict dll。
 
 const std = @import("std");
-const c = @cImport(@cInclude("D:/Coding/fgo-next/third_party/onnxruntime_c_api.h"));
+const c = @cImport(@cInclude("D:/Coding/neo-fgo/third_party/onnxruntime_c_api.h"));
 const stdio = @cImport(@cInclude("stdio.h"));
 const kernel32 = @cImport(@cInclude("windows.h"));
 

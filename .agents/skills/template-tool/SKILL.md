@@ -17,7 +17,7 @@ description: Create and calibrate automation image templates in one Zig command 
 
 ## 前置条件
 
-- 从仓库根目录运行（`D:\Coding\fgo-next`）。
+- 从仓库根目录运行（`D:\Coding\neo-fgo`）。
 - `zig-out/bin` 里有 `automation_stb.dll` 与 `automation_opencv_shim.dll`
   （正常 `zig build` 已安装）。没有也可以先跑 `zig build`。
 - 正样本优先用 MCP `screenshot(inline=true)` 抓的实机帧，或任务产物里的

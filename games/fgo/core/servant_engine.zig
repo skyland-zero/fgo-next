@@ -14,12 +14,12 @@
 //! 所有函数只读，不做任何点击。
 
 const std = @import("std");
-const context = @import("fgo_next").context;
-const vision = @import("fgo_next").vision;
+const context = @import("neo_fgo").context;
+const vision = @import("neo_fgo").vision;
 const sf = @import("servant_face.zig");
 const tables = @import("tables.zig");
 const feature_pack = @import("feature_pack.zig");
-const templates_mod = @import("fgo_next").templates;
+const templates_mod = @import("neo_fgo").templates;
 
 const Ctx = context.Context;
 pub const Allocator = std.mem.Allocator;

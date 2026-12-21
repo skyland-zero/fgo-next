@@ -4,7 +4,7 @@
 //! 原生循环可在安全点反向调用 TSX hook（例如战斗每回合开始前触发 onTurn）。
 
 const std = @import("std");
-const fgo = @import("fgo_next");
+const fgo = @import("neo_fgo");
 const core = @import("../core/root.zig");
 const tasks = @import("tasks.zig");
 const runtime_mod = @import("runtime.zig");

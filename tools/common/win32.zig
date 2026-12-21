@@ -474,7 +474,7 @@ pub fn registerUninstall(alloc: std.mem.Allocator, install_root: []const u8, ver
     try regSetDword(hkey, "NoModify", 1, alloc);
     try regSetDword(hkey, "NoRepair", 1, alloc);
     try regSetDword(hkey, "EstimatedSize", estimated_kb, alloc);
-    try regSetString(hkey, "URLInfoAbout", "https://github.com/skyland-zero/fgo-next", alloc);
+    try regSetString(hkey, "URLInfoAbout", "https://github.com/skyland-zero/neo-fgo", alloc);
 }
 
 pub fn unregisterUninstall(alloc: std.mem.Allocator) void {

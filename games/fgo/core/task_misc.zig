@@ -3,11 +3,11 @@
 //! 对照 MaaFgo「截图」任务；close-game 归 task_login.zig（引擎分发）。
 
 const std = @import("std");
-const app_paths = @import("fgo_next").app_paths;
-const context = @import("fgo_next").context;
-const jpeg_mod = @import("fgo_next").jpeg;
-const png_mod = @import("fgo_next").png;
-const vision = @import("fgo_next").vision;
+const app_paths = @import("neo_fgo").app_paths;
+const context = @import("neo_fgo").context;
+const jpeg_mod = @import("neo_fgo").jpeg;
+const png_mod = @import("neo_fgo").png;
+const vision = @import("neo_fgo").vision;
 
 pub const task_id = "screenshot";
 

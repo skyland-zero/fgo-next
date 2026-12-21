@@ -3,13 +3,13 @@
 //! 结束（战利品页）→ 胜；败北页 → 负。未知界面不推进、只等待（fail-closed 由上层超时收口）。
 
 const std = @import("std");
-const context = @import("fgo_next").context;
+const context = @import("neo_fgo").context;
 const detect_mod = @import("detect.zig");
 const turn = @import("turn.zig");
 const keys = @import("keys.zig");
 const plan_mod = @import("plan.zig");
 const card = @import("card.zig");
-const vision = @import("fgo_next").vision;
+const vision = @import("neo_fgo").vision;
 const il_mod = @import("detect_interlude.zig");
 const strategy_types = @import("strategy_types.zig");
 const strategy_runtime = @import("strategy_runtime.zig");

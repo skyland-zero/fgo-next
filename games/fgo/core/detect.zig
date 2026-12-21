@@ -6,11 +6,11 @@
 
 const std = @import("std");
 const team_mod = @import("team.zig");
-const context = @import("fgo_next").context;
-const vision = @import("fgo_next").vision;
-const templates_mod = @import("fgo_next").templates;
-const opencv_shim = @import("fgo_next").opencv_shim;
-const ocr_mod = @import("fgo_next").ocr;
+const context = @import("neo_fgo").context;
+const vision = @import("neo_fgo").vision;
+const templates_mod = @import("neo_fgo").templates;
+const opencv_shim = @import("neo_fgo").opencv_shim;
+const ocr_mod = @import("neo_fgo").ocr;
 const tables = @import("tables.zig");
 
 pub const Rect = vision.Rect;

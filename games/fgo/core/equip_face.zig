@@ -10,8 +10,8 @@
 //! 所有函数只读，不点击、不改图。
 
 const std = @import("std");
-const context = @import("fgo_next").context;
-const vision = @import("fgo_next").vision;
+const context = @import("neo_fgo").context;
+const vision = @import("neo_fgo").vision;
 const tables = @import("tables.zig");
 const servant_face = @import("servant_face.zig");
 const feature_pack = @import("feature_pack.zig");

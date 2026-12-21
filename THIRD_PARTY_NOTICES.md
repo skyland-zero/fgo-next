@@ -1,7 +1,7 @@
 # 第三方组件与素材声明 / Third-Party Notices
 
 本仓库公开分发时适用以下声明。项目源码与完整历史见
-<https://github.com/skyland-zero/fgo-next>，主许可证为 **AGPL-3.0**（根目录 `LICENSE`）。
+<https://github.com/skyland-zero/neo-fgo>，主许可证为 **AGPL-3.0**（根目录 `LICENSE`）。
 
 ## 为什么是 AGPL-3.0
 

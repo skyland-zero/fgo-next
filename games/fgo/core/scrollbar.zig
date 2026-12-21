@@ -6,7 +6,7 @@
 //!   - `games/fgo/templates/scrollbar/thumb_bottom.png`（25×20，bright-rim mask）
 //! 若某列表轨道位置不同（如从者/礼装选择列表），通过 Options 覆盖 ROI 后再复用。
 
-const fgo = @import("fgo_next");
+const fgo = @import("neo_fgo");
 const context = fgo.context;
 const vision = fgo.vision;
 

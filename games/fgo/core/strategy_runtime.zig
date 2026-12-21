@@ -4,8 +4,8 @@
 //! - 策略 VM 不暴露设备能力；所有指令字段经 strategy_types.zig 白名单/范围校验后合并。
 
 const std = @import("std");
-const context = @import("fgo_next").context;
-const svm = @import("fgo_next").strategy_vm;
+const context = @import("neo_fgo").context;
+const svm = @import("neo_fgo").strategy_vm;
 const types = @import("strategy_types.zig");
 
 pub const default_rel_dir = "games/fgo/strategies/dist";

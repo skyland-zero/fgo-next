@@ -6,8 +6,8 @@
 //! 的最上方一行；只有裁切行/布局不稳/模板缺失一律 fail-closed，不滑动、不盲点。
 
 const std = @import("std");
-const context = @import("fgo_next").context;
-const vision = @import("fgo_next").vision;
+const context = @import("neo_fgo").context;
+const vision = @import("neo_fgo").vision;
 
 pub const TEMPLATE = "map/quest_enter";
 pub const THRESHOLD: f64 = 0.04;

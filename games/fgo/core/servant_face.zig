@@ -20,8 +20,8 @@
 //!   （整格匹配被等级/星级叠字污染，真身分数约 0.1~0.3 且背景存在 0.13 假匹配）。
 
 const std = @import("std");
-const context = @import("fgo_next").context;
-const vision = @import("fgo_next").vision;
+const context = @import("neo_fgo").context;
+const vision = @import("neo_fgo").vision;
 const tables = @import("tables.zig");
 const feature_pack = @import("feature_pack.zig");
 

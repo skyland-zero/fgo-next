@@ -24,16 +24,16 @@
 //!   automation-build-features.exe [--templates games/fgo/templates] [--out games/fgo/features] [--full]
 
 const std = @import("std");
-const fgo_next = @import("fgo_next");
-const fgo_game = @import("fgo_game");
+const neo_fgo = @import("neo_fgo");
+const neo_fgo_game = @import("neo_fgo_game");
 
-const ap = fgo_game.core.asset_pack;
-const fp = fgo_game.core.feature_pack;
-const sf = fgo_game.core.servant_face;
-const se = fgo_game.core.servant_engine;
-const ef = fgo_game.core.equip_face;
-const vision = fgo_next.vision;
-const opencv_shim = fgo_next.opencv_shim;
+const ap = neo_fgo_game.core.asset_pack;
+const fp = neo_fgo_game.core.feature_pack;
+const sf = neo_fgo_game.core.servant_face;
+const se = neo_fgo_game.core.servant_engine;
+const ef = neo_fgo_game.core.equip_face;
+const vision = neo_fgo.vision;
+const opencv_shim = neo_fgo.opencv_shim;
 
 const WriteCb = *const fn (?*anyopaque, ?*anyopaque, c_int) callconv(.c) void;
 extern "c" fn stbi_load_from_memory(

@@ -6,8 +6,8 @@
 //! 手动模式用 -addr 显式指定即可。
 
 const std = @import("std");
-const fgo = @import("fgo_next");
-const fgo_game = @import("fgo_game");
+const fgo = @import("neo_fgo");
+const neo_fgo_game = @import("neo_fgo_game");
 const api = fgo.api;
 const engine_mod = fgo.engine;
 const http_server = fgo.http_server;
@@ -255,7 +255,7 @@ pub fn main(init: std.process.Init) !void {
     fgo.host.applyGamePack(arena, io, &eng, &resolved);
     eng.setTemplatesFallback(templates_fallback);
     var game_host = fgo.GameHost.init(&eng);
-    fgo_game.install(&game_host);
+    neo_fgo_game.install(&game_host);
     // 引擎级定时排程工作线程（只在 automation-server 进程内运行，避免与 MCP 调试实例并发抢设备）。
     eng.startScheduler();
 
@@ -288,7 +288,7 @@ pub fn main(init: std.process.Init) !void {
         break :blk svc;
     };
     const extensions = [_]fgo.http_extension.Extension{
-        fgo_game.http_extension,
+        neo_fgo_game.http_extension,
         fgo.updater_http_routes.extension,
     };
     const cfg = http_server.Config{

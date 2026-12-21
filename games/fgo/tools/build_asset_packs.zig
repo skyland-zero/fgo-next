@@ -17,12 +17,12 @@
 //!                                    [--ffmpeg EXE] [--jobs N] [--card-q 65] [--face-q 80] [--template-q 85] [--full]
 
 const std = @import("std");
-const fgo_game = @import("fgo_game");
+const neo_fgo_game = @import("neo_fgo_game");
 
-const ap = fgo_game.core.asset_pack;
-const fp = fgo_game.core.feature_pack;
-const tables = fgo_game.core.tables;
-const formations = fgo_game.core.formations;
+const ap = neo_fgo_game.core.asset_pack;
+const fp = neo_fgo_game.core.feature_pack;
+const tables = neo_fgo_game.core.tables;
+const formations = neo_fgo_game.core.formations;
 
 const max_file_bytes: usize = 16 * 1024 * 1024;
 

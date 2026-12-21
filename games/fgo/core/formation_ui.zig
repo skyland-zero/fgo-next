@@ -4,11 +4,11 @@
 //! fail-closed（不提交半成品、不盲点）。读取编队只读游戏，不修改游戏数据。
 
 const std = @import("std");
-const context = @import("fgo_next").context;
+const context = @import("neo_fgo").context;
 const list_scale = @import("list_scale.zig");
 const detect_mod = @import("detect.zig");
 const detect_interlude = @import("detect_interlude.zig");
-const vision = @import("fgo_next").vision;
+const vision = @import("neo_fgo").vision;
 const keys = @import("keys.zig");
 const formations = @import("formations.zig");
 const tables = @import("tables.zig");

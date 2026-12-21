@@ -4,7 +4,7 @@
 //! 并负责把 HTTP/MCP/UI 传入的原始 opts JSON 解析为 FarmOptions。
 
 const std = @import("std");
-const fgo = @import("fgo_next");
+const fgo = @import("neo_fgo");
 const core = @import("../core/root.zig");
 const task_defs = @import("task_defs.zig");
 

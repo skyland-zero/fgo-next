@@ -22,7 +22,7 @@
 - **测试与构建**：
   - 本地开发**默认不主动运行单元测试**（`zig build test`），仅在用户明确指定时执行；日常验证只做编译（CI `.github/workflows/release-safe.yml` 照常运行）。
   - 本地调试/启动 `automation-mcp` / `automation-server` 一律用 **ReleaseFast**，不用 Debug。TS 流程/策略改动打包后走热重载，无需重编 exe；仅改 Zig/C 才重编。
-- **架构边界**：`framework/` 禁止出现任何 FGO/游戏专属字段、任务 id、模板名、游戏专属滚动条几何或游戏文档路径，且不 import `fgo_game`。游戏状态/命令/事件/预载/流程类型片段一律经 `GameHost` 注册或 `game.json` 声明。FGO 通用 TS 编排积木统一放 `games/fgo/flows/_shared/`（新建 flow 前先查 [games/fgo/flows/_shared/README.md](games/fgo/flows/_shared/README.md)），Zig 侧滚动/缩放复用 `games/fgo/core/{scrollbar,list_scale}.zig` + `games/fgo/templates/scrollbar/thumb_{top,bottom}.png`。
+- **架构边界**：`framework/` 禁止出现任何 FGO/游戏专属字段、任务 id、模板名、游戏专属滚动条几何或游戏文档路径，且不 import `neo_fgo_game`。游戏状态/命令/事件/预载/流程类型片段一律经 `GameHost` 注册或 `game.json` 声明。FGO 通用 TS 编排积木统一放 `games/fgo/flows/_shared/`（新建 flow 前先查 [games/fgo/flows/_shared/README.md](games/fgo/flows/_shared/README.md)），Zig 侧滚动/缩放复用 `games/fgo/core/{scrollbar,list_scale}.zig` + `games/fgo/templates/scrollbar/thumb_{top,bottom}.png`。
 - **运行时、内存与线程**：
   - 不引入全量 OpenCV / YOLO / MaaFramework 运行时（决策见 `PLAN.md` 第 1 节）；唯一例外是裁剪 OpenCV shim（`third_party/opencv-shim/`，core+imgproc 静态单 DLL、动态加载），作为模板匹配/缩放/裁剪唯一实现，DLL 缺失 fail-closed，无纯 Zig 匹配回退。
   - 帧缓冲复用不逐帧分配；模板与 OCR 懒加载（`Engine.initOcr` 只记目录，首次 OCR 才建 ORT 会话）；mask 目标格式为 bitset；ORT 会话限线程数。
@@ -62,7 +62,7 @@ cd ui; nsh check; nsh test; nsh build App.tsx; nsh run .
 - **协议 v3**：`protocol_version = 3`（性能监控周期/阶段字段已泛化为 `CyclePerf` / `PhaseSample`）；`GET /api/game` 返回能力/事件目录；`Status` 为通用核心字段 + `game:{id,state}`；WS `invoke` 调用命名能力；reload 返回 `game` 扩展对象。
 - **DTO**：只许**附加**新字段/新类型，不许改名改语义；`framework/protocol/api.zig` 与 `ui/src/types.ts` 必须同步修改并互相对拍。
 - **SSE**：`GET /api/events`，`id` = 事件序号（环形缓冲 512），断线带 `Last-Event-ID` 补发；`frame` 带 `seq`，截图走 `GET /api/screenshot` 按 seq 去重、~4fps 节流、Blob URL 及时 revoke。
-- **数据目录与模块名**：便携式数据目录 = 安装目录（exe 同目录），运行时配置、flow 数据、库存、日志与 debug 产物默认全部落在 exe 同目录；旧 `%LOCALAPPDATA%\automation\`、`game.json` 的 `legacyDataDirs` 与旧 CWD 库存文件启动时一次性 copy-if-missing 迁移。UI 设置由后端 `<安装目录>\ui_settings.json` 持久化（`GET/PUT /api/ui-settings`）。模块名按历史约定保持 `fgo_next` / `fgo_game`，对外产物/配置统一使用 `automation-*`。
+- **数据目录与模块名**：便携式数据目录 = 安装目录（exe 同目录），运行时配置、flow 数据、库存、日志与 debug 产物默认全部落在 exe 同目录；旧 `%LOCALAPPDATA%\automation\`、`game.json` 的 `legacyDataDirs` 与旧 CWD 库存文件启动时一次性 copy-if-missing 迁移。UI 设置由后端 `<安装目录>\ui_settings.json` 持久化（`GET/PUT /api/ui-settings`）。模块名统一为 `neo_fgo` / `neo_fgo_game`，对外产物/配置统一使用 `automation-*`。
 
 ## 5. 移植与代码风格
 

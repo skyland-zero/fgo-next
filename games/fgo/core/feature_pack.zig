@@ -10,10 +10,10 @@
 //!   - 通过 `invalidateAll()` 挂入通用 `templates_reload_hook`，`reload_templates` 时原子失效并在下次读取加载新版。
 
 const std = @import("std");
-const fgo_next = @import("fgo_next");
-const app_paths = fgo_next.app_paths;
-const stb = fgo_next.stb;
-const vision = fgo_next.vision;
+const neo_fgo = @import("neo_fgo");
+const app_paths = neo_fgo.app_paths;
+const stb = neo_fgo.stb;
+const vision = neo_fgo.vision;
 const asset_pack = @import("asset_pack.zig");
 
 pub const magic = "AGFEAT01";

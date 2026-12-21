@@ -184,7 +184,7 @@ function extractClassId(traits: number[]): number {
 }
 
 async function fetchJson<T>(url: string): Promise<T> {
-  const res = await fetch(url, { headers: { "User-Agent": "fgo-next/1.0" } });
+  const res = await fetch(url, { headers: { "User-Agent": "neo-fgo/1.0" } });
   if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
   return (await res.json()) as T;
 }

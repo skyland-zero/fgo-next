@@ -177,7 +177,7 @@ async function loadWars(inputPath) {
   if (inputPath) return JSON.parse(fs.readFileSync(inputPath, "utf8"));
   console.log(`fetching ${ATLAS_CN_WAR_URL} ...`);
   const res = await fetch(ATLAS_CN_WAR_URL, {
-    headers: { "User-Agent": "fgo-next-nav-builder/2.0" },
+    headers: { "User-Agent": "neo-fgo-nav-builder/2.0" },
   });
   if (!res.ok) throw new Error(`HTTP ${res.status} fetching nice_war.json`);
   return await res.json();

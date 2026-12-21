@@ -8,8 +8,8 @@
 //! 不再提供按名点位 tapKey。
 
 const std = @import("std");
-const context = @import("fgo_next").context;
-const vision = @import("fgo_next").vision;
+const context = @import("neo_fgo").context;
+const vision = @import("neo_fgo").vision;
 
 pub const Rect = vision.Rect;
 

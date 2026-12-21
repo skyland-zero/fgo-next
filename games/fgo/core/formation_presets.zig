@@ -7,8 +7,8 @@
 //!   - 阵容被用户手动改动或御主服装不支持换人时自动安全降级为通用智能战斗（fail-safe）。
 
 const std = @import("std");
-const api = @import("fgo_next").api;
-const context = @import("fgo_next").context;
+const api = @import("neo_fgo").api;
+const context = @import("neo_fgo").context;
 const battlemeta = @import("battlemeta.zig");
 const battle_mod = @import("battle.zig");
 const formations = @import("formations.zig");

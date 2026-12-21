@@ -3,7 +3,7 @@
 //! 通用 mcp.zig 负责协议骨架与通用调试工具；本模块只提供 FGO 专属工具与处理器。
 
 const std = @import("std");
-const fgo = @import("fgo_next");
+const fgo = @import("neo_fgo");
 const core = @import("../core/root.zig");
 const mcp_ext = fgo.mcp_extension;
 const vision = fgo.vision;

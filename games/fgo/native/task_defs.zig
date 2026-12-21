@@ -2,7 +2,7 @@
 //! 其余非热点任务均已迁至 games/fgo/flows/<id>/（TS 流程，启动 id 为 flow:<id>）。
 
 const std = @import("std");
-const fgo = @import("fgo_next");
+const fgo = @import("neo_fgo");
 const api = fgo.api;
 
 pub const Def = struct {

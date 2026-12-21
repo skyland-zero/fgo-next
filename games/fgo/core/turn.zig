@@ -8,13 +8,13 @@
 
 const std = @import("std");
 const team_mod = @import("team.zig");
-const context = @import("fgo_next").context;
-const device = @import("fgo_next").device;
+const context = @import("neo_fgo").context;
+const device = @import("neo_fgo").device;
 const detect_mod = @import("detect.zig");
 const keys = @import("keys.zig");
 const card = @import("card.zig");
 const tables = @import("tables.zig");
-const vision = @import("fgo_next").vision;
+const vision = @import("neo_fgo").vision;
 const plan_mod = @import("plan.zig");
 const support_mod = @import("support.zig");
 const strategy_types = @import("strategy_types.zig");
@@ -3767,7 +3767,7 @@ const FakeDevice = struct {
 
 test "ClassicTurn 宝具就绪时先点一号宝具" {
     const alloc = std.testing.allocator;
-    var store = @import("fgo_next").templates.TemplateStore.init(alloc, std.testing.io, "games/fgo/templates");
+    var store = @import("neo_fgo").templates.TemplateStore.init(alloc, std.testing.io, "games/fgo/templates");
     defer store.deinit();
     store.region = "cn";
 
@@ -3830,7 +3830,7 @@ test "ClassicTurn 宝具就绪时先点一号宝具" {
 
 test "PlanTurn 按计划点卡（1,3,5）并跳过技能" {
     const alloc = std.testing.allocator;
-    var store = @import("fgo_next").templates.TemplateStore.init(alloc, std.testing.io, "games/fgo/templates");
+    var store = @import("neo_fgo").templates.TemplateStore.init(alloc, std.testing.io, "games/fgo/templates");
     defer store.deinit();
     store.region = "cn";
 

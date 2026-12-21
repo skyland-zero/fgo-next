@@ -98,7 +98,7 @@ data: {"kind":"frame","seq":77,"time":"…"}
 
 ### 进度记录
 
-- **2026-12-13 骨架落地**（工程 `D:\Coding\fgo-next`，已 `git init`，未提交）：
+- **2026-12-13 骨架落地**（工程 `D:\Coding\neo-fgo`，已 `git init`，未提交）：
   - 环境确认：Zig 0.16.0、NSH 0.9.0（本机均已安装）。
   - 后端：`zig build` 通过，产物 `zig-out/bin/automation-server.exe`（约 2.07 MB）；
     `zig build test` 全绿（网地址解析、RFC3339 格式化、回放设备计数、取消令牌、卡牌占位等）。
@@ -305,7 +305,7 @@ data: {"kind":"frame","seq":77,"time":"…"}
   - 验证证据：`nsh check`、`nsh test`（5/5）、`nsh test --target windows`（5/5 真实 Windows 宿主运行，含 `CenteredDialog` 居中与遮罩关闭校验及实拍展开/折叠/浮层截图复核）与 `nsh build App.tsx` 均通过；未做：接入真实 `api.ts` HTTP/SSE 与 `Tray` 系统托盘。
 
 - **2026-12-13 automation-mcp 调试工具面落地**：
-  - `framework/protocol/mcp.zig` + `games/fgo/host/mcp_main.zig`：stdio MCP 服务器（JSON-RPC 2.0/每行一帧），复用 `fgo_next.Engine`，暴露 20 个工具：`list_devices`/`connect_device`/`status`/`list_tasks`/`start_task`/`stop_task`、`screenshot`（`inline=true` 返回 base64 image）/`frame_info`、`template_names`/`match`/`match_any`/`ocr`、`tap`/`swipe`/`key`/`input_text`/`wait_template`、`events`/`reload_templates`/`publish_log`。参考 MaaMCP 工具面与坐标约定（AGPL，仅借鉴思路），零新依赖、不链接 MaaFramework。
+  - `framework/protocol/mcp.zig` + `games/fgo/host/mcp_main.zig`：stdio MCP 服务器（JSON-RPC 2.0/每行一帧），复用 `neo_fgo.Engine`，暴露 20 个工具：`list_devices`/`connect_device`/`status`/`list_tasks`/`start_task`/`stop_task`、`screenshot`（`inline=true` 返回 base64 image）/`frame_info`、`template_names`/`match`/`match_any`/`ocr`、`tap`/`swipe`/`key`/`input_text`/`wait_template`、`events`/`reload_templates`/`publish_log`。参考 MaaMCP 工具面与坐标约定（AGPL，仅借鉴思路），零新依赖、不链接 MaaFramework。
   - `build.zig` 增加 `automation-mcp` 可执行文件目标；`docs/mcp.md` + `dev/mcp-config.json` 记录工具语义、SQDIFF 分数方向（越低越像）与客户端配置。
   - 验证证据：zig 0.17.1 `zig build` 通过；stdio 握手/`tools/list`/`status` 正常；MuMu 16384 实机量到 `menu` 0.003 命中、`summon/back` 对主界面「通知」误匹配 0.077（印证召唤阈值 0.05 的必要性）；`ocr`/`wait_template`/`screenshot`（含内联图片）/`start_task`+`status`+`stop_task` 端到端通过。
 
@@ -693,12 +693,12 @@ data: {"kind":"frame","seq":77,"time":"…"}
 - ✅ Phase 3b-2b Core 抽离 + 协议扩展 + 独立游戏模块（2026-12-18）：
   - 新增通用协议扩展：`framework/protocol/http_extension.zig`（Route/RouteContext/Request/ResponseWriter/Extension + 通用 405/二进制响应）与 `framework/protocol/mcp_extension.zig`（ToolDef/ToolContext/Tool/Extension + 共享参数/结果构造）；`http_server.Config.extensions` 与 `mcp.run(..., extensions)` 接收游戏包扩展，`mcp.zig` 仅剩通用工具与协议骨架。
   - FGO 扩展迁入游戏包：`games/fgo/native/http_routes.zig`（编队 GET/POST、从者/礼装目录、目录图像）；`games/fgo/native/mcp_tools.zig`（get_formations/set_formation/strategy_match/mystic_code_probe/master_skill_probe/enemy_target_probe/identify_servant/probe_feature/identify_equip 共 9 个工具）；`framework/protocol/api.zig` 移除 FGO 路由常量。
-  - 源码物理迁移：原 FGO core 目录全部 43 个文件 → `games/fgo/core/`，内部对通用模块的引用改为 `@import("fgo_next")`；`games/fgo/core/root.zig` 导出全部模块；`games/fgo/root.zig` 为 `fgo_game` 模块根，导出 core/native/register/getTaskMeta/http_extension/mcp_extension。
-  - 构建与入口：`build.zig` 将模块名 `fgo_native` 改为 `fgo_game`、匿名表导入迁到游戏模块、`battle_tests` 根改到 `games/fgo/core/battle_tests.zig` 并添加 `fgo_next` 依赖；`games/fgo/host/server_main.zig`/`games/fgo/host/mcp_main.zig` 注册 `fgo_game` 并注入协议扩展；`dev/bench_perf.zig`/`dev/gen_flow_types.zig` 改用 `fgo_game`；`framework/root.zig` 仅导出通用模块；`engine.flow_dir` 去除 FGO 默认值由入口注入。
+  - 源码物理迁移：原 FGO core 目录全部 43 个文件 → `games/fgo/core/`，内部对通用模块的引用改为 `@import("neo_fgo")`；`games/fgo/core/root.zig` 导出全部模块；`games/fgo/root.zig` 为 `neo_fgo_game` 模块根，导出 core/native/register/getTaskMeta/http_extension/mcp_extension。
+  - 构建与入口：`build.zig` 将模块名 `fgo_native` 改为 `neo_fgo_game`、匿名表导入迁到游戏模块、`battle_tests` 根改到 `games/fgo/core/battle_tests.zig` 并添加 `neo_fgo` 依赖；`games/fgo/host/server_main.zig`/`games/fgo/host/mcp_main.zig` 注册 `neo_fgo_game` 并注入协议扩展；`dev/bench_perf.zig`/`dev/gen_flow_types.zig` 改用 `neo_fgo_game`；`framework/root.zig` 仅导出通用模块；`engine.flow_dir` 去除 FGO 默认值由入口注入。
   - 文档/路径：`AGENTS.md`、`docs/architecture.md`、`docs/flows.md`、`games/fgo/core/README.md`、本文件与相关 UI/dev 注释同步更新。
   - **验证**：`zig build dev-mcp dev-server -Doptimize=Debug --prefix <temp>` exit 0；`zig build flow-types` 生成 d.ts（3 native tasks）；临时 automation-mcp 回归：`list_tasks` 含 farm/preview（16084 字节）、`reload_strategies` 139 条、`screenshot` 与 `flow:spike_demo` succeeded；扩展工具列表 39 项含 9 个 FGO 工具，`get_formations`/`set_formation` 非法槽位/`strategy_match`/`未知工具` 分派正常；临时 automation-server HTTP 回归：`/api/formations` 200、PUT 405、非法 POST 400、`/api/catalog/{servants,equips,image}` 200 与缺失 404、未知路径 404、`/api/tasks` 含 farm。未跑单元测试。
 
-- ✅ 通用 Core 目录改名 framework/（2026-12-18）：`src/` → `framework/`，模块名 `fgo_next` / `fgo_game` 不变；同步 `build.zig`、docs、源码/UI 注释与第三方说明中的源码路径，清理全部旧 `src/` 路径引用（历史进度条目按当前落点更新）。验证：`zig build --prefix <temp>`、`zig build flow-types` 通过；未跑单元测试。
+- ✅ 通用 Core 目录改名 framework/（2026-12-18）：`src/` → `framework/`，模块名 `neo_fgo` / `neo_fgo_game` 不变；同步 `build.zig`、docs、源码/UI 注释与第三方说明中的源码路径，清理全部旧 `src/` 路径引用（历史进度条目按当前落点更新）。验证：`zig build --prefix <temp>`、`zig build flow-types` 通过；未跑单元测试。
 
 - ✅ FGO 资源迁入游戏包（2026-12-18）：
   - 运行时资产：`assets/cards/`（476 张立绘卡图，23.2MB）→ `games/fgo/cards/`（与 `templates/` 同级，保持 `servantCardBytes` 的 `{templates_dir}/../cards/{id}.jpg` 相对路径；Phase 3a 模板迁入 `games/fgo/templates` 后卡图未同步迁入导致该端点 404，本次同步）。

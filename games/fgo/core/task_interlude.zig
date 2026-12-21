@@ -10,10 +10,10 @@
 
 const std = @import("std");
 const team_mod = @import("team.zig");
-const context = @import("fgo_next").context;
+const context = @import("neo_fgo").context;
 const detect_mod = @import("detect.zig");
 const il = @import("detect_interlude.zig");
-const vision = @import("fgo_next").vision;
+const vision = @import("neo_fgo").vision;
 const keys = @import("keys.zig");
 const turn = @import("turn.zig");
 const battle_mod = @import("battle.zig");

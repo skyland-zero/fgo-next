@@ -6,7 +6,7 @@
 //! 2026-12-19：从者头像识别统一按最密 4x4 档标定，选人路径必须用 ensureFinestList；
 //! ensureDenseList 只给礼物盒/素材页等确实只需“密排”的场景（会停在 3x3 档）。
 
-const fgo = @import("fgo_next");
+const fgo = @import("neo_fgo");
 const context = fgo.context;
 const vision = fgo.vision;
 

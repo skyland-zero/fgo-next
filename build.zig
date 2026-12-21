@@ -47,32 +47,32 @@ pub fn build(b: *std.Build) void {
     const install_stb = b.addInstallArtifact(stb_dll, .{});
     b.getInstallStep().dependOn(&install_stb.step);
 
-    const mod = b.addModule("fgo_next", .{
+    const mod = b.addModule("neo_fgo", .{
         .root_source_file = b.path("framework/root.zig"),
         .target = target,
         .optimize = optimize,
         .strip = strip,
     });
     mod.addOptions("build_options", build_options);
-    // 游戏包模块（FGO）：逻辑核心 + native 注册 + HTTP/MCP 扩展；依赖 fgo_next，Core 不反向依赖 games/。
-    const fgo_game_mod = b.addModule("fgo_game", .{
+    // 游戏包模块（FGO）：逻辑核心 + native 注册 + HTTP/MCP 扩展；依赖 neo_fgo，Core 不反向依赖 games/。
+    const neo_fgo_game_mod = b.addModule("neo_fgo_game", .{
         .root_source_file = b.path("games/fgo/root.zig"),
         .target = target,
         .optimize = optimize,
     });
-    fgo_game_mod.addImport("fgo_next", mod);
+    neo_fgo_game_mod.addImport("neo_fgo", mod);
     // 生成表 TSV（games/fgo/tables/ 在游戏包模块外，经匿名导入内嵌，见 games/fgo/core/tables.zig）。
-    fgo_game_mod.addAnonymousImport("servantdata_tsv", .{ .root_source_file = b.path("games/fgo/tables/servantdata.tsv") });
-    fgo_game_mod.addAnonymousImport("skillmeta_tsv", .{ .root_source_file = b.path("games/fgo/tables/skillmeta.tsv") });
-    fgo_game_mod.addAnonymousImport("servantlist_tsv", .{ .root_source_file = b.path("games/fgo/tables/servantlist.tsv") });
-    fgo_game_mod.addAnonymousImport("servantstats_tsv", .{ .root_source_file = b.path("games/fgo/tables/servantstats.tsv") });
-    fgo_game_mod.addAnonymousImport("equiplist_tsv", .{ .root_source_file = b.path("games/fgo/tables/equiplist.tsv") });
-    fgo_game_mod.addAnonymousImport("places_tsv", .{ .root_source_file = b.path("games/fgo/tables/places.tsv") });
-    fgo_game_mod.addAnonymousImport("builtin_presets", .{ .root_source_file = b.path("games/fgo/tables/presets.json") });
-    fgo_game_mod.addAnonymousImport("builtin_daily", .{ .root_source_file = b.path("games/fgo/tables/daily.json") });
-    fgo_game_mod.addAnonymousImport("battlemeta_tsv", .{ .root_source_file = b.path("games/fgo/tables/battlemeta.tsv") });
-    fgo_game_mod.addAnonymousImport("mysticcode_tsv", .{ .root_source_file = b.path("games/fgo/tables/mysticcode.tsv") });
-    fgo_game_mod.addAnonymousImport("preset_formations_json", .{ .root_source_file = b.path("games/fgo/tables/preset_formations.json") });
+    neo_fgo_game_mod.addAnonymousImport("servantdata_tsv", .{ .root_source_file = b.path("games/fgo/tables/servantdata.tsv") });
+    neo_fgo_game_mod.addAnonymousImport("skillmeta_tsv", .{ .root_source_file = b.path("games/fgo/tables/skillmeta.tsv") });
+    neo_fgo_game_mod.addAnonymousImport("servantlist_tsv", .{ .root_source_file = b.path("games/fgo/tables/servantlist.tsv") });
+    neo_fgo_game_mod.addAnonymousImport("servantstats_tsv", .{ .root_source_file = b.path("games/fgo/tables/servantstats.tsv") });
+    neo_fgo_game_mod.addAnonymousImport("equiplist_tsv", .{ .root_source_file = b.path("games/fgo/tables/equiplist.tsv") });
+    neo_fgo_game_mod.addAnonymousImport("places_tsv", .{ .root_source_file = b.path("games/fgo/tables/places.tsv") });
+    neo_fgo_game_mod.addAnonymousImport("builtin_presets", .{ .root_source_file = b.path("games/fgo/tables/presets.json") });
+    neo_fgo_game_mod.addAnonymousImport("builtin_daily", .{ .root_source_file = b.path("games/fgo/tables/daily.json") });
+    neo_fgo_game_mod.addAnonymousImport("battlemeta_tsv", .{ .root_source_file = b.path("games/fgo/tables/battlemeta.tsv") });
+    neo_fgo_game_mod.addAnonymousImport("mysticcode_tsv", .{ .root_source_file = b.path("games/fgo/tables/mysticcode.tsv") });
+    neo_fgo_game_mod.addAnonymousImport("preset_formations_json", .{ .root_source_file = b.path("games/fgo/tables/preset_formations.json") });
     // vendored quickjs-ng 0.18.0（MIT，见 third_party/quickjs/SOURCE.txt）：
     // 进程内 TS/JS 任务运行时。C 库 + bridge 编成独立 DLL（与 automation_stb / OpenCV shim
     // 同模式：主 exe 不引 libc，Debug 自研后端仍可 ~4s 增量编译）；运行时按需
@@ -125,15 +125,15 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
             .strip = strip,
             .imports = &.{
-                .{ .name = "fgo_next", .module = mod },
-                .{ .name = "fgo_game", .module = fgo_game_mod },
+                .{ .name = "neo_fgo", .module = mod },
+                .{ .name = "neo_fgo_game", .module = neo_fgo_game_mod },
             },
         }),
     });
 
     b.installArtifact(exe);
 
-    // automation-mcp：stdio MCP 服务器（调试用工具面），复用 fgo_next 模块。
+    // automation-mcp：stdio MCP 服务器（调试用工具面），复用 neo_fgo 模块。
     const mcp_exe = b.addExecutable(.{
         .name = "automation-mcp",
         .use_llvm = if (use_self_hosted) false else null,
@@ -144,8 +144,8 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
             .strip = strip,
             .imports = &.{
-                .{ .name = "fgo_next", .module = mod },
-                .{ .name = "fgo_game", .module = fgo_game_mod },
+                .{ .name = "neo_fgo", .module = mod },
+                .{ .name = "neo_fgo_game", .module = neo_fgo_game_mod },
             },
         }),
     });
@@ -174,7 +174,7 @@ pub fn build(b: *std.Build) void {
     dev_assets_step.dependOn(&assets_install.step);
 
     // build-features：离线特征库打包工具（games/fgo/tools/build_features.zig -> .bin + manifest.json）。
-    // 独立 exe，不进默认 install step；复用 fgo_game 的特征提取与区域常量确保位级一致。
+    // 独立 exe，不进默认 install step；复用 neo_fgo_game 的特征提取与区域常量确保位级一致。
     const build_features_exe = b.addExecutable(.{
         .name = "automation-build-features",
         .use_llvm = if (use_self_hosted) false else null,
@@ -186,8 +186,8 @@ pub fn build(b: *std.Build) void {
             .strip = strip,
             .link_libc = true,
             .imports = &.{
-                .{ .name = "fgo_next", .module = mod },
-                .{ .name = "fgo_game", .module = fgo_game_mod },
+                .{ .name = "neo_fgo", .module = mod },
+                .{ .name = "neo_fgo_game", .module = neo_fgo_game_mod },
             },
         }),
     });
@@ -210,8 +210,8 @@ pub fn build(b: *std.Build) void {
             .strip = strip,
             .link_libc = true,
             .imports = &.{
-                .{ .name = "fgo_next", .module = mod },
-                .{ .name = "fgo_game", .module = fgo_game_mod },
+                .{ .name = "neo_fgo", .module = mod },
+                .{ .name = "neo_fgo_game", .module = neo_fgo_game_mod },
             },
         }),
     });
@@ -234,8 +234,8 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
             .strip = strip,
             .imports = &.{
-                .{ .name = "fgo_next", .module = mod },
-                .{ .name = "fgo_game", .module = fgo_game_mod },
+                .{ .name = "neo_fgo", .module = mod },
+                .{ .name = "neo_fgo_game", .module = neo_fgo_game_mod },
             },
         }),
     });
@@ -281,8 +281,8 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
             .strip = strip,
             .imports = &.{
-                .{ .name = "fgo_next", .module = mod },
-                .{ .name = "fgo_game", .module = fgo_game_mod },
+                .{ .name = "neo_fgo", .module = mod },
+                .{ .name = "neo_fgo_game", .module = neo_fgo_game_mod },
             },
         }),
     });
@@ -296,8 +296,8 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
             .strip = strip,
             .imports = &.{
-                .{ .name = "fgo_next", .module = mod },
-                .{ .name = "fgo_game", .module = fgo_game_mod },
+                .{ .name = "neo_fgo", .module = mod },
+                .{ .name = "neo_fgo_game", .module = neo_fgo_game_mod },
             },
         }),
     });
@@ -412,8 +412,8 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = .debug,
             .imports = &.{
-                .{ .name = "fgo_next", .module = mod },
-                .{ .name = "fgo_game", .module = fgo_game_mod },
+                .{ .name = "neo_fgo", .module = mod },
+                .{ .name = "neo_fgo_game", .module = neo_fgo_game_mod },
             },
         }),
     });
@@ -454,7 +454,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .strip = strip,
     });
-    battle_test_mod.addImport("fgo_next", mod);
+    battle_test_mod.addImport("neo_fgo", mod);
     battle_test_mod.addOptions("build_options", build_options);
     battle_test_mod.addImport("websocket", ws_mod);
     battle_test_mod.addAnonymousImport("servantdata_tsv", .{ .root_source_file = b.path("games/fgo/tables/servantdata.tsv") });

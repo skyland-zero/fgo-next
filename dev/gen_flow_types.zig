@@ -1,7 +1,7 @@
 //! Generate FlowContext / NativeTaskId declarations: zig build flow-types -> games/fgo/types/fgo.d.ts
 const std = @import("std");
-const fgo = @import("fgo_next");
-const fgo_game = @import("fgo_game");
+const fgo = @import("neo_fgo");
+const neo_fgo_game = @import("neo_fgo_game");
 
 pub fn main(init: std.process.Init) !void {
     const alloc = init.arena.allocator();
@@ -25,7 +25,7 @@ pub fn main(init: std.process.Init) !void {
             extra = std.Io.Dir.cwd().readFileAlloc(io, path, alloc, .limited(256 * 1024)) catch "";
         }
     } else |_| {}
-    const text = try fgo.flow_types_gen.generate(alloc, fgo_game.getTaskMeta(), extra);
+    const text = try fgo.flow_types_gen.generate(alloc, neo_fgo_game.getTaskMeta(), extra);
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = out_path, .data = text });
-    std.debug.print("flow-types: wrote {s} ({d} bytes, {d} native tasks)\n", .{ out_path, text.len, fgo_game.getTaskMeta().len });
+    std.debug.print("flow-types: wrote {s} ({d} bytes, {d} native tasks)\n", .{ out_path, text.len, neo_fgo_game.getTaskMeta().len });
 }

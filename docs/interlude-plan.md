@@ -2,8 +2,8 @@
 
 > 状态：**实时更新中**；方案已定，代码实施将在**单独 worktree** 进行，当前工作树不改代码
 > 日期：2026-12-13（第二轮细化探查已并入第 4 节）
-> 本文件路径：`D:\Coding\fgo-next\docs\interlude-plan.md`（已提交；worktree 可直接读取）
-> 工程：`D:\Coding\fgo-next`（Zig 后端 `automation-server` + NSH 前端）
+> 本文件路径：`D:\Coding\neo-fgo\docs\interlude-plan.md`（已提交；worktree 可直接读取）
+> 工程：`D:\Coding\neo-fgo`（Zig 后端 `automation-server` + NSH 前端）
 > 参考项目（只读）：`D:\Coding\fgo-refs\{FGO-py,MaaFgo,MaaFramework,BBChannel}`
 
 ---

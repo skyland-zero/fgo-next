@@ -2,7 +2,7 @@
 //! All FGO-specific state stays here; the framework only sees opaque JSON / named capabilities.
 
 const std = @import("std");
-const fgo = @import("fgo_next");
+const fgo = @import("neo_fgo");
 const core = @import("../core/root.zig");
 const team_mod = core.team;
 const module_mod = @import("module.zig");

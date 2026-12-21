@@ -1,11 +1,11 @@
 //! automation-mcp 入口（FGO 游戏包 host）：stdio MCP 服务器，供 AI 助手调试自动化任务。
 //!
-//! 与 automation-server 共用 fgo_next 模块（同一套设备通道/模板/OCR/任务），但只走
+//! 与 automation-server 共用 neo_fgo 模块（同一套设备通道/模板/OCR/任务），但只走
 //! stdio JSON-RPC，不占 HTTP 端口。诊断信息走 stderr，stdout 只出协议帧。
 
 const std = @import("std");
-const fgo = @import("fgo_next");
-const fgo_game = @import("fgo_game");
+const fgo = @import("neo_fgo");
+const neo_fgo_game = @import("neo_fgo_game");
 const mcp = fgo.mcp;
 
 const usage =
@@ -130,7 +130,7 @@ pub fn main(init: std.process.Init) !void {
     fgo.host.applyGamePack(arena, io, &eng, &resolved);
     eng.setTemplatesFallback(templates_fallback);
     var game_host = fgo.GameHost.init(&eng);
-    fgo_game.install(&game_host);
+    neo_fgo_game.install(&game_host);
 
     var hub = fgo.notify.Hub.init(alloc, io, &eng);
     hub.registerBuilder("feishu", fgo.notify_feishu.buildChannel);
@@ -150,5 +150,5 @@ pub fn main(init: std.process.Init) !void {
         };
     }
 
-    try mcp.run(&eng, io, alloc, screenshot_dir, &hub, &.{fgo_game.mcp_extension});
+    try mcp.run(&eng, io, alloc, screenshot_dir, &hub, &.{neo_fgo_game.mcp_extension});
 }
