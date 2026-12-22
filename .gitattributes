@@ -1,0 +1,3 @@
+ui/src/taskCatalog.generated.ts linguist-generated=true
+games/fgo/types/fgo.d.ts linguist-generated=true
+ui/src/lib/qrcode.ts linguist-vendored=true

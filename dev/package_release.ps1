@@ -174,6 +174,9 @@ NEO · FGO v$Version (Windows x64)
     Invoke-Robocopy (Join-Path $gameSrc $dir) (Join-Path $gameDst $dir)
   }
   Invoke-Robocopy (Join-Path $gameSrc 'flows') (Join-Path $gameDst 'flows') @('/XF', '*.ts', '*.tsx')
+  if (-not (Test-Path (Join-Path $gameSrc 'strategies\dist\manifest.json'))) {
+    throw 'games/fgo/strategies/dist 缺少构建产物，发布前需先运行 bun games/fgo/tools/build_strategies.ts'
+  }
   Invoke-Robocopy (Join-Path $gameSrc 'strategies\dist') (Join-Path $gameDst 'strategies\dist')
   Invoke-Robocopy (Join-Path $gameSrc 'features') (Join-Path $gameDst 'features') @('/XF', '.cache.tsv', '.asset_cache.tsv', '.equip_cards_cache.tsv', 'equip_cards_5.bin', 'equip_cards_4.bin', 'equip_cards_3.bin', 'equip_cards_manifest.json', '.gitignore', '*.tmp')
 
@@ -240,7 +243,7 @@ NEO · FGO v$Version (Windows x64)
   $templatesBytes = [long]((Get-ChildItem (Join-Path $gameDst 'templates') -Recurse -File | Measure-Object Length -Sum).Sum)
   $featuresBytes = [long]((Get-ChildItem (Join-Path $gameDst 'features') -Recurse -File | Measure-Object Length -Sum).Sum)
   $flowJs = @(Get-ChildItem (Join-Path $gameDst 'flows') -Recurse -Filter '*.js' -File -ErrorAction SilentlyContinue)
-  if ($flowJs.Count -eq 0) { Write-Warning 'games/fgo/flows 没有 flow.js，发布前需先运行 bun dev/build_flows.ts' }
+  if ($flowJs.Count -eq 0) { throw 'games/fgo/flows 没有 flow.js，发布前需先运行 bun dev/build_flows.ts' }
   Write-Host ("[release] runtime templates {0:N1} MB ({1} files), feature/asset packs {2:N1} MB ({3} bins)" -f ($templatesBytes / 1MB), @(Get-ChildItem (Join-Path $gameDst 'templates') -Recurse -File).Count, ($featuresBytes / 1MB), $featureBins.Count)
 
   # 3. File manifest + hash cache of staged tree

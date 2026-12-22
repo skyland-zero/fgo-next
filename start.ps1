@@ -1,4 +1,4 @@
-# 一键在当前终端启动开发期前端 / 后端（不弹新终端窗口）。
+﻿# 一键在当前终端启动开发期前端 / 后端（不弹新终端窗口）。
 # 用法：
 #   pwsh -NoProfile -File start.ps1                 # 后端（后台隐藏进程）+ 前端（当前终端）
 #   pwsh -NoProfile -File start.ps1 -BackendOnly    # 只在当前终端前台启动后端
@@ -57,6 +57,30 @@ function Ensure-BackendBuilt {
   if (-not (Test-Path $serverExe)) { throw "后端不存在: $serverExe" }
 }
 
+# flow.js / strategies/dist 为 TS 编译产物（不入库）：缺失时用 bun 自动构建，已存在则每次启动增量刷新（<1s）。
+function Ensure-TsArtifacts {
+  $bun = Get-Command bun -ErrorAction SilentlyContinue
+  $flowJsOk = @(Get-ChildItem (Join-Path $root 'games\fgo\flows') -Recurse -Filter 'flow.js' -File -ErrorAction SilentlyContinue).Count -gt 0
+  $distOk = Test-Path (Join-Path $root 'games\fgo\strategies\dist\manifest.json')
+  if (-not $bun) {
+    if (-not ($flowJsOk -and $distOk)) {
+      throw '缺少 flow.js / strategies/dist 编译产物，且未找到 bun；请先安装 Bun 后运行 bun dev/build_flows.ts 与 bun games/fgo/tools/build_strategies.ts'
+    }
+    Write-Host '[ts] 未找到 bun，复用已有编译产物' -ForegroundColor Yellow
+    return
+  }
+  Write-Host '[ts] 构建 flows / strategies 编译产物...'
+  Push-Location $root
+  try {
+    & bun dev/build_flows.ts
+    if ($LASTEXITCODE -ne 0) { throw "bun dev/build_flows.ts 失败 (exit $LASTEXITCODE)" }
+    & bun games/fgo/tools/build_strategies.ts
+    if ($LASTEXITCODE -ne 0) { throw "bun games/fgo/tools/build_strategies.ts 失败 (exit $LASTEXITCODE)" }
+  } finally {
+    Pop-Location
+  }
+}
+
 function Resolve-Nsh {
   $nshCmd = Get-Command nsh -ErrorAction SilentlyContinue
   if (-not $nshCmd) { throw '未找到 nsh 命令，请先安装 NSH 并确认在 PATH 中' }
@@ -77,6 +101,7 @@ function Start-BackendHidden {
 
 $needBackend = -not $FrontendOnly
 $needFrontend = -not $BackendOnly
+if ($needBackend) { Ensure-TsArtifacts }
 
 # 只启动后端：直接在当前终端前台运行，日志可见，Ctrl+C 结束。
 if ($BackendOnly) {

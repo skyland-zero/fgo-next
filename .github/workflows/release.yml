@@ -249,10 +249,14 @@ jobs:
           & .\zig-out\bin\automation-build-asset-packs.exe @packArgs
           if ($LASTEXITCODE -ne 0) { throw 'automation-build-asset-packs --equip-cards-only failed' }
 
-      - name: Build TS flows and typecheck UI
+      - name: Build TS flows, strategies and typecheck UI
         run: |
           & bun dev/build_flows.ts
           if ($LASTEXITCODE -ne 0) { throw 'build_flows.ts failed' }
+          & bun games/fgo/tools/build_strategies.ts
+          if ($LASTEXITCODE -ne 0) { throw 'build_strategies.ts failed' }
+          & bun games/fgo/tools/validate_strategies.ts
+          if ($LASTEXITCODE -ne 0) { throw 'validate_strategies.ts failed' }
           Push-Location ui
           try {
             & nsh check

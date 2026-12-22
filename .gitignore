@@ -1,7 +1,8 @@
 zig-out/
 .zig-cache/
 dist/
-!games/fgo/strategies/dist/
+# TS 编译产物（QuickJS 运行用）：由 bun dev/build_flows.ts / games/fgo/tools/build_strategies.ts 生成，不入库
+games/*/flows/*/flow.js
 debug/
 *.log
 third_party/opencv-shim/work/

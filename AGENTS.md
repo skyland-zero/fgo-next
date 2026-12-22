@@ -19,7 +19,7 @@
 - **点击**：全项目禁止写死坐标点击；所有点击必须识别驱动（模板命中中心 / 已识别矩形中心 / OCR 列与区域中心），点击前须有识别证据（预设失败回退、fail-closed）。FGO-py KEYMAP 仅作矩形来源（见 [docs/best-practices.md](docs/best-practices.md) 第 3 节）。
 - **列表回顶（有滚动条）**：界面/列表/筛选面板右侧有滚动条时，回到顶部**统一拖动滚动条**（复用 `games/fgo/flows/_shared/scrollbar.ts` 的 `scrollToTop`，按界面传入实测 `trackRoi/topTipRoi`），禁止用连续内容滑动回顶；仅当确认无滚动条（条目不足一屏）或滚动条识别失败时才允许少量回退滑动，且必须有上限。
 - **UI 组件（`ui/`，nsh 优先）**：前端页面与表单优先使用 `nsh` / `nsh/base` 原生组件（完整清单以 `ui/.nsh/types/nsh/base.d.ts` 为准，如 `ToggleGroup`/`Toggle`、`Collapsible`、`NumberInput`、`Accordion`、`Select`、`Switch`、`Dialog`、`Tabs`、`Progress`）；**仅当 `nsh` 确实没有对应原语时**（如 `Card`/`Badge`/通用 `Separator`）才允许用 `View` + `Text` 自行实现。
-- **语言与脚本**：仓库内禁止新增或保留手写 `.js` / `.mjs` / `.cjs` 源码文件；工具、打包、监控与前端/流程代码一律使用 `.ts` / `.tsx`（工具脚本用 `bun <script>.ts` 直跑）。仅 QuickJS 编译产物（`games/*/flows/*/flow.js`、`games/*/strategies/dist/*.js`）允许为 `.js`。流程类型检查复用 `nsh` 自带原生 `tsc.exe`（`dev/build_flows.ts` 自动探测 `%LOCALAPPDATA%\nsh\typescript-*-win32-x64\package\lib\tsc.exe`）。
+- **语言与脚本**：仓库内禁止新增或保留手写 `.js` / `.mjs` / `.cjs` 源码文件；工具、打包、监控与前端/流程代码一律使用 `.ts` / `.tsx`（工具脚本用 `bun <script>.ts` 直跑）。仅 QuickJS 编译产物（`games/*/flows/*/flow.js`、`games/*/strategies/dist/*.js`）允许为 `.js`，且**不入库**（`.gitignore`；克隆后用 `bun dev/build_flows.ts` / `bun games/fgo/tools/build_strategies.ts` 生成，`start.ps1` 与 CI 发布流水线会自动构建）。流程类型检查复用 `nsh` 自带原生 `tsc.exe`（`dev/build_flows.ts` 自动探测 `%LOCALAPPDATA%\nsh\typescript-*-win32-x64\package\lib\tsc.exe`）。
 - **测试与构建**：
   - 本地开发**默认不主动运行单元测试**（`zig build test`），仅在用户明确指定时执行；日常验证只做编译（CI `.github/workflows/release-safe.yml` 照常运行）。
   - 本地调试/启动 `automation-mcp` / `automation-server` 一律用 **ReleaseFast**，不用 Debug。TS 流程/策略改动打包后走热重载，无需重编 exe；仅改 Zig/C 才重编。

@@ -2,7 +2,7 @@
 
 ## 概览
 
-- 任务流程用 TS 写：`games/<game>/flows/<id>/flow.ts`，开发期用 Bun 打包成同目录 `flow.js`。
+- 任务流程用 TS 写：`games/<game>/flows/<id>/flow.ts`，开发期用 Bun 打包成同目录 `flow.js`（编译产物，**不入库**，已列入 `.gitignore`；克隆后需先运行 `bun dev/build_flows.ts` 和 `bun games/fgo/tools/build_strategies.ts`，`start.ps1` 会自动执行；`games/demo_game` 用 `bun dev/build_flows.ts games/demo_game/flows`）。
 - 运行时由 `flow_quickjs.dll`（quickjs-ng 0.18.0 引擎 + `framework/flow/quickjs_bridge.c`）在进程内执行，每个任务运行独立 `JSRuntime/JSContext`，任务线程独占。
 - DLL 与 `automation_stb.dll` / OpenCV shim 同模式：主 exe 不链接 libc，Debug 自研后端仍可约 4s 增量编译；DLL 缺失或 ABI 不匹配时 flow 任务 fail-closed，原生任务不受影响。
 - 识别（模板匹配/OCR/OCR 模型/卡牌打分）全部留在 Zig；TS 只做流程分支与策略，且只能通过粗粒度 `FlowContext` 调 Core。

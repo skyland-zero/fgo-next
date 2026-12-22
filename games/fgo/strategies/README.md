@@ -10,7 +10,7 @@
   - `rules.ts`：该类别的静态/同构规则；
   - 复杂机制单独文件（如 `advanced/shakha_training.ts`、`rank_up/amor_karen.ts`）；
   - `index.ts`：汇总 default 导出 `StrategyDef[]`。
-- `dist/`：构建产物（必须随仓库/发布包分发，运行时不需要 Bun）：
+- `dist/`：构建产物（**不入库**，由 `bun games/fgo/tools/build_strategies.ts` 生成；发布包与安装包内已包含，运行时不需要 Bun）：
   - `manifest.json`（apiVersion=1、类别、文件、数量、sha256）；
   - `<category>.js`（单文件、无外部 `require`，执行时写入 `globalThis.__fgoStrategyBundles`）。
 
