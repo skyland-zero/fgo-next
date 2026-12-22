@@ -1,4 +1,4 @@
--- 战斗指令与策略校验（逐字平移 games/fgo/core/strategy_types.zig 的字段契约）。
+-- 战斗指令与策略校验（字段白名单/类型/范围契约）。
 -- 字段白名单/类型/范围校验失败返回 nil, err（调用方 fail-closed，保留当前指令）。
 
 local json = require("shared.json")
@@ -47,7 +47,7 @@ for _, k in ipairs(M.BOOL_FIELDS) do M.DIRECTIVE_KEYS[#M.DIRECTIVE_KEYS + 1] = k
 local DIRECTIVE_KEY = {}
 for _, k in ipairs(M.DIRECTIVE_KEYS) do DIRECTIVE_KEY[k] = true end
 
--- 策略规则默认值（与 TS dispatcher 的 DEFAULTS 一致）。
+-- 策略规则默认值。
 M.DEFAULTS = {
     category = "general",
     name = "",
@@ -172,7 +172,7 @@ local function parse_string_array(v, field, non_empty_items, max_items)
     return out
 end
 
---- 按键排序以保证报错确定性（逻辑与 Zig 逐键校验等价）。
+--- 按键排序以保证报错确定性。
 local function sorted_keys(t)
     local keys = {}
     for k in pairs(t) do keys[#keys + 1] = k end
@@ -286,8 +286,8 @@ function M.apply_patch(d, p)
     return changed
 end
 
---- TS dispatcher normalize 的等价实现：只保留 DEFAULTS + keys/name_priority/variants/stage_overrides/formation/hooks。
--- 注意：formation_tiers 等非 DEFAULTS 字段按原运行时契约被丢弃（由构建期攻略数据另行消费）。
+--- normalize：只保留 DEFAULTS + keys/name_priority/variants/stage_overrides/formation/hooks。
+-- 注意：formation_tiers 等非 DEFAULTS 字段被丢弃（由构建期攻略数据另行消费）。
 function M.normalize(s, bundle_category)
     if type(s) ~= "table" or is_null(s) then return nil end
     local o = {}
@@ -662,7 +662,7 @@ end
 
 -- ------------------------------------------------------------ 阶段/变体纯逻辑
 
---- 返回首个命中的变体（条件顺序与 turn.zig resolveVariant 一致），无则 nil。
+--- 返回首个命中的变体，无则 nil。
 function M.match_variant(variants, alive, max_hp)
     -- 与原 resolveVariant 一致：开场 HP 尚未读到（alive==0）不解析变体。
     if alive == 0 then return nil end
@@ -719,7 +719,7 @@ function M.apply_stage_override(d, o)
     end
 end
 
---- 计算当前生效指令（turn.zig applyStageDirective 的纯函数版本）。
+--- 计算当前生效指令的纯函数版本。
 -- base 为不含有限编自适应的基础指令；opts = { limited_adaptive=bool, stage=int,
 -- stage_overrides=表, wave_patch=patch, wave_patch_stage=int }
 -- 返回 { directive=新指令表, applied=是否命中 stage 覆盖 }。

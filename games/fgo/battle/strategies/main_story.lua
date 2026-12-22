@@ -1,5 +1,4 @@
--- 原 games/fgo/strategies/main_story 规则（纯数据，无 hook）
--- 由原 TS 策略数据一次性导出（games/fgo/battle/strategies/main_story），仅静态规则数据；hook 见对应装配模块。
+-- main_story 规则（纯数据，无 hook）。
 return {
   {
     ["id"] = "main_story:叹息之壁",

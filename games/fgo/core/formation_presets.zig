@@ -9,6 +9,7 @@
 const std = @import("std");
 const api = @import("neo_fgo").api;
 const context = @import("neo_fgo").context;
+const asset_pack = @import("asset_pack.zig");
 const battlemeta = @import("battlemeta.zig");
 const battle_directive = @import("battle_directive.zig");
 const formations = @import("formations.zig");
@@ -83,13 +84,19 @@ pub fn mysticCodesCatalogJson(allocator: std.mem.Allocator, io: std.Io, template
         const stem = iconStem(row.male_icon);
         var has_icon = false;
         if (stem.len > 0) {
-            if (std.fmt.allocPrint(allocator, "{s}/mystic_codes_cn/{s}.png", .{ templates_dir, stem })) |p| {
-                defer allocator.free(p);
-                if (std.Io.Dir.cwd().openFile(io, p, .{})) |f| {
-                    f.close(io);
-                    has_icon = true;
-                } else |_| {}
+            var key_buf: [96]u8 = undefined;
+            if (std.fmt.bufPrint(&key_buf, "mystic_code/{s}", .{stem})) |key| {
+                if (asset_pack.hasKey(io, templates_dir, .catalog_images, key)) has_icon = true;
             } else |_| {}
+            if (!has_icon) {
+                if (std.fmt.allocPrint(allocator, "{s}/mystic_codes_cn/{s}.png", .{ templates_dir, stem })) |p| {
+                    defer allocator.free(p);
+                    if (std.Io.Dir.cwd().openFile(io, p, .{})) |f| {
+                        f.close(io);
+                        has_icon = true;
+                    } else |_| {}
+                } else |_| {}
+            }
         }
         try w.print("{{\"id\":{d},\"name\":\"", .{row.id});
         try api.writeJsonStringContent(w, row.name);

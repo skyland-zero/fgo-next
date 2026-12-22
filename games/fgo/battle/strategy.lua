@@ -1,7 +1,7 @@
--- 战斗策略匹配与 hook 调度（替代原 Zig strategy_runtime + QuickJS JS glue 的匹配语义）。
--- - 策略数据/钩子来自 battle/strategies/*.lua（原 TS 策略迁移）；按类别字典序装配。
+-- 战斗策略匹配与 hook 调度。
+-- - 策略数据/钩子来自 battle/strategies/*.lua；按类别字典序装配。
 -- - 匹配：先 secondary 再 primary；keys 命中长度最长者胜（平局取先出现者）；match 谓词存在时需为真。
--- - 返回的 ParsedRule 形状对齐原 strategy_types.ParsedRule：{ id, rule, hooks={on_battle_start,...} }，
+-- - 返回的 ParsedRule：{ id, rule, hooks={on_battle_start,...} }，
 --   并附带 strategy 原始表引用（含 hook 函数）供 invoke_hook 使用。
 
 local directive = require("battle.directive")
@@ -146,7 +146,7 @@ end
 local ALLOWED_HOOKS = { onBattleStart = true, onWaveStart = true, onTurn = true }
 
 --- 调用策略 hook（state 为 Lua 状态表）；返回 patch（可为 nil=不改）或 nil, err。
--- 与原 Zig requestPatch 的 fail-closed 语义一致：hook 缺失/抛错/返回非法 patch 都返回 error。
+-- fail-closed：hook 缺失/抛错/返回非法 patch 都返回 error。
 function M.invoke_hook(id_or_strategy, hook_name, state)
     local s = id_or_strategy
     if type(s) == "string" then s = M.find_by_id(s) end

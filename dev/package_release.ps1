@@ -197,7 +197,7 @@ NEO · FGO v$Version (Windows x64)
   $tplAllowedDirs = @(
     'archive', 'battle', 'bond_fill', 'ce_filter', 'chaldea_gate', 'class', 'class125', 'class75',
     'class95', 'cn', 'craft_essence', 'enhance', 'equip_exp', 'equip_ui', 'formation', 'free_quest', 'giftbox', 'grand',
-    'inventory', 'login', 'lottery', 'mail', 'main_story', 'map', 'mission', 'mystic_codes', 'mystic_codes_cn',
+    'inventory', 'login', 'lottery', 'mail', 'main_story', 'map', 'mission', 'mystic_codes',
     'popup', 'rankup', 'scrollbar', 'servant', 'settle', 'shop', 'stock', 'story', 'summon', 'support', 'tree'
   )
   foreach ($d in $tplAllowedDirs) {
@@ -221,6 +221,7 @@ NEO · FGO v$Version (Windows x64)
     'templates/equipfaces_cn',
     'templates/equip_card_cn',
     'templates/map/atlas',
+    'templates/mystic_codes_cn',
     'templates/NarrowFigures',
     'templates/servant_card_cn',
     'templates/servant_command_cn',

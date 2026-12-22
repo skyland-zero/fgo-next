@@ -1,5 +1,5 @@
--- 原 games/fgo/strategies/advanced 静态规则（含 5 条带 onTurn 的规则静态部分）
--- 由原 TS 策略数据一次性导出（games/fgo/battle/strategies/advanced），仅静态规则数据；hook 见对应装配模块。
+-- advanced 静态规则（含 5 条带 onTurn 的规则静态部分）；
+-- 仅静态规则数据，hook 见对应装配模块。
 return {
   {
     ["id"] = "advanced:沙盘魔女",

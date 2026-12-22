@@ -1,4 +1,4 @@
--- 战斗规划纯函数（逐字平移 games/fgo/core/battle_planner.zig）。
+-- 战斗规划纯函数。
 -- 约定：颜色 0=Arts 1=Quick 2=Buster（0 基）；位置 pos 0..2；picks 为 1 基下标数组；
 -- active 为 1..3 布尔数组，slot 为 1..3，target_column_for_active 返回 1..3 列号。
 

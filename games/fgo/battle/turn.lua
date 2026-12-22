@@ -1,4 +1,4 @@
--- Smart 模式 Turn（逐字平移 games/fgo/core/turn.zig 的 Turn 状态机与选卡评分）。
+-- Smart 模式 Turn 状态机与选卡评分。
 -- 槽位/敌位/卡位均为 1 基；颜色/相性/职阶枚举 0 基；dayayn 使用 Svc.*。
 
 local bh = require("shared.battle_host")
@@ -69,7 +69,7 @@ local function parse_card_combo(raw)
     return out
 end
 
---- 选卡评分（与 turn.zig evaluate 逐项对齐；1 基数组，picks 值 1..5 普通卡 / 6..8 宝具位）。
+--- 选卡评分（1 基数组，picks 值 1..5 普通卡 / 6..8 宝具位）。
 local function evaluate(picks, color8, sealed5, resist8, crit5, group8, np_not_ready, eval_ctx)
     local chain_error = false
     for i = 1, #picks do

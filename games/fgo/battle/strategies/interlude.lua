@@ -1,5 +1,4 @@
--- 原 games/fgo/strategies/interlude 规则（纯数据，无 hook）
--- 由原 TS 策略数据一次性导出（games/fgo/battle/strategies/interlude），仅静态规则数据；hook 见对应装配模块。
+-- interlude 规则（纯数据，无 hook）。
 return {
   {
     ["id"] = "interlude:鬼之腕",

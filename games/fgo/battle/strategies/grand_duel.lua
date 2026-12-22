@@ -1,6 +1,6 @@
--- 冠位戴冠战（Grand Duel）内置自动战斗策略 hook（逐字平移原 games/fgo/strategies/general/grand_duel.ts）。
+-- 冠位戴冠战（Grand Duel）内置自动战斗策略 hook。
 -- 静态规则数据见 general_rules.lua；本模块按 id 返回 { onBattleStart, onTurn }。
--- 每条策略有独立的 active_tempo 状态（闭包表保存），与 TS 的 makeGrandRule 闭包等价。
+-- 每条策略有独立的 active_tempo 状态（闭包表保存）。
 
 local M = {}
 

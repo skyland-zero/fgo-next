@@ -1,4 +1,4 @@
--- Classic 模式（逐字平移 games/fgo/core/turn.zig 的 ClassicConfig/ClassicTurn）。
+-- Classic 模式（ClassicConfig/ClassicTurn）。
 -- 技能/宝具表来自 farm 的 skills JSON（分节整数扫描或 JSON 解码，对齐 parseClassicConfig）。
 -- 槽位/技能/波次坐标统一 1 基；order_change 值仍为 0..5 配置槽下标（与源一致）。
 

@@ -1,4 +1,4 @@
--- 战斗信念状态（逐字平移 games/fgo/core/battle_belief.zig）。
+-- 战斗信念状态。
 -- 记录本场已施放技能/增益与最近决策，供规划与 trace 使用；不逐帧分配（容量 48）。
 
 local M = {}

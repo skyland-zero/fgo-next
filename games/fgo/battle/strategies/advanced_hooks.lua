@@ -1,4 +1,4 @@
--- advanced 类别 5 条带 onTurn hook 的策略（逐字平移原 games/fgo/strategies/advanced/*.ts）。
+-- advanced 类别 5 条带 onTurn hook 的策略。
 -- 返回 { [strategy_id] = { onTurn = fn(state) } }；状态 state 为 BattleState 表（1 基数组）。
 
 local M = {}

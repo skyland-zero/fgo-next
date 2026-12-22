@@ -1,4 +1,4 @@
--- 高频常驻低血周回本速刷策略 hook（逐字平移原 games/fgo/strategies/general/fast_quests.ts）。
+-- 高频常驻低血周回本速刷策略 hook。
 -- 返回 { [strategy_id] = { onWaveStart = fn, onTurn = fn } }；静态规则数据见 general_rules.lua。
 
 local M = {}

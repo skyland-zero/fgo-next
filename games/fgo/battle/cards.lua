@@ -1,6 +1,6 @@
--- 选卡打分（纯逻辑，无宿主/设备依赖；逐字平移 games/fgo/core/card.zig）。
--- 注意：相对 Zig 的 1-based 换算——cards 为 1..5 数组；颜色/相性枚举保持 0 基
--- （0=Arts/Quick/Buster 对应 card.zig 的 color 0/1/2、resist 0/1/2）。
+-- 选卡打分（纯逻辑，无宿主/设备依赖）。
+-- cards 为 1..5 数组；颜色/相性枚举保持 0 基
+-- （颜色 0=Arts/1=Quick/2=Buster，相性 0 普通/1 弱点/2 抗性）。
 -- combo 为 1..3 的 cards 下标表（1 基）。
 
 local M = {}
@@ -24,7 +24,7 @@ local function is_sealed(c)
     return c.sealed == true
 end
 
---- 一个有序三组合的分数（ClassicTurn.selectCard 公式逐字平移，见 card.zig）。
+--- 一个有序三组合的分数（ClassicTurn.selectCard 公式）。
 function M.combo_score(cards, combo)
     local first = cards[combo[1]]
     local second = cards[combo[2]]
@@ -84,7 +84,7 @@ function M.choose(cards)
     return best
 end
 
---- 单卡排序分（turn.zig singleScore 逐字平移；colors/resists/crits/sealed 为 1..5 数组，idx 1 基）。
+--- 单卡排序分（colors/resists/crits/sealed 为 1..5 数组，idx 1 基）。
 function M.single_score(colors, resists, crits, sealed, idx)
     local cw = M.color_weight[colors[idx] or 0]
     local rw = M.resist_weight[resists[idx] or 0]

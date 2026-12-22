@@ -1,5 +1,5 @@
--- 原 games/fgo/strategies/general 静态规则（grand_duel + fast_quests 的全部 36 条静态部分）
--- 由原 TS 策略数据一次性导出（games/fgo/battle/strategies/general），仅静态规则数据；hook 见对应装配模块。
+-- general 静态规则（grand_duel + fast_quests 的全部 36 条静态部分）；
+-- 仅静态规则数据，hook 见对应装配模块。
 return {
   {
     ["id"] = "grand_duel:ex2_water",

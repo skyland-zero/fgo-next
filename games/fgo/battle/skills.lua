@@ -1,5 +1,4 @@
--- 战斗低层动作助手 + 智能模式技能/御主技能/换人/目标/宝具估算
--- （逐字平移 games/fgo/core/turn.zig 的通用动作与 Turn 技能相关方法；1 基槽位）。
+-- 战斗低层动作助手 + 智能模式技能/御主技能/换人/目标/宝具估算（1 基槽位）。
 -- 依赖：shared.battle_host（宿主 RPC）、generated 表、纯逻辑模块 cards/planner/belief/directive。
 -- 注意：本模块不 require battle.turn；turn.lua 调用 install_turn_methods 安装方法到自身元表。
 
@@ -16,7 +15,7 @@ local mysticcode_tbl = require("gen.tables.mysticcode")
 
 local M = {}
 
--- 技能 tags 位（与 core/battlemeta.zig SkillBits 对齐）。
+-- 技能 tags 位（与 battlemeta SkillBits 对齐）。
 local SB = {
     atk_up = 1,
     card_up = 2,
@@ -662,7 +661,7 @@ end
 
 -- ---------------------------------------------------------------- Turn 方法安装
 
---- 将 turn.zig 中 Turn 的技能/目标/估算方法安装到 Turn 元表（1 基槽位/敌位）。
+--- 将 Turn 的技能/目标/估算方法安装到 Turn 元表（1 基槽位/敌位）。
 function M.install_turn_methods(Turn)
     function Turn:metaOf(pos)
         local id = self.servant_id[pos]

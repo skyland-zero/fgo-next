@@ -49,7 +49,7 @@ zig-out\bin\automation-build-asset-packs.exe       # 增量；--full 全量重�
 zig build build-lua -- all
 zig build sync-ui-tasks -- --check
 ```
-`package_release.ps1` 会强校验 9 个必需的 `features\*.bin`（缺包直接失败），并对运行期模板走白名单：只复制根目录 PNG 与运行时用到的静态模板目录；`games\fgo\cards\` 与源目录 `servant_card_cn` / `servant_command_cn` / `servant_face` / `servant_face_cn` / `equipfaces_cn` / `NarrowFigures` / `EquipFaces\team` 不进入安装包。
+`package_release.ps1` 会强校验 9 个必需的 `features\*.bin`（缺包直接失败），并对运行期模板走白名单：只复制根目录 PNG 与运行时用到的静态模板目录；`games\fgo\cards\` 与源目录 `servant_card_cn` / `servant_command_cn` / `servant_face` / `servant_face_cn` / `equipfaces_cn` / `mystic_codes_cn` / `NarrowFigures` / `EquipFaces\team` / `EquipFaces\list` / `map\atlas` / `equip_card_cn` 不进入安装包。`dev/package_portable.ps1` 使用同一份模板白名单与必需特征包校验。
 
 | 运行期资产 | 发布形态 | 说明 |
 |---|---|---|
@@ -57,10 +57,11 @@ zig build sync-ui-tasks -- --check
 | `equipfaces_cn` 源图 | `features\equipfaces_cn_48x20.bin` + `catalog_images.bin` 的 `equip/<id>`（JPEG q92 4:4:4） | 编队槽特征包 + 助战礼装模板 |
 | `EquipFaces/list` 源图 | `features\equipfaces_list_48x20.bin` + `catalog_images.bin` 的 `equip_list/<stem>`（原样 PNG 无损） | 1,248 张 8-bit 调色板 PNG 无损入包（保留 `tRNS`；供 `task_scan` 特征与全图复核，砍掉 1,248 个散装文件） |
 | `map/atlas` 源图 | `catalog_images.bin` 的 `map_atlas/<stem>`（JPEG q92 4:4:4） | 22 张章节地图相机定位底图（纯 RGB，无透明通道），替代 13.8 MiB 源 PNG |
+| `mystic_codes_cn` 源图 | `catalog_images.bin` 的 `mystic_code/<stem>`（PNG 原样无损） | 御主礼装目录 `has_icon` 与 `/api/catalog/image?kind=mystic_code`；战斗识别用 `mystic_codes/` 原图仍走白名单 |
 | `NarrowFigures` 源图 | `features\narrow_figures_48x20.bin` | 从者槽与技能列表特征 |
 | `servant_card_cn` 源图 | `features\servant_cards_extra.bin`（WebP） | 全灵基卡面展示图 |
 | `games\fgo\cards` 源图 | `catalog_images.bin` 的 `servant_card/<id>`（WebP） | 默认卡面展示图 |
-| 其他运行期模板 | 白名单原图（`servant/`、`map/`、`EquipFaces/礼装类别筛选项/`、小 UI 模板等） | 这些原图入 bin 不省体积，直接保留源 PNG |
+| 其他运行期模板 | 白名单原图（`servant/`、`mystic_codes/`、`map/`、`EquipFaces/礼装类别筛选项/`、小 UI 模板等） | 这些原图入 bin 不省体积，直接保留源 PNG |
 
 2026-12-22 白名单打包实测（`face`/`equip`/`map_atlas` 为 JPEG q92 4:4:4、`equip_list` 为无损原样 PNG、`servant_eye_strip_68x28.bin` 为无损 `raw_rgb`、移除重复 `servant/<id>` 与 `automation-mcp.exe`、开启 `-Dstrip=true`、UI 移除 `Editor` 并使用 `nsh` 自编裁剪 runner）：暂存树 1,845 文件 / 255.7 MiB（其中 `templates` 33.5 MiB / 1,714 文件、`features` 147.2 MiB / 9 个 bin、`bin` 12.9 MiB、`NEO · FGO UI.exe` 31.97 MiB），XZ 全量包 189.4 MiB、Setup exe 190.3 MiB；安装后 1,846 文件 / 255.72 MiB（含 `install.json`）。此前含 `EquipFaces/list` 散装与 `Editor` 版为 3,094 文件 / 261.04 MiB / Setup 192.2 MiB，`q85` 4:2:0 版为 263.9 MiB / Setup 195.2 MiB，更早整目录携带为 652.9 MiB / 17,424 文件。
 

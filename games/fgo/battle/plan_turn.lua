@@ -1,10 +1,10 @@
--- Plan 模式：手动操作序列解析 + PlanTurn（逐字平移 core/plan.zig 与 turn.zig PlanTurn）。
+-- Plan 模式：手动操作序列解析 + PlanTurn。
 -- plan JSON: { "turns": [ { "servant_skills":"1-1,2-1", "master_skills":"1",
 --   "swap_skill":"", "noble_phantasm":1, "target":6, "cards":"1,3,5" }, ... ] }
 -- 语义：turns[i] 对应第 i+1 回合，超出长度回落评分；字符串/整数字段缺省默认；
 -- noble_phantasm 0..3，target 仅 0 或 6..8（显式越界拒绝，fail-closed）。
--- 说明：源 Zig PlanTurn 在 enterCommandCards 前直接点宝具矩形；为满足 Act 证据门控
--- （宝具卡仅在选卡界面可见），Lua 版顺序调整为 enterCommandCards 后、选普通卡前点宝具。
+-- 说明：宝具卡仅在选卡界面可见；本实现顺序为 enterCommandCards 后、选普通卡前点宝具，
+-- 以满足 Act 证据门控。
 
 local bh = require("shared.battle_host")
 local json = require("shared.json")
@@ -60,9 +60,9 @@ function M.parse_plan_json(text)
             if not t then return nil, terr end
             turns[#turns + 1] = t
         elseif type(item) == "table" and item ~= json.null and getmetatable(item) == json.array_mt then
-            -- 与 plan.zig 文本扫描一致：turns 中非对象项被忽略
+            -- turns 中非对象项被忽略
         elseif type(item) ~= "table" or item == json.null then
-            -- 非对象标量同样忽略（Zig 解析器只收集顶层对象）
+            -- 非对象标量同样忽略（解析器只收集顶层对象）
         end
     end
     return { turns = turns }, nil

@@ -1,5 +1,5 @@
--- 战斗外层状态机 + 战斗配置解析（逐字平移 games/fgo/core/battle.zig 与
--- native/module.zig fgo.battle-once 参数语义；战斗热循环同步执行）。
+-- 战斗外层状态机 + 战斗配置解析（与 fgo.battle-once 参数语义一致；
+-- 战斗热循环同步执行）。
 --
 -- 对外 API：
 --   M.parse_opts(opts) -> normalized, nil | nil, err
