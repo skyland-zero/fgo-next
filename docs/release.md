@@ -12,7 +12,7 @@
   NEO · FGO.exe            启动器（Win32 GUI）
   NEO · FGO UI.exe         NSH 界面（由 nsh package 生成的运行器改名）
   nsh\                     NSH bundle、资源、图标与 capabilities.json
-  bin\                     automation-server / automation-mcp / automation-updater + DLL
+  bin\                     automation-server / automation-updater + DLL
   assets\ocr\              PP-OCRv4 模型与 onnxruntime.dll
   games\fgo\               游戏包（game.json / templates / tables / flows / strategies\dist / features / types）
   version.json             {"version":"x.y.z","build":N}
@@ -35,7 +35,7 @@
 
 - 更新清单 `latest.json` + 原始 64 字节 Ed25519 签名 `latest.json.sig`；公钥硬编码在 `framework/updater/config.zig`，必须与本地 `keys/update.pub` 一致（`keys/` 已 gitignore，**勿提交 `update.secret`**）。
 - 首次生成密钥：`zig-out\bin\automation-release-tool.exe keygen keys`；把 `keys/update.pub`（32B 原始 hex）同步到 `config.zig` 的 `update_pubkey`。
-- 清单字段：`version`、`build`、`notes`（`{ "zh-CN": "..." }`）、`full`（`url/size/sha256`），可选 `deltas`（`{ "<from-version>": { url/size/sha256 } }`）。包内 URL 相对 `latest.json` 解析为绝对地址。
+- 清单字段：`version`、`build`、`notes`（`{ "zh-CN": "..." }`）、`full`（`url/size/sha256`），可选 `deltas`（`{ "<from-version>": { url/size/sha256 } }`）与可选 `asset_packs`（`[{ id, file, url, size, sha256, count }]`，供应用内按需下载扩展资源包）。包内 URL 相对 `latest.json` 解析为绝对地址。
 - 默认清单 URL 为 GitHub Releases latest 资源；也可设 `AUTOMATION_UPDATE_URL`。只允许 `https://` 或回环 `http://127.0.0.1|localhost`（本地测试用）。
 - 包格式 `NFPKG01`：32B 头 + 文件索引（路径 + 大小 + SHA-256）+ 单条 XZ 流；安装包 exe = 安装器 stub + payload + 56B `NEOFPKG1` footer（offset/len/sha256）。
 
@@ -52,14 +52,16 @@ bun dev/build_flows.ts
 
 | 运行期资产 | 发布形态 | 说明 |
 |---|---|---|
-| `servant_face_cn` 源图 | `features\servant_face_coarse.bin` + `servant_eye_strip_68x28.bin` + `servant_scan_fine.bin` + `servant_scan_coarse.bin` | 眼部特征与列表扫描预计算，约 30 MB 替代 62 MB 源图 |
-| `equipfaces_cn` 源图 | `features\equipfaces_cn_48x20.bin` + `catalog_images.bin` 的 `equip/<id>`（JPEG） | 编队槽特征包 + 助战礼装模板 |
+| `servant_face_cn` 源图 | `features\servant_face_coarse.bin` + `servant_eye_strip_68x28.bin`（raw RGB 无损）+ `servant_scan_fine.bin` + `servant_scan_coarse.bin` + `catalog_images.bin` 的 `face/<stem>`（JPEG q92 4:4:4） | 眼部特征、无损眼带裁剪、列表扫描预计算与助战头像模板（`/api/fgo/catalog/image?kind=servant` 同步回查 `face/<stem>`，不再重复打 `servant/<id>`） |
+| `equipfaces_cn` 源图 | `features\equipfaces_cn_48x20.bin` + `catalog_images.bin` 的 `equip/<id>`（JPEG q92 4:4:4） | 编队槽特征包 + 助战礼装模板 |
+| `EquipFaces/list` 源图 | `features\equipfaces_list_48x20.bin` + `catalog_images.bin` 的 `equip_list/<stem>`（原样 PNG 无损） | 1,248 张 8-bit 调色板 PNG 无损入包（保留 `tRNS`；供 `task_scan` 特征与全图复核，砍掉 1,248 个散装文件） |
+| `map/atlas` 源图 | `catalog_images.bin` 的 `map_atlas/<stem>`（JPEG q92 4:4:4） | 22 张章节地图相机定位底图（纯 RGB，无透明通道），替代 13.8 MiB 源 PNG |
 | `NarrowFigures` 源图 | `features\narrow_figures_48x20.bin` | 从者槽与技能列表特征 |
 | `servant_card_cn` 源图 | `features\servant_cards_extra.bin`（WebP） | 全灵基卡面展示图 |
 | `games\fgo\cards` 源图 | `catalog_images.bin` 的 `servant_card/<id>`（WebP） | 默认卡面展示图 |
-| 其他运行期模板 | 白名单原图（`servant/`、`map/`、`EquipFaces/list/`、`EquipFaces/礼装类别筛选项/`、小 UI 模板等） | 这些原图入 bin 不省体积，直接保留源 PNG |
+| 其他运行期模板 | 白名单原图（`servant/`、`map/`、`EquipFaces/礼装类别筛选项/`、小 UI 模板等） | 这些原图入 bin 不省体积，直接保留源 PNG |
 
-2026-12-21 白名单打包实测：暂存树 3,116 文件 / 263.9 MiB（其中 `templates` 53.5 MiB / 2,984 文件、`features` 123.0 MiB / 9 个 bin），XZ 全量包 194.2 MiB、Setup exe 195.2 MiB（此前整目录携带为 652.9 MiB / 17,424 文件）。
+2026-12-22 白名单打包实测（`face`/`equip`/`map_atlas` 为 JPEG q92 4:4:4、`equip_list` 为无损原样 PNG、`servant_eye_strip_68x28.bin` 为无损 `raw_rgb`、移除重复 `servant/<id>` 与 `automation-mcp.exe`、开启 `-Dstrip=true`、UI 移除 `Editor` 并使用 `nsh` 自编裁剪 runner）：暂存树 1,845 文件 / 255.7 MiB（其中 `templates` 33.5 MiB / 1,714 文件、`features` 147.2 MiB / 9 个 bin、`bin` 12.9 MiB、`NEO · FGO UI.exe` 31.97 MiB），XZ 全量包 189.4 MiB、Setup exe 190.3 MiB；安装后 1,846 文件 / 255.72 MiB（含 `install.json`）。此前含 `EquipFaces/list` 散装与 `Editor` 版为 3,094 文件 / 261.04 MiB / Setup 192.2 MiB，`q85` 4:2:0 版为 263.9 MiB / Setup 195.2 MiB，更早整目录携带为 652.9 MiB / 17,424 文件。
 
 ```powershell
 # 从当前工作树构建 ReleaseFast 并生成全量包、安装包、签名清单（产物在 release/v<Ver>/，已 gitignore）
@@ -74,7 +76,11 @@ pwsh -NoProfile -File dev/package_release.ps1 -SkipBuild -Version 0.2.1 -Build 3
 ```
 
 - 脚本以 `--prefix` 把 ReleaseFast 产物装到临时目录，不覆盖正在使用的 `zig-out\bin`；`nsh package --target windows --app-version <Ver> --build <Build>` 生成 UI 运行器与 `nsh\`（改名 `NEO · FGO UI.exe`）；`zig-out\bin\automation-launcher.exe` 改名 `NEO · FGO.exe`。
-- 产物：`latest.json`、`latest.json.sig`、`pkg-<Ver>-full.nfpkg`、`NEO-FGO-Setup-<Ver>.exe`、可选 `pkg-<Ver>-delta-<Prev>.nfpkg`，以及 `files-<Ver>.json` / `report-<Ver>.json`（文件清单与体积/哈希报告）。
+- 礼装卡面扩展包（可选，不含 1/2 星）：
+  - `bun games/fgo/tools/fetch_equip_cards.mjs` 抓取 Atlas Academy CN 5/4/3 星完整卡面并转码为 WebP 360×509（`games/fgo/templates/equip_card_cn/<r>/`，已 gitignore）。
+  - `zig-out\bin\automation-build-asset-packs.exe --equip-cards-only` 生成 `games/fgo/features/equip_cards_{5,4,3}.bin` 与 `equip_cards_manifest.json`（每包内嵌 `__meta__` JSON，支持离线显示名称/图鉴号/分类）。
+  - `package_release.ps1` 默认同时输出 **完整安装包**（`NEO-FGO-Setup-<Ver>.exe` / `pkg-<Ver>-full.nfpkg`，不含礼装卡面）和 **完整安装包（带礼装卡面）**（`NEO-FGO-Setup-<Ver>-with-ce.exe` / `pkg-<Ver>-full-with-ce.nfpkg`），并将 `equip_cards_{5,4,3}.bin` 写入 `latest.json` 的 `asset_packs` 供应用内「卡面欣赏 → 礼装」按星级下载（默认勾选 5/4 星；落盘 `<安装目录>\features\`，热生效且后续更新/普通卸载保留）。跳过礼装扩展包可加 `-SkipCePacks`。
+- 产物：`latest.json`、`latest.json.sig`、`pkg-<Ver>-full.nfpkg`、`NEO-FGO-Setup-<Ver>.exe`、`pkg-<Ver>-full-with-ce.nfpkg`、`NEO-FGO-Setup-<Ver>-with-ce.exe`、`equip_cards_{5,4,3}.bin`、可选 `pkg-<Ver>-delta-<Prev>.nfpkg`，以及 `files-<Ver>.json` / `report-<Ver>.json`（文件清单与体积/哈希报告）。
 - 把 manifest/sig、full/delta 包和 Setup exe 上传到同一 GitHub Release 的资源即可被应用内更新读取。
 - 单文件 `release_tool` 子命令：`keygen/sign/pack/unpack/make-installer/version`。
 

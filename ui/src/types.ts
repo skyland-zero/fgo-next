@@ -235,6 +235,10 @@ export interface ServantCatalogItem {
   collection_no: number;
   image: string;
   owned: boolean;
+  /** 可用的阶段/灵衣卡面 stem 列表（如 f_1001000..f_1001003, f_1001300）。 */
+  cards?: string[];
+  /** 灵衣 stem -> 官方中文简称（来自 Atlas Academy CN nice_servant_lore.json）。 */
+  costume_names?: Record<string, string>;
 }
 
 /** GET /api/catalog/equips 条目。 */
@@ -246,6 +250,44 @@ export interface EquipCatalogItem {
   filter_tag: string;
   image: string;
   owned: boolean;
+  /** 是否已在本地安装的高清礼装卡面扩展包中存在完整竖卡。 */
+  has_card?: boolean;
+}
+
+/** GET /api/catalog/equip-packs 单个星级扩展包条目。 */
+export interface EquipPackItem {
+  id: string;
+  rarity: number;
+  label: string;
+  file: string;
+  default_selected: boolean;
+  installed: boolean;
+  source: "builtin" | "override" | "none" | string;
+  local_size: number;
+  local_count: number;
+  remote_available: boolean;
+  remote_size: number;
+  remote_count: number;
+}
+
+export interface EquipPackProgress {
+  file_received: number;
+  file_total: number;
+  received: number;
+  total: number;
+  completed: number;
+  count: number;
+}
+
+/** GET /api/catalog/equip-packs 响应。 */
+export interface EquipPacksStatus {
+  state: "idle" | "checking" | "downloading" | "done" | "error" | string;
+  error: string;
+  manifest_checked: boolean;
+  manifest_version: string;
+  active_rarity: number;
+  progress: EquipPackProgress;
+  packs: EquipPackItem[];
 }
 
 /** 通知渠道配置（与 framework/protocol/api.zig 镜像；Secret 在 GET 时置空，has_* 表示已保存）。 */

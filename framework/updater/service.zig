@@ -56,13 +56,7 @@ pub const Service = struct {
         const self = try allocator.create(Service);
         errdefer allocator.destroy(self);
         const root = try app_paths.installDirAlloc(io, allocator);
-        const manifest_url = blk: {
-            if (env.getAlloc(allocator, "AUTOMATION_UPDATE_URL")) |u| {
-                if (u.len > 0) break :blk u;
-                allocator.free(u);
-            }
-            break :blk try allocator.dupe(u8, config.default_manifest_url);
-        };
+        const manifest_url = try configuredManifestUrlAlloc(allocator);
         self.* = .{
             .allocator = allocator,
             .io = io,
@@ -191,21 +185,14 @@ pub const Service = struct {
     }
 
     fn performCheck(self: *Service) !void {
-        if (!config.isAllowedFeedUrl(self.manifest_url)) return error.InvalidFeedUrl;
-        const manifest_bytes = self.fetchBytes(self.manifest_url, 2 * 1024 * 1024) catch |err| return err;
-        defer self.allocator.free(manifest_bytes);
-        const sig_url = try std.fmt.allocPrint(self.allocator, "{s}.sig", .{self.manifest_url});
-        defer self.allocator.free(sig_url);
-        const sig_bytes = self.fetchBytes(sig_url, 128) catch |err| return err;
-        defer self.allocator.free(sig_bytes);
-        manifest_mod.verifySignature(manifest_bytes, sig_bytes, config.public_key_hex) catch return error.InvalidSignature;
-        var m = manifest_mod.parse(self.allocator, manifest_bytes) catch return error.InvalidManifest;
+        var m = try fetchSignedManifest(self.allocator, self.io, self.manifest_url);
         defer m.deinit();
 
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         const order = manifest_mod.compareVersion(m.version, self.current_version);
-        if (order != .gt) {
+        const newer_build = order == .eq and m.build > self.current_build and self.current_build > 0;
+        if (order != .gt and !newer_build) {
             self.state = .up_to_date;
             self.setOwned(&self.available_version, "");
             self.clearAssetLocked();
@@ -231,11 +218,11 @@ pub const Service = struct {
 
     pub fn startDownload(self: *Service) !void {
         self.mutex.lockUncancelable(self.io);
-        if (self.state == .downloading or self.state == .applying) {
+        if (self.state == .downloading or self.state == .applying or self.state == .ready) {
             self.mutex.unlock(self.io);
             return error.Busy;
         }
-        if (self.asset == null or (self.state != .available and self.state != .err and self.state != .ready)) {
+        if (self.asset == null or (self.state != .available and self.state != .err)) {
             self.mutex.unlock(self.io);
             return error.NoUpdate;
         }
@@ -277,6 +264,7 @@ pub const Service = struct {
         const is_delta = self.asset.?.is_delta;
         const stage = std.fs.path.join(self.allocator, &.{ self.root_dir, "updates", "stage", version }) catch return error.OutOfMemory;
         defer self.allocator.free(stage);
+        std.Io.Dir.cwd().access(self.io, stage, .{}) catch return error.NotReady;
         const updates_dir = std.fs.path.join(self.allocator, &.{ self.root_dir, "updates" }) catch return error.OutOfMemory;
         defer self.allocator.free(updates_dir);
         std.Io.Dir.cwd().createDirPath(self.io, updates_dir) catch {};
@@ -365,16 +353,68 @@ pub const Service = struct {
     }
 };
 
+pub fn configuredManifestUrlAlloc(allocator: std.mem.Allocator) ![]u8 {
+    if (env.getAlloc(allocator, "AUTOMATION_UPDATE_URL")) |u| {
+        if (u.len > 0) return u;
+        allocator.free(u);
+    }
+    return allocator.dupe(u8, config.default_manifest_url);
+}
+
+fn fetchUrlBytes(allocator: std.mem.Allocator, io: std.Io, url: []const u8, limit: usize) ![]u8 {
+    var client: std.http.Client = .{ .allocator = allocator, .io = io };
+    defer client.deinit();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    errdefer aw.deinit();
+    const res = client.fetch(.{
+        .location = .{ .url = url },
+        .response_writer = &aw.writer,
+    }) catch |err| {
+        std.debug.print("[update] fetch {s} failed: {s}\n", .{ url, @errorName(err) });
+        return error.FetchFailed;
+    };
+    if (res.status != .ok) {
+        std.debug.print("[update] fetch {s} HTTP {s}\n", .{ url, @tagName(res.status) });
+        return error.HttpStatus;
+    }
+    if (aw.written().len > limit) return error.ResponseTooLarge;
+    return aw.toOwnedSlice();
+}
+
+pub fn sigUrlAlloc(allocator: std.mem.Allocator, manifest_url: []const u8) ![]u8 {
+    const cut = blk: {
+        const q = std.mem.indexOfScalar(u8, manifest_url, '?');
+        const h = std.mem.indexOfScalar(u8, manifest_url, '#');
+        if (q != null and h != null) break :blk @min(q.?, h.?);
+        break :blk q orelse (h orelse manifest_url.len);
+    };
+    return std.fmt.allocPrint(allocator, "{s}.sig{s}", .{ manifest_url[0..cut], manifest_url[cut..] });
+}
+
+/// Downloads and Ed25519-verifies a release manifest (latest.json + .sig).
+pub fn fetchSignedManifest(allocator: std.mem.Allocator, io: std.Io, manifest_url: []const u8) !manifest_mod.Manifest {
+    if (!config.isAllowedFeedUrl(manifest_url)) return error.InvalidFeedUrl;
+    const manifest_bytes = try fetchUrlBytes(allocator, io, manifest_url, 2 * 1024 * 1024);
+    defer allocator.free(manifest_bytes);
+    const sig_url = try sigUrlAlloc(allocator, manifest_url);
+    defer allocator.free(sig_url);
+    const sig_bytes = try fetchUrlBytes(allocator, io, sig_url, 128);
+    defer allocator.free(sig_bytes);
+    manifest_mod.verifySignature(manifest_bytes, sig_bytes, config.public_key_hex) catch return error.InvalidSignature;
+    return manifest_mod.parse(allocator, manifest_bytes) catch return error.InvalidManifest;
+}
+
 const ProgressSink = struct {
     writer: std.Io.Writer,
     fw: *std.Io.File.Writer,
-    svc: *Service,
+    progress_received: *std.atomic.Value(u64),
+    cancel_flag: *std.atomic.Value(bool),
 
     fn drain(w: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
         const self: *ProgressSink = @alignCast(@fieldParentPtr("writer", w));
         const buffered = w.buffered();
         if (buffered.len > 0) {
-            if (self.svc.cancel_flag.load(.acquire)) return error.WriteFailed;
+            if (self.cancel_flag.load(.acquire)) return error.WriteFailed;
             self.fw.interface.writeAll(buffered) catch return error.WriteFailed;
             w.end = 0;
         }
@@ -383,22 +423,31 @@ const ProgressSink = struct {
             const reps = if (idx == data.len - 1) splat else 1;
             var r: usize = 0;
             while (r < reps) : (r += 1) {
-                if (self.svc.cancel_flag.load(.acquire)) return error.WriteFailed;
+                if (self.cancel_flag.load(.acquire)) return error.WriteFailed;
                 if (chunk.len == 0) continue;
                 self.fw.interface.writeAll(chunk) catch return error.WriteFailed;
                 consumed += chunk.len;
             }
         }
-        self.svc.progress_received.store(self.fw.logicalPos(), .release);
+        self.progress_received.store(self.fw.logicalPos(), .release);
         return consumed;
     }
 
     const vtable: std.Io.Writer.VTable = .{ .drain = drain };
 };
 
-fn downloadToFile(svc: *Service, url: []const u8, part_path: []const u8, expected_size: u64, expected_sha: [32]u8) !void {
-    const alloc = svc.allocator;
-    const io = svc.io;
+/// Generic Range-resumable download with cancellation and SHA-256 verification.
+pub fn downloadVerifiedFile(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    url: []const u8,
+    part_path: []const u8,
+    expected_size: u64,
+    expected_sha: [32]u8,
+    progress_received: *std.atomic.Value(u64),
+    cancel_flag: *std.atomic.Value(bool),
+) !void {
+    if (!config.isAllowedFeedUrl(url)) return error.InvalidAssetUrl;
     var base: u64 = 0;
     if (std.Io.Dir.cwd().statFile(io, part_path, .{})) |st| {
         if (st.size > 0 and st.size < expected_size) base = st.size else if (st.size >= expected_size) {
@@ -418,7 +467,8 @@ fn downloadToFile(svc: *Service, url: []const u8, part_path: []const u8, expecte
         var sink = ProgressSink{
             .writer = .{ .buffer = &sink_buf, .vtable = &ProgressSink.vtable },
             .fw = &fw,
-            .svc = svc,
+            .progress_received = progress_received,
+            .cancel_flag = cancel_flag,
         };
         var range_buf: [64]u8 = undefined;
         var range_hdr: [1]std.http.Header = undefined;
@@ -428,35 +478,33 @@ fn downloadToFile(svc: *Service, url: []const u8, part_path: []const u8, expecte
             range_hdr[0] = .{ .name = "Range", .value = val };
             extra = &range_hdr;
         }
-        var client: std.http.Client = .{ .allocator = alloc, .io = io };
+        var client: std.http.Client = .{ .allocator = allocator, .io = io };
         defer client.deinit();
         const res = client.fetch(.{
             .location = .{ .url = url },
             .extra_headers = extra,
             .response_writer = &sink.writer,
         }) catch |err| {
-            if (svc.cancel_flag.load(.acquire)) return error.Canceled;
+            if (cancel_flag.load(.acquire)) return error.Canceled;
             std.debug.print("[update] download error: {s}\n", .{@errorName(err)});
             return error.DownloadFailed;
         };
-        // Drain the sink's own buffer (partial final chunk) before closing the file writer.
-        if (svc.cancel_flag.load(.acquire)) return error.Canceled;
+        if (cancel_flag.load(.acquire)) return error.Canceled;
         sink.writer.flush() catch {
-            if (svc.cancel_flag.load(.acquire)) return error.Canceled;
+            if (cancel_flag.load(.acquire)) return error.Canceled;
             return error.CacheWriteFailed;
         };
         fw.interface.flush() catch {
-            if (svc.cancel_flag.load(.acquire)) return error.Canceled;
+            if (cancel_flag.load(.acquire)) return error.Canceled;
             return error.CacheWriteFailed;
         };
-        if (svc.cancel_flag.load(.acquire)) return error.Canceled;
+        if (cancel_flag.load(.acquire)) return error.Canceled;
         file.close(io);
         closed = true;
         if (res.status == .partial_content and base > 0) {
             // resumed ok
         } else if (res.status == .ok) {
             if (base > 0) {
-                // Server ignored Range; restart from zero.
                 std.Io.Dir.cwd().deleteFile(io, part_path) catch {};
                 base = 0;
                 continue;
@@ -465,16 +513,32 @@ fn downloadToFile(svc: *Service, url: []const u8, part_path: []const u8, expecte
             return error.HttpStatus;
         }
         const st = std.Io.Dir.cwd().statFile(io, part_path, .{}) catch return error.CacheWriteFailed;
-        if (st.size != expected_size) return error.SizeMismatch;
+        if (st.size != expected_size) {
+            std.Io.Dir.cwd().deleteFile(io, part_path) catch {};
+            return error.SizeMismatch;
+        }
         const digest = pkg.hashFile(io, part_path) catch return error.CacheWriteFailed;
         if (!std.mem.eql(u8, &digest, &expected_sha)) {
             std.Io.Dir.cwd().deleteFile(io, part_path) catch {};
             return error.ChecksumMismatch;
         }
-        svc.progress_received.store(expected_size, .release);
+        progress_received.store(expected_size, .release);
         return;
     }
     return error.DownloadFailed;
+}
+
+fn downloadToFile(svc: *Service, url: []const u8, part_path: []const u8, expected_size: u64, expected_sha: [32]u8) !void {
+    return downloadVerifiedFile(
+        svc.allocator,
+        svc.io,
+        url,
+        part_path,
+        expected_size,
+        expected_sha,
+        &svc.progress_received,
+        &svc.cancel_flag,
+    );
 }
 
 fn downloadWorker(svc: *Service) void {
@@ -547,13 +611,14 @@ fn downloadWorker(svc: *Service) void {
         return;
     };
     svc.mutex.lockUncancelable(svc.io);
+    svc.cancel_flag.store(false, .release);
     svc.state = .ready;
     svc.setOwned(&svc.error_msg, "");
     svc.progress_received.store(size, .release);
     svc.mutex.unlock(svc.io);
 }
 
-fn copyFileRaw(io: std.Io, alloc: std.mem.Allocator, src: []const u8, dst: []const u8) !void {
+pub fn copyFileRaw(io: std.Io, alloc: std.mem.Allocator, src: []const u8, dst: []const u8) !void {
     _ = alloc;
     const sf = try std.Io.Dir.cwd().openFile(io, src, .{});
     defer sf.close(io);

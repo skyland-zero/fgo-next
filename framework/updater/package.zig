@@ -149,10 +149,13 @@ pub fn extract(self: *Archive, io: std.Io, dest_dir: []const u8, progress: ?Extr
         if (std.fs.path.dirname(full)) |parent| {
             try std.Io.Dir.cwd().createDirPath(io, parent);
         }
-        const tmp = try std.fmt.allocPrint(self.allocator, "{s}.nftmp-{d}", .{ full, std.math.maxInt(u32) });
+        const tmp = try std.fmt.allocPrint(self.allocator, "{s}.nftmp-{d}", .{ full, idx });
         defer self.allocator.free(tmp);
+        var tmp_created = false;
+        errdefer if (tmp_created) std.Io.Dir.cwd().deleteFile(io, tmp) catch {};
         {
             const tmp_file = try std.Io.Dir.cwd().createFile(io, tmp, .{ .truncate = true, .read = false });
+            tmp_created = true;
             var closed = false;
             defer if (!closed) tmp_file.close(io);
             var hasher = std.crypto.hash.sha2.Sha256.init(.{});
@@ -174,6 +177,7 @@ pub fn extract(self: *Archive, io: std.Io, dest_dir: []const u8, progress: ?Extr
         // Replace destination (rename overwrites on Windows when destination exists? use delete + rename).
         std.Io.Dir.cwd().deleteFile(io, full) catch {};
         try std.Io.Dir.cwd().rename(tmp, std.Io.Dir.cwd(), full, io);
+        tmp_created = false;
         bytes_done += e.size;
         if (progress) |p| p.cb(p.ctx, idx + 1, self.entries.len, bytes_done, bytes_total);
     }

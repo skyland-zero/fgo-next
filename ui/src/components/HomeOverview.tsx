@@ -2,14 +2,16 @@ import {
   Canvas,
   createMotion,
   Easing,
+  effect,
   Image,
   Scroll,
+  signal,
   Text,
   View,
   windowSize,
   type CanvasRenderingContext2D,
 } from "nsh";
-import { Button } from "nsh/base";
+import { Button, Dialog } from "nsh/base";
 import heroBannerAnniv8 from "../assets/hero_banner_anniv8.webp";
 import heroBannerAnniv9 from "../assets/hero_banner_anniv9.webp";
 import heroBannerArctic from "../assets/hero_banner_arctic.webp";
@@ -49,6 +51,7 @@ const HERO_BANNERS = [
   { id: "oberon", label: "奥伯龙", src: heroBannerOberon },
 ] as const;
 
+import { catalogImageUrl } from "../api";
 import {
   accountProfile,
   backendBaseUrl,
@@ -57,10 +60,12 @@ import {
   copyUidToClipboard,
   currentDevice,
   devicePopoverOpen,
+  homeFavoriteCard,
   isRunning,
   lastTaskSummary,
   probeAp,
   selectTask,
+  setHomeFavoriteCard,
   status,
   stopTask,
   taskOptsMap,
@@ -298,11 +303,36 @@ export function HomeOverview() {
   const narrow = () => (windowSize().width || 740) < 560;
 
   const contentMotion = createMotion({ enter: "fadeIn", duration: 180 });
+  const favPreviewOpen = signal(false);
+
+  effect(() => {
+    if (homeFavoriteCard() === null && favPreviewOpen()) {
+      favPreviewOpen.set(false);
+    }
+  });
+
+  const favPreviewVisible = () =>
+    favPreviewOpen() && homeFavoriteCard() !== null;
+  const favPreviewHeight = () => {
+    const win = windowSize();
+    const byH = Math.max(280, Math.min(560, (win.height || 720) - 140));
+    const byW = Math.round((Math.max(240, (win.width || 960) - 80) * 509) / 360);
+    return Math.max(240, Math.min(byH, byW));
+  };
+  const favPreviewWidth = () => Math.round((favPreviewHeight() * 360) / 509);
 
   const curBanner = () =>
     HERO_BANNERS.find((b) => b.id === profile().heroBanner) ?? HERO_BANNERS[0];
 
   const cycleBanner = () => {
+    if (homeFavoriteCard() !== null) {
+      setHomeFavoriteCard(null);
+      updateAccountProfile(
+        { heroBanner: curBanner().id },
+        { silent: true, toast: `已切回内置背景：${curBanner().label}` },
+      );
+      return;
+    }
     const idx = HERO_BANNERS.findIndex((b) => b.id === curBanner().id);
     const next = HERO_BANNERS[(idx + 1) % HERO_BANNERS.length];
     updateAccountProfile(
@@ -383,7 +413,12 @@ export function HomeOverview() {
       testID="home-overview"
       class="flex-1 h-full bg-transparent flex-col overflow-hidden"
     >
-      <Scroll scrollbar={false} class="flex-1" contentClass="p-3.5 gap-2.5">
+      <Scroll
+        scrollbar={false}
+        class="flex-1"
+        contentClass="p-3.5 gap-2.5"
+        style={{ zIndex: 0 }}
+      >
         <View style={contentMotion.style} class="gap-2.5">
           {/* 后台若正在运行任务，顶部保留一条轻量运行条以便跳转或急停 */}
           <If when={isRunning()}>
@@ -411,10 +446,54 @@ export function HomeOverview() {
             </View>
           </If>
 
-          {/* 1. 门户 Hero 主视觉名片（背景贯穿全高，统一单层布局） */}
-          <View class="relative overflow-hidden rounded-[8px] px-3.5 py-3.5 bg-white/62 dark:bg-white/[0.055] border border-black/[0.06] dark:border-white/[0.08]">
-            <HeroBanner bannerId={curBanner().id} />
-            <View class="relative gap-2">
+          {/* 1. 门户 Hero 主视觉名片（设为看板卡面时：内层铺同图虚化渐变底，右侧完整竖卡上下破框悬浮） */}
+          <View
+            class={`relative rounded-[8px] px-3.5 py-3.5 bg-white/62 dark:bg-white/[0.055] border border-black/[0.06] dark:border-white/[0.08] ${
+              homeFavoriteCard() !== null ? "mt-2.5 mb-2" : ""
+            }`}
+            style={{ zIndex: 1 }}
+          >
+            <View
+              class="absolute inset-0 rounded-[8px] overflow-hidden"
+              style={{ pointerEvents: "none" }}
+            >
+              <If
+                when={homeFavoriteCard() !== null}
+                else={<HeroBanner bannerId={curBanner().id} />}
+              >
+                {(() => {
+                  const fav = () => homeFavoriteCard()!;
+                  return (
+                    <View
+                      class="absolute opacity-[0.78] dark:opacity-[0.58]"
+                      style={{
+                        left: -24,
+                        right: -24,
+                        top: -28,
+                        bottom: -28,
+                        maskImage:
+                          "linear-gradient(to right, rgba(0,0,0,0.04) 0%, rgba(0,0,0,0.28) 30%, rgba(0,0,0,0.88) 62%, rgba(0,0,0,1) 100%)",
+                      }}
+                    >
+                      <Image
+                        src={catalogImageUrl(
+                          backendBaseUrl(),
+                          "servant_card",
+                          fav().id,
+                          fav().stage,
+                        )}
+                        class="w-full h-full"
+                        style={{ objectFit: "cover", objectPosition: "50% 35%" }}
+                        blurRadius={26}
+                        fadeDuration={0}
+                      />
+                    </View>
+                  );
+                })()}
+              </If>
+            </View>
+
+            <View class={`relative gap-2 ${homeFavoriteCard() !== null ? "pr-[132px]" : ""}`}>
               <View class="flex-row flex-wrap items-center gap-1.5">
                 <StatusBadge
                   text={serverText()}
@@ -478,13 +557,50 @@ export function HomeOverview() {
                 <ActionButton
                   testID="switch-hero-banner-btn"
                   label="换背景"
-                  tooltip={`当前：${curBanner().label}（点击切换）`}
+                  tooltip={
+                    homeFavoriteCard() !== null
+                      ? `当前：${homeFavoriteCard()!.name ?? homeFavoriteCard()!.id}（点击切回内置背景）`
+                      : `当前：${curBanner().label}（点击切换）`
+                  }
                   size="xs"
                   variant="ghost"
                   onPress={cycleBanner}
                 />
               </View>
             </View>
+
+            <If when={homeFavoriteCard() !== null}>
+              {(() => {
+                const fav = () => homeFavoriteCard()!;
+                return (
+                  <View
+                    class="absolute right-[14px] items-center justify-center"
+                    style={{ top: -18, bottom: -18 }}
+                  >
+                    <Button
+                      testID="home-favorite-card-btn"
+                      accessibilityLabel={`放大查看 ${fav().name || fav().id}`}
+                      tooltip={`${fav().name || fav().id}（点击放大查看）`}
+                      onPress={() => favPreviewOpen.set(true)}
+                      class="rounded-[9px] overflow-hidden border border-black/[0.1] dark:border-white/[0.18] transition-transform duration-150 ease-out hover:scale-[1.03] active:scale-[0.98]"
+                      style={{ width: 116, height: 164 }}
+                    >
+                      <Image
+                        src={catalogImageUrl(
+                          backendBaseUrl(),
+                          "servant_card",
+                          fav().id,
+                          fav().stage,
+                        )}
+                        class="w-full h-full"
+                        style={{ objectFit: "cover", objectPosition: "50% 50%" }}
+                        fadeDuration={0}
+                      />
+                    </Button>
+                  </View>
+                );
+              })()}
+            </If>
           </View>
 
           {/* 2. Bento 核心双卡：AP 环形仪表 + 运行环境 */}
@@ -769,6 +885,93 @@ export function HomeOverview() {
           </View>
         </View>
       </Scroll>
+
+      {/* 首页右侧看板卡面点击放大预览（就地弹出，点遮罩或关闭即返回） */}
+      <Dialog
+        testID="home-favorite-preview-dialog"
+        open={favPreviewVisible()}
+        role="dialog"
+        animation="fade"
+        accessibilityLabel="看板从者卡面大图"
+        accessibilityDescription="放大查看首页右侧的看板从者卡面。"
+        onOpenChange={(e) => {
+          if (!e.open) favPreviewOpen.set(false);
+        }}
+        backdropClass="bg-black/45 transition-opacity duration-150 ease-out"
+        class="m-auto max-w-[92%] max-h-[92%] bg-card border border-border rounded-[12px] shadow-2xl overflow-hidden"
+      >
+        <If when={favPreviewVisible()}>
+          {(() => {
+            const fav = () => homeFavoriteCard()!;
+            const src = () =>
+              catalogImageUrl(
+                backendBaseUrl(),
+                "servant_card",
+                fav().id,
+                fav().stage,
+              );
+            return (
+              <View class="relative overflow-hidden">
+                <View
+                  class="absolute opacity-60 dark:opacity-50"
+                  style={{
+                    left: -28,
+                    right: -28,
+                    top: -28,
+                    bottom: -28,
+                    pointerEvents: "none",
+                  }}
+                >
+                  <Image
+                    src={src()}
+                    class="w-full h-full"
+                    style={{ objectFit: "cover", objectPosition: "50% 45%" }}
+                    blurRadius={28}
+                    fadeDuration={0}
+                  />
+                </View>
+                <View
+                  class="absolute inset-0 bg-white/70 dark:bg-[#14171D]/72"
+                  style={{ pointerEvents: "none" }}
+                />
+
+                <View class="relative p-3 gap-2.5 items-center">
+                  <View
+                    class="rounded-[10px] overflow-hidden border border-white/60 dark:border-white/20 shadow-lg bg-black/[0.04]"
+                    style={{ width: favPreviewWidth(), height: favPreviewHeight() }}
+                  >
+                    <Image
+                      src={src()}
+                      class="w-full h-full"
+                      style={{ objectFit: "contain", objectPosition: "50% 50%" }}
+                      fadeDuration={0}
+                    />
+                  </View>
+
+                  <View
+                    class="flex-row items-center justify-between gap-2 px-0.5"
+                    style={{ width: favPreviewWidth() }}
+                  >
+                    <Text
+                      class="text-[13px] leading-[18px] font-semibold text-foreground flex-1 min-w-0"
+                      style={{ numberOfLines: 1 }}
+                    >
+                      {fav().name || fav().id}
+                    </Text>
+                    <ActionButton
+                      testID="home-favorite-preview-close-btn"
+                      label="✕"
+                      size="xs"
+                      variant="ghost"
+                      onPress={() => favPreviewOpen.set(false)}
+                    />
+                  </View>
+                </View>
+              </View>
+            );
+          })()}
+        </If>
+      </Dialog>
     </View>
   );
 }

@@ -12,7 +12,6 @@
 const std = @import("std");
 const neo_fgo = @import("neo_fgo");
 const app_paths = neo_fgo.app_paths;
-const stb = neo_fgo.stb;
 const vision = neo_fgo.vision;
 const asset_pack = @import("asset_pack.zig");
 
@@ -50,6 +49,8 @@ pub fn packFilename(id: PackId) []const u8 {
 /// 68x28（1px padding）从者眼带裁剪包几何常量（对应 128x128 归一化头像坐标系）。
 pub const eye_strip_w: usize = 68;
 pub const eye_strip_h: usize = 28;
+pub const eye_strip_rgb_bytes: usize = eye_strip_w * eye_strip_h * 3;
+pub const eye_strip_rgba_bytes: usize = eye_strip_w * eye_strip_h * 4;
 pub const eye_strip_pad_x0: f64 = 37.0;
 pub const eye_strip_pad_y0: f64 = 21.0;
 
@@ -66,37 +67,38 @@ pub fn eyeStripRect(x0: f32, y0: f32, x1: f32, y1: f32) EyeStripRect {
 }
 
 pub const EyeStrip = struct {
-    ptr: [*]u8,
-    free_fn: stb.FnImageFree,
+    alloc: std.mem.Allocator,
+    pix: []u8,
     img: vision.RgbaImage,
 
     pub fn deinit(self: *EyeStrip) void {
-        self.free_fn(self.ptr);
+        self.alloc.free(self.pix);
         self.* = undefined;
     }
 };
 
-/// 从 `servant_eye_strip_68x28.bin` 读取并经 `automation_stb.dll` 解码 68x28 RGBA 眼带图。
+/// 从 `servant_eye_strip_68x28.bin` 读取无损 raw RGB 眼带图并展开为 68x28 RGBA（零解码开销）。
 pub fn loadEyeStrip(alloc: std.mem.Allocator, io: std.Io, templates_dir: []const u8, stem: []const u8) ?EyeStrip {
-    const api = stb.get(alloc) orelse return null;
     const asset = asset_pack.lookupOwned(alloc, io, templates_dir, .servant_eye_strips, stem) orelse return null;
     defer alloc.free(asset.bytes);
-    if (asset.bytes.len == 0 or asset.bytes.len > std.math.maxInt(c_int)) return null;
-    var w: c_int = 0;
-    var h: c_int = 0;
-    var ch: c_int = 0;
-    const ptr = api.load_from_memory(asset.bytes.ptr, @intCast(asset.bytes.len), &w, &h, &ch, 4) orelse return null;
-    if (w != eye_strip_w or h != eye_strip_h) {
-        api.image_free(ptr);
-        return null;
+    if (asset.mime_id != .raw_rgb or asset.bytes.len != eye_strip_rgb_bytes) return null;
+    const rgba = alloc.alloc(u8, eye_strip_rgba_bytes) catch return null;
+    var i: usize = 0;
+    while (i < eye_strip_w * eye_strip_h) : (i += 1) {
+        const s = i * 3;
+        const d = i * 4;
+        rgba[d] = asset.bytes[s];
+        rgba[d + 1] = asset.bytes[s + 1];
+        rgba[d + 2] = asset.bytes[s + 2];
+        rgba[d + 3] = 255;
     }
     return .{
-        .ptr = ptr,
-        .free_fn = api.image_free,
+        .alloc = alloc,
+        .pix = rgba,
         .img = .{
-            .width = @intCast(w),
-            .height = @intCast(h),
-            .pix = ptr[0 .. eye_strip_w * eye_strip_h * 4],
+            .width = eye_strip_w,
+            .height = eye_strip_h,
+            .pix = rgba,
         },
     };
 }
@@ -418,6 +420,9 @@ pub fn hasPack(io: std.Io, templates_dir: []const u8, id: PackId) bool {
 
 /// 去掉可能携带的 `.png` / `.jpg` 后缀（大小写不敏感），便于与 `.bin` 键表对齐。
 pub fn normalizeStem(stem: []const u8) []const u8 {
+    if (stem.len >= 5 and std.ascii.eqlIgnoreCase(stem[stem.len - 5 ..], ".webp")) {
+        return stem[0 .. stem.len - 5];
+    }
     if (stem.len >= 4) {
         const ext = stem[stem.len - 4 ..];
         if (std.ascii.eqlIgnoreCase(ext, ".png") or std.ascii.eqlIgnoreCase(ext, ".jpg")) {

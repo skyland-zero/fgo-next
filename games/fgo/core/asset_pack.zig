@@ -3,15 +3,19 @@
 //! 打包范围：
 //!   - `catalog_images.bin`（基础展示包）：
 //!       - `servant_card/<id>`   ：默认卡面（games/fgo/cards/*.jpg -> WebP 360x509, q65 m6）
-//!       - `servant/<id>`        ：第 1 灵基头像（servant_face_cn -> WebP 128x128, q80 m6，仅展示）
-//!       - `equip/<id>`          ：第 1 阶段礼装（equipfaces_cn -> JPEG 150x68, q85，展示 + 运行期 CE 模板）
-//!       - `face/<stem>`         ：全部灵基/灵衣头像模板（servant_face_cn -> JPEG 128x128, q85，运行期 SQDIFF）
+//!       - `equip/<id>`          ：第 1 阶段礼装（equipfaces_cn -> JPEG 150x68, q92 4:4:4，展示 + 运行期 CE 模板）
+//!       - `equip_list/<stem>`   ：礼装选择列表原图（EquipFaces/list -> PNG 147x56 原样无损，task_scan 特征/复核）
+//!       - `face/<stem>`         ：全部灵基/灵衣头像模板（servant_face_cn -> JPEG 128x128, q92 4:4:4，展示 + 运行期 SQDIFF；`servant/<id>` API 自动回查）
 //!       - `mystic_code/<stem>`  ：御主礼装图标（mystic_codes_cn -> PNG 原样无损）
+//!       - `map_atlas/<stem>`    ：章节地图底图（map/atlas/*.png -> JPEG 673x418, q92 4:4:4，nav_atlas 相机定位）
 //!     （运行期模板必须选 stb_image 可解码的 JPEG/PNG；不能存 WebP。）
 //!   - `servant_cards_extra.bin`（全灵基差分扩展包，去重去掉已含默认卡面）：
 //!       - `card/<stem>`         ：其余灵基/灵衣卡面（servant_card_cn/*.jpg -> WebP 360x509, q65 m6）
 //!   - `servant_eye_strip_68x28.bin`（从者眼带填充裁剪包）：
-//!       - `<stem>`              ：68x28（1px padding）4:4:4 JPEG q98（供现算 r0/r1/r2/coarse）
+//!       - `<stem>`              ：68x28（1px padding）raw RGB（5712B/张，无损零解码，供现算 r0/r1/r2/coarse）
+//!   - `equip_cards_{5,4,3}.bin`（按星级拆分的礼装卡面可选扩展包，不含 1/2 星）：
+//!       - `equip_card/<id>`     ：礼装完整卡面（equip_card_cn/<r>/*.webp -> WebP 360x509, q65 m6）
+//!       - `__meta__`            ：包内礼装中文名/图鉴号/分类 JSON（供卡面欣赏离线合并展示）
 //!
 //! v2 内存与并发设计：
 //!   - 仅常驻 32B 头 + 排序索引表（合计约 130KB），不整包读入堆内存；
@@ -31,12 +35,16 @@ pub const MimeId = enum(u8) {
     webp = 1,
     png = 2,
     jpeg = 3,
+    raw_rgb = 4,
+    json = 5,
 
     pub fn contentType(self: MimeId) []const u8 {
         return switch (self) {
             .webp => "image/webp",
             .png => "image/png",
             .jpeg => "image/jpeg",
+            .raw_rgb => "application/octet-stream",
+            .json => "application/json",
         };
     }
 };
@@ -45,15 +53,21 @@ pub const PackId = enum(u8) {
     catalog_images = 0,
     servant_cards_extra = 1,
     servant_eye_strips = 2,
+    equip_cards_5 = 3,
+    equip_cards_4 = 4,
+    equip_cards_3 = 5,
 };
 
-pub const pack_count: usize = 3;
+pub const pack_count: usize = 6;
 
 pub fn packFilename(id: PackId) []const u8 {
     return switch (id) {
         .catalog_images => "catalog_images.bin",
         .servant_cards_extra => "servant_cards_extra.bin",
         .servant_eye_strips => "servant_eye_strip_68x28.bin",
+        .equip_cards_5 => "equip_cards_5.bin",
+        .equip_cards_4 => "equip_cards_4.bin",
+        .equip_cards_3 => "equip_cards_3.bin",
     };
 }
 
@@ -160,6 +174,8 @@ pub const LoadedIndex = struct {
                 1 => .webp,
                 2 => .png,
                 3 => .jpeg,
+                4 => .raw_rgb,
+                5 => .json,
                 else => return error.InvalidAssetPackMime,
             };
             pos += 2; // mime_id + pad
@@ -242,6 +258,7 @@ fn readRangeChecked(
 pub const OwnedAsset = struct {
     bytes: []u8,
     mime: []const u8,
+    mime_id: MimeId,
 };
 
 // ---------------------------------------------------------------------------
@@ -320,6 +337,43 @@ fn loadIndexLocked(io: std.Io, templates_dir: []const u8, id: PackId) ?*const Lo
     return null;
 }
 
+pub const PackInfo = struct {
+    file_size: u64,
+    entry_count: usize,
+    has_meta: bool,
+    source_is_override: bool,
+    payload_hash: u64,
+};
+
+/// 查询某索引包的本地加载状态（懒加载索引，不做载荷读盘）。
+pub fn packInfo(io: std.Io, templates_dir: []const u8, id: PackId) ?PackInfo {
+    if (templates_dir.len == 0) return null;
+    g_mutex.lockUncancelable(io);
+    defer g_mutex.unlock(io);
+    const p = loadIndexLocked(io, templates_dir, id) orelse return null;
+    return .{
+        .file_size = p.file_size,
+        .entry_count = p.entries.len,
+        .has_meta = p.findIndex("__meta__") != null,
+        .source_is_override = p.source_is_override,
+        .payload_hash = p.payload_hash,
+    };
+}
+
+/// 仅查进程内排序索引表判断键是否存在（懒加载索引，不做单条载荷读盘）。
+pub fn hasKey(
+    io: std.Io,
+    templates_dir: []const u8,
+    id: PackId,
+    key: []const u8,
+) bool {
+    if (key.len == 0 or templates_dir.len == 0) return false;
+    g_mutex.lockUncancelable(io);
+    defer g_mutex.unlock(io);
+    const p = loadIndexLocked(io, templates_dir, id) orelse return false;
+    return p.findIndex(key) != null;
+}
+
 /// 按键名查询并按需从磁盘读取单条编码字节（锁外读盘，无长句柄占用）。
 /// 遇到文件被热替换（AssetPackModified）时自动失效该槽并重试一次。
 pub fn lookupOwned(
@@ -341,6 +395,7 @@ pub fn lookupOwned(
         var expected_mtime: i96 = 0;
         var abs_off: u64 = 0;
         var item_len: usize = 0;
+        var mime_id: MimeId = .webp;
         var mime: []const u8 = "";
 
         {
@@ -360,6 +415,7 @@ pub fn lookupOwned(
             expected_mtime = p.mtime_ns;
             abs_off = @as(u64, p.data_offset) + @as(u64, e.offset);
             item_len = e.len;
+            mime_id = e.mime;
             mime = e.mime.contentType();
         }
 
@@ -381,6 +437,7 @@ pub fn lookupOwned(
         return .{
             .bytes = bytes,
             .mime = mime,
+            .mime_id = mime_id,
         };
     }
     return null;

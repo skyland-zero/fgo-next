@@ -8,13 +8,17 @@
   [string[]]$Previous = @(),
   [string]$UiPackageDir = '',
   [string]$SevenZip = 'C:\Program Files\7-Zip\7z.exe',
-  [switch]$SkipBuild
+  [switch]$SkipBuild,
+  [switch]$SkipCePacks
 )
 
 # NEO · FGO 发布打包脚本
 #   pwsh -NoProfile -File dev/package_release.ps1 -Version 0.2.0 -Build 2 -Notes "更新说明"
 # 产物写入 release/v<Version>/：
-#   latest.json / latest.json.sig / pkg-<Ver>-full.nfpkg / NEO-FGO-Setup-<Ver>.exe
+#   latest.json / latest.json.sig
+#   完整安装包（不含礼装卡面）：pkg-<Ver>-full.nfpkg / NEO-FGO-Setup-<Ver>.exe
+#   完整安装包（带礼装卡面）：  pkg-<Ver>-full-with-ce.nfpkg / NEO-FGO-Setup-<Ver>-with-ce.exe
+#   礼装卡面可选扩展包：        equip_cards_{5,4,3}.bin（同时写入 latest.json 的 asset_packs，供应用内按星级下载）
 #   可选增量包 pkg-<Ver>-delta-<PrevVer>.nfpkg（-Previous "0.1.0=release/v0.1.0/pkg-...-full.nfpkg"）
 #   另生成 files-<Ver>.json 与 report-<Ver>.json（体积/清单报告）
 
@@ -66,9 +70,9 @@ $work = Join-Path $env:TEMP ("neo-fgo-release-" + [guid]::NewGuid().ToString('N'
 New-Item -ItemType Directory -Force -Path $work | Out-Null
 try {
   if (-not $SkipBuild) {
-    Write-Host "[release] building ReleaseFast artifacts..."
+    Write-Host "[release] building ReleaseFast (stripped) artifacts..."
     $zigOut = Join-Path $work 'zigout'
-    & zig build --prefix $zigOut -Doptimize=ReleaseFast install release-tool updater-tool installer-tool launcher-tool
+    & zig build --prefix $zigOut -Doptimize=ReleaseFast -Dstrip=true install release-tool updater-tool installer-tool launcher-tool
     if ($LASTEXITCODE -ne 0) { throw 'zig build failed' }
     $binDir = Join-Path $zigOut 'bin'
   } else {
@@ -78,7 +82,7 @@ try {
   $stub = Join-Path $binDir 'automation-installer.exe'
 
   $requiredBins = @(
-    'automation-server.exe', 'automation-mcp.exe', 'automation-updater.exe',
+    'automation-server.exe', 'automation-updater.exe',
     'automation-installer.exe', 'automation-release-tool.exe', 'automation-launcher.exe',
     'automation_stb.dll', 'flow_quickjs.dll', 'automation_opencv_shim.dll'
   )
@@ -123,7 +127,7 @@ try {
     }
   }
 
-  foreach ($name in @('automation-server.exe', 'automation-mcp.exe', 'automation-updater.exe',
+  foreach ($name in @('automation-server.exe', 'automation-updater.exe',
                       'automation_stb.dll', 'flow_quickjs.dll', 'automation_opencv_shim.dll')) {
     Copy-Item -Force (Join-Path $binDir $name) (Join-Path $stage 'bin' $name)
   }
@@ -148,7 +152,7 @@ NEO · FGO v$Version (Windows x64)
 - NEO · FGO.exe          启动器（拉起 bin/automation-server.exe 与界面）
 - NEO · FGO UI.exe       NSH 界面
 - nsh/                   界面运行时 bundle 与资源
-- bin/                   后端服务、更新助手、MCP 与 DLL
+- bin/                   后端服务、更新助手与运行期 DLL
 - assets/ocr/            PP-OCRv4 模型与 ONNX Runtime
 - games/fgo/             游戏包（模板/卡图/数据/流程/策略/特征）
 
@@ -171,7 +175,7 @@ NEO · FGO v$Version (Windows x64)
   }
   Invoke-Robocopy (Join-Path $gameSrc 'flows') (Join-Path $gameDst 'flows') @('/XF', '*.ts', '*.tsx')
   Invoke-Robocopy (Join-Path $gameSrc 'strategies\dist') (Join-Path $gameDst 'strategies\dist')
-  Invoke-Robocopy (Join-Path $gameSrc 'features') (Join-Path $gameDst 'features') @('/XF', '.cache.tsv', '.asset_cache.tsv', '.gitignore', '*.tmp')
+  Invoke-Robocopy (Join-Path $gameSrc 'features') (Join-Path $gameDst 'features') @('/XF', '.cache.tsv', '.asset_cache.tsv', '.equip_cards_cache.tsv', 'equip_cards_5.bin', 'equip_cards_4.bin', 'equip_cards_3.bin', 'equip_cards_manifest.json', '.gitignore', '*.tmp')
 
   # 运行期模板白名单：只打包实际运行所需静态模板原图；
   # 已被 features/*.bin 或 catalog_images.bin 覆盖的源目录不进入安装包。
@@ -190,17 +194,23 @@ NEO · FGO v$Version (Windows x64)
   foreach ($d in $tplAllowedDirs) {
     $srcDir = Join-Path $tplSrc $d
     if (-not (Test-Path $srcDir)) { throw "missing runtime template dir: games/fgo/templates/$d" }
-    Invoke-Robocopy $srcDir (Join-Path $tplDst $d)
+    if ($d -eq 'map') {
+      # map/atlas/*.png 已迁入 catalog_images.bin（map_atlas/<stem>，JPEG q92 4:4:4）。
+      Invoke-Robocopy $srcDir (Join-Path $tplDst $d) @('/XD', 'atlas')
+    } else {
+      Invoke-Robocopy $srcDir (Join-Path $tplDst $d)
+    }
   }
-  # EquipFaces 只保留列表页原图与类别筛选项；team 源图无引用不打包。
+  # EquipFaces 只保留类别筛选项；list 原图已无损打包进 catalog_images.bin（equip_list/<stem>），team 源图无引用。
   $equipFacesSrc = Join-Path $tplSrc 'EquipFaces'
-  Invoke-Robocopy (Join-Path $equipFacesSrc 'list') (Join-Path $tplDst 'EquipFaces\list')
   Invoke-Robocopy (Join-Path $equipFacesSrc '礼装类别筛选项') (Join-Path $tplDst 'EquipFaces\礼装类别筛选项')
 
   $forbiddenShippedPaths = @(
     'cards',
+    'templates/EquipFaces/list',
     'templates/EquipFaces/team',
     'templates/equipfaces_cn',
+    'templates/map/atlas',
     'templates/NarrowFigures',
     'templates/servant_card_cn',
     'templates/servant_command_cn',
@@ -261,6 +271,69 @@ NEO · FGO v$Version (Windows x64)
   $setupPath = Join-Path $verOut $setupName
   & $tool make-installer $stub $pkgPath $setupPath
   if ($LASTEXITCODE -ne 0) { throw 'release_tool make-installer failed' }
+
+  # 4b. 可选礼装卡面扩展包（5★/4★/3★）+ 带礼装卡面完整安装包
+  $cePacksManifest = New-Object System.Collections.Generic.List[object]
+  $fullCeInfo = $null
+  $setupCeInfo = $null
+  $ceSpecList = @(
+    @{ id = 'equip_cards_5'; file = 'equip_cards_5.bin' },
+    @{ id = 'equip_cards_4'; file = 'equip_cards_4.bin' },
+    @{ id = 'equip_cards_3'; file = 'equip_cards_3.bin' }
+  )
+  $ceCounts = @{}
+  $ceMetaPath = Join-Path $gameSrc 'features\equip_cards_manifest.json'
+  if (Test-Path $ceMetaPath) {
+    $ceMeta = Get-Content $ceMetaPath -Raw | ConvertFrom-Json
+    foreach ($p in $ceMeta.packs) {
+      # 排除 __meta__ 索引条数
+      $ceCounts[[string]$p.id] = [Math]::Max(0, [int]$p.count - 1)
+    }
+  }
+  $ceReady = $true
+  foreach ($spec in $ceSpecList) {
+    if (-not (Test-Path (Join-Path $gameSrc ('features\' + $spec.file)))) {
+      $ceReady = $false
+      break
+    }
+  }
+  if (-not $SkipCePacks -and -not $ceReady) {
+    throw "missing equip card expansion packs in games/fgo/features/ (equip_cards_{5,4,3}.bin). Run fetch_equip_cards.mjs + automation-build-asset-packs --equip-cards-only, or pass -SkipCePacks."
+  }
+  if (-not $SkipCePacks -and $ceReady) {
+    $stageCe = Join-Path $work 'stage-with-ce'
+    Invoke-Robocopy $stage $stageCe
+    foreach ($spec in $ceSpecList) {
+      $srcBin = Join-Path $gameSrc ('features\' + $spec.file)
+      $dstBin = Join-Path $stageCe ('games\fgo\features\' + $spec.file)
+      Copy-Item -Force $srcBin $dstBin
+      $pubBin = Join-Path $verOut $spec.file
+      Copy-Item -Force $srcBin $pubBin
+      $cePacksManifest.Add([ordered]@{
+        id = $spec.id
+        file = $spec.file
+        url = $spec.file
+        size = (Get-Item $pubBin).Length
+        sha256 = (Get-Sha256Hex $pubBin)
+        count = if ($ceCounts.ContainsKey($spec.id)) { $ceCounts[$spec.id] } else { 0 }
+      })
+    }
+    $pkgCeName = "pkg-$Version-full-with-ce.nfpkg"
+    $pkgCePath = Join-Path $verOut $pkgCeName
+    & $tool pack $stageCe $pkgCePath --sevenzip $SevenZip
+    if ($LASTEXITCODE -ne 0) { throw 'release_tool pack (full-with-ce) failed' }
+    $fullCeSize = (Get-Item $pkgCePath).Length
+    $fullCeHash = Get-Sha256Hex $pkgCePath
+    $fullCeInfo = [ordered]@{ file = $pkgCeName; size = $fullCeSize; sha256 = $fullCeHash }
+
+    $setupCeName = "NEO-FGO-Setup-$Version-with-ce.exe"
+    $setupCePath = Join-Path $verOut $setupCeName
+    & $tool make-installer $stub $pkgCePath $setupCePath
+    if ($LASTEXITCODE -ne 0) { throw 'release_tool make-installer (with-ce) failed' }
+    $setupCeSize = (Get-Item $setupCePath).Length
+    $setupCeInfo = [ordered]@{ file = $setupCeName; size = $setupCeSize; sha256 = (Get-Sha256Hex $setupCePath) }
+    Remove-Item -Recurse -Force $stageCe -ErrorAction SilentlyContinue
+  }
 
   # 5. Deltas from previous full packages
   $deltasManifest = [ordered]@{}
@@ -325,6 +398,7 @@ NEO · FGO v$Version (Windows x64)
     full = [ordered]@{ url = $pkgName; size = $fullSize; sha256 = $fullHash }
   }
   if ($deltasManifest.Count -gt 0) { $manifest['deltas'] = $deltasManifest }
+  if ($cePacksManifest.Count -gt 0) { $manifest['asset_packs'] = $cePacksManifest }
   $manifestPath = Join-Path $verOut 'latest.json'
   Write-Utf8 $manifestPath (($manifest | ConvertTo-Json -Depth 8 -Compress) + "`n")
   $sigPath = Join-Path $verOut 'latest.json.sig'
@@ -342,6 +416,9 @@ NEO · FGO v$Version (Windows x64)
     features_bytes = $featuresBytes
     full = [ordered]@{ file = $pkgName; size = $fullSize; sha256 = $fullHash }
     installer = [ordered]@{ file = $setupName; size = $setupSize; sha256 = (Get-Sha256Hex $setupPath) }
+    full_with_ce = $fullCeInfo
+    installer_with_ce = $setupCeInfo
+    asset_packs = $cePacksManifest
     deltas = $deltaReports
   }
   Write-Utf8 (Join-Path $verOut "report-$Version.json") (($report | ConvertTo-Json -Depth 8) + "`n")
@@ -351,6 +428,13 @@ NEO · FGO v$Version (Windows x64)
   Write-Host ("  latest.json + latest.json.sig")
   Write-Host ("  {0}  {1:N1} MB" -f $pkgName, ($fullSize / 1MB))
   Write-Host ("  {0}  {1:N1} MB" -f $setupName, ($setupSize / 1MB))
+  if ($setupCeInfo) {
+    Write-Host ("  {0}  {1:N1} MB" -f $fullCeInfo.file, ($fullCeInfo.size / 1MB))
+    Write-Host ("  {0}  {1:N1} MB" -f $setupCeInfo.file, ($setupCeInfo.size / 1MB))
+    foreach ($cp in $cePacksManifest) {
+      Write-Host ("  {0}  {1:N1} MB ({2} cards)" -f $cp.file, ($cp.size / 1MB), $cp.count)
+    }
+  }
   foreach ($d in $deltaReports) {
     Write-Host ("  {0}  {1:N1} MB (from {2})" -f $d.file, ($d.size / 1MB), $d.from)
   }

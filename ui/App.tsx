@@ -5,6 +5,7 @@ import { FormationPage } from "./src/components/FormationPage";
 import { HomeOverview } from "./src/components/HomeOverview";
 import { MonitorPane } from "./src/components/MonitorPane";
 import { PerfPage } from "./src/components/PerfPage";
+import { ServantGalleryPage } from "./src/components/ServantGalleryPage";
 import { SettingsPage } from "./src/components/SettingsPage";
 import { TaskSidebar } from "./src/components/TaskSidebar";
 import { TaskHeader, TaskWorkbench } from "./src/components/TaskWorkbench";
@@ -263,6 +264,9 @@ function WorkbenchShell() {
                 when={activePage() === "formation"}
                 else={
                   <If
+                    when={activePage() === "gallery"}
+                    else={
+                  <If
                     when={activePage() === "perf"}
                     else={
                       <If
@@ -334,6 +338,10 @@ function WorkbenchShell() {
                     }
                   >
                     <PerfPage />
+                  </If>
+                    }
+                  >
+                    <ServantGalleryPage />
                   </If>
                 }
               >

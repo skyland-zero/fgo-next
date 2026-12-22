@@ -5,7 +5,7 @@
 //!   2. `equipfaces_cn_48x20.bin`       (AGFEAT01 v1, i8_scaled, 48x20x3)
 //!   3. `narrow_figures_48x20.bin`      (AGFEAT01 v1, i8_scaled, 48x20x3)
 //!   4. `servant_face_coarse.bin`       (AGFEAT01 v1, i8_scaled, 16x12x3，零解码粗筛)
-//!   5. `servant_eye_strip_68x28.bin`   (AGPAK01  v2, 68x28 4:4:4 JPEG q=98，替代 r0+r1+r2 三份重复包)
+//!   5. `servant_eye_strip_68x28.bin`   (AGPAK01  v2, 68x28 raw RGB 5712B/张，无损零解码，替代 r0+r1+r2 三份重复包)
 //!   6. `servant_scan_fine.bin`         (AGFEAT01 v1, i8_scaled, 48x38x3；1953 x {r0,r1})
 //!   7. `servant_scan_coarse.bin`       (AGFEAT01 v1, i8_scaled, 12x12 灰度；1953 x {r0,r1})
 //!
@@ -17,7 +17,7 @@
 //!
 //! 实测精度（7,817 张源图全量，含 3,906 条扫描细特征与 3,906 条扫描粗特征）：
 //!   - 三个 48x20 包与 coarse：max cosine err <= 0.00031（误差超 0.002 自动切 f16）；
-//!   - servant_eye_strip_68x28.bin (q=98)：1,953 张全量 r0/r1/r2/coarse 均 0 张超 0.002；
+//!   - servant_eye_strip_68x28.bin (raw_rgb)：1,953 张全量无损零编码误差（XZ 后与 q98 仅差约 0.17 MB）；
 //!   - servant_scan_fine/coarse.bin：max cosine err <= 0.00019（i8_scaled，0 张超 0.002）。
 //!
 //! 用法：
@@ -35,7 +35,6 @@ const ef = neo_fgo_game.core.equip_face;
 const vision = neo_fgo.vision;
 const opencv_shim = neo_fgo.opencv_shim;
 
-const WriteCb = *const fn (?*anyopaque, ?*anyopaque, c_int) callconv(.c) void;
 extern "c" fn stbi_load_from_memory(
     buffer: [*]const u8,
     len: c_int,
@@ -45,37 +44,10 @@ extern "c" fn stbi_load_from_memory(
     desired_channels: c_int,
 ) ?[*]u8;
 extern "c" fn stbi_image_free(retval_from_stbi_load: ?*anyopaque) void;
-extern "c" fn stbi_write_jpg_to_func(
-    cb: WriteCb,
-    ctx: ?*anyopaque,
-    w: c_int,
-    h: c_int,
-    comp: c_int,
-    data: [*]const u8,
-    quality: c_int,
-) c_int;
-
-const Sink = struct {
-    alloc: std.mem.Allocator,
-    buf: std.ArrayList(u8) = .empty,
-    failed: bool = false,
-
-    fn deinit(self: *Sink) void {
-        self.buf.deinit(self.alloc);
-    }
-
-    fn cb(ctx: ?*anyopaque, data: ?*anyopaque, size: c_int) callconv(.c) void {
-        const self: *Sink = @ptrCast(@alignCast(ctx orelse return));
-        if (size <= 0) return;
-        const p: [*]const u8 = @ptrCast(data orelse return);
-        self.buf.appendSlice(self.alloc, p[0..@intCast(size)]) catch {
-            self.failed = true;
-        };
-    }
-};
 
 const max_cosine_err_i8: f64 = 0.002;
-const eye_strip_jpeg_q: c_int = 98;
+/// 写入 .cache.tsv `#q` 行以区分旧 JPEG q=98 包与当前 raw_rgb 包，触发增量自动重建。
+const eye_strip_cache_tag: i32 = 0;
 const max_png_bytes: usize = 32 * 1024 * 1024;
 
 const SourceFile = struct {
@@ -416,7 +388,9 @@ fn canReuseStripWhole(
 ) bool {
     if (existing.entries.len != files.len) return false;
     for (files, 0..) |f, i| {
-        if (!std.mem.eql(u8, existing.entries[i].key, f.stem)) return false;
+        const e = existing.entries[i];
+        if (!std.mem.eql(u8, e.key, f.stem)) return false;
+        if (e.mime != .raw_rgb or e.len != fp.eye_strip_rgb_bytes) return false;
         const cm = cache.getEntry(pack_file, f.stem) orelse return false;
         if (cm.size != f.size or cm.mtime_ns != f.mtime_ns) return false;
     }
@@ -673,7 +647,7 @@ fn buildServantPacks(
     var existing_strip: ?ap.LoadedIndex = if (force_full) null else (ap.LoadedIndex.openFile(alloc, io, strip_path, false) catch null);
     defer if (existing_strip) |*es| es.deinit(alloc);
 
-    const strip_q_ok = if (cache.getQuality(strip_file)) |q| q == eye_strip_jpeg_q else false;
+    const strip_q_ok = if (cache.getQuality(strip_file)) |q| q == eye_strip_cache_tag else false;
     const coarse_skip = !force_full and existing_coarse.pack != null and canReuseFeatWhole(files, &existing_coarse.pack.?, cache, coarse_file);
     const strip_skip = !force_full and strip_q_ok and existing_strip != null and canReuseStripWhole(files, &existing_strip.?, cache, strip_file);
 
@@ -700,22 +674,21 @@ fn buildServantPacks(
     }
     if (strip_skip) {
         const es = &existing_strip.?;
-        const ev = cache.getErr(strip_file);
         const strip_keys = try alloc.alloc([]const u8, es.entries.len);
         defer alloc.free(strip_keys);
         for (es.entries, 0..) |e, ei| strip_keys[ei] = e.key;
-        try appendCacheEntries(alloc, cache_out, strip_file, files, strip_keys, ev, eye_strip_jpeg_q);
+        try appendCacheEntries(alloc, cache_out, strip_file, files, strip_keys, 0, eye_strip_cache_tag);
         stats[1] = .{
             .file = strip_file,
             .format = "AGPAK01",
             .source_dir = sub_dir,
-            .dtype = "jpeg_q98_444",
-            .dim = fp.eye_strip_w * fp.eye_strip_h * 3,
+            .dtype = "raw_rgb",
+            .dim = fp.eye_strip_rgb_bytes,
             .count = es.entries.len,
             .source_bytes = src_bytes,
             .bin_bytes = es.file_size,
             .payload_hash = es.payload_hash,
-            .max_cosine_err = ev,
+            .max_cosine_err = 0,
             .skipped = true,
             .decoded_count = 0,
             .reused_count = es.entries.len,
@@ -739,7 +712,7 @@ fn buildServantPacks(
     const c_allow_reuse = !force_full and need_coarse and existing_coarse.pack != null and existing_coarse.pack.?.dtype == c_dtype;
     if (c_allow_reuse) c_max_err = cache.getErr(coarse_file);
 
-    // 2. strip pack (68x28 JPEG q98 4:4:4)
+    // 2. strip pack (68x28 raw RGB lossless)
     var s_keys: std.ArrayList([]const u8) = .empty;
     defer s_keys.deinit(alloc);
     var s_blobs: std.ArrayList([]u8) = .empty;
@@ -747,20 +720,14 @@ fn buildServantPacks(
         for (s_blobs.items) |b| alloc.free(b);
         s_blobs.deinit(alloc);
     }
-    var s_max_err: f64 = 0;
     var s_dec: usize = 0;
     var s_reuse: usize = 0;
     const s_allow_reuse = !force_full and need_strip and strip_q_ok and existing_strip != null;
-    if (s_allow_reuse) s_max_err = cache.getErr(strip_file);
 
     var c_feat: [se.coarse_len]f32 = undefined;
     var c_recon: [se.coarse_len]f32 = undefined;
     var c_tmp: [4 + se.coarse_len]u8 = undefined;
-    var strip_rgb: [fp.eye_strip_w * fp.eye_strip_h * 3]u8 = undefined;
-    var ref_r: [sf.color_feature_len]f32 = undefined;
-    var rec_r: [sf.color_feature_len]f32 = undefined;
-    var sink = Sink{ .alloc = alloc };
-    defer sink.deinit();
+    var strip_rgb: [fp.eye_strip_rgb_bytes]u8 = undefined;
 
     for (files) |f| {
         var did_coarse = !need_coarse;
@@ -783,12 +750,15 @@ fn buildServantPacks(
             if (cache.getEntry(strip_file, f.stem)) |cm| {
                 if (cm.size == f.size and cm.mtime_ns == f.mtime_ns) {
                     if (existing_strip.?.findIndex(f.stem)) |ei| {
-                        const bytes = existing_strip.?.readEntryOwned(alloc, io, ei) catch null;
-                        if (bytes) |b| {
-                            try s_blobs.append(alloc, b);
-                            try s_keys.append(alloc, f.stem);
-                            s_reuse += 1;
-                            did_strip = true;
+                        const e = existing_strip.?.entries[ei];
+                        if (e.mime == .raw_rgb and e.len == fp.eye_strip_rgb_bytes) {
+                            const bytes = existing_strip.?.readEntryOwned(alloc, io, ei) catch null;
+                            if (bytes) |b| {
+                                try s_blobs.append(alloc, b);
+                                try s_keys.append(alloc, f.stem);
+                                s_reuse += 1;
+                                did_strip = true;
+                            }
                         }
                     }
                 }
@@ -826,53 +796,7 @@ fn buildServantPacks(
             const sw_f = @as(f64, @floatFromInt(fp.eye_strip_w)) / 128.0 * iw;
             const sh_f = @as(f64, @floatFromInt(fp.eye_strip_h)) / 128.0 * ih;
             bilinearRgbU8(fp.eye_strip_w, fp.eye_strip_h, &dec.img, sx0, sy0, sw_f, sh_f, &strip_rgb);
-
-            sink.buf.clearRetainingCapacity();
-            sink.failed = false;
-            const ok_enc = stbi_write_jpg_to_func(Sink.cb, &sink, fp.eye_strip_w, fp.eye_strip_h, 3, &strip_rgb, eye_strip_jpeg_q);
-            if (ok_enc == 0 or sink.failed or sink.buf.items.len == 0) continue;
-
-            // 校验 r0/r1/r2 余弦误差
-            var dw: c_int = 0;
-            var dh: c_int = 0;
-            var dch: c_int = 0;
-            if (stbi_load_from_memory(sink.buf.items.ptr, @intCast(sink.buf.items.len), &dw, &dh, &dch, 4)) |dp| {
-                defer stbi_image_free(dp);
-                if (dw == fp.eye_strip_w and dh == fp.eye_strip_h) {
-                    const simg = vision.RgbaImage{
-                        .width = fp.eye_strip_w,
-                        .height = fp.eye_strip_h,
-                        .pix = dp[0 .. fp.eye_strip_w * fp.eye_strip_h * 4],
-                    };
-                    for (se.fine_regions) |rel| {
-                        const ok_ref = sf.fillNormalizedRgbFeatureRect(
-                            sf.color_feature_w,
-                            sf.color_feature_h,
-                            &dec.img,
-                            iw * @as(f64, rel.x0),
-                            ih * @as(f64, rel.y0),
-                            iw * (@as(f64, rel.x1) - @as(f64, rel.x0)),
-                            ih * (@as(f64, rel.y1) - @as(f64, rel.y0)),
-                            &ref_r,
-                        );
-                        const ok_rec = sf.fillNormalizedRgbFeatureRect(
-                            sf.color_feature_w,
-                            sf.color_feature_h,
-                            &simg,
-                            @as(f64, rel.x0) * 128.0 - fp.eye_strip_pad_x0,
-                            @as(f64, rel.y0) * 128.0 - fp.eye_strip_pad_y0,
-                            (@as(f64, rel.x1) - @as(f64, rel.x0)) * 128.0,
-                            (@as(f64, rel.y1) - @as(f64, rel.y0)) * 128.0,
-                            &rec_r,
-                        );
-                        if (ok_ref and ok_rec) {
-                            const e = cosineErrVsF32(&ref_r, &rec_r);
-                            if (e > s_max_err) s_max_err = e;
-                        }
-                    }
-                }
-            }
-            const blob = try alloc.dupe(u8, sink.buf.items);
+            const blob = try alloc.dupe(u8, &strip_rgb);
             try s_blobs.append(alloc, blob);
             try s_keys.append(alloc, f.stem);
             s_dec += 1;
@@ -906,10 +830,6 @@ fn buildServantPacks(
     }
 
     if (need_strip) {
-        if (s_max_err > max_cosine_err_i8) {
-            std.debug.print("[pack] ERROR: {s} max_err={d:.6} > {d:.6}\n", .{ strip_file, s_max_err, max_cosine_err_i8 });
-            return error.EyeStripErrorExceeded;
-        }
         var index_len: usize = 0;
         var data_len: usize = 0;
         for (s_keys.items, s_blobs.items) |k, b| {
@@ -927,7 +847,7 @@ fn buildServantPacks(
             idx_pos += 2;
             @memcpy(out_buf[idx_pos .. idx_pos + k.len], k);
             idx_pos += k.len;
-            out_buf[idx_pos] = @intFromEnum(ap.MimeId.jpeg);
+            out_buf[idx_pos] = @intFromEnum(ap.MimeId.raw_rgb);
             out_buf[idx_pos + 1] = 0;
             idx_pos += 2;
             std.mem.writeInt(u32, out_buf[idx_pos..][0..4], @intCast(data_rel), .little);
@@ -944,18 +864,18 @@ fn buildServantPacks(
         @memcpy(out_buf[0..ap.header_size], &hdr);
 
         try writeFileAtomic(alloc, io, strip_path, out_buf);
-        try appendCacheEntries(alloc, cache_out, strip_file, files, s_keys.items, s_max_err, eye_strip_jpeg_q);
+        try appendCacheEntries(alloc, cache_out, strip_file, files, s_keys.items, 0, eye_strip_cache_tag);
         stats[1] = .{
             .file = strip_file,
             .format = "AGPAK01",
             .source_dir = sub_dir,
-            .dtype = "jpeg_q98_444",
-            .dim = fp.eye_strip_w * fp.eye_strip_h * 3,
+            .dtype = "raw_rgb",
+            .dim = fp.eye_strip_rgb_bytes,
             .count = s_keys.items.len,
             .source_bytes = src_bytes,
             .bin_bytes = total,
             .payload_hash = pay_hash,
-            .max_cosine_err = s_max_err,
+            .max_cosine_err = 0,
             .skipped = false,
             .decoded_count = s_dec,
             .reused_count = s_reuse,

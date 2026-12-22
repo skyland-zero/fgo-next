@@ -4,7 +4,13 @@ import { Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { catalogImageUrl } from "../api";
 import type { EquipCatalogItem, FormationSlot, ServantCatalogItem } from "../types";
-import { POSITION_LABELS, starText } from "./formationShared";
+import {
+  POSITION_LABELS,
+  nextServantCardStage,
+  resolveServantCardStage,
+  servantCardStageLabel,
+  starText,
+} from "./formationShared";
 import { SafeImage } from "./ui";
 
 export function SlotCard(props: {
@@ -16,6 +22,8 @@ export function SlotCard(props: {
   baseUrl: () => string;
   servantOf: (id: string) => ServantCatalogItem | undefined;
   equipOf: (id: string) => EquipCatalogItem | undefined;
+  cardStage?: () => string;
+  onCycleCardStage?: (nextStem: string) => void;
   inventoryReady?: () => boolean;
   compact?: () => boolean;
   ultraCompact?: () => boolean;
@@ -34,6 +42,23 @@ export function SlotCard(props: {
   const equipName = () => equip()?.name ?? equipId();
   const rarity = () => Number(servant()?.rarity ?? 0);
   const invReady = () => Boolean(props.inventoryReady?.());
+  const cardList = () => servant()?.cards ?? [];
+  const activeStage = () =>
+    resolveServantCardStage(servantId(), cardList(), props.cardStage?.());
+  const hasMultiStage = () =>
+    Boolean(servantId()) && cardList().length > 1 && Boolean(props.onCycleCardStage);
+  const stageBadge = () => {
+    const id = servantId();
+    const list = cardList();
+    const curStem = activeStage() || `f_${id}0`;
+    return servantCardStageLabel(id, curStem, list, servant()?.costume_names);
+  };
+  const cycleStage = () => {
+    if (!props.onCycleCardStage || !servantId()) return;
+    props.onCycleCardStage(
+      nextServantCardStage(servantId(), cardList(), props.cardStage?.()),
+    );
+  };
   const servantMissing = () =>
     !support() && invReady() && Boolean(servantId()) && Boolean(servant()) && !servant()?.owned;
   const equipMissing = () =>
@@ -97,20 +122,20 @@ export function SlotCard(props: {
         </If>
       </View>
 
-      {/* 上半区：从者真比例卡面（360×509）+ 图外单行名称条（不遮挡画作） */}
-      <Button
-        testID={`formation-slot-${props.index + 1}-servant`}
-        accessibilityLabel={`${pos} ${support() ? (servantId() ? `助战 ${servantName()}` : "指定助战从者") : servantName() || "选择从者"}`}
-        tooltip={servantId() ? `${servantName()}${servant()?.class ? ` · ${servant()!.class}` : ""}` : undefined}
-        disabled={!props.canEdit()}
-        onPress={() => props.onPickServant()}
-        class={`w-full flex-col items-stretch overflow-hidden transition-colors duration-150 disabled:opacity-100 ${
-          support()
-            ? "bg-[#FFFBEB]/70 hover:bg-[#FEF3C7]/75 dark:bg-[#2C2415]/60 dark:hover:bg-[#3A2F1B]/70"
-            : "bg-black/[0.015] hover:bg-[#0067C0]/[0.04] dark:bg-white/[0.02] dark:hover:bg-white/[0.05]"
-        }`}
-      >
-        <View class="relative w-full overflow-hidden" style={{ aspectRatio: 360 / 509 }}>
+      {/* 上半区：从者真比例卡面（360×509）+ 角标阶段切换 + 图外单行名称条（不遮挡画作） */}
+      <View class="relative w-full overflow-hidden" style={{ aspectRatio: 360 / 509 }}>
+        <Button
+          testID={`formation-slot-${props.index + 1}-servant`}
+          accessibilityLabel={`${pos} ${support() ? (servantId() ? `助战 ${servantName()}` : "指定助战从者") : servantName() || "选择从者"}`}
+          tooltip={servantId() ? `${servantName()}${servant()?.class ? ` · ${servant()!.class}` : ""}` : undefined}
+          disabled={!props.canEdit()}
+          onPress={() => props.onPickServant()}
+          class={`w-full h-full overflow-hidden transition-colors duration-150 disabled:opacity-100 ${
+            support()
+              ? "bg-[#FFFBEB]/70 hover:bg-[#FEF3C7]/75 dark:bg-[#2C2415]/60 dark:hover:bg-[#3A2F1B]/70"
+              : "bg-black/[0.015] hover:bg-[#0067C0]/[0.04] dark:bg-white/[0.02] dark:hover:bg-white/[0.05]"
+          }`}
+        >
           <View class="absolute inset-0">
             <If when={support() && !servantId()}>
               <View class="w-full h-full items-center justify-center gap-1 px-1">
@@ -151,7 +176,12 @@ export function SlotCard(props: {
             <If when={Boolean(servantId())}>
               <View class="relative w-full h-full">
                 <SafeImage
-                  src={catalogImageUrl(props.baseUrl(), "servant_card", servantId())}
+                  src={catalogImageUrl(
+                    props.baseUrl(),
+                    "servant_card",
+                    servantId(),
+                    activeStage(),
+                  )}
                   fallbackSrc={
                     servant()?.image
                       ? catalogImageUrl(props.baseUrl(), "servant", servantId())
@@ -179,34 +209,51 @@ export function SlotCard(props: {
               </View>
             </If>
           </View>
-        </View>
+        </Button>
 
-        <View
+        <If when={hasMultiStage()}>
+          <Button
+            testID={`formation-slot-${props.index + 1}-stage-btn`}
+            accessibilityLabel={`切换 ${servantName()} 展示卡面`}
+            tooltip={`点击切换展示卡面（当前：${stageBadge().full}，仅影响界面显示）`}
+            onPress={cycleStage}
+            class="absolute right-1 bottom-1 h-[18px] px-1.5 rounded-full bg-black/55 hover:bg-black/75 active:scale-[0.96] border border-white/25 items-center justify-center transition-all duration-150"
+          >
+            <Text class="text-[10px] leading-[12px] font-medium text-white">
+              {stageBadge().short}
+            </Text>
+          </Button>
+        </If>
+      </View>
+
+      <Button
+        accessibilityLabel={`${pos} ${servantId() ? servantName() : "选择从者"}`}
+        disabled={!props.canEdit()}
+        onPress={() => props.onPickServant()}
+        class={`${
+          ultra() ? "px-1 py-0.5" : "px-1.5 py-1"
+        } w-full border-t border-black/[0.05] dark:border-white/[0.06] bg-white/85 hover:bg-[#F3F6FA] dark:bg-white/[0.04] dark:hover:bg-white/[0.07] flex-row items-center justify-between gap-1 transition-colors duration-150 disabled:opacity-100`}
+      >
+        <Text
           class={`${
-            ultra() ? "px-1 py-0.5" : "px-1.5 py-1"
-          } border-t border-black/[0.05] dark:border-white/[0.06] bg-white/85 dark:bg-white/[0.04] flex-row items-center justify-between gap-1`}
+            servantId()
+              ? "font-semibold text-foreground"
+              : "font-normal text-muted-foreground"
+          } ${
+            ultra() ? "text-[11px] leading-[15px]" : "text-[12px] leading-[16px]"
+          } flex-1 min-w-0 text-left`}
+          style={{ numberOfLines: 1 }}
         >
+          {servantId() ? servantName() : support() ? "自动匹配" : "未选择"}
+        </Text>
+        <If when={!compact() && Boolean(servantId()) && Boolean(servant()?.class)}>
           <Text
-            class={`${
-              servantId()
-                ? "font-semibold text-foreground"
-                : "font-normal text-muted-foreground"
-            } ${
-              ultra() ? "text-[11px] leading-[15px]" : "text-[12px] leading-[16px]"
-            } flex-1 min-w-0`}
+            class="text-[11px] leading-[14px] font-normal text-muted-foreground shrink-0"
             style={{ numberOfLines: 1 }}
           >
-            {servantId() ? servantName() : support() ? "自动匹配" : "未选择"}
+            {servant()!.class}
           </Text>
-          <If when={!compact() && Boolean(servantId()) && Boolean(servant()?.class)}>
-            <Text
-              class="text-[11px] leading-[14px] font-normal text-muted-foreground shrink-0"
-              style={{ numberOfLines: 1 }}
-            >
-              {servant()!.class}
-            </Text>
-          </If>
-        </View>
+        </If>
       </Button>
 
       {/* 下半区：概念礼装真比例横版卡面（150×68）+ 图外单行名称条 */}
@@ -304,63 +351,86 @@ export function SlotCard(props: {
         }`}
       >
         <View class="flex-1 min-w-0 flex-row items-stretch">
-          {/* 左：真比例从者卡面（点击选从者） */}
-          <Button
-            testID={`formation-slot-${props.index + 1}-servant`}
-            accessibilityLabel={`${pos} ${support() ? (servantId() ? `助战 ${servantName()}` : "指定助战从者") : servantName() || "选择从者"}`}
-            tooltip={servantId() ? `${servantName()}${servant()?.class ? ` · ${servant()!.class}` : ""}` : undefined}
-            disabled={!props.canEdit()}
-            onPress={() => props.onPickServant()}
-            class={`relative h-full shrink-0 overflow-hidden border-r border-black/[0.06] dark:border-white/[0.08] transition-colors duration-150 disabled:opacity-100 ${
-              support()
-                ? "bg-[#FFFBEB]/75 hover:bg-[#FEF3C7]/80 dark:bg-[#2C2415]/60"
-                : "bg-black/[0.02] hover:bg-[#0067C0]/[0.05] dark:bg-white/[0.02]"
-            }`}
+          {/* 左：真比例从者卡面（点击选从者，右下角标切换展示阶段） */}
+          <View
+            class="relative h-full shrink-0 overflow-hidden border-r border-black/[0.06] dark:border-white/[0.08]"
             style={{ aspectRatio: 360 / 509 }}
           >
-            <View class="absolute inset-0">
-              <If when={support() && !servantId()}>
-                <View class="w-full h-full items-center justify-center px-1">
-                  <Text class="text-[12px] leading-[16px] font-semibold text-[#B45309] dark:text-[#FCD34D]">
-                    + 助战
-                  </Text>
-                </View>
-              </If>
-              <If when={!support() && !servantId()}>
-                <View class="w-full h-full items-center justify-center px-1">
-                  <Text class="text-[11px] leading-[14px] text-muted-foreground">
-                    + 从者
-                  </Text>
-                </View>
-              </If>
-              <If when={Boolean(servantId())}>
-                <View class="relative w-full h-full">
-                  <SafeImage
-                    src={catalogImageUrl(props.baseUrl(), "servant_card", servantId())}
-                    fallbackSrc={
-                      servant()?.image
-                        ? catalogImageUrl(props.baseUrl(), "servant", servantId())
-                        : ""
-                    }
-                    label={servantName()}
-                    objectFit="cover"
-                    objectPosition="50% 50%"
-                    class="w-full h-full"
-                  />
-                  <If when={support()}>
-                    <View class="absolute left-1 top-1 px-1 py-0.5 rounded-[4px] bg-[#B45309]/85">
-                      <Text class="text-[9px] leading-[11px] text-white">助</Text>
-                    </View>
-                  </If>
-                  <If when={servantMissing()}>
-                    <View class="absolute right-1 top-1 px-1 py-0.5 rounded-[4px] bg-[#DC2626]/90">
-                      <Text class="text-[9px] leading-[11px] font-semibold text-white">缺</Text>
-                    </View>
-                  </If>
-                </View>
-              </If>
-            </View>
-          </Button>
+            <Button
+              testID={`formation-slot-${props.index + 1}-servant`}
+              accessibilityLabel={`${pos} ${support() ? (servantId() ? `助战 ${servantName()}` : "指定助战从者") : servantName() || "选择从者"}`}
+              tooltip={servantId() ? `${servantName()}${servant()?.class ? ` · ${servant()!.class}` : ""}` : undefined}
+              disabled={!props.canEdit()}
+              onPress={() => props.onPickServant()}
+              class={`w-full h-full overflow-hidden transition-colors duration-150 disabled:opacity-100 ${
+                support()
+                  ? "bg-[#FFFBEB]/75 hover:bg-[#FEF3C7]/80 dark:bg-[#2C2415]/60"
+                  : "bg-black/[0.02] hover:bg-[#0067C0]/[0.05] dark:bg-white/[0.02]"
+              }`}
+            >
+              <View class="absolute inset-0">
+                <If when={support() && !servantId()}>
+                  <View class="w-full h-full items-center justify-center px-1">
+                    <Text class="text-[12px] leading-[16px] font-semibold text-[#B45309] dark:text-[#FCD34D]">
+                      + 助战
+                    </Text>
+                  </View>
+                </If>
+                <If when={!support() && !servantId()}>
+                  <View class="w-full h-full items-center justify-center px-1">
+                    <Text class="text-[11px] leading-[14px] text-muted-foreground">
+                      + 从者
+                    </Text>
+                  </View>
+                </If>
+                <If when={Boolean(servantId())}>
+                  <View class="relative w-full h-full">
+                    <SafeImage
+                      src={catalogImageUrl(
+                        props.baseUrl(),
+                        "servant_card",
+                        servantId(),
+                        activeStage(),
+                      )}
+                      fallbackSrc={
+                        servant()?.image
+                          ? catalogImageUrl(props.baseUrl(), "servant", servantId())
+                          : ""
+                      }
+                      label={servantName()}
+                      objectFit="cover"
+                      objectPosition="50% 50%"
+                      class="w-full h-full"
+                    />
+                    <If when={support()}>
+                      <View class="absolute left-1 top-1 px-1 py-0.5 rounded-[4px] bg-[#B45309]/85">
+                        <Text class="text-[9px] leading-[11px] text-white">助</Text>
+                      </View>
+                    </If>
+                    <If when={servantMissing()}>
+                      <View class="absolute right-1 top-1 px-1 py-0.5 rounded-[4px] bg-[#DC2626]/90">
+                        <Text class="text-[9px] leading-[11px] font-semibold text-white">缺</Text>
+                      </View>
+                    </If>
+                  </View>
+                </If>
+              </View>
+            </Button>
+
+            <If when={hasMultiStage()}>
+              <Button
+                testID={`formation-slot-${props.index + 1}-stage-btn`}
+                accessibilityLabel={`切换 ${servantName()} 展示卡面`}
+                tooltip={`点击切换展示卡面（当前：${stageBadge().full}，仅影响界面显示）`}
+                onPress={cycleStage}
+                class="absolute right-1 bottom-1 h-[18px] px-1.5 rounded-full bg-black/55 hover:bg-black/75 active:scale-[0.96] border border-white/25 items-center justify-center transition-all duration-150"
+              >
+                <Text class="text-[10px] leading-[12px] font-medium text-white">
+                  {stageBadge().short}
+                </Text>
+              </Button>
+            </If>
+          </View>
 
           {/* 右：上半从者信息（点击同开选从者），下半礼装区（点击开选礼装） */}
           <View class="flex-1 min-w-0 flex-col justify-between">

@@ -1,20 +1,19 @@
 {
   "format": "AGPAK01",
   "formatVersion": 2,
-  "generatedAt": 1797868107,
+  "generatedAt": 1797909809,
   "compressionLevel": 6,
   "cardQuality": 65,
-  "faceQuality": 80,
-  "templateQuality": 85,
+  "templateQuality": 92,
   "packs": [
     {
       "id": "catalog_images",
       "file": "catalog_images.bin",
-      "count": 4032,
+      "count": 4853,
       "dedupSkipped": 0,
-      "sourceBytes": 128712702,
-      "binBytes": 34928064,
-      "payloadHash": "0xedf65094854b1e91"
+      "sourceBytes": 135049492,
+      "binBytes": 56421076,
+      "payloadHash": "0xf48e7165795f3590"
     },
     {
       "id": "servant_cards_extra",

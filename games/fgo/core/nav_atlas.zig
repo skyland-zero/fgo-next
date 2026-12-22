@@ -10,6 +10,8 @@ const std = @import("std");
 const vision = @import("neo_fgo").vision;
 const templates_mod = @import("neo_fgo").templates;
 const opencv_shim = @import("neo_fgo").opencv_shim;
+const stb = @import("neo_fgo").stb;
+const asset_pack = @import("asset_pack.zig");
 
 pub const InitError = error{ AtlasMissing, MatcherUnavailable, OutOfMemory };
 
@@ -23,6 +25,32 @@ pub const Located = struct {
     y: f64,
     score: f64,
 };
+
+/// 优先从 `catalog_images.bin`（`map_atlas/<stem>`，JPEG q92 4:4:4）读取并解码为
+/// `out_alloc` 拥有的 RGBA 图像；开发态资产包缺失时返回 null 由调用方回退原 PNG。
+fn loadAtlasFromPack(
+    out_alloc: std.mem.Allocator,
+    io: std.Io,
+    templates_dir: []const u8,
+    stem: []const u8,
+) ?vision.RgbaImage {
+    var key_buf: [64]u8 = undefined;
+    const key = std.fmt.bufPrint(&key_buf, "map_atlas/{s}", .{stem}) catch return null;
+    const asset = asset_pack.lookupOwned(out_alloc, io, templates_dir, .catalog_images, key) orelse return null;
+    defer out_alloc.free(asset.bytes);
+    if (asset.bytes.len == 0 or asset.bytes.len > std.math.maxInt(c_int)) return null;
+    const api = stb.get(out_alloc) orelse return null;
+    var w: c_int = 0;
+    var h: c_int = 0;
+    var ch: c_int = 0;
+    const ptr = api.load_from_memory(asset.bytes.ptr, @intCast(asset.bytes.len), &w, &h, &ch, 4) orelse return null;
+    defer api.image_free(ptr);
+    if (w <= 0 or h <= 0) return null;
+    const len = @as(usize, @intCast(w)) * @as(usize, @intCast(h)) * 4;
+    const pix = out_alloc.alloc(u8, len) catch return null;
+    @memcpy(pix, ptr[0..len]);
+    return .{ .width = @intCast(w), .height = @intCast(h), .pix = pix };
+}
 
 pub const Camera = struct {
     alloc: std.mem.Allocator,
@@ -43,12 +71,17 @@ pub const Camera = struct {
         part: u16,
         sub: u16,
     ) InitError!Camera {
-        var name_buf: [64]u8 = undefined;
-        const name = std.fmt.bufPrint(&name_buf, "map/atlas/{d}-{d}", .{ part, sub }) catch
+        var stem_buf: [32]u8 = undefined;
+        const stem = std.fmt.bufPrint(&stem_buf, "{d}-{d}", .{ part, sub }) catch
             return error.AtlasMissing;
-        var atlas = store.loadImage(name) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            else => return error.AtlasMissing,
+        var atlas: vision.RgbaImage = loadAtlasFromPack(store.allocator, io, store.dir, stem) orelse blk: {
+            var name_buf: [64]u8 = undefined;
+            const name = std.fmt.bufPrint(&name_buf, "map/atlas/{s}", .{stem}) catch
+                return error.AtlasMissing;
+            break :blk store.loadImage(name) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return error.AtlasMissing,
+            };
         };
         errdefer atlas.deinit(store.allocator);
         if (atlas.width == 0 or atlas.height == 0) return error.AtlasMissing;

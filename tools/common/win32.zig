@@ -12,6 +12,11 @@ pub const HCURSOR = *anyopaque;
 pub const HBRUSH = *anyopaque;
 pub const HFONT = *anyopaque;
 pub const HMENU = *anyopaque;
+pub const HDC = *anyopaque;
+pub const HGDIOBJ = *anyopaque;
+pub const HBITMAP = *anyopaque;
+pub const HPEN = *anyopaque;
+pub const HMONITOR = *anyopaque;
 pub const HKEY = *anyopaque;
 pub const HRESULT = i32;
 pub const LPARAM = isize;
@@ -25,10 +30,66 @@ pub const WORD = u16;
 pub const WCHAR = u16;
 
 pub const WM_DESTROY: u32 = 0x0002;
+pub const WM_PAINT: u32 = 0x000F;
+pub const WM_ERASEBKGND: u32 = 0x0014;
 pub const WM_CLOSE: u32 = 0x0010;
+pub const WM_SETCURSOR: u32 = 0x0020;
+pub const WM_SETFONT: u32 = 0x0030;
+pub const WM_DRAWITEM: u32 = 0x002B;
+pub const WM_CTLCOLOREDIT: u32 = 0x0133;
+pub const WM_CTLCOLORSTATIC: u32 = 0x0138;
+pub const WM_MOUSEMOVE: u32 = 0x0200;
+pub const WM_LBUTTONDOWN: u32 = 0x0201;
+pub const WM_LBUTTONUP: u32 = 0x0202;
+pub const WM_MOUSELEAVE: u32 = 0x02A3;
 pub const WM_COMMAND: u32 = 0x0111;
+pub const WM_DPICHANGED: u32 = 0x02E0;
 pub const WM_APP: u32 = 0x8000;
 pub const WM_SETICON: u32 = 0x0080;
+pub const ICON_SMALL: WPARAM = 0;
+pub const ICON_BIG: WPARAM = 1;
+pub const IMAGE_ICON: u32 = 1;
+pub const LR_DEFAULTCOLOR: u32 = 0x0000;
+pub const LR_SHARED: u32 = 0x8000;
+pub const DI_NORMAL: u32 = 0x0003;
+pub const SWP_NOSIZE: u32 = 0x0001;
+pub const SWP_NOMOVE: u32 = 0x0002;
+pub const SWP_NOZORDER: u32 = 0x0004;
+pub const SWP_NOACTIVATE: u32 = 0x0010;
+pub const MONITOR_DEFAULTTONEAREST: u32 = 2;
+pub const DT_LEFT: u32 = 0x0000;
+pub const DT_CENTER: u32 = 0x0001;
+pub const DT_RIGHT: u32 = 0x0002;
+pub const DT_VCENTER: u32 = 0x0004;
+pub const DT_WORDBREAK: u32 = 0x0010;
+pub const DT_SINGLELINE: u32 = 0x0020;
+pub const DT_NOPREFIX: u32 = 0x0800;
+pub const DT_END_ELLIPSIS: u32 = 0x8000;
+pub const TRANSPARENT: i32 = 1;
+pub const CLEARTYPE_QUALITY: u32 = 5;
+pub const DEFAULT_CHARSET: u32 = 1;
+pub const FW_NORMAL: i32 = 400;
+pub const FW_MEDIUM: i32 = 500;
+pub const FW_SEMIBOLD: i32 = 600;
+pub const FW_BOLD: i32 = 700;
+pub const BS_OWNERDRAW: u32 = 0x000B;
+pub const EN_SETFOCUS: i32 = 0x0100;
+pub const EN_KILLFOCUS: i32 = 0x0200;
+pub const TME_LEAVE: u32 = 0x0002;
+pub const ODS_SELECTED: u32 = 0x0001;
+pub const ODS_DISABLED: u32 = 0x0004;
+pub const ODS_FOCUS: u32 = 0x0010;
+pub const EM_SETMARGINS: u32 = 0x00D3;
+pub const EC_LEFTMARGIN: WPARAM = 1;
+pub const EC_RIGHTMARGIN: WPARAM = 2;
+pub const COLOR_WINDOW: i32 = 5;
+pub const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+pub const DWMWA_BORDER_COLOR: u32 = 34;
+pub const DWMWA_CAPTION_COLOR: u32 = 35;
+pub const DWMWA_TEXT_COLOR: u32 = 36;
+pub const DWMWCP_ROUND: u32 = 2;
+pub const IDC_HAND: usize = 32649;
+pub const IDC_ARROW: usize = 32512;
 
 pub const WS_OVERLAPPED: u32 = 0x0000_0000;
 pub const WS_CAPTION: u32 = 0x00C0_0000;
@@ -36,6 +97,8 @@ pub const WS_SYSMENU: u32 = 0x0008_0000;
 pub const WS_MINIMIZEBOX: u32 = 0x0002_0000;
 pub const WS_VISIBLE: u32 = 0x1000_0000;
 pub const WS_CHILD: u32 = 0x4000_0000;
+pub const WS_CLIPCHILDREN: u32 = 0x0200_0000;
+pub const SRCCOPY: u32 = 0x00CC_0020;
 pub const WS_TABSTOP: u32 = 0x0001_0000;
 pub const WS_BORDER: u32 = 0x0080_0000;
 pub const WS_EX_CLIENTEDGE: u32 = 0x0000_0200;
@@ -92,6 +155,37 @@ pub const INVALID_HANDLE_VALUE: HANDLE = @ptrFromInt(std.math.maxInt(usize));
 
 pub const POINT = extern struct { x: i32, y: i32 };
 pub const RECT = extern struct { left: i32, top: i32, right: i32, bottom: i32 };
+pub const PAINTSTRUCT = extern struct {
+    hdc: ?HDC,
+    fErase: BOOL,
+    rcPaint: RECT,
+    fRestore: BOOL,
+    fIncUpdate: BOOL,
+    rgbReserved: [32]u8,
+};
+pub const MONITORINFO = extern struct {
+    cbSize: u32,
+    rcMonitor: RECT,
+    rcWork: RECT,
+    dwFlags: u32,
+};
+pub const DRAWITEMSTRUCT = extern struct {
+    CtlType: u32,
+    CtlID: u32,
+    itemID: u32,
+    itemAction: u32,
+    itemState: u32,
+    hwndItem: ?HWND,
+    hDC: ?HDC,
+    rcItem: RECT,
+    itemData: usize,
+};
+pub const TRACKMOUSEEVENT = extern struct {
+    cbSize: u32,
+    dwFlags: u32,
+    hwndTrack: ?HWND,
+    dwHoverTime: u32,
+};
 pub const MSG = extern struct {
     hwnd: ?HWND,
     message: u32,
@@ -185,6 +279,26 @@ pub extern "user32" fn GetWindowRect(hwnd: ?HWND, rect: *RECT) BOOL;
 pub extern "user32" fn SetWindowPos(hwnd: ?HWND, after: ?HWND, x: i32, y: i32, cx: i32, cy: i32, flags: u32) BOOL;
 pub extern "user32" fn SetForegroundWindow(hwnd: ?HWND) BOOL;
 pub extern "user32" fn MessageBeep(kind: u32) BOOL;
+pub extern "user32" fn BeginPaint(hwnd: ?HWND, ps: *PAINTSTRUCT) ?HDC;
+pub extern "user32" fn EndPaint(hwnd: ?HWND, ps: *const PAINTSTRUCT) BOOL;
+pub extern "user32" fn GetClientRect(hwnd: ?HWND, rect: *RECT) BOOL;
+pub extern "user32" fn InvalidateRect(hwnd: ?HWND, rect: ?*const RECT, erase: BOOL) BOOL;
+pub extern "user32" fn FillRect(hdc: ?HDC, rect: *const RECT, brush: ?HBRUSH) i32;
+pub extern "user32" fn DrawTextW(hdc: ?HDC, text: [*:0]const u16, count: i32, rect: *RECT, format: u32) i32;
+pub extern "user32" fn LoadImageW(instance: ?HINSTANCE, name: ?*const anyopaque, img_type: u32, cx: i32, cy: i32, load: u32) ?HANDLE;
+pub extern "user32" fn DestroyIcon(icon: ?HICON) BOOL;
+pub extern "user32" fn DrawIconEx(hdc: ?HDC, x: i32, y: i32, icon: ?HICON, cx: i32, cy: i32, step: u32, flicker: ?HBRUSH, flags: u32) BOOL;
+pub extern "user32" fn MonitorFromPoint(pt: POINT, flags: u32) ?HMONITOR;
+pub extern "user32" fn GetCursorPos(pt: *POINT) BOOL;
+pub extern "user32" fn GetDpiForWindow(hwnd: ?HWND) u32;
+pub extern "user32" fn GetDpiForSystem() u32;
+pub extern "user32" fn AdjustWindowRectExForDpi(rect: *RECT, style: u32, menu: BOOL, ex_style: u32, dpi: u32) BOOL;
+pub extern "user32" fn SetProcessDpiAwarenessContext(value: ?*anyopaque) BOOL;
+pub extern "user32" fn TrackMouseEvent(tme: *TRACKMOUSEEVENT) BOOL;
+pub extern "user32" fn SetCursor(cursor: ?HCURSOR) ?HCURSOR;
+pub extern "user32" fn GetFocus() ?HWND;
+pub extern "user32" fn ReleaseCapture() BOOL;
+pub extern "dwmapi" fn DwmSetWindowAttribute(hwnd: ?HWND, attr: u32, value: *const anyopaque, size: u32) HRESULT;
 
 // gdi32
 pub extern "gdi32" fn CreateFontW(height: i32, width: i32, escapement: i32, orientation: i32, weight: i32, italic: u32, underline: u32, strikeout: u32, charset: u32, out_precision: u32, clip_precision: u32, quality: u32, pitch: u32, face: [*:0]const u16) ?HFONT;
@@ -192,6 +306,38 @@ pub extern "gdi32" fn DeleteObject(obj: ?*anyopaque) BOOL;
 pub extern "gdi32" fn CreateSolidBrush(color: u32) ?HBRUSH;
 pub extern "gdi32" fn SetBkColor(hdc: ?*anyopaque, color: u32) u32;
 pub extern "gdi32" fn SetTextColor(hdc: ?*anyopaque, color: u32) u32;
+pub extern "gdi32" fn SetBkMode(hdc: ?HDC, mode: i32) i32;
+pub extern "gdi32" fn SelectObject(hdc: ?HDC, obj: ?HGDIOBJ) ?HGDIOBJ;
+pub extern "gdi32" fn CreateCompatibleDC(hdc: ?HDC) ?HDC;
+pub extern "gdi32" fn DeleteDC(hdc: ?HDC) BOOL;
+pub extern "gdi32" fn CreateCompatibleBitmap(hdc: ?HDC, w: i32, h: i32) ?HBITMAP;
+pub extern "gdi32" fn BitBlt(dst: ?HDC, dx: i32, dy: i32, w: i32, h: i32, src: ?HDC, sx: i32, sy: i32, rop: u32) BOOL;
+pub extern "gdi32" fn CreatePen(style: i32, width: i32, color: u32) ?HPEN;
+pub extern "gdi32" fn RoundRect(hdc: ?HDC, l: i32, t: i32, r: i32, b: i32, rw: i32, rh: i32) BOOL;
+
+// gdiplus (antialiased rounded shapes)
+pub const GdiplusStartupInput = extern struct {
+    GdiplusVersion: u32 = 1,
+    DebugEventCallback: ?*anyopaque = null,
+    SuppressBackgroundThread: BOOL = 0,
+    SuppressExternalCodecs: BOOL = 0,
+};
+pub extern "gdiplus" fn GdiplusStartup(token: *usize, input: *const GdiplusStartupInput, output: ?*anyopaque) i32;
+pub extern "gdiplus" fn GdiplusShutdown(token: usize) void;
+pub extern "gdiplus" fn GdipCreateFromHDC(hdc: ?HDC, graphics: *?*anyopaque) i32;
+pub extern "gdiplus" fn GdipDeleteGraphics(graphics: ?*anyopaque) i32;
+pub extern "gdiplus" fn GdipSetSmoothingMode(graphics: ?*anyopaque, mode: i32) i32;
+pub extern "gdiplus" fn GdipCreatePath(fill_mode: i32, path: *?*anyopaque) i32;
+pub extern "gdiplus" fn GdipDeletePath(path: ?*anyopaque) i32;
+pub extern "gdiplus" fn GdipAddPathArc(path: ?*anyopaque, x: f32, y: f32, w: f32, h: f32, start_angle: f32, sweep_angle: f32) i32;
+pub extern "gdiplus" fn GdipClosePathFigure(path: ?*anyopaque) i32;
+pub extern "gdiplus" fn GdipCreateSolidFill(color: u32, brush: *?*anyopaque) i32;
+pub extern "gdiplus" fn GdipDeleteBrush(brush: ?*anyopaque) i32;
+pub extern "gdiplus" fn GdipFillPath(graphics: ?*anyopaque, brush: ?*anyopaque, path: ?*anyopaque) i32;
+pub extern "gdiplus" fn GdipCreatePen1(color: u32, width: f32, unit: i32, pen: *?*anyopaque) i32;
+pub extern "gdiplus" fn GdipDeletePen(pen: ?*anyopaque) i32;
+pub extern "gdiplus" fn GdipDrawPath(graphics: ?*anyopaque, pen: ?*anyopaque, path: ?*anyopaque) i32;
+pub extern "gdiplus" fn GdipDrawLine(graphics: ?*anyopaque, pen: ?*anyopaque, x1: f32, y1: f32, x2: f32, y2: f32) i32;
 
 // comctl32 / shell32 / ole32 / advapi32
 pub extern "comctl32" fn InitCommonControlsEx(icc: *const INITCOMMONCONTROLSEX) BOOL;

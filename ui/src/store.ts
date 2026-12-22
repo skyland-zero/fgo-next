@@ -70,7 +70,7 @@ export interface LogEntry {
   message: string;
 }
 
-export type NavPage = "home" | "task" | "formation" | "perf" | "settings";
+export type NavPage = "home" | "task" | "formation" | "gallery" | "perf" | "settings";
 export type ColorSchemePref = "light" | "dark" | "system";
 export type TaskFilterMode = "all" | "ready";
 export type GroupFilterMode = "all" | "战斗相关" | "日常行为" | "基础流程" | "其他";
@@ -156,6 +156,12 @@ async function safeStorageSet(key: string, value: string): Promise<void> {
   }
 }
 
+export interface HomeFavoriteCard {
+  id: string;
+  stage?: string;
+  name?: string;
+}
+
 export interface PersistedPrefs {
   baseUrl: string;
   token: string;
@@ -166,6 +172,10 @@ export interface PersistedPrefs {
   previewHeight: number;
   autoConnectLastDevice: boolean;
   lastDeviceSerial: string;
+  /** 仅用于编队/图鉴界面展示的从者卡面阶段偏好（servantId -> stageStem，不修改 formations.json）。 */
+  servantCardStages?: Record<string, string>;
+  /** 首页 Hero 渐变融边背景卡面（纯 UI 展示）。 */
+  homeFavoriteCard?: HomeFavoriteCard | null;
 }
 
 export interface RecentQuestEntry {
@@ -197,6 +207,8 @@ const DEFAULT_PREFS: PersistedPrefs = {
   previewHeight: 194,
   autoConnectLastDevice: true,
   lastDeviceSerial: "",
+  servantCardStages: {},
+  homeFavoriteCard: null,
 };
 
 // ---------------------------------------------------------------------------
@@ -208,6 +220,8 @@ export const backendToken = signal<string>(DEFAULT_PREFS.token);
 export const colorSchemePref = signal<ColorSchemePref>(DEFAULT_PREFS.colorScheme);
 export const autoConnectLastDevice = signal<boolean>(DEFAULT_PREFS.autoConnectLastDevice);
 export const lastDeviceSerial = signal<string>(DEFAULT_PREFS.lastDeviceSerial);
+export const servantCardStages = signal<Record<string, string>>({});
+export const homeFavoriteCard = signal<HomeFavoriteCard | null>(null);
 
 /** 主通道模式：默认 Mock（无后端/测试环境），WebSocket 连接成功后切入 real。 */
 export type BackendMode = "mock" | "real";
@@ -1454,6 +1468,8 @@ function buildPrefsPayload(): PersistedPrefs {
     previewHeight: previewHeight(),
     autoConnectLastDevice: autoConnectLastDevice(),
     lastDeviceSerial: lastDeviceSerial(),
+    servantCardStages: servantCardStages(),
+    homeFavoriteCard: homeFavoriteCard(),
   };
 }
 
@@ -1514,6 +1530,35 @@ export function setAutoConnectLastDevice(enabled: boolean): void {
   savePrefsNow();
 }
 
+/** 更新某从者在编队与卡面欣赏页的默认展示阶段/灵衣（空串或首阶默认卡面则移除覆盖）。 */
+export function setServantCardStage(servantId: string, stageStem: string): void {
+  const id = servantId.trim();
+  if (!id) return;
+  const stem = stageStem.trim();
+  const next = { ...servantCardStages() };
+  if (!stem || stem === `f_${id}0`) {
+    delete next[id];
+  } else {
+    next[id] = stem;
+  }
+  servantCardStages.set(next);
+  savePrefsNow();
+}
+
+/** 设置或清除首页 Hero 渐变融边背景从者卡面（纯 UI 展示偏好）。 */
+export function setHomeFavoriteCard(card: HomeFavoriteCard | null): void {
+  if (!card || !card.id.trim()) {
+    homeFavoriteCard.set(null);
+  } else {
+    homeFavoriteCard.set({
+      id: card.id.trim(),
+      ...(card.stage?.trim() ? { stage: card.stage.trim() } : {}),
+      ...(card.name?.trim() ? { name: card.name.trim() } : {}),
+    });
+  }
+  savePrefsNow();
+}
+
 function saveOptsNow(): void {
   persistUiSettingsNow();
 }
@@ -1552,6 +1597,32 @@ function applyStoredPrefs(p: Partial<PersistedPrefs>): void {
   }
   if (typeof p.lastDeviceSerial === "string") {
     lastDeviceSerial.set(p.lastDeviceSerial.trim());
+  }
+  if (p.servantCardStages && typeof p.servantCardStages === "object" && !Array.isArray(p.servantCardStages)) {
+    const cleaned: Record<string, string> = {};
+    for (const [k, v] of Object.entries(p.servantCardStages)) {
+      if (typeof v === "string" && k.trim() && v.trim()) cleaned[k.trim()] = v.trim();
+    }
+    servantCardStages.set(cleaned);
+  }
+  if (p.homeFavoriteCard === null) {
+    homeFavoriteCard.set(null);
+  } else if (
+    p.homeFavoriteCard &&
+    typeof p.homeFavoriteCard === "object" &&
+    !Array.isArray(p.homeFavoriteCard) &&
+    typeof p.homeFavoriteCard.id === "string" &&
+    p.homeFavoriteCard.id.trim()
+  ) {
+    homeFavoriteCard.set({
+      id: p.homeFavoriteCard.id.trim(),
+      ...(typeof p.homeFavoriteCard.stage === "string" && p.homeFavoriteCard.stage.trim()
+        ? { stage: p.homeFavoriteCard.stage.trim() }
+        : {}),
+      ...(typeof p.homeFavoriteCard.name === "string" && p.homeFavoriteCard.name.trim()
+        ? { name: p.homeFavoriteCard.name.trim() }
+        : {}),
+    });
   }
 }
 
@@ -1790,6 +1861,10 @@ export function selectHome(): void {
 
 export function selectFormation(): void {
   selectPage("formation");
+}
+
+export function selectGallery(): void {
+  selectPage("gallery");
 }
 
 export function selectSettings(): void {

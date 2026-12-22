@@ -18,7 +18,9 @@ const std = @import("std");
 const api = @import("neo_fgo").api;
 const context = @import("neo_fgo").context;
 const detect_mod = @import("detect.zig");
+const asset_pack = @import("asset_pack.zig");
 const feature_pack = @import("feature_pack.zig");
+const stb = @import("neo_fgo").stb;
 const vision = @import("neo_fgo").vision;
 const tables = @import("tables.zig");
 const templates_mod = @import("neo_fgo").templates;
@@ -478,6 +480,34 @@ const EquipFullEntry = struct {
     t_sq: f64 = 0,
 };
 
+/// 优先从 `catalog_images.bin`（`equip_list/<stem>`，无损 8-bit 调色板 PNG）读取并解码为
+/// `out_alloc` 拥有的 RGBA 图像；开发态资产包缺失时返回 null 由调用方回退散装 PNG。
+fn loadEquipListFromPack(
+    out_alloc: std.mem.Allocator,
+    io: std.Io,
+    templates_dir: []const u8,
+    stem: []const u8,
+) ?vision.RgbaImage {
+    const norm = feature_pack.normalizeStem(stem);
+    if (norm.len == 0) return null;
+    var key_buf: [128]u8 = undefined;
+    const key = std.fmt.bufPrint(&key_buf, "equip_list/{s}", .{norm}) catch return null;
+    const asset = asset_pack.lookupOwned(out_alloc, io, templates_dir, .catalog_images, key) orelse return null;
+    defer out_alloc.free(asset.bytes);
+    if (asset.bytes.len == 0 or asset.bytes.len > std.math.maxInt(c_int)) return null;
+    const api_stb = stb.get(out_alloc) orelse return null;
+    var w: c_int = 0;
+    var h: c_int = 0;
+    var ch: c_int = 0;
+    const ptr = api_stb.load_from_memory(asset.bytes.ptr, @intCast(asset.bytes.len), &w, &h, &ch, 4) orelse return null;
+    defer api_stb.image_free(ptr);
+    if (w <= 0 or h <= 0) return null;
+    const len = @as(usize, @intCast(w)) * @as(usize, @intCast(h)) * 4;
+    const pix = out_alloc.alloc(u8, len) catch return null;
+    @memcpy(pix, ptr[0..len]);
+    return .{ .width = @intCast(w), .height = @intCast(h), .pix = pix };
+}
+
 const EquipFullCache = struct {
     const cap: usize = 48;
     alloc: std.mem.Allocator,
@@ -503,7 +533,10 @@ const EquipFullCache = struct {
         var name_buf: [96]u8 = undefined;
         // 列表页横带模板源（EquipFaces/list 147x56）；equipfaces_cn 是编队槽整面图（150x68），口径不符。
         const name = std.fmt.bufPrint(&name_buf, "EquipFaces/list/{s}", .{stem}) catch return null;
-        var raw = ctx.templateImage(name) catch return null;
+        var raw = (if (ctx.deps.templates) |store|
+            loadEquipListFromPack(self.alloc, ctx.deps.io, store.dir, stem)
+        else
+            null) orelse (ctx.templateImage(name) catch return null);
         defer raw.deinit(self.alloc);
         var scaled = ctx.resizeImage(&raw, @intCast(equip_template_size.w), @intCast(equip_template_size.h)) catch return null;
         defer scaled.deinit(self.alloc);
@@ -565,6 +598,8 @@ fn initEquipDb(ctx: *context.Context, catalog: []const tables.EquipListRow) !Equ
     defer gid_list.deinit(pa);
     var covered: usize = 0;
     var missing: usize = 0;
+    var pack_hits: usize = 0;
+    var raw_hits: usize = 0;
     var name_buf: [128]u8 = undefined;
     var fb_buf: [64]u8 = undefined;
     for (catalog, 0..) |row, gid_usize| {
@@ -586,7 +621,14 @@ fn initEquipDb(ctx: *context.Context, catalog: []const tables.EquipListRow) !Equ
 
         for (names.items) |stem| {
             const name = std.fmt.bufPrint(&name_buf, "EquipFaces/list/{s}", .{stem}) catch continue;
-            var img = loader.loadImageAlloc(work, name) catch continue;
+            var img = if (loadEquipListFromPack(work, ctx.deps.io, store.dir, stem)) |packed_img| blk: {
+                pack_hits += 1;
+                break :blk packed_img;
+            } else blk: {
+                const disk_img = loader.loadImageAlloc(work, name) catch continue;
+                raw_hits += 1;
+                break :blk disk_img;
+            };
             defer img.deinit(work);
             var full = try ctx.resizeImageAlloc(work, &img, equip_template_size.w, equip_template_size.h);
             defer full.deinit(work);
@@ -618,7 +660,7 @@ fn initEquipDb(ctx: *context.Context, catalog: []const tables.EquipListRow) !Equ
     const variants = try arena.dupe(EquipVariant, list.items);
     const coarse_vecs = try arena.dupe(f16, coarse_list.items);
     const id_group = try arena.dupe(u32, gid_list.items);
-    ctx.techLogf("info", "礼装特征库就绪：{d} 个变体，图鉴覆盖 {d}，缺图 {d}", .{ variants.len, covered, missing });
+    ctx.techLogf("info", "礼装特征库就绪：{d} 个变体（bin={d} raw={d}），图鉴覆盖 {d}，缺图 {d}", .{ variants.len, pack_hits, raw_hits, covered, missing });
     return .{ .arena = arena, .variants = variants, .coarse_vecs = coarse_vecs, .id_group = id_group, .covered = covered, .missing = missing };
 }
 

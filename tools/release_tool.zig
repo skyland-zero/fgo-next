@@ -35,19 +35,26 @@ fn collectDir(alloc: std.mem.Allocator, io: std.Io, root_dir: *std.Io.Dir, rel_p
     defer dir.close(io);
     var it = dir.iterate();
     while (try it.next(io)) |entry| {
-        if (entry.kind == .directory) {
-            const sub = if (rel_prefix.len == 0)
-                try alloc.dupe(u8, entry.name)
-            else
-                try std.fmt.allocPrint(alloc, "{s}/{s}", .{ rel_prefix, entry.name });
-            defer alloc.free(sub);
-            try collectDir(alloc, io, root_dir, sub, list);
-        } else if (entry.kind == .file) {
-            const p = if (rel_prefix.len == 0)
-                try alloc.dupe(u8, entry.name)
-            else
-                try std.fmt.allocPrint(alloc, "{s}/{s}", .{ rel_prefix, entry.name });
-            try list.append(alloc, p);
+        const rel = if (rel_prefix.len == 0)
+            try alloc.dupe(u8, entry.name)
+        else
+            try std.fmt.allocPrint(alloc, "{s}/{s}", .{ rel_prefix, entry.name });
+        // Do not rely on `entry.kind` (may be .unknown on Windows); probe as directory first, then stat as file.
+        if (root_dir.openDir(io, rel, .{ .iterate = true })) |sub0| {
+            var sub_dir = sub0;
+            sub_dir.close(io);
+            defer alloc.free(rel);
+            try collectDir(alloc, io, root_dir, rel, list);
+        } else |_| {
+            const st = dir.statFile(io, entry.name, .{ .follow_symlinks = false }) catch {
+                alloc.free(rel);
+                continue;
+            };
+            if (st.kind == .file) {
+                try list.append(alloc, rel);
+            } else {
+                alloc.free(rel);
+            }
         }
     }
 }

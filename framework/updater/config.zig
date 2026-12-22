@@ -17,8 +17,15 @@ pub fn manifestUrlAlloc(allocator: std.mem.Allocator, override: ?[]const u8) ![]
     return allocator.dupe(u8, default_manifest_url);
 }
 
+fn hasLoopbackHost(url: []const u8, prefix: []const u8) bool {
+    if (!std.mem.startsWith(u8, url, prefix)) return false;
+    if (url.len == prefix.len) return true;
+    const next = url[prefix.len];
+    return next == ':' or next == '/' or next == '?' or next == '#';
+}
+
 pub fn isAllowedFeedUrl(url: []const u8) bool {
     if (std.mem.startsWith(u8, url, "https://")) return true;
-    if (std.mem.startsWith(u8, url, "http://127.0.0.1") or std.mem.startsWith(u8, url, "http://localhost")) return true;
+    if (hasLoopbackHost(url, "http://127.0.0.1") or hasLoopbackHost(url, "http://localhost")) return true;
     return false;
 }

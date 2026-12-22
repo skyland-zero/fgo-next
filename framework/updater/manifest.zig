@@ -9,6 +9,15 @@ pub const Asset = struct {
     sha256: [32]u8,
 };
 
+pub const AssetPack = struct {
+    id: []const u8,
+    file: []const u8,
+    url: []const u8,
+    size: u64,
+    sha256: [32]u8,
+    count: u64 = 0,
+};
+
 pub const Manifest = struct {
     arena: std.heap.ArenaAllocator,
     raw: []const u8,
@@ -18,6 +27,7 @@ pub const Manifest = struct {
     notes_en: []const u8,
     full: Asset,
     deltas: std.StringHashMapUnmanaged(Asset),
+    asset_packs: []const AssetPack = &.{},
 
     pub fn deinit(self: *Manifest) void {
         self.arena.deinit();
@@ -31,6 +41,13 @@ pub const Manifest = struct {
 
     pub fn isDelta(self: *const Manifest, current_version: []const u8) bool {
         return self.deltas.contains(current_version);
+    }
+
+    pub fn findAssetPack(self: *const Manifest, id: []const u8) ?AssetPack {
+        for (self.asset_packs) |p| {
+            if (std.mem.eql(u8, p.id, id)) return p;
+        }
+        return null;
     }
 };
 
@@ -86,6 +103,36 @@ fn parseAsset(alloc: std.mem.Allocator, v: std.json.Value) !Asset {
     return .{ .url = try alloc.dupe(u8, url), .size = size, .sha256 = sha };
 }
 
+fn parseAssetPack(alloc: std.mem.Allocator, v: std.json.Value) !AssetPack {
+    if (v != .object) return error.InvalidManifest;
+    const obj = v.object;
+    const id = getString(obj, "id") orelse return error.InvalidManifest;
+    const file = getString(obj, "file") orelse return error.InvalidManifest;
+    const url = getString(obj, "url") orelse return error.InvalidManifest;
+    const size_v = obj.get("size") orelse return error.InvalidManifest;
+    const size: u64 = switch (size_v) {
+        .integer => |n| if (n >= 0) @intCast(n) else return error.InvalidManifest,
+        else => return error.InvalidManifest,
+    };
+    const sha_hex = getString(obj, "sha256") orelse return error.InvalidManifest;
+    const sha = decodeHex(32, sha_hex) catch return error.InvalidManifest;
+    var count: u64 = 0;
+    if (obj.get("count")) |cv| switch (cv) {
+        .integer => |n| if (n >= 0) {
+            count = @intCast(n);
+        },
+        else => {},
+    };
+    return .{
+        .id = try alloc.dupe(u8, id),
+        .file = try alloc.dupe(u8, file),
+        .url = try alloc.dupe(u8, url),
+        .size = size,
+        .sha256 = sha,
+        .count = count,
+    };
+}
+
 pub fn parse(allocator: std.mem.Allocator, manifest_bytes: []const u8) !Manifest {
     var arena = std.heap.ArenaAllocator.init(allocator);
     errdefer arena.deinit();
@@ -135,6 +182,16 @@ pub fn parse(allocator: std.mem.Allocator, manifest_bytes: []const u8) !Manifest
         },
         else => {},
     };
+    var asset_packs: std.ArrayList(AssetPack) = .empty;
+    if (obj.get("asset_packs")) |pv| switch (pv) {
+        .array => |arr| {
+            for (arr.items) |item| {
+                const pack = parseAssetPack(a, item) catch continue;
+                try asset_packs.append(a, pack);
+            }
+        },
+        else => {},
+    };
     return .{
         .arena = arena,
         .raw = try a.dupe(u8, manifest_bytes),
@@ -144,6 +201,7 @@ pub fn parse(allocator: std.mem.Allocator, manifest_bytes: []const u8) !Manifest
         .notes_en = notes_en,
         .full = full,
         .deltas = deltas,
+        .asset_packs = try asset_packs.toOwnedSlice(a),
     };
 }
 
@@ -155,11 +213,11 @@ pub fn resolveAssetUrl(allocator: std.mem.Allocator, manifest_url: []const u8, a
         // Base URL has query: resolve against path before '?'.
         const base_no_q = manifest_url[0..q];
         if (std.mem.lastIndexOfScalar(u8, base_no_q, '/')) |slash| {
-            return std.fmt.allocPrint(allocator, "{s}/{s}", .{ base_no_q[0 .. slash + 1], asset_url });
+            return std.fmt.allocPrint(allocator, "{s}{s}", .{ base_no_q[0 .. slash + 1], asset_url });
         }
     }
     if (std.mem.lastIndexOfScalar(u8, manifest_url, '/')) |slash| {
-        return std.fmt.allocPrint(allocator, "{s}/{s}", .{ manifest_url[0 .. slash + 1], asset_url });
+        return std.fmt.allocPrint(allocator, "{s}{s}", .{ manifest_url[0 .. slash + 1], asset_url });
     }
     return allocator.dupe(u8, asset_url);
 }
@@ -175,7 +233,41 @@ pub fn compareVersion(a: []const u8, b: []const u8) std.math.Order {
     if (pa.pre.len == 0 and pb.pre.len == 0) return .eq;
     if (pa.pre.len == 0) return .gt;
     if (pb.pre.len == 0) return .lt;
-    return std.mem.order(u8, pa.pre, pb.pre);
+    return comparePre(pa.pre, pb.pre);
+}
+
+fn isAllDigits(s: []const u8) bool {
+    if (s.len == 0) return false;
+    for (s) |ch| if (ch < '0' or ch > '9') return false;
+    return true;
+}
+
+fn comparePre(a: []const u8, b: []const u8) std.math.Order {
+    var ita = std.mem.splitScalar(u8, a, '.');
+    var itb = std.mem.splitScalar(u8, b, '.');
+    while (true) {
+        const x_opt = ita.next();
+        const y_opt = itb.next();
+        if (x_opt == null and y_opt == null) return .eq;
+        if (x_opt == null) return .lt;
+        if (y_opt == null) return .gt;
+        const x = x_opt.?;
+        const y = y_opt.?;
+        if (std.mem.eql(u8, x, y)) continue;
+        const xn = isAllDigits(x);
+        const yn = isAllDigits(y);
+        if (xn and yn) {
+            if (std.fmt.parseInt(u128, x, 10)) |nx| {
+                if (std.fmt.parseInt(u128, y, 10)) |ny| {
+                    if (nx != ny) return std.math.order(nx, ny);
+                    continue;
+                } else |_| {}
+            } else |_| {}
+        } else if (xn != yn) {
+            return if (xn) .lt else .gt;
+        }
+        return std.mem.order(u8, x, y);
+    }
 }
 
 fn stripV(s: []const u8) []const u8 {

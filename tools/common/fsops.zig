@@ -35,11 +35,72 @@ pub fn copyFileStream(io: std.Io, src: []const u8, dst: []const u8) !void {
     closed = true;
 }
 
+pub const EntryKind = enum { dir, file, other };
+
+/// Classifies a directory entry without trusting `Dir.Entry.kind` (unreliable on Windows).
+/// Symlinks/junctions are returned as `.other` so cleanup never traverses into user links.
+pub fn classifyEntry(io: std.Io, dir: std.Io.Dir, name: []const u8) EntryKind {
+    const st = dir.statFile(io, name, .{ .follow_symlinks = false }) catch {
+        var sub = dir.openDir(io, name, .{}) catch return .other;
+        sub.close(io);
+        return .dir;
+    };
+    return switch (st.kind) {
+        .directory => .dir,
+        .file => .file,
+        else => .other,
+    };
+}
+
+pub fn isProgramDir(name: []const u8) bool {
+    return std.mem.eql(u8, name, "nsh") or std.mem.eql(u8, name, "bin") or
+        std.mem.eql(u8, name, "assets") or std.mem.eql(u8, name, "games");
+}
+
+/// Allowlist of root-level files shipped by the installer/updater.
+/// Never matches arbitrary user `.txt`/`.md`/`.exe`/`.dll`/`.cmd` files.
+pub fn isProgramRootFile(name: []const u8) bool {
+    return std.mem.eql(u8, name, "NEO · FGO.exe") or
+        std.mem.eql(u8, name, "NEO · FGO UI.exe") or
+        std.mem.eql(u8, name, "version.json") or
+        std.mem.eql(u8, name, "install.json") or
+        std.mem.eql(u8, name, "LICENSE") or
+        std.mem.eql(u8, name, "THIRD_PARTY_NOTICES.md") or
+        std.mem.eql(u8, name, "README.md") or
+        std.mem.eql(u8, name, "README.txt");
+}
+
+pub fn copyDirRecursive(alloc: std.mem.Allocator, io: std.Io, src: []const u8, dst: []const u8) !void {
+    try std.Io.Dir.cwd().createDirPath(io, dst);
+    var dir = try std.Io.Dir.cwd().openDir(io, src, .{ .iterate = true });
+    defer dir.close(io);
+    var it = dir.iterate();
+    while (try it.next(io)) |entry| {
+        const sp = try std.fs.path.join(alloc, &.{ src, entry.name });
+        defer alloc.free(sp);
+        const dp = try std.fs.path.join(alloc, &.{ dst, entry.name });
+        defer alloc.free(dp);
+        switch (classifyEntry(io, dir, entry.name)) {
+            .dir => try copyDirRecursive(alloc, io, sp, dp),
+            .file => try copyFileStream(io, sp, dp),
+            .other => {},
+        }
+    }
+}
+
 /// Moves a file (or directory) across paths, creating parent dirs. Falls back to copy+delete.
 pub fn movePath(io: std.Io, src: []const u8, dst: []const u8) !void {
     ensureParent(io, dst);
-    std.Io.Dir.cwd().deleteFile(io, dst) catch {};
+    const kind = classifyEntry(io, std.Io.Dir.cwd(), src);
+    if (kind == .file) {
+        std.Io.Dir.cwd().deleteFile(io, dst) catch {};
+    }
     if (std.Io.Dir.cwd().rename(src, std.Io.Dir.cwd(), dst, io)) |_| return else |_| {}
+    if (kind == .dir) {
+        try copyDirRecursive(std.heap.page_allocator, io, src, dst);
+        try std.Io.Dir.cwd().deleteTree(io, src);
+        return;
+    }
     try copyFileStream(io, src, dst);
     std.Io.Dir.cwd().deleteFile(io, src) catch {};
 }
@@ -61,19 +122,23 @@ fn listDir(alloc: std.mem.Allocator, io: std.Io, root: []const u8, rel: []const 
     defer dir.close(io);
     var it = dir.iterate();
     while (try it.next(io)) |entry| {
-        if (entry.kind == .directory) {
-            const sub = if (rel.len == 0)
-                try alloc.dupe(u8, entry.name)
-            else
-                try std.fmt.allocPrint(alloc, "{s}/{s}", .{ rel, entry.name });
-            defer alloc.free(sub);
-            try listDir(alloc, io, root, sub, out);
-        } else if (entry.kind == .file) {
-            const p = if (rel.len == 0)
-                try alloc.dupe(u8, entry.name)
-            else
-                try std.fmt.allocPrint(alloc, "{s}/{s}", .{ rel, entry.name });
-            try out.append(alloc, p);
+        switch (classifyEntry(io, dir, entry.name)) {
+            .dir => {
+                const sub = if (rel.len == 0)
+                    try alloc.dupe(u8, entry.name)
+                else
+                    try std.fmt.allocPrint(alloc, "{s}/{s}", .{ rel, entry.name });
+                defer alloc.free(sub);
+                try listDir(alloc, io, root, sub, out);
+            },
+            .file => {
+                const p = if (rel.len == 0)
+                    try alloc.dupe(u8, entry.name)
+                else
+                    try std.fmt.allocPrint(alloc, "{s}/{s}", .{ rel, entry.name });
+                try out.append(alloc, p);
+            },
+            .other => {},
         }
     }
 }

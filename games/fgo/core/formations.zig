@@ -10,6 +10,8 @@
 const std = @import("std");
 const api = @import("neo_fgo").api;
 const app_paths = @import("neo_fgo").app_paths;
+const asset_pack = @import("asset_pack.zig");
+const equip_packs = @import("equip_packs.zig");
 const tables = @import("tables.zig");
 
 pub const formation_count: usize = 10;
@@ -516,15 +518,17 @@ pub fn firstImageStem(images_raw: []const u8) []const u8 {
 }
 
 /// GET /api/catalog/servants。
-pub fn servantsCatalogJson(allocator: std.mem.Allocator, io: std.Io) ![]u8 {
+pub fn servantsCatalogJson(allocator: std.mem.Allocator, io: std.Io, templates_dir: []const u8) ![]u8 {
     var inv = loadInventory(allocator, io);
     defer inv.deinit();
     const rows = tables.getServantList();
     if (rows.len == 0) return allocator.dupe(u8, "[]\n");
-    var aw = try std.Io.Writer.Allocating.initCapacity(allocator, rows.len * 140);
+    var aw = try std.Io.Writer.Allocating.initCapacity(allocator, rows.len * 220);
     errdefer aw.deinit();
     const w = &aw.writer;
     try w.writeByte('[');
+    var key_buf: [128]u8 = undefined;
+    var default_stem_buf: [64]u8 = undefined;
     for (rows, 0..) |*row, i| {
         if (i > 0) try w.writeByte(',');
         try w.writeAll("{\"id\":\"");
@@ -535,33 +539,188 @@ pub fn servantsCatalogJson(allocator: std.mem.Allocator, io: std.Io) ![]u8 {
         try api.writeJsonStringContent(w, row.class);
         try w.print("\",\"rarity\":{d},\"collection_no\":{d},\"image\":\"", .{ row.rarity, row.collection_no });
         try api.writeJsonStringContent(w, firstImageStem(row.images_raw));
-        try w.print("\",\"owned\":{s}}}", .{if (inv.servants.contains(row.id)) "true" else "false"});
+        try w.print("\",\"owned\":{s},\"cards\":[", .{if (inv.servants.contains(row.id)) "true" else "false"});
+        var named_count: usize = 0;
+        if (templates_dir.len > 0) {
+            const default_stem = std.fmt.bufPrint(&default_stem_buf, "f_{s}0", .{row.id}) catch "";
+            var emitted: usize = 0;
+            var it = std.mem.splitScalar(u8, row.images_raw, ',');
+            while (it.next()) |stem| {
+                if (stem.len == 0) continue;
+                const in_extra = if (std.fmt.bufPrint(&key_buf, "card/{s}", .{stem})) |k|
+                    asset_pack.hasKey(io, templates_dir, .servant_cards_extra, k)
+                else |_|
+                    false;
+                const in_base = if (!in_extra and default_stem.len > 0 and std.mem.eql(u8, stem, default_stem))
+                    (if (std.fmt.bufPrint(&key_buf, "servant_card/{s}", .{row.id})) |k|
+                        asset_pack.hasKey(io, templates_dir, .catalog_images, k)
+                    else |_|
+                        false)
+                else
+                    false;
+                if (!in_extra and !in_base) continue;
+                if (emitted > 0) try w.writeByte(',');
+                try w.writeByte('"');
+                try api.writeJsonStringContent(w, stem);
+                try w.writeByte('"');
+                emitted += 1;
+                if (tables.lookupCostumeByStem(stem) != null) named_count += 1;
+            }
+        }
+        try w.writeByte(']');
+        if (named_count > 0) {
+            try w.writeAll(",\"costume_names\":{");
+            var emitted_names: usize = 0;
+            var it2 = std.mem.splitScalar(u8, row.images_raw, ',');
+            while (it2.next()) |stem| {
+                if (stem.len == 0) continue;
+                const cos = tables.lookupCostumeByStem(stem) orelse continue;
+                const in_extra = if (std.fmt.bufPrint(&key_buf, "card/{s}", .{stem})) |k|
+                    asset_pack.hasKey(io, templates_dir, .servant_cards_extra, k)
+                else |_|
+                    false;
+                if (!in_extra) continue;
+                if (emitted_names > 0) try w.writeByte(',');
+                try w.writeByte('"');
+                try api.writeJsonStringContent(w, stem);
+                try w.writeAll("\":\"");
+                try api.writeJsonStringContent(w, cos.short_name);
+                try w.writeByte('"');
+                emitted_names += 1;
+            }
+            try w.writeByte('}');
+        }
+        try w.writeByte('}');
     }
     try w.writeAll("]\n");
     return aw.toOwnedSlice();
 }
 
-/// GET /api/catalog/equips。
-pub fn equipsCatalogJson(allocator: std.mem.Allocator, io: std.Io) ![]u8 {
+/// GET /api/catalog/equips（include_extra=true 时合并已安装礼装卡面扩展包的 __meta__，覆盖全量 CN 3/4/5★）。
+pub fn equipsCatalogJson(allocator: std.mem.Allocator, io: std.Io, templates_dir: []const u8, include_extra: bool) ![]u8 {
     var inv = loadInventory(allocator, io);
     defer inv.deinit();
     const rows = tables.getEquipList();
-    if (rows.len == 0) return allocator.dupe(u8, "[]\n");
-    var aw = try std.Io.Writer.Allocating.initCapacity(allocator, rows.len * 140);
+
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const aa = arena.allocator();
+
+    const Entry = struct {
+        id: []const u8,
+        name: []const u8,
+        rarity: i32,
+        collection_no: i32,
+        filter_tag: []const u8,
+        image: []const u8,
+        owned: bool,
+        has_card: bool,
+    };
+
+    var map = std.StringHashMap(Entry).init(aa);
+    for (rows) |*row| {
+        const rar_u8: u8 = if (row.rarity >= 0 and row.rarity <= 255) @intCast(row.rarity) else 0;
+        const has_card = if (templates_dir.len > 0)
+            equip_packs.hasEquipCard(io, templates_dir, row.id, rar_u8)
+        else
+            false;
+        try map.put(row.id, .{
+            .id = row.id,
+            .name = row.name,
+            .rarity = row.rarity,
+            .collection_no = row.collection_no,
+            .filter_tag = row.filter_tag,
+            .image = firstImageStem(row.images_raw),
+            .owned = inv.equips.contains(row.id),
+            .has_card = has_card,
+        });
+    }
+
+    if (include_extra and templates_dir.len > 0) {
+        var key_buf: [128]u8 = undefined;
+        for (equip_packs.specs) |spec| {
+            const meta_bytes = equip_packs.loadPackMetaOwned(aa, io, templates_dir, spec.id) orelse continue;
+            const parsed = std.json.parseFromSlice(std.json.Value, aa, meta_bytes, .{}) catch continue;
+            if (parsed.value != .array) continue;
+            for (parsed.value.array.items) |item| {
+                if (item != .object) continue;
+                const obj = item.object;
+                const id_v = obj.get("id") orelse continue;
+                if (id_v != .string or id_v.string.len == 0) continue;
+                const id = id_v.string;
+                const rarity: i32 = if (obj.get("rarity")) |rv| switch (rv) {
+                    .integer => |n| @intCast(n),
+                    else => spec.rarity,
+                } else spec.rarity;
+                const no: i32 = if (obj.get("no")) |nv| switch (nv) {
+                    .integer => |n| @intCast(n),
+                    else => 0,
+                } else 0;
+                const name: []const u8 = if (obj.get("name")) |nm| switch (nm) {
+                    .string => |s| s,
+                    else => id,
+                } else id;
+                const tag: []const u8 = if (obj.get("tag")) |tv| switch (tv) {
+                    .string => |s| if (s.len > 0) s else "-",
+                    else => "-",
+                } else "-";
+
+                if (map.getPtr(id)) |existing| {
+                    existing.has_card = true;
+                    if (existing.collection_no == 0 and no > 0) existing.collection_no = no;
+                } else {
+                    const icon_exists = if (std.fmt.bufPrint(&key_buf, "equip/{s}", .{id})) |k|
+                        asset_pack.hasKey(io, templates_dir, .catalog_images, k)
+                    else |_|
+                        false;
+                    try map.put(id, .{
+                        .id = id,
+                        .name = name,
+                        .rarity = rarity,
+                        .collection_no = no,
+                        .filter_tag = tag,
+                        .image = if (icon_exists) id else "",
+                        .owned = inv.equips.contains(id),
+                        .has_card = true,
+                    });
+                }
+            }
+        }
+    }
+
+    var list: std.ArrayList(Entry) = .empty;
+    var it = map.valueIterator();
+    while (it.next()) |e| try list.append(aa, e.*);
+    if (list.items.len == 0) return allocator.dupe(u8, "[]\n");
+
+    if (include_extra) {
+        std.mem.sort(Entry, list.items, {}, struct {
+            fn less(_: void, a: Entry, b: Entry) bool {
+                if (a.rarity != b.rarity) return a.rarity > b.rarity;
+                if (a.collection_no != b.collection_no) return a.collection_no < b.collection_no;
+                return std.mem.order(u8, a.id, b.id) == .lt;
+            }
+        }.less);
+    }
+
+    var aw = try std.Io.Writer.Allocating.initCapacity(allocator, list.items.len * 160);
     errdefer aw.deinit();
     const w = &aw.writer;
     try w.writeByte('[');
-    for (rows, 0..) |*row, i| {
+    for (list.items, 0..) |e, i| {
         if (i > 0) try w.writeByte(',');
         try w.writeAll("{\"id\":\"");
-        try api.writeJsonStringContent(w, row.id);
+        try api.writeJsonStringContent(w, e.id);
         try w.writeAll("\",\"name\":\"");
-        try api.writeJsonStringContent(w, row.name);
-        try w.print("\",\"rarity\":{d},\"collection_no\":{d},\"filter_tag\":\"", .{ row.rarity, row.collection_no });
-        try api.writeJsonStringContent(w, row.filter_tag);
+        try api.writeJsonStringContent(w, e.name);
+        try w.print("\",\"rarity\":{d},\"collection_no\":{d},\"filter_tag\":\"", .{ e.rarity, e.collection_no });
+        try api.writeJsonStringContent(w, e.filter_tag);
         try w.writeAll("\",\"image\":\"");
-        try api.writeJsonStringContent(w, firstImageStem(row.images_raw));
-        try w.print("\",\"owned\":{s}}}", .{if (inv.equips.contains(row.id)) "true" else "false"});
+        try api.writeJsonStringContent(w, e.image);
+        try w.print("\",\"owned\":{s},\"has_card\":{s}}}", .{
+            if (e.owned) "true" else "false",
+            if (e.has_card) "true" else "false",
+        });
     }
     try w.writeAll("]\n");
     return aw.toOwnedSlice();

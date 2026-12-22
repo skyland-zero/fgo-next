@@ -8,6 +8,7 @@
 import type {
   DeviceInfo,
   EquipCatalogItem,
+  EquipPacksStatus,
   ServerEvent,
   GameMeta,
   Formation,
@@ -337,12 +338,52 @@ export function fetchServantCatalog(
   return getJson<ServantCatalogItem[]>(baseUrl, "/api/catalog/servants", token);
 }
 
-/** 礼装图鉴目录（含个人库存 owned 标记）。 */
+/** 礼装图鉴目录（含个人库存 owned 标记；full=true 时合并已安装礼装卡面扩展包内的全量 CN 礼装）。 */
 export function fetchEquipCatalog(
   baseUrl: string = DEFAULT_BASE_URL,
   token?: string,
+  full: boolean = false,
 ): Promise<EquipCatalogItem[]> {
-  return getJson<EquipCatalogItem[]>(baseUrl, "/api/catalog/equips", token);
+  const qs = full ? "?full=1" : "";
+  return getJson<EquipCatalogItem[]>(baseUrl, `/api/catalog/equips${qs}`, token);
+}
+
+/** 礼装卡面扩展包本地安装状态与下载进度。 */
+export function fetchEquipPacksStatus(
+  baseUrl: string = DEFAULT_BASE_URL,
+  token?: string,
+): Promise<EquipPacksStatus> {
+  return getJson<EquipPacksStatus>(baseUrl, "/api/catalog/equip-packs", token);
+}
+
+/** 检查签名发布清单中的礼装卡面扩展包信息。 */
+export function checkEquipPacks(
+  baseUrl: string = DEFAULT_BASE_URL,
+  token?: string,
+): Promise<EquipPacksStatus> {
+  return postJson<EquipPacksStatus>(baseUrl, "/api/catalog/equip-packs/check", {}, token);
+}
+
+/** 按星级（3/4/5）开始顺序下载礼装卡面扩展包。 */
+export function startEquipPacksDownload(
+  rarities: number[],
+  baseUrl: string = DEFAULT_BASE_URL,
+  token?: string,
+): Promise<EquipPacksStatus> {
+  return postJson<EquipPacksStatus>(
+    baseUrl,
+    "/api/catalog/equip-packs/download",
+    { rarities },
+    token,
+  );
+}
+
+/** 取消当前礼装卡面扩展包下载（保留 .part 供续传）。 */
+export function cancelEquipPacksDownload(
+  baseUrl: string = DEFAULT_BASE_URL,
+  token?: string,
+): Promise<EquipPacksStatus> {
+  return postJson<EquipPacksStatus>(baseUrl, "/api/catalog/equip-packs/cancel", {}, token);
 }
 
 /** 御主服装目录（含换人与技能标签）。 */
@@ -386,13 +427,22 @@ export function fetchNavQuests(
   );
 }
 
-/** 目录头像/图标 URL（PNG 字节；供 <Image src> 直接使用）。 */
+/** 目录头像/图标/卡面 URL（PNG/JPEG/WebP 字节；供 <Image src> 直接使用）。 */
 export function catalogImageUrl(
   baseUrl: string,
-  kind: "servant" | "equip" | "servant_card" | "mystic_code",
+  kind: "servant" | "equip" | "servant_card" | "equip_card" | "mystic_code",
   id: string,
+  stage?: string,
+  rarity?: number,
 ): string {
-  return `${baseUrl}/api/catalog/image?kind=${kind}&id=${encodeURIComponent(id)}`;
+  const base = `${baseUrl}/api/catalog/image?kind=${kind}&id=${encodeURIComponent(id)}`;
+  if (kind === "servant_card" && stage) {
+    return `${base}&stage=${encodeURIComponent(stage)}`;
+  }
+  if (kind === "equip_card" && rarity && rarity > 0) {
+    return `${base}&rarity=${encodeURIComponent(String(rarity))}`;
+  }
+  return base;
 }
 
 /** 启动「从游戏读取编队」任务（task_id = flow:formation_import）。 */

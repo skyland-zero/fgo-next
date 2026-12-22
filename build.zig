@@ -65,6 +65,7 @@ pub fn build(b: *std.Build) void {
     neo_fgo_game_mod.addAnonymousImport("servantdata_tsv", .{ .root_source_file = b.path("games/fgo/tables/servantdata.tsv") });
     neo_fgo_game_mod.addAnonymousImport("skillmeta_tsv", .{ .root_source_file = b.path("games/fgo/tables/skillmeta.tsv") });
     neo_fgo_game_mod.addAnonymousImport("servantlist_tsv", .{ .root_source_file = b.path("games/fgo/tables/servantlist.tsv") });
+    neo_fgo_game_mod.addAnonymousImport("costumes_tsv", .{ .root_source_file = b.path("games/fgo/tables/costumes.tsv") });
     neo_fgo_game_mod.addAnonymousImport("servantstats_tsv", .{ .root_source_file = b.path("games/fgo/tables/servantstats.tsv") });
     neo_fgo_game_mod.addAnonymousImport("equiplist_tsv", .{ .root_source_file = b.path("games/fgo/tables/equiplist.tsv") });
     neo_fgo_game_mod.addAnonymousImport("places_tsv", .{ .root_source_file = b.path("games/fgo/tables/places.tsv") });
@@ -328,6 +329,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("tools/release_tool.zig"),
         .target = target,
         .optimize = optimize,
+        .strip = strip,
         .imports = &.{.{ .name = "updater_core", .module = updater_core_mod }},
     });
     const release_tool_exe = b.addExecutable(.{
@@ -349,11 +351,13 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("tools/updater/main.zig"),
         .target = target,
         .optimize = optimize,
+        .strip = strip,
         .imports = &.{.{ .name = "tool_common", .module = tool_common_mod }},
     });
-    inline for (.{ "user32", "gdi32", "comctl32", "shell32", "ole32", "advapi32" }) |lib| {
+    inline for (.{ "user32", "gdi32", "comctl32", "shell32", "ole32", "advapi32", "dwmapi", "gdiplus" }) |lib| {
         updater_tool_mod.linkSystemLibrary(lib, .{});
     }
+    updater_tool_mod.addWin32ResourceFile(.{ .file = b.path("tools/common/app.rc") });
     const updater_tool_exe = b.addExecutable(.{
         .name = "automation-updater",
         .root_module = updater_tool_mod,
@@ -367,14 +371,16 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("tools/installer/main.zig"),
         .target = target,
         .optimize = optimize,
+        .strip = strip,
         .imports = &.{
             .{ .name = "tool_common", .module = tool_common_mod },
             .{ .name = "updater_core", .module = updater_core_mod },
         },
     });
-    inline for (.{ "user32", "gdi32", "comctl32", "shell32", "ole32", "advapi32" }) |lib| {
+    inline for (.{ "user32", "gdi32", "comctl32", "shell32", "ole32", "advapi32", "dwmapi", "gdiplus" }) |lib| {
         installer_tool_mod.linkSystemLibrary(lib, .{});
     }
+    installer_tool_mod.addWin32ResourceFile(.{ .file = b.path("tools/common/app.rc") });
     const installer_tool_exe = b.addExecutable(.{
         .name = "automation-installer",
         .root_module = installer_tool_mod,
@@ -388,11 +394,13 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("tools/launcher/main.zig"),
         .target = target,
         .optimize = optimize,
+        .strip = strip,
         .imports = &.{.{ .name = "tool_common", .module = tool_common_mod }},
     });
     inline for (.{ "user32", "gdi32", "comctl32", "shell32", "ole32", "advapi32", "ws2_32" }) |lib| {
         launcher_mod.linkSystemLibrary(lib, .{});
     }
+    launcher_mod.addWin32ResourceFile(.{ .file = b.path("tools/common/app.rc") });
     const launcher_exe = b.addExecutable(.{
         .name = "automation-launcher",
         .root_module = launcher_mod,
@@ -460,6 +468,7 @@ pub fn build(b: *std.Build) void {
     battle_test_mod.addAnonymousImport("servantdata_tsv", .{ .root_source_file = b.path("games/fgo/tables/servantdata.tsv") });
     battle_test_mod.addAnonymousImport("skillmeta_tsv", .{ .root_source_file = b.path("games/fgo/tables/skillmeta.tsv") });
     battle_test_mod.addAnonymousImport("servantlist_tsv", .{ .root_source_file = b.path("games/fgo/tables/servantlist.tsv") });
+    battle_test_mod.addAnonymousImport("costumes_tsv", .{ .root_source_file = b.path("games/fgo/tables/costumes.tsv") });
     battle_test_mod.addAnonymousImport("servantstats_tsv", .{ .root_source_file = b.path("games/fgo/tables/servantstats.tsv") });
     battle_test_mod.addAnonymousImport("equiplist_tsv", .{ .root_source_file = b.path("games/fgo/tables/equiplist.tsv") });
     battle_test_mod.addAnonymousImport("places_tsv", .{ .root_source_file = b.path("games/fgo/tables/places.tsv") });

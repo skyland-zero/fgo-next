@@ -30,11 +30,13 @@ import {
   stopTask,
   backendBaseUrl,
   backendToken,
+  servantCardStages,
+  setServantCardStage,
 } from "../store";
 import { catalogImageUrl, fetchServantCatalog } from "../api";
 import { pushToast } from "../toast";
 import type { OptionDef, ServantCatalogItem } from "../types";
-import { starText } from "./formationShared";
+import { nextServantCardStage, resolveServantCardStage, servantCardStageLabel, starText } from "./formationShared";
 import { OptionField } from "./OptionField";
 import {
   FormationSettingsBlock,
@@ -826,10 +828,35 @@ function EnhanceServantPicker(props: { taskId: string; disabled: () => boolean }
   const faceUrl = (s: ServantCatalogItem) =>
     catalogImageUrl(backendBaseUrl(), "servant", s.id);
   const cardUrl = (s: ServantCatalogItem) =>
-    catalogImageUrl(backendBaseUrl(), "servant_card", s.id);
+    catalogImageUrl(
+      backendBaseUrl(),
+      "servant_card",
+      s.id,
+      resolveServantCardStage(s.id, s.cards, servantCardStages()[s.id]),
+    );
   const selFace = () => {
     const it = selectedItem();
     return it?.image ? faceUrl(it) : "";
+  };
+  const selCard = () => {
+    const it = selectedItem();
+    return it ? cardUrl(it) : "";
+  };
+  const selStageInfo = () => {
+    const it = selectedItem();
+    if (!it) return null;
+    const cards = it.cards ?? [];
+    const cur = resolveServantCardStage(it.id, cards, servantCardStages()[it.id]) || `f_${it.id}0`;
+    return servantCardStageLabel(it.id, cur, cards, it.costume_names);
+  };
+  const selHasMultiStage = () => {
+    const it = selectedItem();
+    return Boolean(it && (it.cards?.length ?? 0) > 1);
+  };
+  const cycleSelStage = () => {
+    const it = selectedItem();
+    if (!it || (it.cards?.length ?? 0) <= 1) return;
+    setServantCardStage(it.id, nextServantCardStage(it.id, it.cards, servantCardStages()[it.id]));
   };
   const selMeta = () => {
     const it = selectedItem();
@@ -872,28 +899,113 @@ function EnhanceServantPicker(props: { taskId: string; disabled: () => boolean }
         </Text>
       </View>
       <If when={catalog().length > 0}>
-        <Button
-          testID="enhance-servant-open"
-          accessibilityLabel="打开从者选择器"
-          disabled={props.disabled()}
-          onPress={openPicker}
-          class={`w-full px-3 py-2 flex-row items-center gap-2.5 hover:bg-white/90 dark:hover:bg-white/[0.06] transition-colors ${GROUP_CARD_CLASS}`}
-        >
-          <SafeImage
-            src={selFace()}
-            label={selectedItem()?.name ?? "未选"}
-            class="w-[40px] h-[40px] rounded-[6px] shrink-0"
-          />
-          <View class="flex-1 min-w-0 gap-0.5">
-            <Text class="text-[12px] leading-[16px] font-semibold text-foreground" style={{ numberOfLines: 1 }}>
-              {selectedItem()?.name ?? (selectedId() ? "ID " + selectedId() : "未选择从者")}
-            </Text>
-            <Text class="text-[12px] leading-[16px] text-muted-foreground" style={{ numberOfLines: 1 }}>
-              {selMeta()}
-            </Text>
+        <View class={`w-full h-[147px] flex-row items-stretch overflow-hidden ${GROUP_CARD_CLASS}`}>
+          <View class="relative w-[104px] h-[147px] shrink-0 border-r border-black/[0.06] dark:border-white/[0.08] bg-black/[0.025] dark:bg-white/[0.03]">
+            <Button
+              testID="enhance-servant-card-btn"
+              accessibilityLabel="打开从者选择器"
+              disabled={props.disabled()}
+              onPress={openPicker}
+              class="w-full h-full overflow-hidden disabled:opacity-100"
+            >
+              <If
+                when={Boolean(selectedItem())}
+                else={
+                  <View class="w-full h-full items-center justify-center gap-1 px-2">
+                    <Text class="text-[18px] leading-[22px] text-muted-foreground">+</Text>
+                    <Text class="text-[11px] leading-[14px] text-muted-foreground text-center">
+                      选择从者
+                    </Text>
+                  </View>
+                }
+              >
+                <SafeImage
+                  src={selCard()}
+                  fallbackSrc={selFace()}
+                  label={selectedItem()?.name ?? "未选"}
+                  objectFit="cover"
+                  objectPosition="50% 50%"
+                  class="w-full h-full"
+                />
+              </If>
+            </Button>
+            <If when={selHasMultiStage()}>
+              <Button
+                testID="enhance-servant-stage-btn"
+                accessibilityLabel="切换展示卡面"
+                tooltip={selStageInfo() ? `点击切换展示卡面（当前：${selStageInfo()!.full}，仅影响界面显示）` : undefined}
+                onPress={cycleSelStage}
+                class="absolute right-1 bottom-1 h-[18px] px-1.5 rounded-full bg-black/55 hover:bg-black/75 active:scale-[0.96] border border-white/25 items-center justify-center transition-all duration-150"
+              >
+                <Text class="text-[10px] leading-[12px] font-medium text-white">
+                  {selStageInfo()?.short ?? ""}
+                </Text>
+              </Button>
+            </If>
           </View>
-          <Text class="text-[12px] leading-[16px] text-muted-foreground shrink-0">点击选择</Text>
-        </Button>
+          <Button
+            testID="enhance-servant-open"
+            accessibilityLabel="打开从者选择器"
+            disabled={props.disabled()}
+            onPress={openPicker}
+            class="flex-1 min-w-0 h-full px-3.5 py-3 flex-col items-stretch justify-between hover:bg-white/85 dark:hover:bg-white/[0.06] transition-colors"
+          >
+            <View class="gap-1.5 min-w-0">
+              <Text
+                class="text-[15px] leading-[21px] font-semibold text-foreground text-left"
+                style={{ numberOfLines: 2 }}
+              >
+                {selectedItem()?.name ?? (selectedId() ? "ID " + selectedId() : "未选择目标从者")}
+              </Text>
+              <If
+                when={Boolean(selectedItem())}
+                else={
+                  <Text class="text-[12px] leading-[17px] text-muted-foreground text-left">
+                    {selMeta()}
+                  </Text>
+                }
+              >
+                <View class="flex-row items-center gap-1.5 flex-wrap">
+                  <Text class="text-[12px] leading-[16px] text-[#B45309] dark:text-[#FCD34D]">
+                    {selectedItem()!.rarity > 0 ? starText(selectedItem()!.rarity) : "0★"}
+                  </Text>
+                  <StatusBadge
+                    text={ENHANCE_CLASS_LABELS[selectedItem()!.class] ?? selectedItem()!.class}
+                    tone="neutral"
+                    class="px-1.5 py-0"
+                  />
+                  <StatusBadge
+                    text={selectedItem()!.owned ? "已拥有" : "未拥有"}
+                    tone={selectedItem()!.owned ? "ok" : "neutral"}
+                    class="px-1.5 py-0"
+                  />
+                </View>
+                <Text
+                  class="text-[12px] leading-[16px] text-muted-foreground text-left"
+                  style={{ fontVariant: ["tabular-nums"], numberOfLines: 1 }}
+                >
+                  {`No.${selectedItem()!.collection_no} · ID ${selectedItem()!.id}`}
+                </Text>
+                <If when={Boolean(selStageInfo())}>
+                  <Text
+                    class="text-[12px] leading-[16px] text-muted-foreground text-left"
+                    style={{ numberOfLines: 1 }}
+                  >
+                    {`展示卡面：${selStageInfo()!.full}`}
+                  </Text>
+                </If>
+              </If>
+            </View>
+            <View class="flex-row items-center justify-between gap-2 pt-1.5 border-t border-black/[0.055] dark:border-white/[0.07]">
+              <Text class="text-[11px] leading-[14px] text-muted-foreground">
+                {selectedItem() ? (selHasMultiStage() ? "点击左侧角标切换阶段" : "单阶段卡面") : "从图鉴选择"}
+              </Text>
+              <Text class="text-[12px] leading-[16px] font-medium text-primary shrink-0">
+                {selectedItem() ? "更换 ›" : "选择 ›"}
+              </Text>
+            </View>
+          </Button>
+        </View>
       </If>
       <CenteredDialog
         open={open()}

@@ -3,8 +3,9 @@
 import { computed, createMotion, effect, Scroll, signal, Text, View, type JSX } from "nsh";
 import { Button, Tab, Tabs } from "nsh/base";
 import { catalogImageUrl } from "../api";
+import { servantCardStages } from "../store";
 import type { EquipCatalogItem, FormationSlot, ServantCatalogItem } from "../types";
-import { POSITION_LABELS, starText } from "./formationShared";
+import { POSITION_LABELS, resolveServantCardStage, starText } from "./formationShared";
 import {
   ActionButton,
   CenteredDialog,
@@ -611,6 +612,11 @@ export function FormationPicker(props: {
                       props.baseUrl(),
                       "servant_card",
                       previewServant()!.id,
+                      resolveServantCardStage(
+                        previewServant()!.id,
+                        previewServant()!.cards,
+                        servantCardStages()[previewServant()!.id],
+                      ),
                     )}
                     fallbackSrc={
                       previewServant()?.image

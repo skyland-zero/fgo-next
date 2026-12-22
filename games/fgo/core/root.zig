@@ -9,6 +9,7 @@ pub const card = @import("card.zig");
 pub const detect = @import("detect.zig");
 pub const detect_interlude = @import("detect_interlude.zig");
 pub const equip_face = @import("equip_face.zig");
+pub const equip_packs = @import("equip_packs.zig");
 pub const feature_pack = @import("feature_pack.zig");
 pub const formation = @import("formation.zig");
 pub const formation_presets = @import("formation_presets.zig");

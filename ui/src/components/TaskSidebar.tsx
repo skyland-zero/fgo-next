@@ -7,6 +7,7 @@ import {
   HIDDEN_MENU_TASK_IDS,
   searchQuery,
   selectFormation,
+  selectGallery,
   selectHome,
   selectPerf,
   selectSettings,
@@ -59,7 +60,7 @@ function TaskNavRow(props: { task: MockTaskMeta; testPrefix?: string }) {
   );
 }
 
-type NavGlyphKind = "home" | "pinned" | "formation" | "perf" | "battle" | "daily" | "flow" | "other" | "settings";
+type NavGlyphKind = "home" | "pinned" | "formation" | "gallery" | "perf" | "battle" | "daily" | "flow" | "other" | "settings";
 
 const GROUP_GLYPH: Record<string, NavGlyphKind> = {
   战斗相关: "battle",
@@ -115,6 +116,21 @@ function NavGlyph(props: { kind: NavGlyphKind; active?: boolean }) {
             cx.moveTo(2.6, 11.4);
             cx.lineTo(11.4, 11.4);
             cx.stroke();
+          } else if (props.kind === "gallery") {
+            // 相框 + 山峰 + 太阳（卡面欣赏意象）
+            cx.beginPath();
+            cx.roundRect(1.6, 2.4, 10.8, 9.2, 1.4);
+            cx.stroke();
+            cx.beginPath();
+            cx.moveTo(2.6, 10.2);
+            cx.lineTo(5.5, 6.8);
+            cx.lineTo(7.8, 9.0);
+            cx.lineTo(9.4, 7.2);
+            cx.lineTo(11.6, 10.2);
+            cx.stroke();
+            cx.beginPath();
+            cx.arc(9.4, 4.9, 1.0, 0, Math.PI * 2);
+            cx.fill();
           } else if (props.kind === "perf") {
             // 脉冲折线（性能监控意象）
             cx.beginPath();
@@ -237,6 +253,7 @@ export function TaskSidebar() {
 
   const isHomeSelected = () => activePage() === "home";
   const isFormationSelected = () => activePage() === "formation";
+  const isGallerySelected = () => activePage() === "gallery";
   const isPerfSelected = () => activePage() === "perf";
   const isSettingsSelected = () => activePage() === "settings";
   const appVersion = appInfo().version;
@@ -247,6 +264,10 @@ export function TaskSidebar() {
   const showFormationNav = () => {
     const q = searchQuery().trim().toLowerCase();
     return !q || ["编队", "formation", "队伍", "阵容", "助战"].some((k) => k.includes(q));
+  };
+  const showGalleryNav = () => {
+    const q = searchQuery().trim().toLowerCase();
+    return !q || ["卡面", "欣赏", "图鉴", "从者", "立绘", "gallery", "card"].some((k) => k.includes(q));
   };
   const showPerfNav = () => {
     const q = searchQuery().trim().toLowerCase();
@@ -323,6 +344,34 @@ export function TaskSidebar() {
                 style={{ numberOfLines: 1 }}
               >
                 编队
+              </Text>
+            </View>
+          </Button>
+        </If>
+
+        <If when={showGalleryNav()}>
+          <Button
+            testID="nav-gallery-btn"
+            accessibilityLabel="卡面欣赏"
+            selected={isGallerySelected()}
+            onPress={() => selectGallery()}
+            class={`w-full min-h-[32px] pl-2 pr-1.5 py-0.5 rounded-[7px] flex-row items-center justify-between gap-1 transition-all duration-150 ease-out active:scale-[0.985] ${
+              isGallerySelected()
+                ? "bg-[#0067C0]/[0.12] dark:bg-[#3B82F6]/[0.2]"
+                : "bg-transparent hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
+            }`}
+          >
+            <View class="flex-1 flex-row items-center gap-1.5">
+              <NavGlyph kind="gallery" active={isGallerySelected()} />
+              <Text
+                class={`text-[14px] leading-[20px] flex-1 ${
+                  isGallerySelected()
+                    ? "font-semibold text-[#005A9E] dark:text-[#93C5FD]"
+                    : "font-normal text-[#374151] dark:text-foreground/85"
+                }`}
+                style={{ numberOfLines: 1 }}
+              >
+                卡面欣赏
               </Text>
             </View>
           </Button>

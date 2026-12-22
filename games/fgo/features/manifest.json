@@ -1,6 +1,6 @@
 {
   "format": "hybrid_v2",
-  "generatedAt": 1797867488,
+  "generatedAt": 1797904048,
   "packs": [
     {
       "file": "equipfaces_list_48x20.bin",
@@ -54,13 +54,13 @@
       "file": "servant_eye_strip_68x28.bin",
       "format": "AGPAK01",
       "sourceDir": "servant_face_cn",
-      "dtype": "jpeg_q98_444",
+      "dtype": "raw_rgb",
       "dim": 5712,
       "count": 1953,
       "sourceBytes": 65204771,
-      "binBytes": 7316894,
-      "payloadHash": "0x431164ac9b98bf97",
-      "maxCosineErr": 0.001985161
+      "binBytes": 11196936,
+      "payloadHash": "0x232d9ea3c8b87e8f",
+      "maxCosineErr": 0.000000000
     },
     {
       "file": "servant_scan_fine.bin",

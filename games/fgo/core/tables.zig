@@ -12,6 +12,7 @@ const std = @import("std");
 const servantdata_tsv = @embedFile("servantdata_tsv");
 const skillmeta_tsv = @embedFile("skillmeta_tsv");
 const servantlist_tsv = @embedFile("servantlist_tsv");
+const costumes_tsv = @embedFile("costumes_tsv");
 const servantstats_tsv = @embedFile("servantstats_tsv");
 const equiplist_tsv = @embedFile("equiplist_tsv");
 
@@ -516,6 +517,68 @@ pub fn getEquipList() []const EquipListRow {
 pub fn lookupEquipListById(id: []const u8) ?*const EquipListRow {
     const rows = getEquipList();
     const i = equip_list_idx.get(id) orelse return null;
+    return &rows[i];
+}
+
+/// 灵衣中文名表（Atlas Academy CN nice_servant_lore.json，由 games/fgo/tools/gen_costumes.mjs 生成）。
+pub const CostumeRow = struct {
+    stem: []const u8,
+    servant_id: []const u8,
+    costume_id: []const u8,
+    short_name: []const u8,
+    name: []const u8,
+};
+
+pub fn loadCostumes(allocator: std.mem.Allocator) ![]CostumeRow {
+    var rows: std.ArrayList(CostumeRow) = .empty;
+    errdefer rows.deinit(allocator);
+    var lines = std.mem.splitScalar(u8, costumes_tsv, '\n');
+    _ = lines.next(); // 表头
+    while (lines.next()) |line| {
+        const trimmed = std.mem.trim(u8, line, "\r");
+        if (trimmed.len == 0) continue;
+        var fields = std.mem.splitScalar(u8, trimmed, '\t');
+        const stem = fields.next() orelse continue;
+        const servant_id = fields.next() orelse continue;
+        const costume_id = fields.next() orelse continue;
+        const short_name = fields.next() orelse continue;
+        const name = fields.next() orelse short_name;
+        try rows.append(allocator, .{
+            .stem = stem,
+            .servant_id = servant_id,
+            .costume_id = costume_id,
+            .short_name = short_name,
+            .name = name,
+        });
+    }
+    return rows.toOwnedSlice(allocator);
+}
+
+var costume_rows: []const CostumeRow = &.{};
+var costume_idx: std.StringHashMapUnmanaged(usize) = .empty;
+var costume_ready = std.atomic.Value(bool).init(false);
+
+pub fn getCostumes() []const CostumeRow {
+    if (costume_ready.load(.acquire)) return costume_rows;
+    lockCache();
+    defer unlockCache();
+    if (!costume_ready.load(.monotonic)) {
+        if (loadCostumes(cache_alloc)) |rows| {
+            if (costume_idx.ensureTotalCapacity(cache_alloc, @intCast(rows.len))) |_| {
+                for (rows, 0..) |r, i| costume_idx.putAssumeCapacity(r.stem, i);
+                costume_rows = rows;
+                costume_ready.store(true, .release);
+            } else |_| {
+                cache_alloc.free(rows);
+            }
+        } else |_| {}
+    }
+    return costume_rows;
+}
+
+pub fn lookupCostumeByStem(stem: []const u8) ?*const CostumeRow {
+    const rows = getCostumes();
+    const i = costume_idx.get(stem) orelse return null;
     return &rows[i];
 }
 

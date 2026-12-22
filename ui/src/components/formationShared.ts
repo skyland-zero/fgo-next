@@ -59,15 +59,6 @@ export function cloneFormation(f: Formation): Formation {
   };
 }
 
-export function sanitizeFileNamePart(raw: string): string {
-  const cleaned = raw.trim().replace(/[\\/:*?"<>|\u0000-\u001f]+/g, "_").replace(/\s+/g, "_");
-  return cleaned.slice(0, 32);
-}
-
-export function exportSingleFormationJson(formation: Formation): string {
-  return JSON.stringify(cloneFormation(formation), null, 2);
-}
-
 export function exportAllFormationsJson(
   formations: Formation[],
   version = 1,
@@ -103,18 +94,11 @@ export function countFormationEntries(f: Formation): FormationEntryCounts {
   return { servants, equips, supportIndex, hasAny: servants > 0 || equips > 0 };
 }
 
-export type ParsedFormationImport =
-  | {
-      kind: "single";
-      formation: Formation;
-    }
-  | {
-      kind: "all";
-      version: number | null;
-      formations: Formation[];
-      includedSlots: number[];
-      hasSmartSlot: boolean;
-    };
+export type ParsedFormationImport = {
+  version: number | null;
+  formations: Formation[];
+  includedSlots: number[];
+};
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
@@ -129,7 +113,6 @@ function parseSlotId(v: unknown, label: string): string | { error: string } {
 
 function parseRawFormation(
   raw: unknown,
-  fallbackSlot: number,
   label: string,
 ): { formation: Formation } | { error: string } {
   if (!isRecord(raw)) return { error: `${label}格式无效，应为 JSON 对象` };
@@ -138,13 +121,12 @@ function parseRawFormation(
     return { error: `${label}的 slots 数量应为 1–6 个（当前 ${raw.slots.length} 个）` };
   }
 
-  let slotNo = fallbackSlot;
-  if (raw.slot !== undefined && raw.slot !== null) {
-    const n = Number(raw.slot);
-    if (!Number.isInteger(n) || n < 1 || n > SMART_SLOT) {
-      return { error: `${label}的 slot 必须是 1–${SMART_SLOT} 的整数` };
-    }
-    slotNo = n;
+  if (raw.slot === undefined || raw.slot === null) {
+    return { error: `${label}缺少 slot 字段（应为 1–${SMART_SLOT} 的整数）` };
+  }
+  const slotNo = Number(raw.slot);
+  if (!Number.isInteger(slotNo) || slotNo < 1 || slotNo > SMART_SLOT) {
+    return { error: `${label}的 slot 必须是 1–${SMART_SLOT} 的整数` };
   }
 
   if (raw.name !== undefined && raw.name !== null && typeof raw.name !== "string") {
@@ -203,10 +185,8 @@ function parseRawFormation(
 }
 
 /**
- * 解析导入的编队 JSON：
- * 1. `{ version?, formations: Formation[] }`（与 backend formations.json 一致）
- * 2. `Formation[]`（纯数组）
- * 3. `Formation`（单队对象，含 `slots`）
+ * 解析导入的 1–10 编队配置文件 JSON：
+ * 仅接受 `{ version?, formations: Formation[] }`（与 backend formations.json 一致）。
  */
 export function parseImportedFormations(
   raw: string,
@@ -220,24 +200,17 @@ export function parseImportedFormations(
     return { error: `JSON 解析失败：${errText(e)}` };
   }
 
-  let listRaw: unknown[] | null = null;
-  let version: number | null = null;
-  if (Array.isArray(parsed)) {
-    listRaw = parsed;
-  } else if (isRecord(parsed) && Array.isArray(parsed.formations)) {
-    listRaw = parsed.formations;
-    if (parsed.version !== undefined && parsed.version !== null) {
-      const v = Number(parsed.version);
-      if (Number.isInteger(v) && v >= 1 && v <= 1000) version = v;
-    }
-  } else if (isRecord(parsed) && Array.isArray(parsed.slots)) {
-    const single = parseRawFormation(parsed, 1, "编队");
-    if ("error" in single) return single;
-    return { kind: "single", formation: single.formation };
-  } else {
+  if (!isRecord(parsed) || !Array.isArray(parsed.formations)) {
     return {
-      error: "无法识别的编队 JSON 格式（支持单队对象、编队数组或包含 formations 的配置对象）",
+      error: "无法识别的编队文件格式（应为包含 formations 数组的 1–10 编队配置对象）",
     };
+  }
+
+  const listRaw = parsed.formations;
+  let version: number | null = null;
+  if (parsed.version !== undefined && parsed.version !== null) {
+    const v = Number(parsed.version);
+    if (Number.isInteger(v) && v >= 1 && v <= 1000) version = v;
   }
 
   if (listRaw.length === 0) return { error: "formations 列表为空" };
@@ -247,30 +220,26 @@ export function parseImportedFormations(
 
   const seenSlots = new Set<number>();
   const collected: Formation[] = [];
-  let hasSmartSlot = false;
   for (let i = 0; i < listRaw.length; i++) {
-    const res = parseRawFormation(listRaw[i], i + 1, `第 ${i + 1} 条编队`);
+    const res = parseRawFormation(listRaw[i], `第 ${i + 1} 条编队`);
     if ("error" in res) return res;
     if (seenSlots.has(res.formation.slot)) {
       return { error: `JSON 中存在重复的编队栏位：slot=${res.formation.slot}` };
     }
     seenSlots.add(res.formation.slot);
-    if (res.formation.slot === SMART_SLOT) hasSmartSlot = true;
     collected.push(res.formation);
   }
 
   const normalized = normalizeFormations(collected);
   const includedSlots = collected
     .map((f) => f.slot)
-    .filter((n) => n >= 1 && n < SMART_SLOT)
+    .filter((n) => n >= 1 && n <= SMART_SLOT)
     .sort((a, b) => a - b);
 
   return {
-    kind: "all",
     version,
     formations: normalized,
     includedSlots,
-    hasSmartSlot,
   };
 }
 
@@ -381,6 +350,115 @@ export const PRESET_COLOR_LABELS: Record<string, string> = {
   arts: "蓝卡",
   quick: "绿卡",
 };
+
+export const SERVANT_CLASS_LABELS: Record<string, string> = {
+  saber: "Saber",
+  archer: "Archer",
+  lancer: "Lancer",
+  rider: "Rider",
+  caster: "Caster",
+  assassin: "Assassin",
+  berserker: "Berserker",
+  shielder: "Shielder",
+  ruler: "Ruler",
+  avenger: "Avenger",
+  moonCancer: "MoonCancer",
+  alterEgo: "AlterEgo",
+  foreigner: "Foreigner",
+  pretender: "Pretender",
+  beast: "Beast",
+};
+
+export const SERVANT_CLASS_SHORT: Record<string, string> = {
+  saber: "剑",
+  archer: "弓",
+  lancer: "枪",
+  rider: "骑",
+  caster: "术",
+  assassin: "杀",
+  berserker: "狂",
+  shielder: "盾",
+  ruler: "尺",
+  avenger: "仇",
+  moonCancer: "月",
+  alterEgo: "他",
+  foreigner: "降",
+  pretender: "伪",
+  beast: "兽",
+};
+
+/** 返回从者可用的阶段/灵衣卡面 stem 列表（至少包含默认首阶占位，若目录已提供则以目录为准）。 */
+export function servantCardOptions(
+  servant: ServantCatalogItem | undefined,
+  servantId: string,
+): string[] {
+  if (servant?.cards && servant.cards.length > 0) return servant.cards;
+  return servantId ? [`f_${servantId}0`] : [];
+}
+
+/** 计算卡面阶段标签（短标签用于编队角标，完整标签用于图鉴预览；若有灵衣中文名优先显示）。 */
+export function servantCardStageLabel(
+  servantId: string,
+  stem: string,
+  allStems?: string[],
+  costumeNames?: Record<string, string>,
+): { short: string; full: string; isCostume: boolean } {
+  const basePrefix = `f_${servantId}`;
+  if (stem.startsWith(basePrefix) && stem.length === basePrefix.length + 1) {
+    const d = stem[stem.length - 1];
+    if (d === "0") {
+      return {
+        short: "1阶",
+        full: allStems && allStems.length <= 1 ? "默认" : "阶段 1",
+        isCostume: false,
+      };
+    }
+    if (d === "1") return { short: "2阶", full: "阶段 2", isCostume: false };
+    if (d === "2") return { short: "3阶", full: "阶段 3", isCostume: false };
+    if (d === "3") return { short: "满破", full: "满破", isCostume: false };
+  }
+  const cname = costumeNames?.[stem]?.trim();
+  if (cname) {
+    const compact = cname.length <= 4 ? cname : `${cname.slice(0, 3)}…`;
+    return { short: compact, full: cname, isCostume: true };
+  }
+  const costumes = (allStems ?? []).filter(
+    (s) => !(s.startsWith(basePrefix) && s.length === basePrefix.length + 1),
+  );
+  const idx = costumes.indexOf(stem);
+  if (costumes.length <= 1) {
+    return { short: "灵衣", full: "灵衣", isCostume: true };
+  }
+  const n = idx >= 0 ? idx + 1 : 1;
+  return { short: `衣${n}`, full: `灵衣 ${n}`, isCostume: true };
+}
+
+/** 根据用户偏好与可用卡面列表解析实际用于请求的 stage 参数（空串代表默认首阶）。 */
+export function resolveServantCardStage(
+  servantId: string,
+  cards: string[] | undefined,
+  preferred: string | undefined,
+): string {
+  if (!servantId || !preferred) return "";
+  if (!cards || cards.length === 0) return "";
+  if (preferred === `f_${servantId}0`) return "";
+  return cards.includes(preferred) ? preferred : "";
+}
+
+/** 计算循环切换后的下一阶段 stem（回到首阶默认时返回空串）。 */
+export function nextServantCardStage(
+  servantId: string,
+  cards: string[] | undefined,
+  preferred: string | undefined,
+): string {
+  const list = cards ?? [];
+  if (!servantId || list.length <= 1) return "";
+  const defaultStem = `f_${servantId}0`;
+  const curStem = resolveServantCardStage(servantId, list, preferred) || (list.includes(defaultStem) ? defaultStem : list[0]);
+  const curIdx = list.indexOf(curStem);
+  const next = list[(curIdx + 1) % list.length];
+  return next === defaultStem ? "" : next;
+}
 
 /** 按 battlemeta.zig SkillBits 渲染御主服装单技能简短摘要。 */
 export function mysticCodeSkillSummary(sk: MysticCodeSkillMeta, isSwap: boolean): string {

@@ -4,6 +4,7 @@
 import { computed, effect, Scroll, signal, Text, View, windowSize } from "nsh";
 import { Button } from "nsh/base";
 import { catalogImageUrl } from "../api";
+import { servantCardStages } from "../store";
 import type {
   EquipCatalogItem,
   Formation,
@@ -17,6 +18,7 @@ import {
   POSITION_LABELS,
   SMART_SLOT,
   evaluatePresetInventory,
+  resolveServantCardStage,
 } from "./formationShared";
 import { ActionButton, CenteredDialog, FieldInput, SafeImage, SelectBox, StatusBadge } from "./ui";
 
@@ -265,7 +267,7 @@ export function FormationPresetModal(props: {
                       (!sv() || !sv()!.owned);
                     return (
                       <View
-                        class={`relative w-[34px] h-[34px] rounded-[5px] overflow-hidden border items-center justify-center bg-black/[0.03] ${
+                        class={`relative w-[32px] h-[45px] rounded-[5px] overflow-hidden border items-center justify-center bg-black/[0.03] ${
                           s().support
                             ? "border-[#D97706]"
                             : miss()
@@ -282,12 +284,24 @@ export function FormationPresetModal(props: {
                           }
                         >
                           <SafeImage
-                            src={
+                            src={catalogImageUrl(
+                              props.baseUrl(),
+                              "servant_card",
+                              s().servant_id,
+                              resolveServantCardStage(
+                                s().servant_id,
+                                sv()?.cards,
+                                servantCardStages()[s().servant_id],
+                              ),
+                            )}
+                            fallbackSrc={
                               sv()?.image
                                 ? catalogImageUrl(props.baseUrl(), "servant", s().servant_id)
                                 : ""
                             }
                             label={sv()?.name ?? "?"}
+                            objectFit="cover"
+                            objectPosition="50% 50%"
                             class="w-full h-full"
                           />
                         </If>
@@ -489,7 +503,7 @@ export function FormationPresetModal(props: {
           </If>
         </View>
         <View class="flex-row items-center gap-1.5 min-w-0">
-          <View class="w-[30px] h-[30px] rounded-[4px] overflow-hidden shrink-0 bg-black/[0.04]">
+          <View class="w-[36px] h-[51px] rounded-[4px] overflow-hidden border border-black/[0.08] dark:border-white/[0.1] shrink-0 bg-black/[0.04]">
             <If
               when={Boolean(s?.servant_id)}
               else={
@@ -499,8 +513,22 @@ export function FormationPresetModal(props: {
               }
             >
               <SafeImage
-                src={sv?.image ? catalogImageUrl(props.baseUrl(), "servant", s.servant_id) : ""}
+                src={catalogImageUrl(
+                  props.baseUrl(),
+                  "servant_card",
+                  s.servant_id,
+                  resolveServantCardStage(
+                    s.servant_id,
+                    sv?.cards,
+                    servantCardStages()[s.servant_id],
+                  ),
+                )}
+                fallbackSrc={
+                  sv?.image ? catalogImageUrl(props.baseUrl(), "servant", s.servant_id) : ""
+                }
                 label={sv?.name ?? "?"}
+                objectFit="cover"
+                objectPosition="50% 50%"
                 class="w-full h-full"
               />
             </If>

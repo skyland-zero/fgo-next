@@ -301,7 +301,7 @@ export function initAppUpdater(): void {
       }
       const st = await checkAppUpdate({ silent: true });
       if (!st && tries < 3) schedule();
-    }, tries === 0 ? 2500 : 4000);
+    }, tries === 1 ? 2500 : 4000);
   };
   schedule();
 }

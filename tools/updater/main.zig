@@ -4,9 +4,10 @@
 const std = @import("std");
 const win = @import("tool_common").win32;
 const fsops = @import("tool_common").fsops;
+const ui = @import("tool_common").ui_kit;
 
 const APP_NAME = "NEO · FGO";
-const UI_EXE_NAME = "NEO · FGO.exe";
+const LAUNCHER_EXE_NAME = "NEO · FGO.exe";
 
 const Mode = enum { apply, uninstall };
 
@@ -17,6 +18,7 @@ const Options = struct {
     quiet: bool = false,
     purge: bool = false,
     from_temp: bool = false,
+    mock: bool = false,
 };
 
 const Plan = struct {
@@ -35,6 +37,7 @@ const Globals = struct {
     var opts: Options = .{};
     var plan: ?Plan = null;
     var hwnd: ?win.HWND = null;
+    var hwnd_atomic: std.atomic.Value(usize) = .init(0);
     var mode_label: []const u8 = "更新";
     var status_mu: std.Io.Mutex = .init;
     var status_buf: [512]u8 = undefined;
@@ -43,6 +46,9 @@ const Globals = struct {
     var done: std.atomic.Value(bool) = .init(false);
     var failed: bool = false;
     var fail_msg: []const u8 = "";
+    var dpi: u32 = 96;
+    var app_icon: ?win.HICON = null;
+    var hinst: ?win.HINSTANCE = null;
 };
 
 fn setStatus(io: std.Io, text: []const u8, pct: u32) void {
@@ -93,26 +99,62 @@ fn startedFromTemp(exe_path: []const u8) bool {
     return std.ascii.startsWithIgnoreCase(exe_path, temp);
 }
 
+/// Quotes one argument using Windows `CommandLineToArgvW` backslash escaping rules.
+fn appendWindowsArg(alloc: std.mem.Allocator, out: *std.ArrayList(u8), arg: []const u8) !void {
+    try out.append(alloc, '"');
+    var backslashes: usize = 0;
+    for (arg) |ch| {
+        if (ch == '\\') {
+            backslashes += 1;
+        } else if (ch == '"') {
+            try out.appendNTimes(alloc, '\\', backslashes * 2 + 1);
+            try out.append(alloc, '"');
+            backslashes = 0;
+        } else {
+            if (backslashes > 0) try out.appendNTimes(alloc, '\\', backslashes);
+            try out.append(alloc, ch);
+            backslashes = 0;
+        }
+    }
+    if (backslashes > 0) try out.appendNTimes(alloc, '\\', backslashes * 2);
+    try out.append(alloc, '"');
+}
+
 fn buildRelaunchArgs(alloc: std.mem.Allocator, args: []const []const u8) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(alloc);
-    if (args.len > 1) try out.appendSlice(alloc, args[1]);
-    var i: usize = 2;
+    var i: usize = 1;
     while (i < args.len) : (i += 1) {
-        try out.append(alloc, ' ');
-        try out.append(alloc, '"');
-        for (args[i]) |ch| {
-            if (ch == '"') try out.append(alloc, '\\');
-            try out.append(alloc, ch);
-        }
-        try out.append(alloc, '"');
+        if (i > 1) try out.append(alloc, ' ');
+        try appendWindowsArg(alloc, &out, args[i]);
     }
     return out.toOwnedSlice(alloc);
 }
 
+fn cleanupOldTempUpdaters(io: std.Io, alloc: std.mem.Allocator) void {
+    var tbuf: [512]u16 = undefined;
+    const n = win.GetTempPathW(tbuf.len, &tbuf);
+    if (n == 0 or n > tbuf.len) return;
+    const temp = std.unicode.utf16LeToUtf8Alloc(alloc, tbuf[0..n]) catch return;
+    defer alloc.free(temp);
+    const self_name = std.fmt.allocPrint(alloc, "neo-fgo-updater-{d}.exe", .{win.GetCurrentProcessId()}) catch return;
+    defer alloc.free(self_name);
+    var dir = std.Io.Dir.cwd().openDir(io, temp, .{ .iterate = true }) catch return;
+    defer dir.close(io);
+    var it = dir.iterate();
+    while (it.next(io) catch null) |entry| {
+        if (!std.mem.startsWith(u8, entry.name, "neo-fgo-updater-")) continue;
+        if (!std.mem.endsWith(u8, entry.name, ".exe")) continue;
+        if (std.ascii.eqlIgnoreCase(entry.name, self_name)) continue;
+        dir.deleteFile(io, entry.name) catch {};
+    }
+}
+
 /// Copies this exe into %TEMP% and relaunches it with the same arguments so that the
 /// original file (inside <root>\bin) is not locked while applying/uninstalling.
-fn relocateToTemp(io: std.Io, alloc: std.mem.Allocator, args: []const []const u8) !void {
+/// Returns `true` if the temp copy was successfully spawned (caller should exit),
+/// `false` if relocation failed and the caller should continue in place.
+fn relocateToTemp(io: std.Io, alloc: std.mem.Allocator, args: []const []const u8) !bool {
     const self_path = try win.selfExePath(alloc);
     defer alloc.free(self_path);
     var tbuf: [512]u16 = undefined;
@@ -127,13 +169,18 @@ fn relocateToTemp(io: std.Io, alloc: std.mem.Allocator, args: []const []const u8
     try fsops.copyFileStream(io, self_path, temp_exe);
     const flags = try buildRelaunchArgs(alloc, args);
     defer alloc.free(flags);
-    const full_args = try std.fmt.allocPrint(alloc, "{s} --from-temp", .{flags});
+    const full_args = if (flags.len > 0)
+        try std.fmt.allocPrint(alloc, "{s} --from-temp", .{flags})
+    else
+        try alloc.dupe(u8, "--from-temp");
     defer alloc.free(full_args);
     logLine("relocated updater to temp");
     if (!win.shellExecute(alloc, temp_exe, full_args, null)) {
-        // Fallback: continue in place (works for delta updates and non-full replacements).
-        std.debug.print("relocate failed; continuing in place\n", .{});
+        std.Io.Dir.cwd().deleteFile(io, temp_exe) catch {};
+        logLine("relocate spawn failed; continuing in place");
+        return false;
     }
+    return true;
 }
 
 fn parsePlan(alloc: std.mem.Allocator, io: std.Io, path: []const u8) !Plan {
@@ -187,25 +234,6 @@ fn parsePlan(alloc: std.mem.Allocator, io: std.Io, path: []const u8) !Plan {
         .remove_list = try rel.toOwnedSlice(alloc),
         .relaunch = relaunch,
     };
-}
-
-fn isProgramDir(name: []const u8) bool {
-    return std.mem.eql(u8, name, "nsh") or std.mem.eql(u8, name, "bin") or
-        std.mem.eql(u8, name, "assets") or std.mem.eql(u8, name, "games");
-}
-
-fn isProgramRootFile(name: []const u8) bool {
-    if (std.mem.eql(u8, name, "version.json") or std.mem.eql(u8, name, "install.json") or
-        std.mem.eql(u8, name, "LICENSE")) return true;
-    return std.mem.endsWith(u8, name, ".exe") or std.mem.endsWith(u8, name, ".dll") or
-        std.mem.endsWith(u8, name, ".md") or std.mem.endsWith(u8, name, ".txt") or
-        std.mem.endsWith(u8, name, ".cmd");
-}
-
-fn isPreservedRootName(name: []const u8) bool {
-    return std.mem.eql(u8, name, "logs") or std.mem.eql(u8, name, "debug") or
-        std.mem.eql(u8, name, "updates") or std.mem.eql(u8, name, "features") or
-        std.mem.endsWith(u8, name, ".json") or std.mem.endsWith(u8, name, ".log");
 }
 
 fn backupOne(io: std.Io, alloc: std.mem.Allocator, root: []const u8, backup: []const u8, rel: []const u8) !void {
@@ -327,7 +355,7 @@ fn applyUpdate(io: std.Io, alloc: std.mem.Allocator, plan: *const Plan) void {
 }
 
 fn relaunchApp(alloc: std.mem.Allocator, root: []const u8, relaunch: ?[]const u8) void {
-    const rel = if (relaunch) |r| (if (r.len > 0) r else UI_EXE_NAME) else UI_EXE_NAME;
+    const rel = if (relaunch) |r| (if (r.len > 0) r else LAUNCHER_EXE_NAME) else LAUNCHER_EXE_NAME;
     const exe = std.fs.path.join(alloc, &.{ root, rel }) catch return;
     defer alloc.free(exe);
     if (fsops.exists(Globals.io, exe)) {
@@ -349,11 +377,12 @@ fn applyBody(io: std.Io, alloc: std.mem.Allocator, plan: *const Plan, root: []co
             defer dir.close(io);
             var it = dir.iterate();
             while (try it.next(io)) |entry| {
-                if (entry.kind == .file and isProgramRootFile(entry.name)) {
-                    try names.append(alloc, try alloc.dupe(u8, entry.name));
-                } else if (entry.kind == .directory and isProgramDir(entry.name)) {
-                    try names.append(alloc, try alloc.dupe(u8, entry.name));
-                }
+                const hit = switch (fsops.classifyEntry(io, dir, entry.name)) {
+                    .file => fsops.isProgramRootFile(entry.name),
+                    .dir => fsops.isProgramDir(entry.name),
+                    .other => false,
+                };
+                if (hit) try names.append(alloc, try alloc.dupe(u8, entry.name));
             }
         }
         for (names.items) |name| {
@@ -361,7 +390,7 @@ fn applyBody(io: std.Io, alloc: std.mem.Allocator, plan: *const Plan, root: []co
             defer alloc.free(src);
             const dst = try std.fs.path.join(alloc, &.{ backup, name });
             defer alloc.free(dst);
-            if (fsops.exists(io, src)) fsops.movePath(io, src, dst) catch {};
+            if (fsops.exists(io, src)) try fsops.movePath(io, src, dst);
         }
     }
 
@@ -408,7 +437,8 @@ fn applyBody(io: std.Io, alloc: std.mem.Allocator, plan: *const Plan, root: []co
         try fsops.movePath(io, src, dst);
         try applied.append(alloc, try alloc.dupe(u8, rel));
         const pct: u32 = 12 + @as(u32, @intCast((@as(u64, idx) * 82) / @max(total, 1)));
-        const status = try std.fmt.allocPrint(alloc, "正在应用更新 {d}/{d}…", .{ idx, total });
+        var sbuf: [128]u8 = undefined;
+        const status = std.fmt.bufPrint(&sbuf, "正在应用更新 {d}/{d}…", .{ idx, total }) catch "正在应用更新…";
         setStatus(io, status, pct);
     }
 
@@ -422,18 +452,17 @@ fn uninstall(io: std.Io, alloc: std.mem.Allocator, root: []const u8, purge: bool
         setStatus(io, "正在结束占用中的进程…", 10);
         win.terminateProcessesUnderRoot(alloc, root);
     }
-    // Shortcuts.
+    // Program files/dirs: verify root can be opened before removing shortcuts/uninstall key.
+    var dir = std.Io.Dir.cwd().openDir(io, root, .{ .iterate = true }) catch |err| {
+        fail(io, alloc, "无法打开安装目录: {s}", .{@errorName(err)});
+        return;
+    };
     removeShortcuts(alloc, io);
     win.unregisterUninstall(alloc);
 
     const backup = std.fs.path.join(alloc, &.{ root, "updates", "backup" }) catch null;
     if (backup) |b| fsops.removePath(io, b);
 
-    // Program files/dirs.
-    var dir = std.Io.Dir.cwd().openDir(io, root, .{ .iterate = true }) catch |err| {
-        fail(io, alloc, "无法打开安装目录: {s}", .{@errorName(err)});
-        return;
-    };
     var names: std.ArrayList([]u8) = .empty;
     defer {
         for (names.items) |n| alloc.free(n);
@@ -443,7 +472,11 @@ fn uninstall(io: std.Io, alloc: std.mem.Allocator, root: []const u8, purge: bool
         defer dir.close(io);
         var it = dir.iterate();
         while (it.next(io) catch null) |entry| {
-            const del = if (purge) true else if (entry.kind == .directory) (isProgramDir(entry.name) or std.mem.eql(u8, entry.name, "updates")) else isProgramRootFile(entry.name);
+            const del = if (purge) true else switch (fsops.classifyEntry(io, dir, entry.name)) {
+                .dir => fsops.isProgramDir(entry.name) or std.mem.eql(u8, entry.name, "updates"),
+                .file => fsops.isProgramRootFile(entry.name),
+                .other => false,
+            };
             if (del) names.append(alloc, alloc.dupe(u8, entry.name) catch continue) catch {};
         }
     }
@@ -486,28 +519,103 @@ const PBM_SETRANGE32: u32 = 0x0406;
 
 const wnd_class_name = std.unicode.utf8ToUtf16LeStringLiteral("NeoFgoUpdaterWindow");
 
+const UPD_W: i32 = 440;
+const UPD_H: i32 = 160;
+const UPD_PAD: i32 = 22;
+const UPD_ICON: i32 = 40;
+const upd_style: u32 = win.WS_OVERLAPPED | win.WS_CAPTION | win.WS_SYSMENU | win.WS_CLIPCHILDREN;
+const upd_ex_style: u32 = 0;
+
+fn paintUpdater(hdc: ?win.HDC, rc: win.RECT) void {
+    const dpi = Globals.dpi;
+    const alloc = Globals.alloc;
+    const bg_brush = win.CreateSolidBrush(ui.col_bg) orelse return;
+    defer _ = win.DeleteObject(bg_brush);
+    _ = win.FillRect(hdc, &rc, bg_brush);
+
+    const is_uninst = Globals.opts.mode == .uninstall;
+    const icon_sz = ui.px(UPD_ICON, dpi);
+    if (Globals.app_icon) |ic| {
+        _ = win.DrawIconEx(hdc, ui.px(UPD_PAD, dpi), ui.px(20, dpi), ic, icon_sz, icon_sz, 0, null, win.DI_NORMAL);
+    }
+
+    const f_title = ui.makeFont(17, dpi, win.FW_SEMIBOLD);
+    defer if (f_title) |f| {
+        _ = win.DeleteObject(f);
+    };
+    const f_sub = ui.makeFont(12, dpi, win.FW_NORMAL);
+    defer if (f_sub) |f| {
+        _ = win.DeleteObject(f);
+    };
+    const f_label = ui.makeFont(12, dpi, win.FW_MEDIUM);
+    defer if (f_label) |f| {
+        _ = win.DeleteObject(f);
+    };
+
+    const tx = ui.px(UPD_PAD + UPD_ICON + 12, dpi);
+    const title_txt = if (is_uninst)
+        std.unicode.utf8ToUtf16LeStringLiteral("正在卸载 NEO · FGO")
+    else
+        std.unicode.utf8ToUtf16LeStringLiteral("正在更新 NEO · FGO");
+    const sub_txt = if (is_uninst)
+        std.unicode.utf8ToUtf16LeStringLiteral("正在清理程序文件，用户数据默认保留。")
+    else
+        std.unicode.utf8ToUtf16LeStringLiteral("替换完成后将自动重启，请勿强行关闭。");
+    ui.drawText(hdc, title_txt, .{ .left = tx, .top = ui.px(19, dpi), .right = ui.px(UPD_W - UPD_PAD, dpi), .bottom = ui.px(43, dpi) }, f_title, ui.col_fg, win.DT_LEFT | win.DT_VCENTER | win.DT_SINGLELINE);
+    ui.drawText(hdc, sub_txt, .{ .left = tx, .top = ui.px(43, dpi), .right = ui.px(UPD_W - UPD_PAD, dpi), .bottom = ui.px(62, dpi) }, f_sub, ui.col_muted, win.DT_LEFT | win.DT_VCENTER | win.DT_SINGLELINE | win.DT_END_ELLIPSIS);
+
+    ui.drawRoundedCard(hdc, ui.pxf(@floatFromInt(UPD_PAD), dpi), ui.pxf(76.0, dpi), ui.pxf(@floatFromInt(UPD_W - UPD_PAD * 2), dpi), ui.pxf(62.0, dpi), dpi);
+
+    var pbuf: [512]u8 = undefined;
+    Globals.status_mu.lockUncancelable(Globals.io);
+    const plen = Globals.status_len;
+    @memcpy(pbuf[0..plen], Globals.status_buf[0..plen]);
+    Globals.status_mu.unlock(Globals.io);
+    const status_slice: []const u8 = if (plen > 0) pbuf[0..plen] else "准备中…";
+    const pct = Globals.percent.load(.acquire);
+
+    ui.drawUtf8(alloc, hdc, status_slice, .{ .left = ui.px(UPD_PAD + 14, dpi), .top = ui.px(88, dpi), .right = ui.px(UPD_W - UPD_PAD - 56, dpi), .bottom = ui.px(108, dpi) }, f_sub, ui.col_muted, win.DT_LEFT | win.DT_VCENTER | win.DT_SINGLELINE | win.DT_END_ELLIPSIS);
+    var pct_buf: [16]u8 = undefined;
+    const pct_str = std.fmt.bufPrint(&pct_buf, "{d}%", .{@min(pct, 100)}) catch "0%";
+    ui.drawUtf8(alloc, hdc, pct_str, .{ .left = ui.px(UPD_W - UPD_PAD - 54, dpi), .top = ui.px(88, dpi), .right = ui.px(UPD_W - UPD_PAD - 14, dpi), .bottom = ui.px(108, dpi) }, f_label, ui.col_subtle, win.DT_RIGHT | win.DT_VCENTER | win.DT_SINGLELINE);
+
+    const fill = if (Globals.failed) ui.argb_err else if (Globals.done.load(.acquire)) ui.argb_ok else ui.argb_primary;
+    ui.drawProgressBar(hdc, ui.pxf(@floatFromInt(UPD_PAD + 14), dpi), ui.pxf(115.0, dpi), ui.pxf(@floatFromInt(UPD_W - UPD_PAD * 2 - 28), dpi), ui.pxf(6.0, dpi), pct, fill);
+}
+
+fn runMockWorker() void {
+    const io = Globals.io;
+    const phases = [_]struct { pct: u32, text: []const u8, ms: u64 }{
+        .{ .pct = 8, .text = "正在等待应用退出…", .ms = 550 },
+        .{ .pct = 24, .text = "正在备份旧版本文件…", .ms = 650 },
+        .{ .pct = 48, .text = "正在应用更新 128 / 312…", .ms = 650 },
+        .{ .pct = 76, .text = "正在应用更新 254 / 312…", .ms = 650 },
+        .{ .pct = 94, .text = "正在清理临时文件…", .ms = 550 },
+        .{ .pct = 100, .text = "更新完成（预览模式，未更改文件）", .ms = 100 },
+    };
+    while (true) {
+        Globals.done.store(false, .release);
+        for (phases) |ph| {
+            if (Globals.hwnd_atomic.load(.acquire) == 0) return;
+            setStatus(io, ph.text, ph.pct);
+            win.Sleep(@intCast(ph.ms));
+        }
+        Globals.done.store(true, .release);
+        const raw_h = Globals.hwnd_atomic.load(.acquire);
+        if (raw_h == 0) return;
+        _ = win.InvalidateRect(@ptrFromInt(raw_h), null, 0);
+        win.Sleep(1800);
+    }
+}
+
 fn wndProc(hwnd: ?win.HWND, msg: u32, wp: win.WPARAM, lp: win.LPARAM) callconv(.winapi) win.LRESULT {
     switch (msg) {
         win.WM_APP + 1 => {
-            const pct: u32 = @intCast(wp);
-            var pbuf: [512]u8 = undefined;
-            var plen: usize = 0;
-            Globals.status_mu.lockUncancelable(Globals.io);
-            plen = Globals.status_len;
-            @memcpy(pbuf[0..plen], Globals.status_buf[0..plen]);
-            Globals.status_mu.unlock(Globals.io);
-            if (win.GetDlgItem(hwnd, ID_STATUS)) |status_hwnd| {
-                var wbuf: [512]u16 = undefined;
-                const wn = std.unicode.utf8ToUtf16Le(&wbuf, pbuf[0..plen]) catch 0;
-                wbuf[wn] = 0;
-                _ = win.SetWindowTextW(status_hwnd, @ptrCast(&wbuf));
-            }
-            if (win.GetDlgItem(hwnd, ID_PROGRESS)) |bar| {
-                _ = win.SendMessageW(bar, PBM_SETPOS, pct, 0);
-            }
+            _ = win.InvalidateRect(hwnd, null, 0);
             return 0;
         },
         win.WM_APP + 2 => {
+            _ = win.InvalidateRect(hwnd, null, 0);
             if (Globals.failed) {
                 const caption = if (Globals.opts.mode == .uninstall) "卸载失败" else "更新失败";
                 win.messageBox(Globals.alloc, hwnd, win.MB_OK | win.MB_ICONERROR, caption, Globals.fail_msg);
@@ -515,7 +623,46 @@ fn wndProc(hwnd: ?win.HWND, msg: u32, wp: win.WPARAM, lp: win.LPARAM) callconv(.
             _ = win.DestroyWindow(hwnd);
             return 0;
         },
+        win.WM_DPICHANGED => {
+            Globals.dpi = @intCast(wp & 0xffff);
+            if (Globals.app_icon) |old| _ = win.DestroyIcon(old);
+            Globals.app_icon = ui.loadAppIcon(Globals.hinst, ui.px(UPD_ICON, Globals.dpi));
+            ui.setWindowIcons(hwnd, Globals.hinst, Globals.dpi);
+            const suggested: *const win.RECT = @ptrFromInt(@as(usize, @bitCast(lp)));
+            _ = win.SetWindowPos(hwnd, null, suggested.left, suggested.top, suggested.right - suggested.left, suggested.bottom - suggested.top, win.SWP_NOZORDER | win.SWP_NOACTIVATE);
+            _ = win.InvalidateRect(hwnd, null, 0);
+            return 0;
+        },
+        win.WM_ERASEBKGND => return 1,
+        win.WM_PAINT => {
+            var ps: win.PAINTSTRUCT = undefined;
+            const hdc = win.BeginPaint(hwnd, &ps) orelse return 0;
+            defer _ = win.EndPaint(hwnd, &ps);
+            var rc: win.RECT = undefined;
+            _ = win.GetClientRect(hwnd, &rc);
+            const bw = rc.right - rc.left;
+            const bh = rc.bottom - rc.top;
+            if (bw <= 0 or bh <= 0) return 0;
+            const mem = win.CreateCompatibleDC(hdc) orelse {
+                paintUpdater(hdc, rc);
+                return 0;
+            };
+            defer _ = win.DeleteDC(mem);
+            const bmp = win.CreateCompatibleBitmap(hdc, bw, bh) orelse return 0;
+            defer _ = win.DeleteObject(bmp);
+            const old_bmp = win.SelectObject(mem, bmp);
+            defer _ = win.SelectObject(mem, old_bmp);
+            paintUpdater(mem, rc);
+            _ = win.BitBlt(hdc, 0, 0, bw, bh, mem, 0, 0, win.SRCCOPY);
+            return 0;
+        },
         win.WM_CLOSE => {
+            if (Globals.opts.mock) {
+                Globals.hwnd = null;
+                Globals.hwnd_atomic.store(0, .release);
+                _ = win.DestroyWindow(hwnd);
+                return 0;
+            }
             // Ignore close while the update/uninstall is in progress.
             return 0;
         },
@@ -530,6 +677,10 @@ fn wndProc(hwnd: ?win.HWND, msg: u32, wp: win.WPARAM, lp: win.LPARAM) callconv(.
 fn runWorkerThread() void {
     const io = Globals.io;
     const alloc = Globals.alloc;
+    if (Globals.opts.mock) {
+        runMockWorker();
+        return;
+    }
     switch (Globals.opts.mode) {
         .apply => {
             if (Globals.plan) |*plan| applyUpdate(io, alloc, plan) else fail(io, alloc, "无效的更新计划", .{});
@@ -540,6 +691,8 @@ fn runWorkerThread() void {
 
 fn runProgressWindow(io: std.Io, alloc: std.mem.Allocator) void {
     const hinst = win.GetModuleHandleW(null);
+    Globals.hinst = hinst;
+    Globals.dpi = ui.systemDpi();
     const wc = win.WNDCLASSEXW{
         .cbSize = @sizeOf(win.WNDCLASSEXW),
         .style = 0,
@@ -547,12 +700,12 @@ fn runProgressWindow(io: std.Io, alloc: std.mem.Allocator) void {
         .cbClsExtra = 0,
         .cbWndExtra = 0,
         .hInstance = hinst,
-        .hIcon = null,
-        .hCursor = win.LoadCursorW(null, @ptrFromInt(32512)), // IDC_ARROW
-        .hbrBackground = win.CreateSolidBrush(0x00F0F0F0),
+        .hIcon = ui.loadAppIcon(hinst, ui.px(48, Globals.dpi)),
+        .hCursor = win.LoadCursorW(null, @ptrFromInt(win.IDC_ARROW)),
+        .hbrBackground = win.CreateSolidBrush(ui.col_bg),
         .lpszMenuName = null,
         .lpszClassName = wnd_class_name,
-        .hIconSm = null,
+        .hIconSm = ui.loadAppIcon(hinst, ui.px(16, Globals.dpi)),
     };
     _ = win.RegisterClassExW(&wc);
     const title_utf8 = if (Globals.opts.mode == .uninstall) "NEO · FGO 卸载" else "NEO · FGO 更新";
@@ -562,14 +715,14 @@ fn runProgressWindow(io: std.Io, alloc: std.mem.Allocator) void {
     };
     defer alloc.free(title);
     const hwnd = win.CreateWindowExW(
-        win.WS_EX_DLGMODALFRAME,
+        upd_ex_style,
         wnd_class_name,
         title.ptr,
-        win.WS_OVERLAPPED | win.WS_CAPTION | win.WS_SYSMENU | win.WS_VISIBLE,
+        upd_style,
         0,
         0,
-        430,
-        156,
+        ui.px(UPD_W, Globals.dpi),
+        ui.px(UPD_H, Globals.dpi),
         null,
         null,
         hinst,
@@ -580,15 +733,15 @@ fn runProgressWindow(io: std.Io, alloc: std.mem.Allocator) void {
         return;
     };
     Globals.hwnd = hwnd;
-    const status_text = std.unicode.utf8ToUtf16LeStringLiteral("准备中…");
-    _ = win.CreateWindowExW(0, std.unicode.utf8ToUtf16LeStringLiteral("STATIC"), status_text, win.WS_CHILD | win.WS_VISIBLE | win.SS_LEFT, 16, 18, 392, 42, hwnd, @ptrFromInt(ID_STATUS), hinst, null);
-    _ = win.CreateWindowExW(0, std.unicode.utf8ToUtf16LeStringLiteral("msctls_progress32"), null, win.WS_CHILD | win.WS_VISIBLE | win.PBS_SMOOTH, 16, 76, 392, 18, hwnd, @ptrFromInt(ID_PROGRESS), hinst, null);
-    if (win.GetDlgItem(hwnd, ID_PROGRESS)) |bar| {
-        _ = win.SendMessageW(bar, PBM_SETRANGE32, 0, 100);
-        _ = win.SendMessageW(bar, PBM_SETPOS, 0, 0);
-    }
+    Globals.hwnd_atomic.store(@intFromPtr(hwnd), .release);
+    Globals.dpi = ui.windowDpi(hwnd);
+    Globals.app_icon = ui.loadAppIcon(hinst, ui.px(UPD_ICON, Globals.dpi));
+    ui.setWindowIcons(hwnd, hinst, Globals.dpi);
+    ui.applyWin11Chrome(hwnd);
+    ui.centerWindow(hwnd, ui.px(UPD_W, Globals.dpi), ui.px(UPD_H, Globals.dpi), upd_style, upd_ex_style, Globals.dpi);
     _ = win.ShowWindow(hwnd, win.SW_SHOW);
     _ = win.UpdateWindow(hwnd);
+    _ = win.SetForegroundWindow(hwnd);
 
     const th = std.Thread.spawn(.{ .stack_size = 1024 * 1024 }, runWorkerThread, .{}) catch {
         runWorkerThread();
@@ -621,6 +774,8 @@ fn parseArgs(alloc: std.mem.Allocator, args: []const []const u8) !Options {
             o.purge = true;
         } else if (std.mem.eql(u8, a, "--from-temp")) {
             o.from_temp = true;
+        } else if (std.mem.eql(u8, a, "--mock")) {
+            o.mock = true;
         } else if (std.mem.eql(u8, a, "--root") and i + 1 < args.len) {
             i += 1;
             o.root = try alloc.dupe(u8, args[i]);
@@ -637,18 +792,25 @@ pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(arena);
     Globals.io = io;
     Globals.alloc = arena;
+    ui.initDpiAndGdiplus();
 
     var opts = parseArgs(arena, args) catch |err| {
         if (err == error.HelpRequested) return;
         return err;
     };
-    if (opts.mode == .apply and opts.plan_path.len == 0) return error.InvalidArguments;
-    if (opts.mode == .uninstall and opts.root.len == 0) {
+    if (opts.mode == .apply and opts.plan_path.len == 0 and !opts.mock) return error.InvalidArguments;
+    if (opts.mode == .uninstall and opts.root.len == 0 and !opts.mock) {
         const self = try win.selfExePath(arena);
         const bin_dir = std.fs.path.dirname(self) orelse return error.InvalidArguments;
         opts.root = std.fs.path.dirname(bin_dir) orelse return error.InvalidArguments;
     }
     Globals.opts = opts;
+
+    if (opts.mock) {
+        Globals.mode_label = if (opts.mode == .uninstall) "卸载" else "更新";
+        runProgressWindow(io, arena);
+        return;
+    }
 
     // Relocate away from <root> so full updates/uninstall can move/delete bin/.
     if (!opts.from_temp) {
@@ -665,8 +827,14 @@ pub fn main(init: std.process.Init) !void {
             try eff_args.append(arena, "--root");
             try eff_args.append(arena, opts.root);
         }
-        relocateToTemp(io, arena, eff_args.items) catch {};
-        return;
+        if (relocateToTemp(io, arena, eff_args.items) catch |err| blk: {
+            logLine(@errorName(err));
+            break :blk false;
+        }) {
+            return;
+        }
+    } else {
+        cleanupOldTempUpdaters(io, arena);
     }
 
     if (opts.mode == .apply) {
