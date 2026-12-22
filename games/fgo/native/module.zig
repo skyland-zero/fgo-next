@@ -11,7 +11,7 @@ const runtime_mod = @import("runtime.zig");
 
 pub const task_meta = [_]fgo.flow_native_registry.TaskMeta{
     .{ .id = "fgo.launch-app", .title = "启动游戏", .description = "通过设备通道拉起指定包名（仅 ADB 支持）；argsJson 可选 {pkg}；返回 {ok,error?}" },
-    .{ .id = "fgo.battle-once", .title = "单场战斗", .description = "从当前战斗界面打完一场（复用 task_farm.fightOnceFull），到达结算页立即返回；每回合调用 hooks.onTurn；argsJson 可选 {strategy,max_turns,profile,skip_story,quest_title,config,plan,preset,skills,forced_npc}" },
+    .{ .id = "fgo.battle-once", .title = "单场战斗", .description = "从当前战斗界面打完一场（执行 Lua 战斗引擎 battle/dist/battle.lua），到达结算页立即返回；argsJson 可选 {strategy,max_turns,profile,skip_story,quest_title,config,plan,preset,skills,forced_npc}" },
     .{ .id = "fgo.servant-locate", .title = "头像定位（只读查询）", .description = "在从者选择列表当前帧按头像眼部特征定位目标从者；argsJson {servant_id, banned?:[{x,y}], layout?:\"enhance\"|\"formation\"}；返回 JSON {found,score,second,margin,stem,region,center,rect,rows_detected,hitId?}；不点击不改状态" },
     .{ .id = "fgo.servant-verify", .title = "核验已选从者（只读查询）", .description = "核验强化/技能页当前已选从者就是目标；argsJson {servant_id,mode?:\"enhance\"|\"skill\",reuse_frame?:bool}；返回 JSON {ok,plus_present,stats_ok,...}；不点击不改状态" },
     .{ .id = "fgo.servant-info", .title = "从者图鉴数据（只读查询）", .description = "按图鉴 id 返回从者静态数据；argsJson {servant_id}；返回 JSON {id,name,class,rarity}" },
@@ -685,138 +685,7 @@ fn runMysticCodeEnsureQuery(ctx: *fgo.context.Context, args_json: []const u8, ou
     );
 }
 
-fn ignoreProgress(_: *anyopaque, _: []const u8, _: i64) void {}
-
 fn runBattleOnce(ctx: *fgo.context.Context, args_json: []const u8) bool {
-    var mode: core.battle.Strategy = .smart;
-    var max_turns: i64 = 0;
-    var profile: core.battle.BattleProfile = .fast;
-    var skip_story = true;
-    var forced_npc = false;
-    var quest_title: []const u8 = "";
-    var config_dir: []const u8 = "";
-    var plan_file: []const u8 = "";
-    var preset_id: []const u8 = "";
-    var skills_json: []const u8 = "";
-    const alloc = ctx.deps.allocator;
-    var arena = std.heap.ArenaAllocator.init(alloc);
-    defer arena.deinit();
-    if (args_json.len > 0 and !std.mem.eql(u8, std.mem.trim(u8, args_json, " \t\r\n"), "{}")) {
-        const parsed = std.json.parseFromSlice(std.json.Value, arena.allocator(), args_json, .{}) catch {
-            ctx.log("error", "fgo.battle-once: argsJson 不是合法 JSON");
-            return false;
-        };
-        if (parsed.value != .object) {
-            ctx.log("error", "fgo.battle-once: argsJson 必须是 JSON 对象");
-            return false;
-        }
-        const obj = parsed.value.object;
-        if (obj.get("strategy")) |v| {
-            if (v != .string) {
-                ctx.log("error", "fgo.battle-once: strategy 必须是字符串");
-                return false;
-            }
-            if (std.mem.eql(u8, v.string, "classic") or std.mem.eql(u8, v.string, "cards")) {
-                mode = .classic;
-            } else if (std.mem.eql(u8, v.string, "smart") or std.mem.eql(u8, v.string, "auto")) {
-                mode = .smart;
-            } else {
-                ctx.log("error", "fgo.battle-once: strategy 仅支持 smart/auto/classic/cards");
-                return false;
-            }
-        }
-        if (obj.get("max_turns")) |v| {
-            if (v != .integer or v.integer < 0 or v.integer > 1000) {
-                ctx.log("error", "fgo.battle-once: max_turns 必须是 0..1000 的整数（0=不限制）");
-                return false;
-            }
-            max_turns = v.integer;
-        } else if (obj.get("max_turn")) |v| {
-            if (v == .integer and v.integer >= 0 and v.integer <= 1000) max_turns = v.integer;
-        }
-        if (obj.get("profile")) |v| {
-            if (v != .string) return false;
-            if (std.mem.eql(u8, v.string, "fast")) profile = .fast else if (std.mem.eql(u8, v.string, "safe")) profile = .safe else return false;
-        } else if (obj.get("battle_profile")) |v| {
-            if (v == .string and std.mem.eql(u8, v.string, "safe")) profile = .safe;
-        }
-        if (obj.get("skip_story")) |v| {
-            if (v != .bool) return false;
-            skip_story = v.bool;
-        }
-        if (obj.get("forced_npc")) |v| if (v == .bool) {
-            forced_npc = v.bool;
-        };
-        if (obj.get("quest_title")) |v| if (v == .string) {
-            quest_title = v.string;
-        };
-        if (obj.get("config")) |v| if (v == .string) {
-            config_dir = v.string;
-        };
-        if (obj.get("plan")) |v| if (v == .string) {
-            plan_file = v.string;
-        };
-        if (obj.get("preset")) |v| if (v == .string) {
-            preset_id = v.string;
-        };
-        if (obj.get("skills")) |v| if (v == .string) {
-            skills_json = v.string;
-        };
-    }
-
-    var plan = core.plan.Plan{};
-    var plan_owned = false;
-    defer if (plan_owned) plan.deinit(alloc);
-    if (plan_file.len > 0) {
-        if (std.Io.Dir.cwd().readFileAlloc(ctx.deps.io, plan_file, alloc, .limited(2 * 1024 * 1024))) |bytes| {
-            defer alloc.free(bytes);
-            if (core.plan.parsePlanJson(alloc, bytes)) |p| {
-                if (p.turns.len > 0) {
-                    plan = p;
-                    plan_owned = true;
-                    mode = .plan;
-                }
-            } else |_| {}
-        } else |_| {}
-    }
-    var presets = core.presets.PresetList{};
-    var presets_loaded = false;
-    defer if (presets_loaded) presets.deinit(alloc);
-    if (!plan_owned and preset_id.len > 0) {
-        presets = core.presets.loadBuiltin(alloc) catch core.presets.PresetList{};
-        if (presets.items.len > 0) {
-            presets_loaded = true;
-            if (presets.find(preset_id)) |p| {
-                if (p.plan.turns.len > 0) {
-                    plan = p.plan;
-                    mode = .plan;
-                }
-            }
-        }
-    }
-    var cfg = core.turn.ClassicConfig{};
-    if (mode == .classic and skills_json.len > 0) {
-        cfg = core.turn.parseClassicConfig(alloc, skills_json);
-    }
-    var strategies = core.strategy_runtime.Runtime.init(alloc, ctx.deps.io);
-    defer strategies.deinit();
-    strategies.refreshCtx(ctx, config_dir);
-    const rule = if (quest_title.len > 0) strategies.matchQuest(quest_title, "") else null;
-    var directive = core.strategy_types.directiveFor(rule, forced_npc or core.team.cache(ctx).forced_npc);
-    const preset_ovr = if (mode == .smart)
-        core.formation_presets.applyActiveFormationPreset(ctx, "", rule != null, forced_npc or core.team.cache(ctx).forced_npc, &directive)
-    else
-        core.formation_presets.ActiveBattleOverride{};
-    const eff_profile = if (directive.force_safe)
-        core.battle.BattleProfile.safe
-    else if (preset_ovr.profile) |p|
-        p
-    else
-        profile;
-
-    var dummy: u8 = 0;
-    const progress = core.task_farm.Progress{ .ptr = &dummy, .set = ignoreProgress };
-    const res = core.task_farm.fightOnceFull(ctx, mode, cfg, &plan, max_turns, eff_profile, directive, &strategies, skip_story, progress);
-    ctx.logf("info", "fgo.battle-once 结束: won={} turns={d} exceeded={} aborted={}", .{ res.won, res.turns, res.exceeded, res.aborted });
-    return res.won and !res.exceeded and !res.aborted;
+    const root = if (ctx.deps.lua_tasks_dir.len > 0) ctx.deps.lua_tasks_dir else "games/fgo";
+    return core.battle_runner.runBattle(ctx, root, args_json) == .won;
 }

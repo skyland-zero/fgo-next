@@ -1,12 +1,12 @@
-# FGO 战斗策略总览（TS 策略版基线）
+# FGO 战斗策略总览（Lua 策略版）
 
-> 更新：2026-12-18（已迁移为 TS 策略包）  
-> 数据来源：Mooncell（迦勒底之门/强化任务、迦勒底之门/进阶关卡，抓取日 2026-12-18）+ `games/fgo/strategies/`（原 JSON 139 条规则已全量迁移删除，另增阿摩耳〔卡莲〕特例，共 140 条）  
-> 说明：本文档是战斗策略内容基线；TS 策略系统的目录、运行时、战斗 hook 与迁移方案见 `docs/battle-strategy-ts-plan.md`。
+> 更新：2026-12-23（策略数据/规则/动态 hook 已全量迁移到 `games/fgo/battle/strategies/*.lua`，TS 策略包与 QuickJS 策略 VM 退役）  
+> 数据来源：Mooncell（迦勒底之门/强化任务、迦勒底之门/进阶关卡，抓取日 2026-12-18）+ Lua 策略模块（140 条规则，含阿摩耳〔卡莲〕等特例）  
+> 运行方式：`battle/strategy.lua`（最长 key 匹配 + `match` 谓词 + variants/stage_overrides + hooks）与 `battle/directive.lua`（校验/合并/阶段覆盖）在任务 chunk 内加载；构建用 `zig build build-lua -- all`，离线校验用 `zig build lua-check -- --entry dev/lua/p1_check.lua`。本文档是策略内容基线；目录结构见 `games/fgo/battle/`。
 
 ## 1. 总则
 
-- **默认策略**：没有命中任何 TS 规则时，使用项目自带智能自动战斗（`auto`/`smart`，`fast`/`safe` 由任务选项与关卡规则决定），不为每关重复写规则。
+- **默认策略**：没有命中任何 Lua 策略规则时，使用项目自带智能自动战斗（`auto`/`smart`，`fast`/`safe` 由任务选项与关卡规则决定），不为每关重复写规则。
 - **状态语义**：
   - `auto`：机制已有明确指令字段可表达，当前 Turn 有执行路径；
   - `partial`：机制已识别，但依赖启发式或尚未识别的状态（隐藏计数、地形、天气、轮换耐性等）；
@@ -16,16 +16,16 @@
   2. **战斗开始**：`directive` / `onBattleStart(info)` 返回指令。
   3. **波次/回合**：`onWaveStart(state)` / `onTurn(state)` 返回 `DirectivePatch`，按需覆盖当前指令。
 - **无支援限制**：进阶关卡不可使用支援从者、失败不可续关、首通奖励/经验/牵绊/战利品仅首次获得（AP 5 常驻）；策略不得依赖助战。
-- **点击纪律**：TS 只返回策略指令/状态决策，不持有坐标或设备 API；所有点击仍由 Zig 识别驱动层执行。
+- **点击纪律**：Lua 策略只返回策略指令/状态决策，不直接持有坐标或设备 API；战斗执行层只能经证据校验的 `Act.*` 动作点击。
 
 ## 2. 策略覆盖总览（现有 139 条规则基线）
 
 | 类别 | 现有规则数 | 说明 |
 |---|---:|---|
-| `interlude`（幕间物语） | 34 | 直接迁移为 TS 基线规则 |
-| `advanced`（进阶关卡） | 54 | 直接迁移为 TS 基线，特殊机制另拆文件/hook（本文第 4 节） |
-| `main_story`（主线特殊机制） | 48 | 直接迁移为 TS 基线规则 |
-| `liberation`（灵基解放） | 2 | 直接迁移为 TS 基线规则 |
+| `interlude`（幕间物语） | 34 | Lua 规则模块 `battle/strategies/interlude.lua` |
+| `advanced`（进阶关卡） | 54 | Lua 规则模块 `advanced.lua`/`advanced_rules.lua`，特殊机制拆 `advanced_hooks.lua`（本文第 4 节） |
+| `main_story`（主线特殊机制） | 48 | Lua 规则模块 `main_story.lua` |
+| `liberation`（灵基解放） | 2 | Lua 规则模块 `liberation.lua` |
 | `rank_up`（强化任务） | 1 → 仅保留特例 | 普通强化任务不写规则走默认智能自动战斗；只保留安哥拉曼纽、阿摩耳〔卡莲〕等特例（本文第 3 节） |
 
 ## 3. 强化任务（rank_up）
@@ -189,12 +189,12 @@ games/fgo/strategies/
 ## 6. 维护与来源
 
 - 攻略机制来自 Mooncell 的关卡 `关卡配置`/`战斗效果` 字段；规则只保留简明机制与指令，不整段搬运 Wiki 文本。
-- 修改策略后运行打包与校验脚本（见实施文档）；`source`/`notes` 保留来源与机制备注，`status` 按 `auto/partial/fail_safe` 标注。
-- 新关卡先判断能否复用默认智能自动战斗；只有明确机制或需要队伍/回合决策时才写 TS 特例。
+- 修改策略后运行 `zig build build-lua -- battle` 并执行 `zig build lua-check -- --entry dev/lua/p1_check.lua`；`source`/`notes` 保留来源与机制备注，`status` 按 `auto/partial/fail_safe` 标注。
+- 新关卡先判断能否复用默认智能自动战斗；只有明确机制或需要队伍/回合决策时才写 Lua 特例（`games/fgo/battle/strategies/`）。
 
 ## 7. 冠位戴冠战（general，30 条）
 
-源文件：`games/fgo/strategies/general/grand_duel.ts`（打包为 `dist/general.js`，170 条总策略 / 0 警告）。
+源文件：`games/fgo/battle/strategies/grand_duel.lua`（静态规则在 `general_rules.lua`，装配于 `general.lua`；170 条总策略 / 0 警告）。
 
 - **覆盖矩阵**：9 大职阶（剑/弓/枪/骑/术/杀/狂/EX1/EX2）× 3 类关卡（钻研战 `Ⅰ~Ⅶ` / 解放战 / 认定战）+ EX 属性变体（EX1 火/地[土]、EX2 风/水），共 **30 条**（13 钻研战 + 8 解放战 + 9 认定战），全部 `status: "partial"`。
 - **匹配方式**：同时注册 `冠位戴冠战-<class>[-<variant>|-lib|-cert]` 与中文关卡名子串（如 `冠位钻研战[额外职阶Ⅱ]水`、`冠位认定战[魔术师]`、`冠位解放战[骑兵]`），遵循最长 key 优先匹配。
@@ -203,3 +203,5 @@ games/fgo/strategies/
   - **骑（Rider）**（诺亚·佐哈尔）与 **术（Caster）**（伪典·所罗门 + 领主洛格雷斯）均有随从/护卫减伤耐性机制，已统一改为 `adds_first`（清完随从自动切 `focus_boss_first`）。
   - **EX1 地/土** 变体同时兼容 `"地"` 与 `"土"` 两种键名及卡片文本识别。
   - **术阶认定战** 标记 `protect_support: true`（仅限 2 骑）。
+  - **术阶解放战 / 钻研战（2026-12-22 国服实机攻略内置）**：`grand_duel:lib_caster` / `grand_duel:caster` 由 `adds_first` 改为固定 `multi_class_sweep`（`aoeBurst: true`，禁止按敌人数切先清随从）——领主洛格雷斯固定嘲讽且在场给所罗门 20% 特殊耐性 + 60% 单体宝具耐性，所罗门开局满充能、宝具前置强解+无敌贯通、被宝具命中自身充能+1、break1 满充能+宝威+1000%×3，因此必须全体光炮越嘲讽一波压两体、不零碎放宝具。
+  - **编队梯度内置**：`formation_tiers` 提供按已有从者/礼装逐级降级的编队档位（每档 1..5 名从者）。Lua 攻略表随策略模块加载，`shared/formation.lua` 在进入编队确认页时按 `questTitle` + 顶部关卡标题最长 keys 匹配攻略，并按库存选第一档全部拥有的方案写入第 10 栏；全档不满足时回退常规 smart 编队（不盲点）。术阶梯度：T1 山鲁佐德(1001)+C呆+孔明+喀耳刻+莎翁 → T2 梣 → T3 有珠/阿纳斯塔西娅 → T4 四星输出+借满配助战 → T5 低配保底，均为 Caster 以满足「只有[魔术师]职阶可编队」。

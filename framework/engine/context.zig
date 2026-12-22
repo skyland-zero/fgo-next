@@ -122,6 +122,8 @@ pub const Deps = struct {
     /// 原生循环反向调用 TSX hook（仅 flow 任务设置；原生任务为 null）。
     flow_hook_fn: ?FlowHookFn = null,
     flow_hook_ptr: ?*anyopaque = null,
+    /// Lua 任务根目录（Engine 注入；battle-once 等原生入口据此加载 battle/ 产物）。
+    lua_tasks_dir: []const u8 = "",
     /// 采样节拍下限（识别太密没意义，也浪费电），0 时用默认 300ms。
     interval_ms: u64 = 0,
 };

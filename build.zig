@@ -74,36 +74,38 @@ pub fn build(b: *std.Build) void {
     neo_fgo_game_mod.addAnonymousImport("battlemeta_tsv", .{ .root_source_file = b.path("games/fgo/tables/battlemeta.tsv") });
     neo_fgo_game_mod.addAnonymousImport("mysticcode_tsv", .{ .root_source_file = b.path("games/fgo/tables/mysticcode.tsv") });
     neo_fgo_game_mod.addAnonymousImport("preset_formations_json", .{ .root_source_file = b.path("games/fgo/tables/preset_formations.json") });
-    // vendored quickjs-ng 0.18.0（MIT，见 third_party/quickjs/SOURCE.txt）：
-    // 进程内 TS/JS 任务运行时。C 库 + bridge 编成独立 DLL（与 automation_stb / OpenCV shim
-    // 同模式：主 exe 不引 libc，Debug 自研后端仍可 ~4s 增量编译）；运行时按需
-    // LoadLibraryExW 加载，缺失时 flow 任务 fail-closed，原生任务不受影响。
-    const quickjs_mod = b.createModule(.{
+    // LuaJIT 2.1（ziglua 从源码编译，MIT；LuaJIT MIT）：零拷贝 lane 脚本运行时。
+    // 编成独立 DLL；LUAJIT_ENABLE_CHECKHOOK 让 JIT trace
+    // 能响应看门狗异步写入的 hook mask（超时/取消），其余时间保持 JIT。
+    const zlua_dep = b.dependency("zlua", .{
+        .target = target,
+        .optimize = .fast,
+        .lang = .luajit,
+        .shared = false,
+    });
+    const lua_core = zlua_dep.artifact("lua");
+    lua_core.root_module.addCMacro("LUAJIT_ENABLE_CHECKHOOK", "1");
+    const lua_mod = b.createModule(.{
         .target = target,
         .optimize = .fast,
         .strip = true,
         .link_libc = true,
     });
-    quickjs_mod.addIncludePath(b.path("third_party/quickjs"));
-    quickjs_mod.addCSourceFiles(.{
-        .files = &.{
-            "third_party/quickjs/dtoa.c",
-            "third_party/quickjs/libregexp.c",
-            "third_party/quickjs/libunicode.c",
-            "third_party/quickjs/quickjs.c",
-            "framework/flow/quickjs_bridge.c",
-        },
-        .flags = &.{
-            "-D_GNU_SOURCE",
-        },
+    lua_mod.addIncludePath(lua_core.getEmittedIncludeTree());
+    lua_mod.addCSourceFile(.{
+        .file = b.path("framework/flow/lua_bridge.c"),
+        .flags = &.{"-D_CRT_SECURE_NO_WARNINGS"},
     });
-    const quickjs_dll = b.addLibrary(.{
-        .name = "flow_quickjs",
+    lua_mod.linkLibrary(lua_core);
+    const lua_dll = b.addLibrary(.{
+        .name = "flow_lua",
         .linkage = .dynamic,
-        .root_module = quickjs_mod,
+        .root_module = lua_mod,
     });
-    const install_quickjs = b.addInstallArtifact(quickjs_dll, .{});
-    b.getInstallStep().dependOn(&install_quickjs.step);
+    const install_lua = b.addInstallArtifact(lua_dll, .{});
+    b.getInstallStep().dependOn(&install_lua.step);
+    const lua_dll_step = b.step("lua-dll", "Build only flow_lua.dll (LuaJIT bridge)");
+    lua_dll_step.dependOn(&install_lua.step);
     // vendored websocket.zig（MIT, Karl Seguin）：飞书长连接客户端，纯 Zig 零外部依赖。
     const ws_options = b.addOptions();
     ws_options.addOption(bool, "websocket_blocking", false);
@@ -262,7 +264,7 @@ pub fn build(b: *std.Build) void {
     const dev_perf_step = b.step("dev-perf", "Single-target build: only automation-perf-bench");
     dev_perf_step.dependOn(&install_perf_bench.step);
     dev_perf_step.dependOn(&install_stb.step);
-    dev_perf_step.dependOn(&install_quickjs.step);
+    dev_perf_step.dependOn(&install_lua.step);
     if (install_shim_step) |s| {
         dev_perf_step.dependOn(s);
     }
@@ -310,8 +312,8 @@ pub fn build(b: *std.Build) void {
     dev_mcp_step.dependOn(&mcp_dev_install.step);
     dev_server_step.dependOn(&install_stb.step);
     dev_mcp_step.dependOn(&install_stb.step);
-    dev_server_step.dependOn(&install_quickjs.step);
-    dev_mcp_step.dependOn(&install_quickjs.step);
+    dev_server_step.dependOn(&install_lua.step);
+    dev_mcp_step.dependOn(&install_lua.step);
     if (install_shim_step) |s| {
         dev_server_step.dependOn(s);
         dev_mcp_step.dependOn(s);
@@ -410,25 +412,99 @@ pub fn build(b: *std.Build) void {
     const launcher_tool_step = b.step("launcher-tool", "Build automation-launcher.exe (starts backend + NSH UI)");
     launcher_tool_step.dependOn(&install_launcher.step);
 
-    // flow-types：从 Zig FlowContext 契约 + NativeRegistry 元数据生成 d.ts（自研后端工具，~4s）。
-    const flow_types_exe = b.addExecutable(.{
-        .name = "automation-flow-types",
+    // fgo-lua-gen：由 games/fgo/tables/*.tsv 生成 gen/tables/*.lua 与 gen/api.d.lua。
+    const gen_lua_exe = b.addExecutable(.{
+        .name = "automation-gen-lua",
         .use_llvm = false,
         .use_lld = false,
         .root_module = b.createModule(.{
-            .root_source_file = b.path("dev/gen_flow_types.zig"),
+            .root_source_file = b.path("games/fgo/tools/gen_lua.zig"),
             .target = target,
             .optimize = .debug,
+        }),
+    });
+    const gen_lua_cmd = b.addRunArtifact(gen_lua_exe);
+    const gen_lua_step = b.step("fgo-lua-gen", "Generate Lua data tables + API docs (games/fgo/tools/gen_lua.zig; args: [--check])");
+    gen_lua_step.dependOn(&gen_lua_cmd.step);
+    gen_lua_cmd.addPassthruArgs();
+
+    // sync-ui-tasks：从 Lua 任务 dist/<task>.json 生成 ui/src/taskCatalog.generated.ts。
+    const sync_ui_tasks_exe = b.addExecutable(.{
+        .name = "automation-sync-ui-tasks",
+        .use_llvm = false,
+        .use_lld = false,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("dev/sync_ui_tasks.zig"),
+            .target = target,
+            .optimize = .debug,
+        }),
+    });
+    const sync_ui_tasks_cmd = b.addRunArtifact(sync_ui_tasks_exe);
+    const sync_ui_tasks_step = b.step("sync-ui-tasks", "Sync ui/src/taskCatalog.generated.ts from Lua task dist JSON (args: [--check])");
+    sync_ui_tasks_step.dependOn(&sync_ui_tasks_cmd.step);
+    sync_ui_tasks_cmd.addPassthruArgs();
+
+    // build-lua：Lua 任务构建器（Zig 工具，校验 meta.lua/require 分层并产出 dist/<task>.lua 与 .json）。
+    const build_lua_exe = b.addExecutable(.{
+        .name = "automation-build-lua",
+        .use_llvm = false,
+        .use_lld = false,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("games/fgo/tools/build_lua.zig"),
+            .target = target,
+            .optimize = .debug,
+        }),
+    });
+    const build_lua_cmd = b.addRunArtifact(build_lua_exe);
+    const build_lua_step = b.step("build-lua", "Build Lua task chunks (games/fgo/tools/build_lua.zig; args: [all|<task>...] [--check])");
+    build_lua_step.dependOn(&build_lua_cmd.step);
+    build_lua_cmd.step.dependOn(&gen_lua_cmd.step);
+    build_lua_cmd.addPassthruArgs();
+
+    // lua-smoke：无设备离线运行 Lua 任务（最小 Context + lua_engine；验证启动/step/取消）。
+    const lua_smoke_exe = b.addExecutable(.{
+        .name = "automation-lua-smoke",
+        .use_llvm = if (dev_use_self_hosted) false else null,
+        .use_lld = if (dev_use_self_hosted) false else null,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("dev/lua_task_smoke.zig"),
+            .target = target,
+            .optimize = optimize,
+            .strip = strip,
             .imports = &.{
                 .{ .name = "neo_fgo", .module = mod },
                 .{ .name = "neo_fgo_game", .module = neo_fgo_game_mod },
             },
         }),
     });
-    const flow_types_cmd = b.addRunArtifact(flow_types_exe);
-    const flow_types_step = b.step("flow-types", "Generate games/fgo/types/fgo.d.ts from Zig contract + game fragment");
-    flow_types_step.dependOn(&flow_types_cmd.step);
-    flow_types_cmd.addPassthruArgs();
+    const lua_smoke_cmd = b.addRunArtifact(lua_smoke_exe);
+    const lua_smoke_step = b.step("lua-smoke", "Run a Lua task offline (dev/lua_task_smoke.zig; args: --task <id> --opts <json> [--cancel-ms N])");
+    lua_smoke_step.dependOn(&lua_smoke_cmd.step);
+    lua_smoke_cmd.step.dependOn(&install_lua.step);
+    lua_smoke_cmd.addPassthruArgs();
+
+    // lua-check：离线运行 Lua 库模块自检（dev/lua_check.zig；入口脚本经 host.call 输出断言详情）。
+    const lua_check_exe = b.addExecutable(.{
+        .name = "automation-lua-check",
+        .use_llvm = if (dev_use_self_hosted) false else null,
+        .use_lld = if (dev_use_self_hosted) false else null,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("dev/lua_check.zig"),
+            .target = target,
+            .optimize = optimize,
+            .strip = strip,
+            .imports = &.{
+                .{ .name = "neo_fgo", .module = mod },
+                .{ .name = "neo_fgo_game", .module = neo_fgo_game_mod },
+            },
+        }),
+    });
+    const lua_check_cmd = b.addRunArtifact(lua_check_exe);
+    const lua_check_step = b.step("lua-check", "Run offline Lua module checks (dev/lua_check.zig; args: --entry <lua>)");
+    lua_check_step.dependOn(&lua_check_cmd.step);
+    lua_check_cmd.step.dependOn(&install_lua.step);
+    lua_check_cmd.step.dependOn(&gen_lua_cmd.step);
+    lua_check_cmd.addPassthruArgs();
 
     const run_step = b.step("run", "Run automation-server");
     const run_cmd = b.addRunArtifact(exe);

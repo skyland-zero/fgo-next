@@ -1,15 +1,14 @@
-//! 战斗策略与核心检测回归测试入口（只跑本入口覆盖的模块，不跑全量 zig build test）。
+//! 战斗相关离线测试根（仅保留仍由 Zig 维护的识别/表/查询模块；Lua 战斗逻辑用 lua-check 校验）。
 const std = @import("std");
 
 test {
     _ = std;
-    _ = @import("battle_planner.zig");
-    _ = @import("battle_belief.zig");
     _ = @import("battlemeta.zig");
-    _ = @import("mystic_code.zig");
-    _ = @import("strategy_types.zig");
+    _ = @import("battle_directive.zig");
+    _ = @import("battle_plan_json.zig");
     _ = @import("tables.zig");
     _ = @import("detect.zig");
     _ = @import("formations.zig");
+    _ = @import("presets.zig");
     _ = @import("task_scan.zig");
 }

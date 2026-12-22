@@ -34,8 +34,8 @@ test("renders light desktop workbench with Home portal by default without monito
   await app.press("id:nav-home-btn");
   expect(app.shows("id:home-overview")).toBe(true);
   // 默认仅展开「常用」，其余分组默认折叠。
-  expect(app.shows("id:pin-task-item-flow:farm")).toBe(true);
-  expect(app.shows("id:task-item-flow:mail")).toBe(false);
+  expect(app.shows("id:pin-task-item-farm")).toBe(true);
+  expect(app.shows("id:task-item-mail")).toBe(false);
   expect(app.shows("id:task-item-close-game")).toBe(false);
 
   // UID 直接显示，无显示/隐藏开关；首页不再提供手动编辑御主资料弹窗。
@@ -58,14 +58,13 @@ test("filters tasks, switches task, and executes mock farm + preview + stop", as
   const app = await open("./App.tsx");
   await app.setViewport(740, 615);
 
-  // 展开「战斗周回」：旧版 native farm 已在菜单隐藏（仅保留后端供 MCP 回退），仅展示新版 flow:farm。
+  // 展开「战斗周回」：展示 Lua 版 farm 任务。
   await app.press("折叠或展开 战斗周回");
-  expect(app.shows("id:task-item-farm")).toBe(false);
-  expect(app.shows("id:task-item-flow:farm")).toBe(true);
+  expect(app.shows("id:task-item-farm")).toBe(true);
 
-  // 展开「日常任务」后打开 flow:mail，查看 flow.json 元数据生成的选项分组。
+  // 展开「日常任务」后打开 mail，查看 Lua 任务元数据生成的选项分组。
   await app.press("折叠或展开 日常任务");
-  await app.press("id:task-item-flow:mail");
+  await app.press("id:task-item-mail");
   expect(app.shows("id:task-workbench")).toBe(true);
   expect(app.shows("id:monitor-pane")).toBe(false);
   expect(app.shows("id:task-status-bar")).toBe(false);
@@ -73,8 +72,8 @@ test("filters tasks, switches task, and executes mock farm + preview + stop", as
   expect(app.texts()).toContain("整理模式");
   expect(app.texts()).toContain("▶ 开始执行");
 
-  // 点击底部状态条切到「画面与日志」，抓一帧验证预览 seq 递增与日志输出。
-  await app.press("id:task-status-bar");
+  // 切到「运行监控」Tab，抓一帧验证预览 seq 递增与日志输出。
+  await app.press("id:tab-task-monitor");
   expect(app.shows("id:monitor-pane")).toBe(true);
   await app.press("id:capture-frame-btn");
   expect(app.texts()).toContain("帧#2");
@@ -82,7 +81,7 @@ test("filters tasks, switches task, and executes mock farm + preview + stop", as
 
   // 切回任务配置 Tab 后选择自动刷本，启动 mock 运行后自动切到「运行监控」并展示进度概览与场次。
   await app.press("id:tab-task-config");
-  await app.press("id:task-item-flow:farm");
+  await app.press("id:task-item-farm");
   await app.press("id:start-task-btn");
   expect(app.shows("id:run-status-panel")).toBe(true);
   expect(app.texts()).toContain("进度 / 连续场次");
@@ -169,7 +168,7 @@ test("renders flow task metadata/options and scheduler task picker from task cat
 
   // 骨架流程展示阶段徽标、说明、hint 与选项分组/说明 tooltip 数据。
   await app.press("折叠或展开 日常任务");
-  await app.press("id:task-item-flow:prism_shop");
+  await app.press("id:task-item-prism_shop");
   expect(app.texts()).toContain("绿方块商店");
   expect(app.texts()).toContain("仅规划不购买");
   expect(app.texts()).toContain("兑换物品与数量");

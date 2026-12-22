@@ -18,16 +18,14 @@ export function hasFormationOptions(task: { options?: OptionDef[] }): boolean {
 export function isFormationTask(taskId: string): boolean {
   return [
     "farm",
-    "flow:farm",
-    "interlude",
-    "flow:story_push",
-    "flow:event_quest",
-    "flow:free_clear",
-    "flow:grand_duel",
-    "flow:ordeal_call",
-    "flow:rankup_quest",
-    "flow:bond_cycle",
-    "flow:weekly_missions",
+    "story_push",
+    "event_quest",
+    "free_clear",
+    "grand_duel",
+    "ordeal_call",
+    "rankup_quest",
+    "bond_cycle",
+    "weekly_missions",
   ].includes(taskId);
 }
 

@@ -131,8 +131,8 @@ const tool_defs = [_]ToolDef{
     .{ .name = "list_tasks", .description = "列出全部已注册任务 id 与选项说明", .schema = "{\"type\":\"object\",\"properties\":{}}" },
     .{ .name = "perf_runs", .description = "列出已落盘的性能监控历史任务运行（logs/perf 下的 summary，含 CPU/内存/耗时摘要）", .schema = "{\"type\":\"object\",\"properties\":{}}" },
     .{ .name = "perf_history", .description = "读取某次历史运行的监控样本与统计；run_id 来自 perf_runs；since 增量拉取", .schema = "{\"type\":\"object\",\"properties\":{\"run_id\":{\"type\":\"integer\",\"description\":\"历史运行 id，来自 perf_runs\"},\"since\":{\"type\":\"integer\",\"description\":\"上次返回的 sample_count；0 表示从头返回\"},\"limit\":{\"type\":\"integer\",\"description\":\"最多返回样本数，默认 300，上限 1800\"}},\"required\":[\"run_id\"]}" },
-    .{ .name = "list_flows", .description = "列出已注册的 TS/JS 流程（游戏流程目录或 -flows 指定目录，校验通过的版本）及其资源限制", .schema = "{\"type\":\"object\",\"properties\":{}}" },
-    .{ .name = "reload_flows", .description = "重新扫描/校验流程目录并原子替换注册表（失败保留旧版本）；新任务使用新脚本，运行中任务不受影响", .schema = "{\"type\":\"object\",\"properties\":{}}" },
+    .{ .name = "list_flows", .description = "兼容保留：TS/JS 流程已迁移为 Lua 任务（见 list_tasks），返回空 flows 列表", .schema = "{\"type\":\"object\",\"properties\":{}}" },
+    .{ .name = "reload_flows", .description = "兼容保留：Lua 任务在 step() 边界按 dist 变化自动热重载，无需重扫流程目录", .schema = "{\"type\":\"object\",\"properties\":{}}" },
     .{
         .name = "start_task",
         .description = "启动任务（与 POST /api/tasks/start 等价，任务选项按游戏包注册解析）；立即返回 run_id 与本次运行的产物路径，用 run_status(run_id) 轮询状态",
@@ -175,8 +175,8 @@ const tool_defs = [_]ToolDef{
         .schema = "{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"x\":{\"type\":\"integer\",\"default\":0},\"y\":{\"type\":\"integer\",\"default\":0},\"w\":{\"type\":\"integer\",\"default\":1280},\"h\":{\"type\":\"integer\",\"default\":720},\"threshold\":{\"type\":\"number\",\"default\":0.05},\"timeout_ms\":{\"type\":\"integer\",\"default\":10000},\"interval_ms\":{\"type\":\"integer\",\"default\":300}},\"required\":[\"name\"]}",
     },
     .{ .name = "events", .description = "读取引擎事件环（log/status/frame），用于观察任务日志", .schema = "{\"type\":\"object\",\"properties\":{\"after_id\":{\"type\":\"integer\",\"default\":0},\"limit\":{\"type\":\"integer\",\"default\":50}}}" },
-    .{ .name = "reload_templates", .description = "热重载模板目录与策略包校验，返回加载数量", .schema = "{\"type\":\"object\",\"properties\":{}}" },
-    .{ .name = "reload_strategies", .description = "校验并热重载 TS 策略包（bundle/manifest），返回规则数量", .schema = "{\"type\":\"object\",\"properties\":{\"config\":{\"type\":\"string\",\"description\":\"可选策略包目录/ manifest 路径，为空则使用游戏包默认 dist\"}}}" },
+    .{ .name = "reload_templates", .description = "热重载模板目录并校验策略，返回加载数量", .schema = "{\"type\":\"object\",\"properties\":{}}" },
+    .{ .name = "reload_strategies", .description = "兼容保留：Lua 战斗策略随任务包构建并热重载，返回成功", .schema = "{\"type\":\"object\",\"properties\":{\"config\":{\"type\":\"string\",\"description\":\"兼容参数：旧策略包目录\"}}}" },
     .{ .name = "publish_log", .description = "向事件环写一条日志，用于给调试会话打标记", .schema = "{\"type\":\"object\",\"properties\":{\"level\":{\"type\":\"string\",\"default\":\"info\"},\"message\":{\"type\":\"string\"}},\"required\":[\"message\"]}" },
 };
 

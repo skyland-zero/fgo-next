@@ -1,5 +1,7 @@
 # automation-mcp：给自动化任务调试用的 MCP 工具面
 
+> **2026-12-23 迁移提示**：全部流程已迁移为 Lua 任务，`start_task` / `list_tasks` 使用无前缀任务 id（如 `farm`、`mail`），不再有 `flow:` 前缀；`list_flows`/`reload_flows`/`reload_strategies` 为兼容保留。下文历史示例中的 `flow:<id>` 均按无前缀 `<id>` 使用。
+
 **开发调试一律走 MCP**（`AGENTS.md` 调试纪律）：加/调自动化任务时，不要再手敲
 `adb exec-out screencap` 肉眼比对，也不要为量分数临时写探针脚本。
 
@@ -25,11 +27,10 @@ zig-out\bin\automation-mcp.exe `
 | 参数 | 默认 | 说明 |
 |---|---|---|
 | `-adb <path>` | `adb` | adb 可执行文件 |
-| `-game <dir>` | `<安装目录>/games/fgo`（开发回退仓库根） | 游戏包目录（读取 game.json 的 templates/flows/ocr 等） |
+| `-game <dir>` | `<安装目录>/games/fgo`（开发回退仓库根） | 游戏包目录（读取 game.json 的 templates/ocr/tables 等；Lua 任务扫描 `<game>/<task>/dist/`） |
 | `-templates <dir>` | 由 game pack 决定 | 模板主目录（显式覆盖） |
 | `-templates-fallback <dir>` | 空 | 模板回退目录 |
 | `-ocr <dir>` | 由 game pack 决定 | OCR 模型目录（显式覆盖） |
-| `-flows <dir>` | 由 game pack 决定 | TS/JS 流程目录（显式覆盖） |
 | `-screenshot-dir <dir>` | `<安装目录>\debug\mcp` | 截图落盘目录 |
 | `-device <serial>` | 空 | 启动后自动连接（也可后续调 `connect_device`） |
 | `-log-file <file>` | `<安装目录>\logs\automation-mcp.log` | 日志文件路径 |

@@ -69,7 +69,7 @@ export function TitleBarBar(props: {
     { value: "__home__", title: "首页 · 账号概览", group: "概览" },
     { value: "__formation__", title: "编队", group: "概览" },
     { value: "__settings__", title: "设置", group: "概览" },
-    // 与侧栏一致：隐藏已由 flow:* 替代的旧版原生任务（如 farm）。
+    // 与侧栏一致：隐藏已由 * 替代的旧版原生任务（如 farm）。
     ...tasks()
       .filter((t) => !HIDDEN_MENU_TASK_IDS.has(t.id))
       .map((t) => ({

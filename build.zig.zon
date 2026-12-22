@@ -32,6 +32,12 @@
     // Once all dependencies are fetched, `zig build` no longer requires
     // internet connectivity.
     .dependencies = .{
+        // LuaJIT 2.1（经 ziglua 从源码编译，MIT；LuaJIT MIT）：
+        // 零拷贝 lane 脚本运行时 flow_lua.dll。固定 commit 避免上游浮动。
+        .zlua = .{
+            .url = "git+https://github.com/natecraddock/ziglua#89b445c92113170c4ca2ff16b256cd24f300c743",
+            .hash = "zlua-0.1.0-hGRpC1yrBQD9E43yOh9oeuNDrmg2hQwCD_3GmJdI1bCn",
+        },
         // See `zig fetch --save <url>` for a command-line interface for adding dependencies.
         //.example = .{
         //    // When updating this field to a new URL, be sure to delete the corresponding

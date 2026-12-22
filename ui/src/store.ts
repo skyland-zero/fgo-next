@@ -198,18 +198,17 @@ export interface RecentQuestEntry {
 export const recentQuests = signal<RecentQuestEntry[]>([]);
 
 /**
- * 仅在 UI 导航菜单 / 下拉列表中隐藏的旧版或调试任务 ID（Zig 后端与 tasks() 仍保留注册，
+ * 仅在 UI 导航菜单 / 下拉列表中隐藏的调试任务 ID（Zig 后端与 tasks() 仍保留注册，
  * 供 MCP / 调试回退、运行中任务及历史排程/选项解析使用）：
- * - "farm": 原生 Zig 版自动刷本；已被新版 TS 外层编排 "flow:farm"（「常用 → 自动刷本」）取代。
- * - "flow:spike_demo": 流程调试示例；仅作自检演示，不放进默认侧边栏。
+ * - "spike_demo": Lua 流程调试示例；仅作自检演示，不放进默认侧边栏。
  */
-export const HIDDEN_MENU_TASK_IDS = new Set<string>(["farm", "flow:spike_demo"]);
+export const HIDDEN_MENU_TASK_IDS = new Set<string>(["spike_demo"]);
 
 const DEFAULT_PREFS: PersistedPrefs = {
   baseUrl: DEFAULT_BASE_URL,
   token: "",
   colorScheme: "light",
-  selectedTaskId: "flow:farm",
+  selectedTaskId: "farm",
   sidebarWidth: 154,
   monitorWidth: 296,
   previewHeight: 194,
@@ -2684,17 +2683,17 @@ export async function startTask(taskIdOverride?: string): Promise<void> {
   if (val("confirm_burn") === "true") {
     riskMsgs.push("将允许执行灵基变还（白名单外与锁定资产仍硬性保留）。");
   }
-  if (tid === "flow:prism_shop" && val("dry_run") === "false") {
+  if (tid === "prism_shop" && val("dry_run") === "false") {
     riskMsgs.push("魔力棱镜商店将按白名单实际购买（非 dry_run）：余额、库存、价格或预算不明时会停手。");
   }
   if (
-    tid === "flow:event_quest" &&
+    tid === "event_quest" &&
     (val("claim_event_shop") === "true" || val("shop_dry_run") === "false")
   ) {
     riskMsgs.push("活动商店白名单兑换已启用/关闭 dry_run：将按预算与保留余额消耗活动货币。");
   }
   if (
-    tid === "flow:bond_cycle" &&
+    tid === "bond_cycle" &&
     val("bond_action") === "dreamfire" &&
     val("bond_servants").trim() !== ""
   ) {

@@ -10,9 +10,8 @@ const std = @import("std");
 const api = @import("neo_fgo").api;
 const context = @import("neo_fgo").context;
 const battlemeta = @import("battlemeta.zig");
-const battle_mod = @import("battle.zig");
+const battle_directive = @import("battle_directive.zig");
 const formations = @import("formations.zig");
-const strategy_types = @import("strategy_types.zig");
 const tables = @import("tables.zig");
 const team_mod = @import("team.zig");
 
@@ -110,10 +109,10 @@ pub fn mysticCodesCatalogJson(allocator: std.mem.Allocator, io: std.Io, template
 
 pub const ActiveBattleOverride = struct {
     preset_applied: bool = false,
-    profile: ?battle_mod.BattleProfile = null,
+    profile: ?battle_directive.BattleProfile = null,
 };
 
-fn parseTargetMode(raw: []const u8) ?strategy_types.TargetMode {
+fn parseTargetMode(raw: []const u8) ?battle_directive.TargetMode {
     if (std.mem.eql(u8, raw, "auto")) return .auto;
     if (std.mem.eql(u8, raw, "multi_class_sweep")) return .multi_class_sweep;
     if (std.mem.eql(u8, raw, "adds_first")) return .adds_first;
@@ -230,7 +229,7 @@ pub fn applyActiveFormationPreset(
     formation_id: []const u8,
     has_quest_rule: bool,
     is_forced_npc: bool,
-    directive: *strategy_types.BattleDirective,
+    directive: *battle_directive.BattleDirective,
 ) ActiveBattleOverride {
     var out = ActiveBattleOverride{};
     const alloc = ctx.deps.allocator;

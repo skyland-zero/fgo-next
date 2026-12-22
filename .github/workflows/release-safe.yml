@@ -23,7 +23,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Setup MSVC
-        # quickjs / stb 等 C 源码用 zig cc 编译，Windows 原生链接需要 MSVC + Windows SDK。
+        # stb / lua_bridge 等 C 源码用 zig cc 编译，Windows 原生链接需要 MSVC + Windows SDK。
         uses: ilammy/msvc-dev-cmd@v1
 
       - name: Setup Zig 0.17.1

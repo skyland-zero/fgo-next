@@ -1,22 +1,25 @@
-//! Boss/打法预设库（机制模板 + 用户可选，2026-12-13）。
+//! Boss/关卡预设（内置模块 + 旧版数据兼容）。
 //!
-//! 数据在 `games/fgo/tables/presets.json`（内嵌），每条 = id/name/description/quest_tag + 回合计划
-//! （格式同 plan.zig，`servant_skills:"all"` 表示前排三位依次施放三个技能）。
-//! 纪律（docs/best-practices.md §5.6）：预设只是数据，命中才用、执行仍走识别驱动；
-//! 内置条目是**机制模板**（保守/爆发/宝具循环/充能压制），具体 Boss 条目须有回放或
-//! 实机证据后补入；匹配条件当前只支持显式 id 与 quest 标签子串，确证不了不套用。
+//! 数据源 `games/fgo/tables/presets.json`（内嵌）：每条 = id/name/description/quest_tag + 回合计划。
+//! 计划格式：`servant_skills:"1-1,2-1"` 表示前排三位依次施放，`noble_phantasm` 1..3 / 0=不开，
+//! `target` 6/7/8 / 0=自动选最高血量，`cards` 1..5 逗号分隔 / 空=自动评分。
+//! 规则与执行均在 Lua 战斗引擎（`games/fgo/battle/plan_turn.lua`）；Zig 侧仅保留 `presets_list` 只读查询。
 
 const std = @import("std");
-const plan_mod = @import("plan.zig");
+const testing = std.testing;
 
 const presets_json = @embedFile("builtin_presets");
+const plan_parser = @import("battle_plan_json.zig");
+
+pub const TurnPlan = @import("battle_plan_json.zig").TurnPlan;
+pub const Plan = @import("battle_plan_json.zig").Plan;
 
 pub const Preset = struct {
     id: []u8,
     name: []u8,
     description: []u8,
     quest_tag: []u8,
-    plan: plan_mod.Plan,
+    plan: Plan,
 };
 
 pub const PresetList = struct {
@@ -41,7 +44,6 @@ pub const PresetList = struct {
         return null;
     }
 
-    /// 按 quest 标签匹配（空 tag 视为通配，返回首个命中；不确证不猜）。
     pub fn findByQuestTag(self: *const PresetList, tag: []const u8) ?*const Preset {
         if (tag.len == 0) return null;
         for (self.items) |*p| {
@@ -52,27 +54,29 @@ pub const PresetList = struct {
     }
 };
 
+const parsePlanJson = plan_parser.parsePlanJson;
+
 fn skipWs(text: []const u8, start: usize) usize {
     var i = start;
     while (i < text.len and (text[i] == ' ' or text[i] == '\t' or text[i] == '\n' or text[i] == '\r')) i += 1;
     return i;
 }
 
-fn objString(alloc: std.mem.Allocator, obj: []const u8, key: []const u8) ![]u8 {
+fn objString(allocator: std.mem.Allocator, obj: []const u8, key: []const u8) ![]u8 {
     var pat_buf: [32]u8 = undefined;
     const pat = std.fmt.bufPrint(&pat_buf, "\"{s}\"", .{key}) catch return error.OutOfMemory;
-    const ki = std.mem.indexOf(u8, obj, pat) orelse return alloc.dupe(u8, "");
+    const ki = std.mem.indexOf(u8, obj, pat) orelse return allocator.dupe(u8, "");
     var i = skipWs(obj, ki + pat.len);
-    if (i >= obj.len or obj[i] != ':') return alloc.dupe(u8, "");
+    if (i >= obj.len or obj[i] != ':') return allocator.dupe(u8, "");
     i = skipWs(obj, i + 1);
-    if (i >= obj.len or obj[i] != '"') return alloc.dupe(u8, "");
+    if (i >= obj.len or obj[i] != '"') return allocator.dupe(u8, "");
     i += 1;
     const start = i;
     while (i < obj.len and obj[i] != '"') i += 1;
-    return alloc.dupe(u8, obj[start..i]);
+    return allocator.dupe(u8, obj[start..i]);
 }
 
-/// 解析内嵌预设库。返回列表归调用方 deinit。
+/// 加载内置预设；返回列表需调用 deinit。
 pub fn loadBuiltin(allocator: std.mem.Allocator) !PresetList {
     const text = presets_json;
     var list: std.ArrayList(Preset) = .empty;
@@ -104,7 +108,7 @@ pub fn loadBuiltin(allocator: std.mem.Allocator) !PresetList {
                         .name = try objString(allocator, slice, "name"),
                         .description = try objString(allocator, slice, "description"),
                         .quest_tag = try objString(allocator, slice, "quest_tag"),
-                        .plan = plan_mod.parsePlanJson(allocator, slice) catch plan_mod.Plan{},
+                        .plan = parsePlanJson(allocator, slice) catch Plan{},
                     };
                     if (p.id.len == 0) {
                         allocator.free(p.id);
@@ -128,8 +132,8 @@ pub fn loadBuiltin(allocator: std.mem.Allocator) !PresetList {
     return .{ .items = try list.toOwnedSlice(allocator) };
 }
 
-test "内置预设库解析出机制模板" {
-    const alloc = std.testing.allocator;
+test "内置预设可解析且包含基础预设" {
+    const alloc = testing.allocator;
     var list = try loadBuiltin(alloc);
     defer list.deinit(alloc);
     try std.testing.expect(list.items.len >= 4);
@@ -140,6 +144,5 @@ test "内置预设库解析出机制模板" {
     const safe = list.find("safe").?;
     try std.testing.expectEqual(@as(usize, 0), safe.plan.turns.len);
     try std.testing.expect(list.find("nope") == null);
-    // 内置条目 quest_tag 均为空，不会误自动命中。
     try std.testing.expect(list.findByQuestTag("x") == null);
 }

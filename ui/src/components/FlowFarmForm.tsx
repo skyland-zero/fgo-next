@@ -1,4 +1,4 @@
-// 新版「自动刷本」（flow:farm）一屏配置驾驶舱：
+// 新版「自动刷本」（farm）一屏配置驾驶舱：
 // - 一组一卡 + 组内 1px 细分割线（减少视觉框线噪点）；
 // - 首屏聚焦启动四要素（关卡 / 次数 / 苹果 / 策略与编队）+ 一行运行摘要；
 // - 严格条件显隐（不吃苹果隐藏种类、topmost 隐藏选关行、off 隐藏站位与掉落规则）；
@@ -294,7 +294,7 @@ export function FlowFarmForm(props: {
               关卡目标
             </Text>
             <SegmentedPills
-              testID="opt-flow:farm-quest_mode"
+              testID="opt-farm-quest_mode"
               items={QUEST_MODE_ITEMS}
               value={questMode()}
               disabled={props.disabled()}
@@ -325,7 +325,7 @@ export function FlowFarmForm(props: {
             />
             <View class="w-[96px] shrink-0">
               <CompactNumberInput
-                testID="opt-flow:farm-times"
+                testID="opt-farm-times"
                 accessibilityLabel="战斗次数"
                 value={timesVal()}
                 min={0}
@@ -363,7 +363,7 @@ export function FlowFarmForm(props: {
                 <Text class="text-[12px] leading-[16px] text-muted-foreground">数量</Text>
                 <View class="w-[96px]">
                   <CompactNumberInput
-                    testID="opt-flow:farm-apples"
+                    testID="opt-farm-apples"
                     accessibilityLabel="苹果数量"
                     value={val("apples")}
                     min={0}
@@ -376,7 +376,7 @@ export function FlowFarmForm(props: {
               <View class="flex-row items-center gap-1.5 flex-1 justify-end min-w-0">
                 <Text class="text-[12px] leading-[16px] text-muted-foreground shrink-0">种类</Text>
                 <SelectBox
-                  testID="opt-flow:farm-apple_kind"
+                  testID="opt-farm-apple_kind"
                   accessibilityLabel="苹果种类"
                   items={APPLE_KIND_CHOICES}
                   value={appleKind()}
@@ -401,7 +401,7 @@ export function FlowFarmForm(props: {
               回合策略
             </Text>
             <SelectBox
-              testID="opt-flow:farm-strategy"
+              testID="opt-farm-strategy"
               accessibilityLabel="回合策略"
               items={STRATEGY_ITEMS}
               value={strategy()}
@@ -415,7 +415,7 @@ export function FlowFarmForm(props: {
               风格
             </Text>
             <SegmentedPills
-              testID="opt-flow:farm-battle_profile"
+              testID="opt-farm-battle_profile"
               items={PROFILE_ITEMS}
               value={battleProfile()}
               disabled={props.disabled()}
@@ -432,7 +432,7 @@ export function FlowFarmForm(props: {
             </Text>
             <View class="flex-row items-center gap-1.5 flex-wrap justify-end">
               <SelectBox
-                testID="opt-flow:farm-formation_mode"
+                testID="opt-farm-formation_mode"
                 accessibilityLabel="编队方式"
                 items={COMPACT_FORMATION_MODES}
                 value={formationMode()}
@@ -447,7 +447,7 @@ export function FlowFarmForm(props: {
                   else={
                     <View class="w-[96px]">
                       <CompactNumberInput
-                        testID="opt-flow:farm-formation_id"
+                        testID="opt-farm-formation_id"
                         accessibilityLabel="指定编队"
                         value={formationId()}
                         min={1}
@@ -461,7 +461,7 @@ export function FlowFarmForm(props: {
                   }
                 >
                   <SelectBox
-                    testID="opt-flow:farm-formation_id"
+                    testID="opt-farm-formation_id"
                     accessibilityLabel="指定编队"
                     items={formationItems()}
                     value={formationId()}
@@ -489,7 +489,7 @@ export function FlowFarmForm(props: {
                 else={
                   <View class="w-[96px]">
                     <CompactNumberInput
-                      testID="opt-flow:farm-formation_id"
+                      testID="opt-farm-formation_id"
                       accessibilityLabel="攻略不可用时回退编队"
                       value={formationId()}
                       min={1}
@@ -503,7 +503,7 @@ export function FlowFarmForm(props: {
                 }
               >
                 <SelectBox
-                  testID="opt-flow:farm-formation_id"
+                  testID="opt-farm-formation_id"
                   accessibilityLabel="攻略不可用时回退编队"
                   items={formationItems()}
                   value={formationId()}
@@ -530,7 +530,7 @@ export function FlowFarmForm(props: {
                         回退自动编队（按库存组队）
                       </Text>
                       <MiniSwitch
-                        testID="opt-flow:farm-formation_fallback_auto"
+                        testID="opt-farm-formation_fallback_auto"
                         label="回退自动编队"
                         checked={fallbackAuto()}
                         disabled={props.disabled()}
@@ -543,7 +543,7 @@ export function FlowFarmForm(props: {
                       回退游戏内置自动编队（第 10 栏）
                     </Text>
                     <MiniSwitch
-                      testID="opt-flow:farm-formation_fallback_builtin"
+                      testID="opt-farm-formation_fallback_builtin"
                       label="回退游戏内置自动编队"
                       checked={fallbackBuiltin()}
                       disabled={props.disabled()}
@@ -625,7 +625,7 @@ export function FlowFarmForm(props: {
                   <Text class="text-[12px] leading-[16px] text-muted-foreground">回合上限(0=不限)</Text>
                   <View class="w-[108px]">
                     <CompactNumberInput
-                      testID="opt-flow:farm-max_turn"
+                      testID="opt-farm-max_turn"
                       accessibilityLabel="单场回合上限"
                       value={val("max_turn")}
                       min={0}
@@ -641,7 +641,7 @@ export function FlowFarmForm(props: {
                   <Text class="text-[12px] leading-[16px] text-muted-foreground">结算等待(ms)</Text>
                   <View class="w-[130px]">
                     <CompactNumberInput
-                      testID="opt-flow:farm-settle_ms"
+                      testID="opt-farm-settle_ms"
                       accessibilityLabel="结算等待毫秒"
                       value={val("settle_ms")}
                       min={10000}
@@ -660,7 +660,7 @@ export function FlowFarmForm(props: {
                 </Text>
                 <View class="flex-1 max-w-[220px]">
                   <FieldInput
-                    testID="opt-flow:farm-quest_title"
+                    testID="opt-farm-quest_title"
                     accessibilityLabel="关卡标题"
                     value={val("quest_title")}
                     placeholder="指定关卡时自动同步"
@@ -676,7 +676,7 @@ export function FlowFarmForm(props: {
                 </Text>
                 <View class="flex-1 max-w-[220px]">
                   <FieldInput
-                    testID="opt-flow:farm-preset"
+                    testID="opt-farm-preset"
                     accessibilityLabel="打法预设"
                     value={val("preset")}
                     placeholder="留空不指定"
@@ -692,7 +692,7 @@ export function FlowFarmForm(props: {
                 </Text>
                 <View class="flex-1 max-w-[260px]">
                   <FieldInput
-                    testID="opt-flow:farm-config"
+                    testID="opt-farm-config"
                     accessibilityLabel="策略包目录"
                     value={val("config")}
                     placeholder="留空使用默认热加载目录"
@@ -710,7 +710,7 @@ export function FlowFarmForm(props: {
                 <View class="flex-1 max-w-[280px] flex-row items-center gap-1.5">
                   <View class="flex-1 min-w-0">
                     <FieldInput
-                      testID="opt-flow:farm-plan"
+                      testID="opt-farm-plan"
                       accessibilityLabel="操作序列 plan 文件"
                       value={val("plan")}
                       placeholder="留空走自动策略"
@@ -735,7 +735,7 @@ export function FlowFarmForm(props: {
                 </Text>
                 <View class="flex-1 max-w-[220px]">
                   <FieldInput
-                    testID="opt-flow:farm-support_template"
+                    testID="opt-farm-support_template"
                     accessibilityLabel="助战定向模板名"
                     value={val("support_template")}
                     placeholder="留空不指定"
@@ -751,7 +751,7 @@ export function FlowFarmForm(props: {
                     技能配置 JSON（classic 策略）
                   </Text>
                   <FieldInput
-                    testID="opt-flow:farm-skills"
+                    testID="opt-farm-skills"
                     accessibilityLabel="技能配置 JSON"
                     value={val("skills")}
                     placeholder='{"skillInfo":[[[2,1,0,5]]],"masterSkill":[[0,0,0,7]],"houguInfo":[[2,1]],"friendSkill":[[0,0,0,7]],"friendHougu":[2,1]}'
@@ -801,7 +801,7 @@ export function FlowFarmForm(props: {
               <View class="px-3.5 py-2.5 flex-row items-center justify-between gap-2">
                 <Text class="text-[13px] leading-[18px] text-foreground">茶壶使用方式</Text>
                 <SelectBox
-                  testID="opt-flow:farm-teapot"
+                  testID="opt-farm-teapot"
                   accessibilityLabel="茶壶使用方式"
                   items={TEAPOT_ITEMS}
                   value={teapot()}
@@ -815,7 +815,7 @@ export function FlowFarmForm(props: {
                 <View class="flex-row items-center justify-between gap-2">
                   <Text class="text-[13px] leading-[18px] text-foreground">满羁绊时暂停</Text>
                   <SelectBox
-                    testID="opt-flow:farm-bond_stop"
+                    testID="opt-farm-bond_stop"
                     accessibilityLabel="满羁绊时暂停"
                     items={BOND_STOP_ITEMS}
                     value={bondStop()}
@@ -829,7 +829,7 @@ export function FlowFarmForm(props: {
                     <Text class="text-[12px] leading-[16px] text-muted-foreground">检查号位</Text>
                     <View class="w-[186px]">
                       <FieldInput
-                        testID="opt-flow:farm-bond_stop_slots"
+                        testID="opt-farm-bond_stop_slots"
                         accessibilityLabel="满羁绊检查号位"
                         value={val("bond_stop_slots")}
                         placeholder="如 1,2,4"
@@ -845,7 +845,7 @@ export function FlowFarmForm(props: {
                 <View class="flex-row items-center justify-between gap-2">
                   <Text class="text-[13px] leading-[18px] text-foreground">记录战后掉落统计</Text>
                   <MiniSwitch
-                    testID="opt-flow:farm-record_stats"
+                    testID="opt-farm-record_stats"
                     label="记录战后掉落统计"
                     checked={recordStats()}
                     disabled={props.disabled()}
@@ -859,7 +859,7 @@ export function FlowFarmForm(props: {
                     </Text>
                     <View class="flex-1 max-w-[230px]">
                       <FieldInput
-                        testID="opt-flow:farm-drop_stop_rules"
+                        testID="opt-farm-drop_stop_rules"
                         accessibilityLabel="掉落计数停规则"
                         value={val("drop_stop_rules")}
                         placeholder="如 凶骨>=20,龙之牙>=10"

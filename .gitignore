@@ -1,8 +1,11 @@
+# Lua 生成物（games/fgo/gen；由 zig build fgo-lua-gen 生成，不入库）
+games/fgo/gen/
+# Lua 任务产物（games/fgo/<task>/dist；由 zig build build-lua 生成，不入库）
+games/fgo/*/dist/
 zig-out/
 .zig-cache/
+zig-pkg/
 dist/
-# TS 编译产物（QuickJS 运行用）：由 bun dev/build_flows.ts / games/fgo/tools/build_strategies.ts 生成，不入库
-games/*/flows/*/flow.js
 debug/
 *.log
 third_party/opencv-shim/work/

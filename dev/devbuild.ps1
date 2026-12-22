@@ -31,7 +31,7 @@ $sw.Stop()
 if ($code -eq 0) {
   "[$Target] $step ($optimize) OK in $([math]::Round($sw.Elapsed.TotalSeconds, 2))s"
   if ($Target -in @('mcp', 'server')) {
-    '  注意：单目标构建会覆盖 zig-out\bin 下的同名 exe（同为 ReleaseFast）；TS 流程/策略改动无需重编，走 reload_flows / reload_strategies 热重载。'
+    '  注意：单目标构建会覆盖 zig-out\bin 下的同名 exe（同为 ReleaseFast）；Lua 任务改动走 zig build build-lua -- <task>（step 边界热重载），无需重编 exe。'
   }
 }
 exit $code

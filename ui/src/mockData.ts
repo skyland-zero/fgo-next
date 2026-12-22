@@ -119,7 +119,7 @@ export const MOCK_DEVICES: DeviceInfo[] = [
   },
 ];
 
-/** native 任务：镜像 games/fgo/native/task_defs.zig（仍保留的 5 项）；TS 流程任务由 taskCatalog.generated.ts 提供。 */
+/** native 任务：镜像 games/fgo/native/task_defs.zig（仍保留的 3 项）；Lua 任务由 taskCatalog.generated.ts 提供。 */
 const NATIVE_MOCK_TASKS: MockTaskMeta[] = [
   {
     id: "preview",
@@ -147,65 +147,6 @@ const NATIVE_MOCK_TASKS: MockTaskMeta[] = [
     ],
   },
   {
-    id: "farm",
-    name: "自动刷本（原生）",
-    description: "原生直跑连刷：默认刷当前关卡列表最上方第一个完整可见关卡（不滑动列表）。如需指定关卡自动导航，请使用「常用 → 自动刷本」。",
-    group: "战斗相关",
-    implemented: true,
-    phase: "Phase 3",
-    options: [
-      { key: "times", label: "战斗次数", type: "number", default: "1" },
-      { key: "max_turn", label: "单场回合上限", type: "number", default: "40" },
-      { key: "settle_ms", label: "结算等待(ms)", type: "number", default: "60000" },
-      { key: "quest", label: "关卡编号/名称(如 1-0-0-0 或 高文，空=当前)", type: "text", default: "" },
-      { key: "config", label: "策略包目录(空=热加载 games/fgo/strategies/dist)", type: "text", default: "" },
-      { key: "team", label: "编队编号(0=当前)", type: "number", default: "0" },
-      { key: "strategy", label: "回合策略", type: "select", default: "auto", choices: ["auto", "smart", "classic", "cards"] },
-      { key: "battle_profile", label: "战斗风格", type: "select", default: "fast", choices: ["fast", "safe"], help: "fast=极限省时(3T/速刷：降延迟/省无用防技/低血留大Buff/多敌自动转火)；safe=稳健高难(防翻车：开生存回血/遇敌满充能放防/稳妥交宝具)" },
-      { key: "support", label: "助战筛选配置JSON(空=模板方式)", type: "text", default: "" },
-      { key: "skills", label: "技能/宝具配置JSON(classic用，含换人服)", type: "textarea", default: "" },
-      { key: "plan", label: "操作序列plan文件(JSON；空=自动)", type: "text", default: "" },
-      { key: "preset", label: "打法预设", type: "select", default: "", choices: ["", "safe", "burst", "np-loop", "charge"] },
-      { key: "apples", label: "苹果数量", type: "number", default: "0" },
-      { key: "apple_kind", label: "苹果种类(0金 1银 2铜 3蓝 4彩)", type: "number", default: "0" },
-      { key: "auto_formation", label: "自动编队(0否 1是)", type: "number", default: "0" },
-      { key: "formation_mode", label: "编队方式", type: "select", default: "smart", choices: ["", "specified", "smart", "auto", "builtin"], help: "空=沿用旧编队编号/当前编队；specified=直接指定编队；smart=智能编队（攻略优先，按开关回退）；auto=自动编队；builtin=游戏内置自动编队" },
-      { key: "formation_id", label: "指定/回退编队", type: "text", default: "1", help: "编队槽位号 1-9；指定编队直接使用，智能编队时作为回退指定编队" },
-      { key: "formation_fallback_auto", label: "回退自动编队", type: "bool", default: "false", help: "智能编队/回退指定编队失败后，是否尝试程序自动编队" },
-      { key: "formation_fallback_builtin", label: "回退游戏内置自动编队", type: "bool", default: "false", help: "前序编队失败后，是否切换到第 10 栏使用游戏内置自动编队" },
-    ],
-  },
-  {
-    id: "interlude",
-    name: "自动幕间副本",
-    description: "从迦门「幕间物语」列表逐行识别并挑战从者幕间（含专属地图/纯剧情；复用 farm 战斗与助战）。对应 MaaFgo 自动幕间副本。",
-    group: "战斗相关",
-    implemented: true,
-    phase: "Phase 4",
-    options: [
-      { key: "max_challenges", label: "最多挑战次数(含纯剧情，0=不限)", type: "number", default: "10" },
-      { key: "skip_story", label: "跳过纯剧情并计次", type: "bool", default: "true" },
-      { key: "auto_handle_restrictions", label: "先发不足时自动编队", type: "bool", default: "true" },
-      { key: "strategy", label: "回合策略", type: "select", default: "auto", choices: ["auto", "smart", "classic", "cards"] },
-      { key: "battle_profile", label: "战斗风格", type: "select", default: "fast", choices: ["fast", "safe"], help: "fast=极限省时(速刷默认)；safe=稳健高难(防翻车)" },
-      { key: "preset", label: "打法预设", type: "select", default: "", choices: ["", "safe", "burst", "np-loop", "charge"] },
-      { key: "config", label: "策略包目录(空=热加载 games/fgo/strategies/dist)", type: "text", default: "" },
-      { key: "plan", label: "操作序列plan文件(JSON；空=自动)", type: "text", default: "" },
-      { key: "support", label: "助战筛选配置JSON(空=模板方式)", type: "text", default: "" },
-      { key: "support_template", label: "助战定向模板名", type: "text", default: "" },
-      { key: "skills", label: "技能/宝具配置JSON(classic用)", type: "textarea", default: "" },
-      { key: "apples", label: "苹果数量", type: "number", default: "0" },
-      { key: "apple_kind", label: "苹果种类(0金 1银 2铜 3蓝 4彩)", type: "number", default: "0" },
-      { key: "max_turn", label: "单场回合上限", type: "number", default: "40" },
-      { key: "settle_ms", label: "结算/进本等待(ms)", type: "number", default: "60000" },
-      { key: "timeout_ms", label: "单步超时(ms)", type: "number", default: "90000" },
-      { key: "formation_mode", label: "编队方式", type: "select", default: "smart", choices: ["", "specified", "smart", "auto", "builtin"], help: "空=沿用旧设置；specified=直接指定编队；smart=智能编队（攻略优先，按开关回退）；auto=自动编队；builtin=游戏内置自动编队" },
-      { key: "formation_id", label: "指定/回退编队", type: "text", default: "1", help: "编队槽位号 1-9；指定编队直接使用，智能编队时作为回退指定编队" },
-      { key: "formation_fallback_auto", label: "回退自动编队", type: "bool", default: "false", help: "智能编队/回退指定编队失败后，是否尝试程序自动编队" },
-      { key: "formation_fallback_builtin", label: "回退游戏内置自动编队", type: "bool", default: "false", help: "前序编队失败后，是否切换到第 10 栏使用游戏内置自动编队" },
-    ],
-  },
-  {
     id: "screenshot",
     name: "截图",
     description: "立即截取当前界面并保存为 PNG（默认写入 debug/screencap/）。",
@@ -218,42 +159,40 @@ const NATIVE_MOCK_TASKS: MockTaskMeta[] = [
 
 const TASK_GROUP_OVERRIDES: Record<string, (typeof GROUP_ORDER)[number]> = {
   // 常用置顶任务仍保留所属分组（搜索时归组展示）
-  "flow:daily_routine": "日常任务",
-  "flow:farm": "战斗周回",
+  "daily_routine": "日常任务",
+  "farm": "战斗周回",
   preview: "盘点工具",
   // 战斗周回
-  "flow:story_push": "战斗周回",
-  "flow:free_clear": "战斗周回",
-  "flow:ordeal_call": "战斗周回",
-  "flow:grand_duel": "战斗周回",
-  "flow:event_quest": "战斗周回",
-  "flow:rankup_quest": "战斗周回",
-  interlude: "战斗周回",
-  "flow:bond_cycle": "战斗周回",
-  farm: "战斗周回",
+  "story_push": "战斗周回",
+  "free_clear": "战斗周回",
+  "ordeal_call": "战斗周回",
+  "grand_duel": "战斗周回",
+  "event_quest": "战斗周回",
+  "rankup_quest": "战斗周回",
+  "bond_cycle": "战斗周回",
   // 日常任务
-  "flow:mission_claim": "日常任务",
-  "flow:weekly_missions": "日常任务",
-  "flow:mail": "日常任务",
-  "flow:daily_summon": "日常任务",
-  "flow:bronze_tree": "日常任务",
-  "flow:lottery": "日常任务",
-  "flow:prism_shop": "日常任务",
+  "mission_claim": "日常任务",
+  "weekly_missions": "日常任务",
+  "mail": "日常任务",
+  "daily_summon": "日常任务",
+  "bronze_tree": "日常任务",
+  "lottery": "日常任务",
+  "prism_shop": "日常任务",
   // 强化整备
-  "flow:servant_enhance": "强化整备",
-  "flow:servant_skill": "强化整备",
-  "flow:craft_essence": "强化整备",
-  "flow:formation_import": "强化整备",
-  "flow:bond_fill": "强化整备",
+  "servant_enhance": "强化整备",
+  "servant_skill": "强化整备",
+  "craft_essence": "强化整备",
+  "formation_import": "强化整备",
+  "bond_fill": "强化整备",
   // 盘点工具
-  "flow:bag_scan": "盘点工具",
-  "flow:equip_scan": "盘点工具",
-  "flow:bag_tidy": "盘点工具",
-  "flow:login": "盘点工具",
-  "flow:map_nav": "盘点工具",
+  "bag_scan": "盘点工具",
+  "equip_scan": "盘点工具",
+  "bag_tidy": "盘点工具",
+  "login": "盘点工具",
+  "map_nav": "盘点工具",
   screenshot: "盘点工具",
   "close-game": "盘点工具",
-  "flow:spike_demo": "盘点工具",
+  "spike_demo": "盘点工具",
 };
 
 const LEGACY_GROUP_MAP: Record<string, (typeof GROUP_ORDER)[number]> = {
@@ -265,42 +204,40 @@ const LEGACY_GROUP_MAP: Record<string, (typeof GROUP_ORDER)[number]> = {
 
 const TASK_DISPLAY_ORDER: readonly string[] = [
   // 常用
-  "flow:daily_routine",
-  "flow:farm",
+  "daily_routine",
+  "farm",
   "preview",
   // 战斗周回
-  "flow:story_push",
-  "flow:free_clear",
-  "flow:ordeal_call",
-  "flow:grand_duel",
-  "flow:event_quest",
-  "flow:rankup_quest",
-  "interlude",
-  "flow:bond_cycle",
-  "farm",
+  "story_push",
+  "free_clear",
+  "ordeal_call",
+  "grand_duel",
+  "event_quest",
+  "rankup_quest",
+  "bond_cycle",
   // 日常任务
-  "flow:mission_claim",
-  "flow:weekly_missions",
-  "flow:mail",
-  "flow:daily_summon",
-  "flow:bronze_tree",
-  "flow:lottery",
-  "flow:prism_shop",
+  "mission_claim",
+  "weekly_missions",
+  "mail",
+  "daily_summon",
+  "bronze_tree",
+  "lottery",
+  "prism_shop",
   // 强化整备
-  "flow:servant_enhance",
-  "flow:servant_skill",
-  "flow:craft_essence",
-  "flow:formation_import",
-  "flow:bond_fill",
+  "servant_enhance",
+  "servant_skill",
+  "craft_essence",
+  "formation_import",
+  "bond_fill",
   // 盘点工具
-  "flow:bag_scan",
-  "flow:equip_scan",
-  "flow:bag_tidy",
-  "flow:login",
-  "flow:map_nav",
+  "bag_scan",
+  "equip_scan",
+  "bag_tidy",
+  "login",
+  "map_nav",
   "screenshot",
   "close-game",
-  "flow:spike_demo",
+  "spike_demo",
 ];
 
 const TASK_ORDER_INDEX = new Map<string, number>(
@@ -327,33 +264,31 @@ export function sortTasksForNav<T extends { id: string }>(list: T[]): T[] {
 }
 
 const TASK_DISPLAY_NAMES: Record<string, string> = {
-  farm: "自动刷本（原生）",
-  "flow:daily_routine": "一键日常",
-  "flow:farm": "自动刷本",
-  "flow:story_push": "主线 / 自由关",
-  "flow:free_clear": "0 AP 自由本",
-  "flow:ordeal_call": "白纸化地球",
-  "flow:grand_duel": "冠位戴冠战",
-  "flow:event_quest": "活动关卡",
-  "flow:rankup_quest": "强化任务",
-  interlude: "幕间物语",
-  "flow:bond_cycle": "羁绊轮换",
-  "flow:mission_claim": "御主任务领取",
-  "flow:weekly_missions": "每周任务清理",
-  "flow:mail": "整理礼物盒",
-  "flow:daily_summon": "每日召唤",
-  "flow:bronze_tree": "种树存体力",
-  "flow:lottery": "活动奖池",
-  "flow:prism_shop": "绿方块商店",
-  "flow:servant_enhance": "强化从者",
-  "flow:servant_skill": "技能升级",
-  "flow:craft_essence": "礼装搓丸子",
-  "flow:formation_import": "读取编队",
-  "flow:bond_fill": "补齐礼装",
-  "flow:bag_scan": "全面盘点",
-  "flow:equip_scan": "礼装盘点",
-  "flow:bag_tidy": "仓库整理",
-  "flow:spike_demo": "流程示例",
+  "daily_routine": "一键日常",
+  "farm": "自动刷本",
+  "story_push": "主线 / 自由关",
+  "free_clear": "0 AP 自由本",
+  "ordeal_call": "白纸化地球",
+  "grand_duel": "冠位戴冠战",
+  "event_quest": "活动关卡",
+  "rankup_quest": "强化任务",
+  "bond_cycle": "羁绊轮换",
+  "mission_claim": "御主任务领取",
+  "weekly_missions": "每周任务清理",
+  "mail": "整理礼物盒",
+  "daily_summon": "每日召唤",
+  "bronze_tree": "种树存体力",
+  "lottery": "活动奖池",
+  "prism_shop": "绿方块商店",
+  "servant_enhance": "强化从者",
+  "servant_skill": "技能升级",
+  "craft_essence": "礼装搓丸子",
+  "formation_import": "读取编队",
+  "bond_fill": "补齐礼装",
+  "bag_scan": "全面盘点",
+  "equip_scan": "礼装盘点",
+  "bag_tidy": "仓库整理",
+  "spike_demo": "流程示例",
 };
 
 const TASK_USER_COPY: Record<string, { description: string; hint?: string }> = {
@@ -364,116 +299,110 @@ const TASK_USER_COPY: Record<string, { description: string; hint?: string }> = {
     description: "强制关闭当前设备上的游戏进程。",
     hint: "仅支持 ADB 通道设备；使用 MuMu 高速通道时请先在顶部切换至 ADB 设备。",
   },
-  farm: {
-    description: "按设定次数连续自动刷本：支持选关、助战筛选、自动编队、智能释放技能与宝具，以及按上限吃苹果补充体力。",
-  },
-  interlude: {
-    description: "从「幕间物语」列表依次识别并挑战从者幕间（支持战斗关卡与纯剧情），可设置最大挑战次数与战斗策略。",
-  },
   screenshot: {
     description: "立即截取一张当前游戏画面并保存为图片文件，方便留档查看。",
   },
-  "flow:bag_scan": {
+  "bag_scan": {
     description: "只读盘点当前账号的从者、礼装、种火与芙芙库存（覆盖持有栏与灵基保管室），方便查看与后续规划。",
     hint: "全程只读不消耗任何道具，不会取出或贩卖物品；开始前请停在可进入「灵基一览」的界面。",
   },
-  "flow:bag_tidy": {
+  "bag_tidy": {
     description: "根据盘点结果与白名单规则生成仓库整理建议（默认锁死高星从者、礼装、玛修、五星种火与全部芙芙）。",
     hint: "当前仅生成整理预览方案，不会实际执行强化或变还操作。",
   },
-  "flow:bond_cycle": {
+  "bond_cycle": {
     description: "在从者满羁绊时，按你的设置自动使用梦火提升上限，或从候选名单中轮换下一位从者继续刷本。",
     hint: "请先指定允许处理的从者名单；遇资格不明或库存不足时会自动停止。",
   },
-  "flow:bond_fill": {
+  "bond_fill": {
     description: "在编队界面自动为当前编队的空余位置补齐从者或礼装，检查 COST 正常后再保存。",
     hint: "默认只填空余卡位，不会替换已选人选；开启「替换已有」前请先确认编队。",
   },
-  "flow:bronze_tree": {
+  "bronze_tree": {
     description: "从主界面打开体力回复页，将当前剩余的自然体力全部兑换为青铜果实存起来。",
     hint: "没有可兑换数量时会自动跳过；确认时仅兑换青铜果实，不会消耗苹果或圣晶石。",
   },
-  "flow:craft_essence": {
+  "craft_essence": {
     description: "自动规划并合成概念礼装经验包（搓丸子），支持选择速度优先或省 QP 策略。",
     hint: "默认开启安全预览，仅生成强化方案，确认无误后再实际执行。",
   },
-  "flow:daily_routine": {
+  "daily_routine": {
     description: "按下方开关依次完成登录、免费召唤、冠位戴冠战、每周任务、体力补足、领取任务奖励与种树存体力。",
     hint: "每个子项都可单独开关；默认不使用苹果和有偿圣晶石，也可先开启安全预览。",
   },
-  "flow:daily_summon": {
+  "daily_summon": {
     description: "自动遍历召唤卡池并抽完免费友情十连与免费单抽；如需抽取付费池或呼符，可单独开启对应选项。",
     hint: "默认仅使用免费召唤，不会触碰有偿圣晶石；付费或呼符选项开启后需二次确认。",
   },
-  "flow:event_quest": {
+  "event_quest": {
     description: "自动进入当期活动关卡、完成战斗与结算，并领取活动任务与点数奖励；可选按白名单兑换活动商店。",
     hint: "活动商店兑换默认关闭，开启后也默认先走安全预览，避免误换活动货币。",
   },
-  "flow:farm": {
+  "farm": {
     description: "增强版连续自动刷本：支持自由选关、自动编队、助战筛选、吃苹果、满羁绊暂停与掉落统计等扩展设置。",
     hint: "从自由关卡列表起步时默认选择当前页面最上方可见关卡；遇异常会自动停止。",
   },
-  "flow:formation_import": {
+  "formation_import": {
     description: "依次读取游戏内第 1 至第 10 栏编队（含从者、礼装与助战位）并同步到本地编队页。",
     hint: "全程只读导入，不会修改游戏内编队，也不消耗体力。",
   },
-  "flow:free_clear": {
+  "free_clear": {
     description: "按章节顺序连续清理未通关的 0 AP 自由关卡，自动记录首通进度。",
     hint: "仅挑战 0 AP 关卡；开打前会核对体力消耗，连续遇到需耗体关卡时会自动暂停。",
   },
-  "flow:grand_duel": {
+  "grand_duel": {
     description: "挑战冠位戴冠战：可选择职阶、难度与指定编队，并设置风暴罐使用策略、保留数量与战败停机规则。",
     hint: "默认战败 1 次自动停机；可先开启仅探测模式确认目标关卡。",
   },
-  "flow:login": {
+  "login": {
     description: "启动游戏并自动跳过开场与公告弹窗，直到进入迦勒底主界面。",
     hint: "自动拉起游戏仅支持 ADB 设备；使用 MuMu 高速通道时请先手动打开游戏。",
   },
-  "flow:lottery": {
+  "lottery": {
     description: "自动抽取活动无限池奖励，支持手动进池单箱连抽或自动多箱重置循环。",
     hint: "仅负责抽奖（不含礼装搓丸子）；请先停在活动奖池或报酬界面，礼物盒满会自动停机。",
   },
-  "flow:mail": {
+  "mail": {
     description: "进入礼物盒自动筛选并领取从者经验值与 3~5 星种火，可选择按堆叠上限分批领取或一键全领。",
     hint: "默认只领取经验值与种火；遇到持有上限已满或网络弹窗会自动停机。",
   },
-  "flow:map_nav": {
+  "map_nav": {
     description: "根据所选章节、地点或关卡自动跳转到对应助战确认页面，方便快速定位目标副本。",
     hint: "仅负责页面跳转，不消耗体力、不进入战斗；未指定关卡名时默认选中当前最上方关卡。",
   },
-  "flow:mission_claim": {
+  "mission_claim": {
     description: "进入御主任务栏，自动领取每日、每周、限定及额外页签中已达成的所有奖励。",
     hint: "可开启「仅查看进度」只读取每日与每周任务完成情况而不领取。",
   },
-  "flow:ordeal_call": {
+  "ordeal_call": {
     description: "自动前往白纸化地球日常关卡完成挑战与结算，支持配置风暴罐使用方式与保留数量。",
     hint: "建议先使用安全预览确认预算；遇到异常或不足时会自动停止。",
   },
-  "flow:prism_shop": {
+  "prism_shop": {
     description: "在达·芬奇工房魔力棱镜商店按白名单自动兑换物品（默认风暴罐），并按月记录已购数量防止超额。",
     hint: "默认开启安全预览，不会实际购买；余额、库存或价格不明时会自动跳过。",
   },
-  "flow:rankup_quest": {
+  "rankup_quest": {
     description: "从强化任务列表自动选择并循环挑战强化关卡，支持自动编队与战后结算。",
     hint: "可从主界面自动进入或直接从强化任务列表启动；遇到无法处理的限制时会自动停机。",
   },
-  "flow:servant_enhance": {
+  "servant_enhance": {
     description: "自动选择目标从者并使用种火进行强化与灵基再临；默认按「礼物盒 → 保管室 → 友情池 → 刷本」顺序补给。",
     hint: "默认由游戏推荐选择自动配比种火；各补给来源均可单独开关与设置上限。",
   },
-  "flow:servant_skill": {
+  "servant_skill": {
     description: "自动读取目标从者的普通技能与追加技能等级，并按目标等级逐项强化或解放。",
     hint: "升级会消耗素材与 QP；建议先开启「仅检查等级」确认当前状态。",
   },
-  "flow:spike_demo": {
+  "spike_demo": {
     description: "用于验证流程执行、日志输出与画面抓取是否正常的演示任务。",
     hint: "仅做演示自检，不会执行实际游戏操作。",
   },
-  "flow:story_push": {
+  "story_push": {
     description: "自动推进 0 AP 主线剧情与自由关卡，自动跳过剧情、完成战斗并推进结算。",
     hint: "请先停在对应的主线或自由关列表页起步；默认不使用苹果和续关。",
   },
-  "flow:weekly_missions": {
+  "weekly_missions": {
     description: "读取每日与每周御主任务进度，自动规划最省体力的关卡并前往刷本完成任务。",
     hint: "遇到未开放关卡会自动跳过并重新规划；默认不吃苹果。",
   },
@@ -659,7 +588,7 @@ function normalizeTaskOptions(options: TaskDef["options"]): TaskDef["options"] {
   }));
 }
 
-const PINNED_FLOW_IDS = new Set(["flow:daily_routine", "flow:farm"]);
+const PINNED_FLOW_IDS = new Set(["daily_routine", "farm"]);
 
 export const MOCK_TASKS: MockTaskMeta[] = sortTasksForNav([
   ...NATIVE_MOCK_TASKS.map((t) => ({

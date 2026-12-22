@@ -1,5 +1,7 @@
 # automation 实施方案（定版）
 
+> **2026-12-23 迁移提示**：本文件保留历史方案与进度记录；当前实现已迁移至 LuaJIT（`games/fgo/<task>/`、`shared/`、`battle/`），QuickJS/TS 流程与策略运行时已退役。最新迁移状态与验证见 [docs/lua-migration-plan.md](docs/lua-migration-plan.md)、[docs/flows.md](docs/flows.md)、[docs/architecture.md](docs/architecture.md)。
+
 ## 1. 定版决策
 
 | 项 | 决定 | 理由 |

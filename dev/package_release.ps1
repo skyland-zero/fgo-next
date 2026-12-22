@@ -84,7 +84,7 @@ try {
   $requiredBins = @(
     'automation-server.exe', 'automation-updater.exe',
     'automation-installer.exe', 'automation-release-tool.exe', 'automation-launcher.exe',
-    'automation_stb.dll', 'flow_quickjs.dll', 'automation_opencv_shim.dll'
+    'automation_stb.dll', 'flow_lua.dll', 'automation_opencv_shim.dll'
   )
   foreach ($name in $requiredBins) {
     $p = Join-Path $binDir $name
@@ -128,7 +128,7 @@ try {
   }
 
   foreach ($name in @('automation-server.exe', 'automation-updater.exe',
-                      'automation_stb.dll', 'flow_quickjs.dll', 'automation_opencv_shim.dll')) {
+                      'automation_stb.dll', 'flow_lua.dll', 'automation_opencv_shim.dll')) {
     Copy-Item -Force (Join-Path $binDir $name) (Join-Path $stage 'bin' $name)
   }
 
@@ -154,7 +154,7 @@ NEO · FGO v$Version (Windows x64)
 - nsh/                   界面运行时 bundle 与资源
 - bin/                   后端服务、更新助手与运行期 DLL
 - assets/ocr/            PP-OCRv4 模型与 ONNX Runtime
-- games/fgo/             游戏包（模板/卡图/数据/流程/策略/特征）
+- games/fgo/             游戏包（模板/卡图/数据/Lua 任务产物/特征）
 
 应用内更新
 - 在 设置 → 关于与更新 中检查并安装新版本；下载支持断点续传并校验签名。
@@ -170,14 +170,20 @@ NEO · FGO v$Version (Windows x64)
   $gameDst = Join-Path $stage 'games\fgo'
   New-Item -ItemType Directory -Force -Path $gameDst | Out-Null
   Copy-Item -Force (Join-Path $gameSrc 'game.json') (Join-Path $gameDst 'game.json')
-  foreach ($dir in @('tables', 'types')) {
-    Invoke-Robocopy (Join-Path $gameSrc $dir) (Join-Path $gameDst $dir)
+  Invoke-Robocopy (Join-Path $gameSrc 'tables') (Join-Path $gameDst 'tables')
+  foreach ($taskDir in Get-ChildItem $gameSrc -Directory) {
+    if (-not (Test-Path (Join-Path $taskDir.FullName 'meta.lua'))) { continue }
+    $dist = Join-Path $taskDir.FullName 'dist'
+    if (-not (Test-Path (Join-Path $dist ($taskDir.Name + '.lua')))) {
+      throw "games/fgo/$($taskDir.Name)/dist 缺少 Lua 构建产物，发布前需先运行 zig build build-lua -- all"
+    }
+    Invoke-Robocopy $dist (Join-Path $gameDst ($taskDir.Name + '\dist'))
   }
-  Invoke-Robocopy (Join-Path $gameSrc 'flows') (Join-Path $gameDst 'flows') @('/XF', '*.ts', '*.tsx')
-  if (-not (Test-Path (Join-Path $gameSrc 'strategies\dist\manifest.json'))) {
-    throw 'games/fgo/strategies/dist 缺少构建产物，发布前需先运行 bun games/fgo/tools/build_strategies.ts'
+  $battleDist = Join-Path $gameSrc 'battle\dist'
+  if (-not (Test-Path (Join-Path $battleDist 'battle.lua'))) {
+    throw "games/fgo/battle/dist 缺少 Lua 战斗产物，发布前需先运行 zig build build-lua -- all"
   }
-  Invoke-Robocopy (Join-Path $gameSrc 'strategies\dist') (Join-Path $gameDst 'strategies\dist')
+  Invoke-Robocopy $battleDist (Join-Path $gameDst 'battle\dist')
   Invoke-Robocopy (Join-Path $gameSrc 'features') (Join-Path $gameDst 'features') @('/XF', '.cache.tsv', '.asset_cache.tsv', '.equip_cards_cache.tsv', 'equip_cards_5.bin', 'equip_cards_4.bin', 'equip_cards_3.bin', 'equip_cards_manifest.json', '.gitignore', '*.tmp')
 
   # 运行期模板白名单：只打包实际运行所需静态模板原图；
@@ -190,9 +196,9 @@ NEO · FGO v$Version (Windows x64)
   }
   $tplAllowedDirs = @(
     'archive', 'battle', 'bond_fill', 'ce_filter', 'chaldea_gate', 'class', 'class125', 'class75',
-    'class95', 'cn', 'enhance', 'equip_exp', 'equip_ui', 'formation', 'free_quest', 'giftbox', 'grand',
+    'class95', 'cn', 'craft_essence', 'enhance', 'equip_exp', 'equip_ui', 'formation', 'free_quest', 'giftbox', 'grand',
     'inventory', 'login', 'lottery', 'mail', 'main_story', 'map', 'mission', 'mystic_codes', 'mystic_codes_cn',
-    'popup', 'rankup', 'scrollbar', 'servant', 'settle', 'shop', 'stock', 'summon', 'support', 'tree'
+    'popup', 'rankup', 'scrollbar', 'servant', 'settle', 'shop', 'stock', 'story', 'summon', 'support', 'tree'
   )
   foreach ($d in $tplAllowedDirs) {
     $srcDir = Join-Path $tplSrc $d
@@ -242,8 +248,8 @@ NEO · FGO v$Version (Windows x64)
   $featureBins = @(Get-ChildItem (Join-Path $gameDst 'features') -Filter '*.bin' -File -ErrorAction SilentlyContinue)
   $templatesBytes = [long]((Get-ChildItem (Join-Path $gameDst 'templates') -Recurse -File | Measure-Object Length -Sum).Sum)
   $featuresBytes = [long]((Get-ChildItem (Join-Path $gameDst 'features') -Recurse -File | Measure-Object Length -Sum).Sum)
-  $flowJs = @(Get-ChildItem (Join-Path $gameDst 'flows') -Recurse -Filter '*.js' -File -ErrorAction SilentlyContinue)
-  if ($flowJs.Count -eq 0) { throw 'games/fgo/flows 没有 flow.js，发布前需先运行 bun dev/build_flows.ts' }
+  $luaChunks = @(Get-ChildItem $gameDst -Recurse -Filter '*.lua' -File -ErrorAction SilentlyContinue | Where-Object { $_.Directory.Name -eq 'dist' })
+  if ($luaChunks.Count -eq 0) { throw 'games/fgo 没有 Lua 任务产物，发布前需先运行 zig build build-lua -- all' }
   Write-Host ("[release] runtime templates {0:N1} MB ({1} files), feature/asset packs {2:N1} MB ({3} bins)" -f ($templatesBytes / 1MB), @(Get-ChildItem (Join-Path $gameDst 'templates') -Recurse -File).Count, ($featuresBytes / 1MB), $featureBins.Count)
 
   # 3. File manifest + hash cache of staged tree

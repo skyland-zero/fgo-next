@@ -436,3 +436,18 @@ AGPL-3.0）`assets/resource/cn/image/`，已登记：
 | `craft_essence/warn_decide.png`、`warn_cancel.png` | 同上，`warn_unlocked.png` 裁剪 `(750,596,105,46)` / `(388,602,100,44)` 深字字芯 mask | 正 0.000；负：锁定态「决定」变灰 0.532（不可点）、确认框 0.834；取消按钮确认框 0.277；thr 0.05 |
 
 `equiplist_lowstar.tsv`（20 条 1★/2★ 概念礼装目录，`id/name/rarity`）由 `_shared/craft_essence.ts` 的 `LOW_STAR_EQUIPS` 同步，数据来源 **MaaFgo** `agent/custom/expball_catalog.json`（AGPL-3.0）；动态内容（名称/等级/剩余经验/QP/费用/计数器）只走 OCR。
+
+### 终章 / Ordeal Call 地图「下一个」入口与确认弹窗（`story/`）
+
+2026-12-22 国服「第2部 终章」实机自采，背景简单稳定的紧凑整块小模板（**无 mask**，不靠放宽阈值）；静态 UI 一律模板、不做 OCR 兜底。SQDIFF_NORMED 分数越低越像。
+
+| 文件 | 来源 / 裁剪 | 正/负样本对拍（分数）与阈值 |
+|---|---|---|
+| `story/next_badge.png` | 终章地图卡片左上「下一个」徽标（120×38） | 正 0.000（蓝底）、0.062（橙底）；负：概要弹窗 0.358、终端 0.309；thr 0.10 |
+| `story/summary_line.png` | 概要版弹窗黄色提示「本关卡可以跳过」行（230×40） | 正 0.000；负：编队确认 0.181、地图 0.317；thr 0.05 |
+| `story/skip_btn.png` | 概要版弹窗「跳过」按钮（110×50） | 正 0.000；负：编队确认 0.239、地图 0.137；thr 0.05 |
+| `story/summary_alt.png` | 概要版第二版式（「跳过」置灰）黄色提示块（640×160） | 正 0.000（裁剪帧）；负：编队确认 0.265、概要版弹窗 0.290、地图 0.448；thr 0.05 |
+| `story/start_notice.png` | 编队确认弹窗「该关卡将在战斗前进行编队。是否开始关卡？」（400×170） | 正 0.000；负：概要弹窗 0.221、地图 0.198；thr 0.05 |
+| `story/skip_notice.png` | 剧情中「是否跳过该段剧情？」提示（380×60） | 正 0.000（裁剪帧）；负 ≥0.120；thr 0.05 |
+| `story/skip_yes.png` | 剧情跳过确认框「是」按钮（80×52） | 正 0.000（裁剪帧）；负 ≥0.160；thr 0.05 |
+| `settle/auto_formation_text.png` | 受限编队「自动编成执行确认」弹窗「自动编成」字芯（130×36，无 mask） | 正 0.0001；负：助战选择页 0.209；thr 0.05 |

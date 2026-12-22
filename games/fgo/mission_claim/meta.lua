@@ -1,0 +1,46 @@
+-- 任务元数据（构建期 → dist/mission_claim.json，字段兼容原 flow.json DTO）。
+
+return {
+    id = "mission_claim",
+    name = "御主任务栏自动领取（Lua）",
+    description = "进入御主任务栏，按配置页签（默认全部领取：每日/每周/限定/额外）使用静态 alpha mask 模板识别并领取全部可领取奖励；支持 read_only 仅读取每日/每周进度。",
+    group = "日常行为",
+    phase = "Lua",
+    hint = "默认领取全部页签可领奖励；read_only=true 时仅读取每日/每周进度不领取。",
+    data = {},
+    templates = {
+        "mission/",
+        "giftbox/",
+        "scrollbar/",
+        "menu",
+        "menu_cn",
+        "后退按钮",
+        "enhance/",
+        "settle/",
+        "popup/",
+        "battle/是",
+        "cross",
+        "lottery/draw100_help_close_cn",
+        "networkerror",
+    },
+    native_tasks = {},
+    ocr = true,
+    options = {
+        {
+            key = "tabs",
+            label = "领取页签(逗号分隔)",
+            type = "text",
+            default = "daily,weekly,limited,extra",
+            help = "要处理的御主任务页签（逗号分隔：daily,weekly,limited,extra）。",
+            section = "任务领取",
+        },
+        {
+            key = "read_only",
+            label = "仅读取任务进度(不领奖)",
+            type = "bool",
+            default = "false",
+            help = "仅读取任务进度，不领取任何奖励。",
+            section = "任务领取",
+        },
+    },
+}

@@ -10,20 +10,17 @@ pub const GamePack = struct {
     api_version: u32 = 1,
     dir: []u8,
     templates: []u8,
-    flows: []u8,
     ocr: []u8,
     tables: ?[]u8 = null,
     region: []u8 = &.{},
     preload_templates: [][]u8 = &.{},
     legacy_data_dirs: [][]u8 = &.{},
-    flow_types: ?[]u8 = null,
 
     pub fn deinit(self: *GamePack, allocator: std.mem.Allocator) void {
         allocator.free(self.id);
         allocator.free(self.display_name);
         allocator.free(self.dir);
         allocator.free(self.templates);
-        allocator.free(self.flows);
         allocator.free(self.ocr);
         if (self.tables) |t| allocator.free(t);
         if (self.region.len > 0) allocator.free(self.region);
@@ -31,7 +28,6 @@ pub const GamePack = struct {
         if (self.preload_templates.len > 0) allocator.free(self.preload_templates);
         for (self.legacy_data_dirs) |s| allocator.free(s);
         if (self.legacy_data_dirs.len > 0) allocator.free(self.legacy_data_dirs);
-        if (self.flow_types) |t| allocator.free(t);
         self.* = undefined;
     }
 };
@@ -132,9 +128,6 @@ pub fn load(allocator: std.mem.Allocator, io: std.Io, game_dir_in: []const u8) G
     const templates = try resolveField(allocator, game_dir, obj, "templates", null);
     errdefer allocator.free(templates);
     if (templates.len == 0) return fail();
-    const flows = try resolveField(allocator, game_dir, obj, "flows", null);
-    errdefer allocator.free(flows);
-    if (flows.len == 0) return fail();
     const ocr = try resolveField(allocator, game_dir, obj, "ocr", "assets/ocr");
     errdefer allocator.free(ocr);
 
@@ -158,25 +151,16 @@ pub fn load(allocator: std.mem.Allocator, io: std.Io, game_dir_in: []const u8) G
         for (legacy_data_dirs) |s| allocator.free(s);
         if (legacy_data_dirs.len > 0) allocator.free(legacy_data_dirs);
     }
-    var flow_types: ?[]u8 = null;
-    errdefer if (flow_types) |t| allocator.free(t);
-    if (obj.get("flowTypes")) |v| {
-        if (v != .string or v.string.len == 0 or v.string.len > 512) return fail();
-        flow_types = try resolvePath(allocator, game_dir, v.string);
-    }
-
     return .{
         .id = id,
         .display_name = display_name,
         .api_version = api_version,
         .dir = dir_copy,
         .templates = templates,
-        .flows = flows,
         .ocr = ocr,
         .tables = tables,
         .region = region,
         .preload_templates = preload_templates,
         .legacy_data_dirs = legacy_data_dirs,
-        .flow_types = flow_types,
     };
 }

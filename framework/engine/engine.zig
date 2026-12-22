@@ -24,9 +24,6 @@ const ui_settings_mod = @import("ui_settings.zig");
 const app_paths = @import("../app_paths.zig");
 const task_registry = @import("task_registry.zig");
 const notify_mod = @import("../notify/notify.zig");
-const flow_runner = @import("../flow/runner.zig");
-const flow_registry_mod = @import("../flow/registry.zig");
-const flow_vm_mod = @import("../flow/vm.zig");
 const native_registry_mod = @import("../flow/native_registry.zig");
 const ext_registry = @import("../extension/registry.zig");
 
@@ -62,22 +59,6 @@ fn logHookFetchAfter(
 
 /// 普通业务线程栈 1 MB 足够（Zig 默认 16 MB，Windows 上整段提交每线程占 16 MB）。
 const worker_spawn: std.Thread.SpawnConfig = .{ .stack_size = 1024 * 1024 };
-
-const FlowReloadCtl = struct {
-    engine: *Engine,
-    flow_id: []const u8,
-    snapshot_generation: u64,
-};
-
-fn flowReloadCheck(ptr: ?*anyopaque, state_json: []const u8) bool {
-    _ = state_json;
-    const raw = ptr orelse return false;
-    const ctl: *const FlowReloadCtl = @ptrCast(@alignCast(raw));
-    ctl.engine.flow_registry_mutex.lockUncancelable(ctl.engine.io);
-    defer ctl.engine.flow_registry_mutex.unlock(ctl.engine.io);
-    const reg = ctl.engine.flow_registry orelse return false;
-    return reg.generation() > ctl.snapshot_generation and reg.contains(ctl.flow_id);
-}
 
 const max_events: usize = 512;
 /// UI 日志环容量（供 set_log 拉取最新 200 条，留余量避免边界）。
@@ -177,13 +158,9 @@ pub const Engine = struct {
     /// 攻略/策略库校验重载回调（游戏包注册）。
     strategy_loader: ?task_registry.StrategyLoaderFn = null,
     templates_reload_hook: ?*const fn (std.Io) void = null,
-    /// flow 任务 id（含 flow: 前缀，引擎持有；任务运行期稳定，下次 start/deinit 释放）。
-    task_flow_id: []u8 = &.{},
-    /// flow 任务目录（由入口/游戏包通过 setFlowDir 设置）。
-    flow_dir: []const u8 = "",
-    flow_registry: ?*flow_registry_mod.Registry = null,
-    flow_registry_mutex: std.Io.Mutex = .init,
-    /// 游戏 native 任务/操作注册表（TSX ctx.runNative 白名单后派发）。
+    /// Lua 任务根目录（任务产物位于 <dir>/<task>/dist/<task>.lua|json）。
+    lua_tasks_dir: []const u8 = "games/fgo",
+    /// 游戏 native 任务/操作注册表（Lua host.call_native / run_native 白名单后派发）。
     native_tasks: native_registry_mod.NativeRegistry,
     /// 任务运行中收到模板 reload 请求时先挂起，任务结束后在任务边界清缓存生效。
     templates_reload_pending: bool = false,
@@ -370,100 +347,35 @@ pub const Engine = struct {
         return query(ctx, args_json, out);
     }
 
-    /// 设置 TS 流程源码/产物目录。仅应在启动任务前调用。
+    /// 设置 Lua 任务根目录（由入口/游戏包按解析后的 game 目录设置）。仅应在启动任务前调用。
+    pub fn setLuaTasksDir(self: *Engine, dir: []const u8) void {
+        self.lua_tasks_dir = dir;
+    }
+
+    pub fn luaTasksDir(self: *const Engine) []const u8 {
+        return self.lua_tasks_dir;
+    }
+
+    /// 兼容旧入口：流程目录已退役，保留空操作避免协议层改动。
     pub fn setFlowDir(self: *Engine, dir: []const u8) void {
-        self.flow_registry_mutex.lockUncancelable(self.io);
-        if (self.flow_registry) |reg| {
-            reg.deinit();
-            self.allocator.destroy(reg);
-            self.flow_registry = null;
-        }
-        self.flow_dir = dir;
-        self.flow_registry_mutex.unlock(self.io);
+        _ = self;
+        _ = dir;
     }
 
-    /// 扫描/校验流程目录并原子替换注册表；失败保留旧版本并写入 lastError。
+    /// 兼容 MCP reload_flows：Lua 任务热加载在 step() 边界自动生效，无 JS 流程注册表。
     pub fn reloadFlows(self: *Engine) !struct { count: usize, generation: u64 } {
-        self.flow_registry_mutex.lockUncancelable(self.io);
-        defer self.flow_registry_mutex.unlock(self.io);
-        if (self.flow_registry == null) {
-            const reg = self.allocator.create(flow_registry_mod.Registry) catch {
-                self.setLastErrorCopy("流程注册表分配失败");
-                return error.FlowReloadFailed;
-            };
-            reg.* = flow_registry_mod.Registry.init(self.allocator, self.io, self.flow_dir) catch {
-                self.allocator.destroy(reg);
-                self.setLastErrorCopy("流程注册表初始化失败");
-                return error.FlowReloadFailed;
-            };
-            self.flow_registry = reg;
-        }
-        const reg = self.flow_registry.?;
-        const n = reg.reload() catch |err| {
-            if (reg.lastError().len > 0) {
-                self.setLastErrorOwned(self.allocator.dupe(u8, reg.lastError()) catch &.{});
-            } else {
-                self.setLastErrorCopy("流程重载失败");
-            }
-            return err;
-        };
-        return .{ .count = n, .generation = reg.generation() };
+        _ = self;
+        return .{ .count = 0, .generation = 0 };
     }
 
-    /// 调用方须已持有 flow_registry_mutex。
-    fn ensureFlowRegistryLocked(self: *Engine) !*flow_registry_mod.Registry {
-        if (self.flow_registry == null) {
-            const reg = self.allocator.create(flow_registry_mod.Registry) catch {
-                self.setLastErrorCopy("流程注册表分配失败");
-                return error.FlowReloadFailed;
-            };
-            reg.* = flow_registry_mod.Registry.init(self.allocator, self.io, self.flow_dir) catch {
-                self.allocator.destroy(reg);
-                self.setLastErrorCopy("流程注册表初始化失败");
-                return error.FlowReloadFailed;
-            };
-            // reload 成功后才挂入 self.flow_registry，防止首次失败永久缓存空注册表。
-            _ = reg.reload() catch {
-                if (reg.lastError().len > 0) {
-                    self.setLastErrorOwned(self.allocator.dupe(u8, reg.lastError()) catch &.{});
-                } else {
-                    self.setLastErrorCopy("流程注册表加载失败");
-                }
-                reg.deinit();
-                self.allocator.destroy(reg);
-                return error.FlowReloadFailed;
-            };
-            self.flow_registry = reg;
-        }
-        return self.flow_registry.?;
-    }
-
-    fn flowContains(self: *Engine, flow_id: []const u8) !bool {
-        self.flow_registry_mutex.lockUncancelable(self.io);
-        defer self.flow_registry_mutex.unlock(self.io);
-        const reg = try self.ensureFlowRegistryLocked();
-        return reg.contains(flow_id);
-    }
-
-    fn flowSnapshot(self: *Engine, flow_id: []const u8, alloc: std.mem.Allocator) !flow_registry_mod.Snapshot {
-        self.flow_registry_mutex.lockUncancelable(self.io);
-        defer self.flow_registry_mutex.unlock(self.io);
-        const reg = try self.ensureFlowRegistryLocked();
-        return reg.snapshot(flow_id, alloc);
-    }
-
-    /// 列出已注册流程（JSON 数组，供 MCP list_flows / UI）。
+    /// 兼容 MCP list_flows：TS/JS 流程已退役，返回空列表。
     pub fn flowsJson(self: *Engine, alloc: std.mem.Allocator) ![]u8 {
-        self.flow_registry_mutex.lockUncancelable(self.io);
-        defer self.flow_registry_mutex.unlock(self.io);
-        const reg = self.ensureFlowRegistryLocked() catch return error.FlowReloadFailed;
-        return reg.listJson(alloc);
+        _ = self;
+        return alloc.dupe(u8, "[]");
     }
 
     pub fn flowGeneration(self: *Engine) u64 {
-        self.flow_registry_mutex.lockUncancelable(self.io);
-        defer self.flow_registry_mutex.unlock(self.io);
-        if (self.flow_registry) |reg| return reg.generation();
+        _ = self;
         return 0;
     }
 
@@ -520,12 +432,6 @@ pub const Engine = struct {
         if (self.ocr_dir.len > 0) self.allocator.free(self.ocr_dir);
         if (self.task_opts_json.len > 0) self.allocator.free(self.task_opts_json);
         self.task_entries.deinit(self.allocator);
-        if (self.task_flow_id.len > 0) self.allocator.free(self.task_flow_id);
-        if (self.flow_registry) |reg| {
-            reg.deinit();
-            self.allocator.destroy(reg);
-            self.flow_registry = null;
-        }
         self.native_tasks.deinit();
         self.capabilities.deinit();
         self.event_kinds.deinit();
@@ -921,6 +827,7 @@ pub const Engine = struct {
             .native_run_ptr = self,
             .native_query_fn = nativeQueryAdapter,
             .native_query_ptr = self,
+            .lua_tasks_dir = self.lua_tasks_dir,
         });
         if (self.context_init) |ci| ci.init_fn(ci.ptr, &ctx);
         return ctx;
@@ -2211,8 +2118,7 @@ pub const Engine = struct {
 
     // ------------------------------------------------------------ 任务循环
 
-    /// GET /api/tasks：游戏包注册的 native 任务 + 已加载的 TS flow 任务定义全量 JSON。
-    /// flow 条目映射为 id="flow:<id>"、name=title；注册表尚未加载/无流程目录时退化只返回 native。
+    /// GET /api/tasks：游戏包注册的 native 任务 + Lua 任务定义全量 JSON。
     pub fn tasksJson(self: *Engine, alloc: std.mem.Allocator) ![]u8 {
         var aw = std.Io.Writer.Allocating.init(alloc);
         errdefer aw.deinit();
@@ -2223,16 +2129,6 @@ pub const Engine = struct {
             if (!first) try w.writeAll(",");
             first = false;
             try task_registry.writeEntry(w, e.def, e.phase);
-        }
-        {
-            self.flow_registry_mutex.lockUncancelable(self.io);
-            defer self.flow_registry_mutex.unlock(self.io);
-            if (self.flow_registry == null) {
-                _ = self.ensureFlowRegistryLocked() catch {};
-            }
-            if (self.flow_registry) |reg| {
-                try reg.writeTaskEntriesLocked(w, &first);
-            }
         }
         try w.writeAll("]\n");
         return aw.toOwnedSlice();
@@ -2245,41 +2141,10 @@ pub const Engine = struct {
 
     /// 启动任务（通用入口）：opts_json 原样保存在引擎并由任务线程内的游戏 runner 解析。
     pub fn startTaskJson(self: *Engine, task_id: []const u8, interval_ms: i64, opts_json: []const u8) device.CallError!void {
-        const is_flow = std.mem.startsWith(u8, task_id, "flow:");
-        var flow_def: api.TaskDef = undefined;
-        if (is_flow) {
-            const flow_id = task_id["flow:".len..];
-            if (!flow_runner.isValidFlowId(flow_id)) {
-                const msg = std.fmt.allocPrint(self.allocator, "流程 id 非法: {s}", .{flow_id}) catch {
-                    self.setLastErrorCopy("流程 id 非法");
-                    return error.DeviceUnavailable;
-                };
-                self.setLastErrorOwned(msg);
-                return error.DeviceUnavailable;
-            }
-            const exists = self.flowContains(flow_id) catch return error.DeviceUnavailable;
-            if (!exists) {
-                const msg = std.fmt.allocPrint(self.allocator, "未知流程: {s}（检查 -flows 目录或先 reload_flows）", .{flow_id}) catch {
-                    self.setLastErrorCopy("未知流程");
-                    return error.DeviceUnavailable;
-                };
-                self.setLastErrorOwned(msg);
-                return error.DeviceUnavailable;
-            }
-            flow_def = .{
-                .id = task_id,
-                .name = "TS 流程",
-                .description = "进程内 QuickJS 执行的 TS/JS 流程任务",
-                .options = &.{},
-                .group = "流程",
-            };
-        }
         var def: api.TaskDef = undefined;
         var run_fn: ?task_registry.TaskRunFn = null;
         var task_phase: []const u8 = "Phase 4";
-        if (is_flow) {
-            def = flow_def;
-        } else {
+        {
             const entry: ?task_registry.TaskEntry = blk: {
                 for (self.task_entries.items) |*e| {
                     if (std.mem.eql(u8, e.def.id, task_id)) break :blk e.*;
@@ -2348,29 +2213,16 @@ pub const Engine = struct {
         // 上一轮采样线程必须先退出，再清零计数（避免采样读到被重置的原子计数）。
         self.perf_monitor.end();
         self.perf_counters = .{};
-        var owned_flow_id: []u8 = &.{};
-        if (is_flow) {
-            owned_flow_id = self.allocator.dupe(u8, task_id) catch {
-                _ = self.bg_blocked.store(false, .release);
-                self.setLastErrorCopy("流程任务 id 复制失败");
-                return error.DeviceUnavailable;
-            };
-        }
         const opts_owned = self.allocator.dupe(u8, if (opts_json.len > 0) opts_json else "{}") catch {
-            if (owned_flow_id.len > 0) self.allocator.free(owned_flow_id);
             _ = self.bg_blocked.store(false, .release);
             self.setLastErrorCopy("任务选项复制失败");
             return error.DeviceUnavailable;
         };
         self.mutex.lockUncancelable(self.io);
-        if (is_flow) {
-            if (self.task_flow_id.len > 0) self.allocator.free(self.task_flow_id);
-            self.task_flow_id = owned_flow_id;
-        }
         if (self.task_opts_json.len > 0) self.allocator.free(self.task_opts_json);
         self.task_opts_json = opts_owned;
         self.running = true;
-        self.task_id = if (is_flow) self.task_flow_id else def.id;
+        self.task_id = def.id;
         self.task_name = def.name;
         self.task_run_id += 1;
         self.recordTaskRunLocked(self.task_run_id, def.name);
@@ -2388,9 +2240,7 @@ pub const Engine = struct {
             self.notifyEvent("start", m);
         } else |_| {}
 
-        const th = (if (is_flow)
-            std.Thread.spawn(worker_spawn, flowLoop, .{self})
-        else if (std.mem.eql(u8, def.id, "preview"))
+        const th = (if (std.mem.eql(u8, def.id, "preview"))
             std.Thread.spawn(worker_spawn, previewLoop, .{ self, interval_ms })
         else if (run_fn) |run|
             std.Thread.spawn(worker_spawn, gameTaskLoop, .{ self, def, run, opts_owned })
@@ -2458,98 +2308,6 @@ pub const Engine = struct {
         var ctx = self.createContext();
         defer ctx.deinit();
         run(@ptrCast(self), &ctx, def.id, opts_json);
-    }
-
-    /// TS/JS 流程任务体：取启动时快照（脚本 + manifest），在独立 QuickJS VM 中执行。
-    fn flowLoop(self: *Engine) void {
-        defer finishTask(self, "TS 流程");
-        var ctx = self.createContext();
-        defer ctx.deinit();
-        const full_id = blk: {
-            self.mutex.lockUncancelable(self.io);
-            defer self.mutex.unlock(self.io);
-            break :blk self.allocator.dupe(u8, self.task_flow_id) catch {
-                ctx.log("error", "流程任务 id 复制失败");
-                return;
-            };
-        };
-        defer self.allocator.free(full_id);
-        const flow_id = if (std.mem.startsWith(u8, full_id, "flow:")) full_id["flow:".len..] else full_id;
-        var resume_state: ?[]u8 = null;
-        defer if (resume_state) |s| self.allocator.free(s);
-        const run_id = self.currentTaskRunId();
-        var opts_owned: ?[]u8 = null;
-        defer if (opts_owned) |o| self.allocator.free(o);
-        const flow_opts: []const u8 = blk: {
-            self.mutex.lockUncancelable(self.io);
-            defer self.mutex.unlock(self.io);
-            const raw = if (self.task_opts_json.len > 0) self.task_opts_json else "{}";
-            if (self.allocator.dupe(u8, raw)) |copy| {
-                opts_owned = copy;
-                break :blk copy;
-            } else |_| break :blk "{}";
-        };
-
-        var attempts: usize = 0;
-        while (true) : (attempts += 1) {
-            if (attempts >= 16) {
-                ctx.log("error", "流程热重载迁移次数超过上限，停止运行");
-                return;
-            }
-            var snap = self.flowSnapshot(flow_id, self.allocator) catch |err| {
-                if (err == error.FlowReloadFailed) {
-                    ctx.log("error", "流程注册表不可用");
-                    return;
-                }
-                var buf: [200]u8 = undefined;
-                const m = std.fmt.bufPrint(&buf, "流程 {s} 快照失败（注册表已变化？）", .{flow_id}) catch "流程快照失败";
-                ctx.log("error", m);
-                return;
-            };
-            defer snap.deinit(self.allocator);
-            const limits = flow_vm_mod.Limits{
-                .memory_bytes = snap.manifest.limits.memoryBytes(),
-                .stack_bytes = snap.manifest.limits.stackBytes(),
-                .run_timeout_ms = snap.manifest.limits.max_run_ms,
-                .checkpoint_bytes = snap.manifest.limits.checkpoint_bytes,
-            };
-            const label = if (snap.manifest.title.len > 0) snap.manifest.title else flow_id;
-            var ctl = FlowReloadCtl{
-                .engine = self,
-                .flow_id = flow_id,
-                .snapshot_generation = snap.generation,
-            };
-            const res = flow_runner.runScript(
-                self.allocator,
-                self.io,
-                &ctx,
-                run_id,
-                label,
-                snap.source,
-                snap.bytecode,
-                snap.path,
-                limits,
-                snap.manifest.templates,
-                snap.manifest.native_tasks,
-                snap.manifest.data,
-                snap.manifest.ocr,
-                flow_opts,
-                resume_state,
-                flowReloadCheck,
-                &ctl,
-            );
-            if (res.status == .reload) {
-                const new_state = res.state orelse {
-                    ctx.log("error", "流程热重载失败：未取得 checkpoint 状态");
-                    return;
-                };
-                if (resume_state) |old| self.allocator.free(old);
-                resume_state = new_state;
-                ctx.log("info", "流程热重载：从 checkpoint 迁移到新版本");
-                continue;
-            }
-            return;
-        }
     }
 
     /// preview 任务体：周期截图 → 编码 JPEG → 存缓存 → 发 frame 事件。

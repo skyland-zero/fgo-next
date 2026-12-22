@@ -1,5 +1,7 @@
 # 从者头像识别现状（2026-12-19 更新：统一引擎）
 
+> **2026-12-23 迁移提示**：调用方流程已全部迁移为 LuaJIT 任务（`games/fgo/<task>/`），下文历史记录中的 `flow:<id>` / `games/fgo/flows/*.ts` 为迁移前路径；Zig 只读识别能力（`fgo.servant-locate`/`fgo.servant-verify`/`fgo.servant-info`）保留。
+
 > 2026-12-19 起，从者选择列表的头像匹配统一走 `games/fgo/core/servant_engine.zig`
 > （复用 `servant_face.zig` 的特征原语）。所有选人路径统一要求**最密 4x4 档**（左下角
 > `inventory/icon_scale_small` 精确命中），不再混用 3x3 档的 6 列/128px 旧几何。

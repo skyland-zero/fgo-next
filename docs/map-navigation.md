@@ -1,4 +1,6 @@
-# FGO 选关与地图导航指南（TS + Atlas CN `world_nav.fnav`）
+# FGO 选关与地图导航指南（Lua + Atlas CN `world_nav.fnav`）
+
+> **2026-12-23 迁移提示**：导航实现已迁至 Lua `games/fgo/shared/{map_nav,nav_data,special_nav}.lua`；Zig 查询层 `fgo.nav-query`/`fgo.atlas-locate` 保留。下表 TS 文件列为历史记录。
 
 > 给新增/维护 FGO 自动化任务的 Agent 与开发者看。新建涉及选关、跨章跳转、推主线或周常刷本的流程时，**先读本文**，直接复用共享库，不要手写新一套拖图/坐标表。
 

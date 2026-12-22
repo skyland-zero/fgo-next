@@ -66,7 +66,7 @@ export function OptionField(props: {
       if (!opt.choice_titles || opt.choice_titles.length === 0) {
         const byKey = CHOICE_TITLES_BY_VALUE[opt.key]?.[c];
         if (byKey) title = byKey;
-        else if (taskId === "flow:mail" && opt.key === "mode") {
+        else if (taskId === "mail" && opt.key === "mode") {
           title = c === "stack" ? "按堆叠上限领取" : "一键全部领取";
         }
       }

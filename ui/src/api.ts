@@ -449,12 +449,12 @@ export function catalogImageUrl(
   return url;
 }
 
-/** 启动「从游戏读取编队」任务（task_id = flow:formation_import）。 */
+/** 启动「从游戏读取编队」任务（task_id = formation_import）。 */
 export function startFormationImport(
   baseUrl: string = DEFAULT_BASE_URL,
   token?: string,
 ): Promise<{ ok: boolean }> {
-  return startTask("flow:formation_import", {}, baseUrl, token);
+  return startTask("formation_import", {}, baseUrl, token);
 }
 
 // ---------------------------------------------------------------- 便携式 UI 设置

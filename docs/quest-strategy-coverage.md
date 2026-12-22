@@ -1,9 +1,8 @@
 # 关卡攻略覆盖清单（Quest Strategy Coverage）
 
-> 更新：2026-12-18（TS 策略包落地）
-> 数据源：`games/fgo/strategies/`（TS 源码）→ `bun games/fgo/tools/build_strategies.ts` → `games/fgo/strategies/dist/`
-> 校验：`bun games/fgo/tools/validate_strategies.ts`
-> 原 `games/fgo/tables/quest_strategies.json`（139 条）已全量迁入 TS 并删除运行时加载路径；新增 `rank_up` 阿摩耳〔卡莲〕特例，共 140 条。
+> **2026-12-23 迁移提示**：策略源码已迁移为 Lua 模块 `games/fgo/battle/strategies/*.lua`（`advanced.lua`/`advanced_rules.lua`/`advanced_hooks.lua`/`general.lua`/`general_rules.lua`/`interlude.lua`/`liberation.lua`/`main_story.lua`/`rank_up.lua`/`fast_quests.lua`/`grand_duel.lua`），随任务 chunk 构建；校验用 `zig build build-lua -- --check` 与 `dev/lua/p1_check.lua`。下文覆盖内容仍适用，TS 路径为历史记录。
+
+> 更新：2026-12-18（原 TS 策略包落地）
 
 ## 1. 总览
 
@@ -27,12 +26,11 @@ target_mode 分布：focus_boss_first 52、rush_break 27、multi_class_sweep 22�
 - **partial**：机制已识别，但执行依赖启发式或尚未识别的状态（天气、地形、隐藏计数、身份、轮换耐性等），需要保守运行并看日志。
 - **fail_safe**：无法安全自动化，只给出保守兜底，不承诺通关。
 
-## 2. TS 策略文件
+## 2. 策略文件（Lua，历史 TS 说明见下）
 
-- `games/fgo/strategies/<category>/rules.ts`：该类别的静态/同构规则。
-- `games/fgo/strategies/<category>/*.ts`：有回合 hook 或独立机制的特例（advanced: `hera_glory` / `mystic_dry_eye` / `shakha_training` / `poison_paradise` / `puppet_formation`；rank_up: `angra_manyu` / `amor_karen`）。
-- `index.ts`：类别汇总；`games/fgo/tools/build_strategies.ts` 打包为 `dist/<category>.js` + `dist/manifest.json`。
-- 运行时通过 `flow_quickjs.dll` 的纯 JSON 调度匹配规则/调用 `onBattleStart/onWaveStart/onTurn`；无规则命中或 DLL/策略包不可用时回落默认智能自动战斗。
+- 现行策略数据/规则/动态 hook 位于 `games/fgo/battle/strategies/*.lua`，由 `battle/strategy.lua` + `battle/directive.lua` 在构建期合成进 `battle` chunk；使用 `zig build build-lua -- battle` 构建、`zig build lua-check -- --entry dev/lua/p1_check.lua` 离线校验。
+- 无规则命中时回落默认智能自动战斗（`auto`/`smart`）。
+- 以下为迁移前 TS 策略包历史记录：`games/fgo/strategies/<category>/rules.ts` 静态/同构规则、类别特例文件、`build_strategies.ts` 打包 `dist/<category>.js` + manifest，以及运行时 `flow_quickjs.dll` 调度。
 
 ## 3. 高价值覆盖
 
@@ -104,5 +102,5 @@ TS 回合/波次 hook 已启用（与原静态规则同一份输出契约 `Direc
 1. **真机校准**：新增 TS 规则/hook 尚未逐关在 MuMu/国服实机验证；先跑 0 AP 幕间与已开放进阶关卡，记录命中 key 与 `[TS]` hook 日志。
 2. **识别扩展**：天气（神秘干眼已可用回合表绕开）、地形（天地天空大旋转）、隐藏计数（与无聊精灵、龙沙龙）、身份（狼游戏）、轮换耐性（闪耀的王冠）、Storm Border 耐久（阿尔比恩）、感染计数（丧尸危机）等。
 3. **动作级 hook**：邪龙小姐测验（按色卡选卡）、与无聊精灵计数、半人马魅惑链等需要后续受控动作 API；当前 v1 只做指令级 patch。
-4. **编队介入**：当前静态/TS 规则支持 `formation`/`formationSkip`/`noSupport`，既有 20 条幕间编队已迁移；进阶关卡 `noSupport` 可后续在特例文件补充推荐编队（仅当队伍能力决定机制成败时）。
+4. **编队介入**：当前静态/TS 规则支持 `formation`/`formationSkip`/`noSupport`，既有 20 条幕间编队已迁移；进阶关卡 `noSupport` 可后续在特例文件补充推荐编队（仅当队伍能力决定机制成败时）。新增 `formation_tiers` 分级编队梯度（按已有从者/礼装逐级降级），已用于 `grand_duel:lib_caster` / `grand_duel:caster` 国服术阶攻略；`build_strategies.ts` 自动生成 `_shared/quest_guides_data.ts` 供 TS 编队阶段与战斗策略共用真源。
 5. **校验流程**：每次改策略源码后运行 `bun games/fgo/tools/build_strategies.ts && bun games/fgo/tools/validate_strategies.ts`；运行时 `reload_strategies` 或下一场战斗自动检测 manifest/包哈希热更新。

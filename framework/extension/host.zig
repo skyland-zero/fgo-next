@@ -21,6 +21,19 @@ pub const GameHost = struct {
         self.engine.registerNativeTask(def);
     }
 
+    /// 解析后的游戏包目录（Lua 任务根目录：<game_dir>/<task>/dist/<task>.lua|json）。
+    pub fn luaTasksDir(self: *GameHost) []const u8 {
+        return self.engine.luaTasksDir();
+    }
+
+    pub fn io(self: *GameHost) std.Io {
+        return self.engine.io;
+    }
+
+    pub fn allocator(self: *GameHost) std.mem.Allocator {
+        return self.engine.allocator;
+    }
+
     pub fn setStrategyLoader(self: *GameHost, f: task_registry.StrategyLoaderFn) void {
         self.engine.setStrategyLoader(f);
     }

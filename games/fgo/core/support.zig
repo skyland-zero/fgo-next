@@ -1269,10 +1269,15 @@ fn scanVisibleSupportCards(
         if (name_y + 20 <= 720) {
             const name_txt: []const u8 = ocr[ci].name orelse "";
             const np_txt: []const u8 = ocr[ci].np orelse "";
+            ctx.techLogf("debug", "support scan card[{d}] y={d} name=[{s}] np=[{s}]", .{ ci, hit.y, name_txt, np_txt });
             if (resolveRowServant(alloc, lrows, name_txt, np_txt, tab)) |lr| {
                 card.collection_no = lr.collection_no;
                 card.name = lr.name;
                 card.cls_str = lr.class;
+            } else {
+                const dbg_clean = normalizeName(alloc, name_txt) catch "";
+                defer alloc.free(dbg_clean);
+                ctx.techLogf("debug", "support scan card[{d}] name unresolved: clean=[{s}] len={d} lrows={d} norms={d}", .{ ci, dbg_clean, dbg_clean.len, lrows.len, tables_mod.getNormalizedServantNames().len });
             }
             card.np_lv = parseNpLv(np_txt);
             if (ocr[ci].lv_valid) card.card_lv = parseCardLv(ocr[ci].lv orelse "");
@@ -1463,6 +1468,7 @@ fn scanVisibleManualMatch(
         var s_ok = false;
         if (want_s) {
             s_ok = cardMatchesServantFace(ctx, card_roi, servant_id, s_row);
+            ctx.techLogf("debug", "support manual y={d} face={} want={d} row={}", .{ hit.y, s_ok, servant_id, s_row != null });
             if (!s_ok and allow_ocr and s_row != null) {
                 const name_y = hit.y + 62;
                 if (name_y + 20 <= 720) {
@@ -1481,7 +1487,9 @@ fn scanVisibleManualMatch(
                     }
                     const txt: []const u8 = pair_got[0] orelse "";
                     const np_txt: []const u8 = if (pair_n == 2) (pair_got[1] orelse "") else "";
-                    if (resolveRowServant(alloc, lrows, txt, np_txt, tab)) |hit_row| {
+                    const row_got = resolveRowServant(alloc, lrows, txt, np_txt, tab);
+                    ctx.techLogf("debug", "support manual ocr y={d} txt=[{s}] np=[{s}] row={d}", .{ hit.y, txt, np_txt, if (row_got) |rr| rr.collection_no else 0 });
+                    if (row_got) |hit_row| {
                         if (hit_row.collection_no == s_row.?.collection_no) s_ok = true;
                     }
                 }

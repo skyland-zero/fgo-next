@@ -416,8 +416,7 @@ export function HomeOverview() {
 
   const farmSummary = () => {
     const map = taskOptsMap();
-    // 优先读新版 TS 外层 flow:farm 参数，兼容旧缓存回退读 farm。
-    const opts = map["flow:farm"] ?? map.farm ?? {};
+    const opts = map["farm"] ?? {};
     const times = opts.times || "1";
     const strat = opts.strategy || "auto";
     const prof = opts.battle_profile === "safe" ? "稳健高难" : "极限速刷";
@@ -757,7 +756,7 @@ export function HomeOverview() {
                 <Button
                   testID="home-goto-scan-btn"
                   accessibilityLabel="前往全面盘点"
-                  onPress={() => selectTask("flow:bag_scan")}
+                  onPress={() => selectTask("bag_scan")}
                   class="px-1 py-0.5 rounded-[4px] hover:bg-black/[0.04] transition-colors"
                 >
                   <Text class="text-[12px] leading-[16px] font-normal text-primary">
@@ -820,7 +819,7 @@ export function HomeOverview() {
               <Button
                 testID="home-goto-farm-btn"
                 accessibilityLabel="前往自动刷本"
-                onPress={() => selectTask("flow:farm")}
+                onPress={() => selectTask("farm")}
                 class="flex-1 rounded-[8px] p-3 bg-white/68 hover:bg-white/90 dark:bg-white/[0.055] dark:hover:bg-white/[0.09] border border-black/[0.06] hover:border-black/[0.1] dark:border-white/[0.08] transition-all duration-150 ease-out active:scale-[0.985] gap-2"
               >
                 <View class="flex-row items-center justify-between">
@@ -847,7 +846,7 @@ export function HomeOverview() {
               <Button
                 testID="home-goto-daily-btn"
                 accessibilityLabel="前往一键日常"
-                onPress={() => selectTask("flow:daily_routine")}
+                onPress={() => selectTask("daily_routine")}
                 class="flex-1 rounded-[8px] p-3 bg-white/68 hover:bg-white/90 dark:bg-white/[0.055] dark:hover:bg-white/[0.09] border border-black/[0.06] hover:border-black/[0.1] dark:border-white/[0.08] transition-all duration-150 ease-out active:scale-[0.985] gap-2"
               >
                 <View class="flex-row items-center justify-between">

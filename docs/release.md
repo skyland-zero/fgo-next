@@ -41,12 +41,13 @@
 
 ## 发布打包
 
-前置：已生成 flow JS（`bun dev/build_flows.ts`）与特征/资源包：
+前置：已生成 Lua 任务产物（`zig build build-lua -- all`）与特征/资源包：
 ```powershell
 zig build -Doptimize=ReleaseFast build-features build-asset-packs
 zig-out\bin\automation-build-features.exe          # 增量；--full 全量重建 7 个特征包
 zig-out\bin\automation-build-asset-packs.exe       # 增量；--full 全量重编码
-bun dev/build_flows.ts
+zig build build-lua -- all
+zig build sync-ui-tasks -- --check
 ```
 `package_release.ps1` 会强校验 9 个必需的 `features\*.bin`（缺包直接失败），并对运行期模板走白名单：只复制根目录 PNG 与运行时用到的静态模板目录；`games\fgo\cards\` 与源目录 `servant_card_cn` / `servant_command_cn` / `servant_face` / `servant_face_cn` / `equipfaces_cn` / `NarrowFigures` / `EquipFaces\team` 不进入安装包。
 

@@ -45,7 +45,7 @@ export function SchedulerSettings() {
   const busy = signal(false);
   const message = signal("");
   const draftId = signal("");
-  const draftTask = signal("flow:farm");
+  const draftTask = signal("farm");
   const draftName = signal("");
   const draftKind = signal("interval");
   const draftEvery = signal("60");
@@ -59,10 +59,10 @@ export function SchedulerSettings() {
   const defaultTaskId = () => {
     const list = taskDefs();
     return (
-      list.find((t) => t.id === "flow:farm")?.id ??
+      list.find((t) => t.id === "farm")?.id ??
       list.find((t) => t.id === "farm")?.id ??
       list[0]?.id ??
-      "flow:farm"
+      "farm"
     );
   };
   const selectedDef = () => taskDefs().find((t) => t.id === draftTask());
@@ -70,7 +70,7 @@ export function SchedulerSettings() {
   const selectedHint = () => selectedDef()?.hint ?? "";
   const selectedOptions = (): OptionDef[] => selectedDef()?.options ?? [];
   const taskItems = () => {
-    // 新增排程时隐藏已由 flow:* 替代的旧版原生任务（如 farm）；下方仍保留已有任务的回显项。
+    // 新增排程时隐藏已由 * 替代的旧版原生任务（如 farm）；下方仍保留已有任务的回显项。
     const list = taskDefs()
       .filter((t) => !HIDDEN_MENU_TASK_IDS.has(t.id))
       .map((t) => ({

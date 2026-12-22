@@ -8,7 +8,7 @@
 //! - 校验文件 mtime + size：离线重新生成 `.fnav` 后无需重启 exe，下次查询自动热更新。
 //! - 线性解码为扁平紧凑切片，`wars` 按 `war_id` 升序、`quest_index` 按 `quest_id` 升序，
 //!   所有查询均为 O(log N) 二分，无需构建大型 HashMap。
-//! - 单次 JSON 返回严格控制在 < 64 KB（对齐 QuickJS `call_native_fn` 缓冲上限）。
+//! - 单次 JSON 返回严格控制在 < 64 KB（兼容旧 flow native 调用缓冲上限）。
 
 const std = @import("std");
 const flate = std.compress.flate;
@@ -803,7 +803,7 @@ pub fn queryJson(
     return error.UnknownOp;
 }
 
-/// HTTP 只读目录：列出已国服实装章节（无 QuickJS 60KB 截断限制）。
+/// HTTP 只读目录：列出已国服实装章节（无旧 flow native 60KB 截断限制）。
 /// free_only=true 时仅返回含自由关卡的章节。
 pub fn catalogWarsJson(
     alloc: std.mem.Allocator,

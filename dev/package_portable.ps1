@@ -30,7 +30,7 @@ $binaries = @(
   'automation-server.exe',
   'automation-mcp.exe',
   'automation_stb.dll',
-  'flow_quickjs.dll',
+  'flow_lua.dll',
   'automation_opencv_shim.dll'
 )
 foreach ($name in $binaries) {
@@ -58,12 +58,25 @@ Copy-Rel 'games\fgo\game.json'
 Copy-Rel 'games\fgo\tables'
 Copy-Rel 'games\fgo\templates'
 Copy-Rel 'games\fgo\cards'
-Copy-Rel 'games\fgo\flows'
-Copy-Rel 'games\fgo\strategies\dist'
 Copy-Rel 'games\fgo\features'
-Copy-Rel 'games\fgo\types'
 Copy-Rel 'assets\ocr'
 if (Test-Path (Join-Path $root '.agents\skills')) { Copy-Rel '.agents\skills' }
+
+# Lua 任务只打包运行期产物 dist/<task>.{lua,json}（meta.lua 已构建进 json）。
+$gameSrc = Join-Path $root 'games\fgo'
+foreach ($taskDir in Get-ChildItem $gameSrc -Directory) {
+  if (-not (Test-Path (Join-Path $taskDir.FullName 'meta.lua'))) { continue }
+  $dist = Join-Path $taskDir.FullName 'dist'
+  if (-not (Test-Path $dist)) { throw "missing Lua task build output: $dist（先运行 zig build build-lua -- all）" }
+  $dst = Join-Path $OutDir ("games\fgo\" + $taskDir.Name + '\dist')
+  New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dst) | Out-Null
+  Copy-Item -Recurse -Force $dist $dst
+}
+$battleDist = Join-Path $gameSrc 'battle\dist'
+if (-not (Test-Path (Join-Path $battleDist 'battle.lua'))) { throw "missing Lua battle build output: $battleDist（先运行 zig build build-lua -- all）" }
+$battleDst = Join-Path $OutDir 'games\fgo\battle\dist'
+New-Item -ItemType Directory -Force -Path (Split-Path -Parent $battleDst) | Out-Null
+Copy-Item -Recurse -Force $battleDist $battleDst
 
 $packs = @(Get-ChildItem -Path (Join-Path $OutDir 'games\fgo\features') -Filter '*.bin' -File -ErrorAction SilentlyContinue)
 if ($packs.Count -eq 0) {

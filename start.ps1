@@ -57,25 +57,13 @@ function Ensure-BackendBuilt {
   if (-not (Test-Path $serverExe)) { throw "后端不存在: $serverExe" }
 }
 
-# flow.js / strategies/dist 为 TS 编译产物（不入库）：缺失时用 bun 自动构建，已存在则每次启动增量刷新（<1s）。
-function Ensure-TsArtifacts {
-  $bun = Get-Command bun -ErrorAction SilentlyContinue
-  $flowJsOk = @(Get-ChildItem (Join-Path $root 'games\fgo\flows') -Recurse -Filter 'flow.js' -File -ErrorAction SilentlyContinue).Count -gt 0
-  $distOk = Test-Path (Join-Path $root 'games\fgo\strategies\dist\manifest.json')
-  if (-not $bun) {
-    if (-not ($flowJsOk -and $distOk)) {
-      throw '缺少 flow.js / strategies/dist 编译产物，且未找到 bun；请先安装 Bun 后运行 bun dev/build_flows.ts 与 bun games/fgo/tools/build_strategies.ts'
-    }
-    Write-Host '[ts] 未找到 bun，复用已有编译产物' -ForegroundColor Yellow
-    return
-  }
-  Write-Host '[ts] 构建 flows / strategies 编译产物...'
+# Lua 任务产物 dist/<task>.{lua,json} 不入库：启动前用 Zig 构建工具生成/增量刷新。
+function Ensure-LuaArtifacts {
+  Write-Host '[lua] 构建 Lua 任务产物...'
   Push-Location $root
   try {
-    & bun dev/build_flows.ts
-    if ($LASTEXITCODE -ne 0) { throw "bun dev/build_flows.ts 失败 (exit $LASTEXITCODE)" }
-    & bun games/fgo/tools/build_strategies.ts
-    if ($LASTEXITCODE -ne 0) { throw "bun games/fgo/tools/build_strategies.ts 失败 (exit $LASTEXITCODE)" }
+    & zig build build-lua -- all
+    if ($LASTEXITCODE -ne 0) { throw "zig build build-lua -- all 失败 (exit $LASTEXITCODE)" }
   } finally {
     Pop-Location
   }
@@ -101,7 +89,7 @@ function Start-BackendHidden {
 
 $needBackend = -not $FrontendOnly
 $needFrontend = -not $BackendOnly
-if ($needBackend) { Ensure-TsArtifacts }
+if ($needBackend) { Ensure-LuaArtifacts }
 
 # 只启动后端：直接在当前终端前台运行，日志可见，Ctrl+C 结束。
 if ($BackendOnly) {

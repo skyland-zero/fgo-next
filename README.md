@@ -14,7 +14,7 @@
 | 维度 | 说明与实测体量（`v0.0.0-dev.1`） |
 |---|---|
 | **零重型运行时** | 不依赖 Python、Node.js、Electron、WebView2、JVM 或全量 OpenCV |
-| **原生后端** | Zig `0.17.1` 原生编译，仅搭配 `stb`、`QuickJS-ng` 与裁剪静态 OpenCV shim（`core`+`imgproc`）；`bin/` 合计约 **13 MB** |
+| **原生后端** | Zig `0.17.1` 原生编译，仅搭配 `stb`、LuaJIT（`flow_lua.dll`）与裁剪静态 OpenCV shim（`core`+`imgproc`）；`bin/` 合计约 **13 MB** |
 | **原生桌面 UI** | NSH（Rust / Win32）按需裁剪构建，UI 运行器约 **32 MB**；启动器、安装器与更新助手均为 Zig + Win32 原生程序 |
 | **按需懒加载** | 模板、OCR（首次识别才初始化 ORT 会话）与图鉴资源懒加载；二进制索引包（`AGPAK01 v2`）常驻仅百 KB 级索引、单图按需读盘；帧缓冲复用，线程栈限 1 MB |
 | **精简安装包** | 标准安装包 **`190.5 MB`**（`1,846` 文件，解压约 **`256 MB`**，已含模板、OCR 与从者全阶段卡面）；带全量礼装卡面版约 **`265 MB`** |
@@ -49,7 +49,7 @@
 
 ### 架构
 
-通用内核（`framework/`，游戏无关）+ 游戏包（`games/fgo/`）+ NSH TSX 前端（`ui/`），TS 流程与策略打包后支持热重载：
+通用内核（`framework/`，游戏无关）+ 游戏包（`games/fgo/`）+ NSH TSX 前端（`ui/`），全部任务与战斗策略使用 LuaJIT（`games/fgo/<task>/`、`shared/`、`battle/`），构建期合成 `dist/*.lua` 后支持 step 边界热重载：
 
 ```text
 NSH TSX UI（ui/）
@@ -57,10 +57,10 @@ NSH TSX UI（ui/）
   ▼
 automation-server / automation-mcp（games/fgo/host/，薄组合根）
   ├─ Framework（framework/，游戏无关）
-  │    Engine/Context、Device、Vision/OCR、QuickJS FlowRuntime、Notify、Updater、Protocol v3
+  │    Engine/Context、Device、Vision/OCR、LuaJIT FlowRuntime、Notify、Updater、Protocol v3
   │    Extension：game_pack + capability/event/status 注册表 + GameHost
   └─ Game Pack（games/fgo/）
-       game.json / core / native / templates / tables / cards / flows / strategies / features
+       game.json / core / native / templates / tables / cards / shared / battle / <task> / features
 ```
 
 - 默认端口：正式 `http://127.0.0.1:60715`（被占用自动顺延），开发/回放 `http://127.0.0.1:60716`。
@@ -68,13 +68,14 @@ automation-server / automation-mcp（games/fgo/host/，薄组合根）
 
 ### 从源码运行与打包
 
-环境：Zig `0.17.1`、NSH CLI、Bun（打包 TS 流程）。
+环境：Zig `0.17.1`、NSH CLI。
 
 ```powershell
 pwsh -NoProfile -File start.ps1                # 一键启动前后端（自动复用已有后端）
 
 zig build -Doptimize=ReleaseFast               # 构建 automation-server / automation-mcp
-bun dev/build_flows.ts                         # 打包 TS 流程（热重载）
+zig build build-lua -- all                     # 构建全部 Lua 任务产物（dist/*.lua + *.json）
+zig build sync-ui-tasks                        # 同步 UI 任务目录（Mock 元数据）
 nsh run ui                                     # 启动界面
 pwsh -File dev/smoke.ps1                       # 开发实例(60716)冒烟检查
 
@@ -95,7 +96,6 @@ CI 发布流水线见 [.github/workflows/release.yml](.github/workflows/release.
 | MaaFramework | LGPL-3.0 | 分层与识别接口设计参考（不依赖其运行时） |
 | BBChannel | 闭源（仅 README） | 功能行为参考 |
 | fgo-davinci-workshop（达芬奇工房） | MIT | 国服工作流参考（不引入 Tauri / Python 运行时） |
-| zig-quickjs-ng | MIT | QuickJS-ng 绑定生命周期参考 |
 
 > 上述仓库外参考克隆均保持只读，不进入构建；拷贝第三方代码或资源前均按许可证要求确认并登记。
 

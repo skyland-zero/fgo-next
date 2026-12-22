@@ -10,9 +10,7 @@ pub const ResolveOptions = struct {
     game_dir_explicit: bool = false,
     templates_opt: ?[]const u8 = null,
     ocr_opt: ?[]const u8 = null,
-    flow_opt: ?[]const u8 = null,
     default_templates: []const u8,
-    default_flows: []const u8,
     default_ocr: []const u8 = "assets/ocr",
 };
 
@@ -20,7 +18,7 @@ pub const ResolvedGame = struct {
     pack: ?game_pack_mod.GamePack = null,
     templates_dir: []const u8,
     ocr_dir: []const u8,
-    flow_dir: []const u8,
+    game_dir: []const u8 = "",
 };
 
 /// 默认游戏包目录：优先 <exe目录>\games\fgo（便携安装布局），
@@ -63,23 +61,22 @@ pub fn resolveGame(
 ) !ResolvedGame {
     var templates_dir: []const u8 = opts.templates_opt orelse opts.default_templates;
     var ocr_dir: []const u8 = opts.ocr_opt orelse opts.default_ocr;
-    var flow_dir: []const u8 = opts.flow_opt orelse opts.default_flows;
     var pack: ?game_pack_mod.GamePack = null;
     if (opts.game_dir.len > 0) {
         if (game_pack_mod.load(allocator, io, opts.game_dir)) |gp| {
             pack = gp;
             templates_dir = opts.templates_opt orelse gp.templates;
-            flow_dir = opts.flow_opt orelse gp.flows;
             ocr_dir = opts.ocr_opt orelse gp.ocr;
         } else |err| {
             if (opts.game_dir_explicit) return err;
         }
     }
+    const resolved_game_dir = if (pack) |gp| gp.dir else opts.game_dir;
     return .{
         .pack = pack,
         .templates_dir = templates_dir,
         .ocr_dir = ocr_dir,
-        .flow_dir = flow_dir,
+        .game_dir = resolved_game_dir,
     };
 }
 
@@ -90,7 +87,7 @@ pub fn applyGamePack(
     resolved: *const ResolvedGame,
 ) void {
     engine.setTemplatesFallback("");
-    engine.setFlowDir(resolved.flow_dir);
+    engine.setLuaTasksDir(resolved.game_dir);
     engine.initOcr(resolved.ocr_dir);
     if (resolved.pack) |*gp| {
         engine.setGameIdentity(gp.id, gp.display_name);

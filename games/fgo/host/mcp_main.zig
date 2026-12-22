@@ -15,7 +15,6 @@ const usage =
     "  -templates <dir>            template dir (default <game-dir>/templates or game pack)\n" ++
     "  -templates-fallback <dir>   fallback template dir (optional)\n" ++
     "  -ocr <dir>                  OCR model dir (default assets/ocr from game pack)\n" ++
-    "  -flows <dir>                TS/JS flow dir (default <game-dir>/flows)\n" ++
     "  -screenshot-dir <dir>       screenshot output dir (default <install-dir>/debug/mcp)\n" ++
     "  -device <serial>            auto-connect on startup (optional)\n" ++
     "  -log-file <file>            log file path (default <install-dir>/logs/automation-mcp.log)\n" ++
@@ -33,7 +32,6 @@ pub fn main(init: std.process.Init) !void {
     var templates_opt: ?[]const u8 = null;
     var templates_fallback: []const u8 = "";
     var ocr_opt: ?[]const u8 = null;
-    var flow_opt: ?[]const u8 = null;
     var game_dir_opt: ?[]const u8 = null;
     var screenshot_dir: []const u8 = "";
     var auto_connect: []const u8 = "";
@@ -62,9 +60,6 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, arg, "-ocr") and i + 1 < args.len) {
             i += 1;
             ocr_opt = args[i];
-        } else if (std.mem.eql(u8, arg, "-flows") and i + 1 < args.len) {
-            i += 1;
-            flow_opt = args[i];
         } else if (std.mem.eql(u8, arg, "-screenshot-dir") and i + 1 < args.len) {
             i += 1;
             screenshot_dir = args[i];
@@ -100,9 +95,7 @@ pub fn main(init: std.process.Init) !void {
         .game_dir_explicit = game_dir_opt != null,
         .templates_opt = templates_opt,
         .ocr_opt = ocr_opt,
-        .flow_opt = flow_opt,
         .default_templates = "games/fgo/templates",
-        .default_flows = "games/fgo/flows",
         .default_ocr = "assets/ocr",
     }) catch |err| {
         std.debug.print("invalid game pack '{s}': {s}\n", .{ game_dir, @errorName(err) });
@@ -110,9 +103,8 @@ pub fn main(init: std.process.Init) !void {
     };
     const templates_dir = resolved.templates_dir;
     const ocr_dir = resolved.ocr_dir;
-    const flow_dir = resolved.flow_dir;
     if (resolved.pack) |gp| {
-        std.debug.print("[info] game pack {s} ({s}) templates={s} flows={s} ocr={s}\n", .{ gp.id, gp.display_name, templates_dir, flow_dir, ocr_dir });
+        std.debug.print("[info] game pack {s} ({s}) templates={s} ocr={s}\n", .{ gp.id, gp.display_name, templates_dir, ocr_dir });
     }
 
     // 先迁移旧数据到安装目录，保证 Engine.init 的 scheduler.json 首次读取就能看到迁移结果。

@@ -876,7 +876,7 @@ function EnhanceServantPicker(props: { taskId: string; disabled: () => boolean }
   };
   const pick = (s: ServantCatalogItem) => {
     setTaskOption(props.taskId, "servant_id", s.id);
-    if (props.taskId !== "flow:servant_skill") {
+    if (props.taskId !== "servant_skill") {
       setTaskOption(props.taskId, "target_level", rarityCapLevel(s.rarity));
     }
     open.set(false);
@@ -1303,19 +1303,19 @@ export function TaskWorkbench(props: { hideHeader?: () => boolean } = {}) {
   const opts = currentTaskOpts;
   const isThisRunning = () => status().task_id === task().id;
   const hasOptions = () => (task().options?.length ?? 0) > 0;
-  const isLegacyFarm = () => task().id === "farm";
-  const isFlowFarm = () => task().id === "flow:farm";
-  const isLegacyMail = () => task().id === "mail";
-  const isLegacyDaily = () => task().id === "daily";
+  const isLegacyFarm = () => false;
+  const isFlowFarm = () => task().id === "farm";
+  const isLegacyMail = () => false;
+  const isLegacyDaily = () => false;
   const showFormationBlock = () =>
     !isLegacyFarm() && !isFlowFarm() &&
     !isLegacyDaily() &&
     hasFormationOptions({ options: task().options });
   const showQuestTargetPicker = () =>
-    !isFlowFarm() && task().id === "flow:farm" &&
+    !isFlowFarm() && task().id === "farm" &&
     (task().options ?? []).some((o) => o.key === "quest_mode");
   const showServantPicker = () =>
-    ["enhance", "flow:servant_enhance", "flow:servant_skill"].includes(task().id) &&
+    ["enhance", "servant_enhance", "servant_skill"].includes(task().id) &&
     (task().options ?? []).some((o) => o.key === "servant_id") &&
     !(task().id === "enhance" && (opts()["servant_mode"] ?? "link") === "current");
   const genericOptions = () =>

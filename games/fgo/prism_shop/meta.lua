@@ -1,0 +1,56 @@
+-- 任务元数据（构建期 → dist/prism_shop.json，字段兼容原 flow.json DTO）。
+
+return {
+    id = "prism_shop",
+    name = "魔力棱镜商店白名单（Lua）",
+    description = "达·芬奇工房魔力棱镜商店白名单购买（默认风暴罐补货，可显式追加呼符/兽足/梦火/传承结晶）。按自然月账本幂等累计，余额/库存/价格/预算不明一律不买；默认 dry_run=true；prism_shop/ 模板与报价/确认适配层待实机采集，非 dry_run 缺模板 fail-closed 不点击。",
+    group = "日常行为",
+    phase = "Lua",
+    hint = "默认 dry_run=true；余额/库存/价格/预算不明一律不买；prism_shop/ 模板与报价/确认适配待实机校准。",
+    data = { "prism_shop_ledger.json" },
+    templates = { "prism_shop/" },
+    ocr = true,
+    options = {
+        {
+            key = "items",
+            label = "购买白名单(key:数量)",
+            type = "text",
+            default = "storm_pod:1",
+            help = "购买白名单，格式 key:数量 逗号分隔；支持 storm_pod/ticket/footprint/dreamfire/lore 或中文名（风暴罐/呼符/兽足/梦火/传承结晶）。",
+            section = "购买白名单与预算",
+        },
+        {
+            key = "max_total_prism",
+            label = "本次最多花费魔力棱镜(0=不限)",
+            type = "number",
+            default = "0",
+            help = "本次任务最多花费的魔力棱镜数量；0=不限。",
+            section = "购买白名单与预算",
+        },
+        {
+            key = "reserve_prism",
+            label = "至少保留魔力棱镜",
+            type = "number",
+            default = "0",
+            help = "购买后至少保留的魔力棱镜余额。",
+            section = "购买白名单与预算",
+        },
+        {
+            key = "max_scrolls",
+            label = "商品列表最大滚动步数",
+            type = "number",
+            default = "24",
+            help = "商品列表最多向下滚动查找的步数。",
+            section = "安全与高级",
+            advanced = true,
+        },
+        {
+            key = "dry_run",
+            label = "仅规划不购买",
+            type = "bool",
+            default = "true",
+            help = "仅校验白名单、预算与月账本并做模板预检，不读取商店报价、不购买；骨架阶段默认开启。",
+            section = "安全与高级",
+        },
+    },
+}

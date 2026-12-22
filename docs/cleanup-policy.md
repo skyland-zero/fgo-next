@@ -1,6 +1,6 @@
 # 仓库安全整理策略（`cleanup_policy.json`）
 
-`flow:bag_tidy` 采用**严格白名单制（Allowlist-only）+ 硬锁（Fail-closed）**：
+`bag_tidy` 采用**严格白名单制（Allowlist-only）+ 硬锁（Fail-closed）**：
 
 - **不在任何白名单内的从者 / 种火 / 礼装，一律判定为 `KEEP`，绝不触碰。**
 - 策略文件位置：`<安装目录>\cleanup_policy.json`（与 `collection_audit.json`、`cleanup_plan.json` 同目录）。
@@ -91,16 +91,16 @@
 
 ## 4. 使用流程与实机执行顺序（2026-12-21 实机验证）
 
-1. 运行 `flow:bag_scan` 生成通过校验和的 `collection_audit.json`。
+1. 运行 `bag_scan` 生成通过校验和的 `collection_audit.json`。
 2. 在 `<安装目录>\cleanup_policy.json` 中手动填入确认过的白名单 ID / `keep_counts` / 种火星级。
-3. 运行 `flow:bag_tidy`（默认 `dry_run: true`），人工审阅 `<安装目录>\cleanup_plan.json`。
+3. 运行 `bag_tidy`（默认 `dry_run: true`），人工审阅 `<安装目录>\cleanup_plan.json`。
 4. **实机执行顺序**（`dry_run: false` + `confirm_burn: true` + `phase: np|burn`，缺一 fail-closed）：
    - **Step A：自动化宝具强化（`phase=np`，`强化 → 从者宝具强化`）**：
      - 进入从者/素材选择列表先切最密档（`ensureFinestList`）；回顶统一拖动右侧滚动条（`_shared/scrollbar.ts` 的 `scrollToTop`，实测基底/素材列表滚动条 x≈1000、顶部 thumb_top tl≈(1000,204)）；翻页用慢拖 360px + 末端停顿（避免惯性跳页）。
      - 基底优先选**最高等级**且 NP 等于审计 `np_level` 的同 ID 副本（避免把 Lv1 副本练成 NP5 基底、留下高等级 NP1 副本导致变还误判；也避免 Lv1 基底卡混进素材候选）。
      - 素材只选同 ID、Lv.1、可选卡（基底卡自身不可选会跳过）；确认前 OCR 校验 `宝具等级 X → Y` 且 `Y <= 5`。
      - 等级/宝具角标 OCR 对裁剪偏移敏感：`readCardLevel`/`readNpLevel` 用多组 ROI 偏移重试，斜杠误读（`1/25→1725`、`25/25→25125`）做保守解析，歧义时 fail-closed。
-   - **Step B：复扫确认 `NP == 5`**（必须重跑 `flow:bag_scan` 后再生成 BURN 计划）。
+   - **Step B：复扫确认 `NP == 5`**（必须重跑 `bag_scan` 后再生成 BURN 计划）。
    - **Step C：灵基变还多余副本（`phase=burn`）**：
      - 进入灵基变还列表先切最密档；**强制先在游戏筛选面板筛选**：回到初始设定 → 只勾选 ★1/★2/★3（确认 ★4/★5 未选中）→ 滚动到种类区只勾选「从者」（确认经验值/芙芙未选中）→ 决定。面板回顶同样拖动滚动条（x≈1124，顶部 thumb_top tl≈(1124,101)）。
      - 初始已选中数必须为 0/999，否则点「清除全部选择」并复核归零。

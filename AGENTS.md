@@ -17,13 +17,13 @@
   - 文字类模板须做 **mask**（只保留字芯或字芯+深色描边，alpha > 127 为掩膜），多外观用多模板，不靠放宽阈值；新模板须用实拍正/负样本对拍后启用，缺失/异常 fail-closed。
   - **禁止全屏识别**：严禁对 1280×720 全屏做模板匹配或 OCR；所有 `ctx.match` / `matchAny` / `matchAll` / `waitFor` 与 `ctx.ocr` / `ocrLines` 必须显式传入局部 ROI（禁止省略 ROI 使用默认全屏，禁止定义或复用 `FULL_SCREEN`/`FULL` 之类全屏尺寸常量）。新界面先按实测位置给宽松局部 ROI，再逐步收窄。
 - **点击**：全项目禁止写死坐标点击；所有点击必须识别驱动（模板命中中心 / 已识别矩形中心 / OCR 列与区域中心），点击前须有识别证据（预设失败回退、fail-closed）。FGO-py KEYMAP 仅作矩形来源（见 [docs/best-practices.md](docs/best-practices.md) 第 3 节）。
-- **列表回顶（有滚动条）**：界面/列表/筛选面板右侧有滚动条时，回到顶部**统一拖动滚动条**（复用 `games/fgo/flows/_shared/scrollbar.ts` 的 `scrollToTop`，按界面传入实测 `trackRoi/topTipRoi`），禁止用连续内容滑动回顶；仅当确认无滚动条（条目不足一屏）或滚动条识别失败时才允许少量回退滑动，且必须有上限。
+- **列表回顶（有滚动条）**：界面/列表/筛选面板右侧有滚动条时，回到顶部**统一拖动滚动条**（复用 `games/fgo/shared/scrollbar.lua` 的 `scroll_to_top`，按界面传入实测 `track_roi/top_tip_roi`），禁止用连续内容滑动回顶；仅当确认无滚动条（条目不足一屏）或滚动条识别失败时才允许少量回退滑动，且必须有上限。
 - **UI 组件（`ui/`，nsh 优先）**：前端页面与表单优先使用 `nsh` / `nsh/base` 原生组件（完整清单以 `ui/.nsh/types/nsh/base.d.ts` 为准，如 `ToggleGroup`/`Toggle`、`Collapsible`、`NumberInput`、`Accordion`、`Select`、`Switch`、`Dialog`、`Tabs`、`Progress`）；**仅当 `nsh` 确实没有对应原语时**（如 `Card`/`Badge`/通用 `Separator`）才允许用 `View` + `Text` 自行实现。
-- **语言与脚本**：仓库内禁止新增或保留手写 `.js` / `.mjs` / `.cjs` 源码文件；工具、打包、监控与前端/流程代码一律使用 `.ts` / `.tsx`（工具脚本用 `bun <script>.ts` 直跑）。仅 QuickJS 编译产物（`games/*/flows/*/flow.js`、`games/*/strategies/dist/*.js`）允许为 `.js`，且**不入库**（`.gitignore`；克隆后用 `bun dev/build_flows.ts` / `bun games/fgo/tools/build_strategies.ts` 生成，`start.ps1` 与 CI 发布流水线会自动构建）。流程类型检查复用 `nsh` 自带原生 `tsc.exe`（`dev/build_flows.ts` 自动探测 `%LOCALAPPDATA%\nsh\typescript-*-win32-x64\package\lib\tsc.exe`）。
+- **语言与脚本**：仓库内禁止新增或保留手写 `.js` / `.mjs` / `.cjs` 源码文件。**工具、构建、打包、监控脚本一律用 Zig**：放 `dev/*.zig` 或 `games/<game>/tools/*.zig`，通过 `zig build <step> -- <args>` 或直接运行编译产物；不再新增 `.ts` 工具脚本。前端 UI 使用 `.tsx`（`nsh`）；任务与战斗编排脚本使用 LuaJIT（`games/fgo/<task>/*.lua`、`games/fgo/shared/*.lua`、`games/fgo/battle/*.lua`，构建期合成 `dist/<task>.lua`）。构建产物 `games/fgo/<task>/dist/` 与 `games/fgo/gen/` 不入库：克隆后运行 `zig build build-lua -- all` 与 `zig build sync-ui-tasks`（`start.ps1` 与 CI 会自动构建）。QuickJS/TS 流程与策略运行时已退役。
 - **测试与构建**：
   - 本地开发**默认不主动运行单元测试**（`zig build test`），仅在用户明确指定时执行；日常验证只做编译（CI `.github/workflows/release-safe.yml` 照常运行）。
-  - 本地调试/启动 `automation-mcp` / `automation-server` 一律用 **ReleaseFast**，不用 Debug。TS 流程/策略改动打包后走热重载，无需重编 exe；仅改 Zig/C 才重编。
-- **架构边界**：`framework/` 禁止出现任何 FGO/游戏专属字段、任务 id、模板名、游戏专属滚动条几何或游戏文档路径，且不 import `neo_fgo_game`。游戏状态/命令/事件/预载/流程类型片段一律经 `GameHost` 注册或 `game.json` 声明。FGO 通用 TS 编排积木统一放 `games/fgo/flows/_shared/`（新建 flow 前先查 [games/fgo/flows/_shared/README.md](games/fgo/flows/_shared/README.md)），Zig 侧滚动/缩放复用 `games/fgo/core/{scrollbar,list_scale}.zig` + `games/fgo/templates/scrollbar/thumb_{top,bottom}.png`。
+  - 本地调试/启动 `automation-mcp` / `automation-server` 一律用 **ReleaseFast**，不用 Debug。Lua 任务/共享模块/战斗脚本改动后运行 `zig build build-lua -- <task>`（或 `all`）即可在下一任务 step 边界热重载，无需重编 exe；仅改 Zig/C 才重编。
+- **架构边界**：`framework/` 禁止出现任何 FGO/游戏专属字段、任务 id、模板名、游戏专属滚动条几何或游戏文档路径，且不 import `neo_fgo_game`。游戏状态/命令/事件/预载一律经 `GameHost` 注册或 `game.json` 声明。FGO 通用 Lua 编排积木统一放 `games/fgo/shared/`（`shared` 只能 require `shared`/`gen`，不能 require `battle`；`battle` 可 require `shared`/`gen`；任务可 require `shared`/`battle`/`gen`），Zig 侧滚动/缩放复用 `games/fgo/core/{scrollbar,list_scale}.zig` + `games/fgo/templates/scrollbar/thumb_{top,bottom}.png`。
 - **运行时、内存与线程**：
   - 不引入全量 OpenCV / YOLO / MaaFramework 运行时（决策见 `PLAN.md` 第 1 节）；唯一例外是裁剪 OpenCV shim（`third_party/opencv-shim/`，core+imgproc 静态单 DLL、动态加载），作为模板匹配/缩放/裁剪唯一实现，DLL 缺失 fail-closed，无纯 Zig 匹配回退。
   - 帧缓冲复用不逐帧分配；模板与 OCR 懒加载（`Engine.initOcr` 只记目录，首次 OCR 才建 ORT 会话）；mask 目标格式为 bitset；ORT 会话限线程数。
@@ -40,15 +40,18 @@
 # 单目标 ReleaseFast（推荐，输出与正式 exe 同名，会覆盖 zig-out\bin）
 pwsh -NoProfile -File dev/devbuild.ps1 -Target mcp      # 可换 server / perf / release；加 -Watch 自动重建
 zig build -Doptimize=ReleaseFast                        # 全量构建 automation-server.exe 与 automation-mcp.exe
-zig build flow-types                                    # 生成 games/fgo/types/fgo.d.ts
 zig build test -Doptimize=ReleaseFast                   # 单测（仅用户明确指定时运行）
 zig build run -- -addr 127.0.0.1:60715 -game games/fgo
 pwsh -File dev/smoke.ps1                                # 开发实例(60716)冒烟：version/status/tasks/SSE
 pwsh -NoProfile -File start.ps1                         # 一键在当前终端启动前后端（不弹新窗口；可加 -BackendOnly/-FrontendOnly/-Build）
 
-# TS 热重载（无需重编 exe）
-bun dev/build_flows.ts                                  # → MCP reload_flows（docs/flows.md）
-bun games/fgo/tools/build_strategies.ts                 # → MCP reload_strategies（docs/battle-strategies.md）
+# Lua 任务构建/校验/热重载（无需重编 exe）
+zig build fgo-lua-gen                                   # 生成 gen/tables/*.lua + gen/api.d.lua
+zig build build-lua -- all                              # 构建全部任务 dist/<task>.{lua,json}
+zig build build-lua -- <task> --check                   # 校验分层 require/meta.lua 不写文件
+zig build sync-ui-tasks                                 # 从 dist JSON 同步 ui/src/taskCatalog.generated.ts
+zig build lua-check -- --entry dev/lua/p3_check.lua     # 离线多模块逻辑校验
+zig build lua-smoke -- --scan                           # 扫描已注册 Lua 任务 DTO
 
 # 前端 UI
 cd ui; nsh check; nsh test; nsh build App.tsx; nsh run .
@@ -84,17 +87,19 @@ framework/device/                device + device_adb / device_mumu / device_mumu
 framework/vision/                vision、templates、ocr、ort、ort_c_api、stb、jpeg、png、opencv_shim
 framework/notify/                notify、notify_feishu、feishu_ws
 framework/updater/               安装/自更新：package/manifest/config/core（独立 updater_core）+ service/http_routes（后端 /api/update/*）
-framework/flow/                  QuickJS 流程运行时：vm、strategy_vm、runner、registry、manifest、native_registry、bindings、quickjs_lib、quickjs_bridge.c、types_gen
-games/fgo/core/                  FGO 核心逻辑：detect/turn/battle/task_*/tables/formations/battle_tests + team/scrollbar/list_scale
+framework/flow/                  LuaJIT 运行时：lua_vm、lua_lib、lua_bridge.c、native_registry（策略 VM 过渡期保留）
+games/fgo/core/                  FGO 核心逻辑：detect/tables/formations/scrollbar/list_scale/lua_host/lua_engine + native 查询实现
+games/fgo/{shared,battle,gen}/   通用 Lua 编排积木 / Lua 战斗引擎与策略 / 构建期生成表与 API 文档
+games/fgo/<task>/                各 Lua 任务（meta.lua + init.lua + 局部模块 → dist/）
 games/fgo/native/                module、runtime、tasks、task_defs、http_routes、mcp_tools
 games/fgo/host/                  server_main.zig / mcp_main.zig（薄组合根）
-games/fgo/{game.json,root.zig,templates,cards,tables,assets,flows,strategies,tools,types}/
-games/demo_game/                 第二游戏包（TSX-only 示例）
+games/fgo/{game.json,root.zig,templates,cards,tables,assets,tools}/
+games/demo_game/                 第二游戏包（模板示例）
 assets/                          仅共享 OCR 模型与运行时（assets/ocr）
-third_party/                     vendored 单头文件/DLL/quickjs（清单见其 README）
+third_party/                     vendored 单头文件/DLL（清单见其 README）
 tools/                           通用工具（template_tool.{zig,ps1}）、release_tool.zig、installer/updater/launcher/common（原生 Win32 安装/更新/启动器）
 ui/                              NSH 前端（App.tsx + src/api.ts + src/types.ts）
-dev/                             通用开发脚本（devbuild.ps1、package_portable.ps1、package_release.ps1、build_flows.ts、smoke.ps1、bench_ocr/perf、gen_flow_types、mcp-config.json）
+dev/                             通用开发脚本（devbuild.ps1、package_portable.ps1、package_release.ps1、sync_ui_tasks.zig、lua_check.zig、lua_task_smoke.zig、smoke.ps1、bench_ocr/perf、mcp-config.json）
 .github/workflows/               release-safe.yml（push/PR 自动编译并跑单测）
 LICENSE / THIRD_PARTY_NOTICES.md AGPL-3.0 许可证与第三方素材声明
 ```
@@ -108,7 +113,6 @@ LICENSE / THIRD_PARTY_NOTICES.md AGPL-3.0 许可证与第三方素材声明
 | `../fgo-refs/MaaFramework` | LGPL-3.0 | Pipeline 协议与识别接口设计参考（不链接、不依赖） |
 | `../fgo-refs/BBChannel` | 闭源（仅 README） | 功能行为参考（操作序列 JSON、多页面、选卡条件、搓丸子/友情池/无限池/邮箱） |
 | `../fgo-refs/fgo-davinci-workshop` | MIT | 国服工作流参考（`cn_chapter_clear`、`cn_nav`、日常/活动状态机） |
-| `../fgo-refs/zig-quickjs-ng` | MIT | QuickJS-ng Zig 绑定参考（Value 生命周期、job queue、compile-only；不替换自有 `flow_quickjs.dll`） |
 
 ## 7. 项目特有踩坑（Zig 0.17.1 + 运行时）
 

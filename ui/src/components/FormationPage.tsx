@@ -388,7 +388,7 @@ export function FormationPage() {
           finished = true;
           break;
         }
-        if (st.task_id !== "flow:formation_import") {
+        if (st.task_id !== "formation_import") {
           throw new Error(`当前正在运行其他任务：${st.task_name || st.task_id}`);
         }
         const stageParts: string[] = [];

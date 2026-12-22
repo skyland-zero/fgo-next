@@ -1,4 +1,6 @@
-# TS 战斗策略系统实施方案
+# TS 战斗策略系统实施方案（历史）
+
+> **2026-12-23 迁移提示**：战斗策略已全量迁移到 Lua（`games/fgo/battle/strategies/*.lua`），TS 策略包、`build_strategies.ts` 与 QuickJS 策略 VM 已退役；本文仅保留历史设计与实施记录，现行说明见 [battle-strategies.md](battle-strategies.md)。
 
 > 状态：已实施（2026-12-18；实施落点与偏差见文末「9. 实施记录」）  
 > 策略内容基线见 `docs/battle-strategies.md`  

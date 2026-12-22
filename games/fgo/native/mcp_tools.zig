@@ -203,37 +203,17 @@ fn strategyMatchTool(tctx: *mcp_ext.ToolContext, args: mcp_ext.Value) !mcp_ext.V
     const a = tctx.alloc;
     const primary = getStr(args, "primary") orelse return missing(a, "primary");
     const secondary = getStr(args, "secondary") orelse "";
-    const custom = getStr(args, "config") orelse "";
-    var loaded = core.strategy_runtime.loadFresh(a, tctx.engine.io, custom, tctx.engine.templates.dir) catch |err| {
-        var msg_buf: [256]u8 = undefined;
-        const msg = std.fmt.bufPrint(&msg_buf, "关卡策略包读取/校验失败: {s}", .{@errorName(err)}) catch "关卡策略包读取/校验失败";
-        return failText(a, msg);
-    };
-    defer loaded.deinit();
-    const rule_opt = loaded.matchQuest(primary, secondary);
-    var r: Obj = .empty;
-    try putString(&r, a, "primary", primary);
-    try putString(&r, a, "secondary", secondary);
-    try putString(&r, a, "source_file", loaded.sourcePath());
-    try putInt(&r, a, "rule_count", @intCast(loaded.count()));
-    if (rule_opt) |rule| {
-        r.put(a, "matched", .{ .bool = true }) catch {};
-        try putString(&r, a, "name", rule.name);
-        try putString(&r, a, "category", rule.category);
-        try putString(&r, a, "target_mode", @tagName(rule.target_mode));
-        try putString(&r, a, "status", if (rule.status.len > 0) rule.status else "auto");
-        try putString(&r, a, "source", rule.source);
-        try putString(&r, a, "notes", rule.notes);
-        var karr: Arr = .init(a);
-        for (rule.keys) |k| {
-            karr.append(.{ .string = k }) catch {};
-        }
-        r.put(a, "keys", .{ .array = karr }) catch {};
-    } else {
-        r.put(a, "matched", .{ .bool = false }) catch {};
-        try putString(&r, a, "reason", "no_key_matched");
-    }
-    return okValue(a, .{ .object = r });
+    _ = getStr(args, "config") orelse "";
+    var query_obj: Obj = .empty;
+    try putString(&query_obj, a, "primary", primary);
+    try putString(&query_obj, a, "secondary", secondary);
+    const query_json = std.json.Stringify.valueAlloc(a, Value{ .object = query_obj }, .{}) catch return failText(a, "策略查询参数序列化失败");
+    var ctx = tctx.engine.createContext();
+    defer ctx.deinit();
+    const result_json = core.battle_runner.queryStrategyMatch(&ctx, tctx.engine.luaTasksDir(), a, query_json) catch
+        return failEngine(tctx, a, "关卡策略查询失败（battle chunk 缺失或执行失败）");
+    const parsed = std.json.parseFromSlice(Value, a, result_json, .{}) catch return failText(a, "关卡策略查询结果非法 JSON");
+    return okValue(a, parsed.value);
 }
 
 fn mysticCodeProbeTool(tctx: *mcp_ext.ToolContext, args: mcp_ext.Value) !mcp_ext.Value {

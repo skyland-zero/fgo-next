@@ -7,11 +7,8 @@
     "height": 720
   },
   "templates": "templates",
-  "flows": "flows",
   "ocr": "../../assets/ocr",
   "tables": "tables",
-  "types": "types",
-  "flowTypes": "types/flow_ext.d.ts",
   "region": "cn",
   "preloadTemplates": [
     "attack",

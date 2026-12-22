@@ -1,5 +1,5 @@
-//! 从者选择/核验只读查询（供 TS 流程 flow:servant_enhance / flow:servant_skill / flow:bond_fill 调用）。
-//! 原 Zig 技能/追加技能升级循环已迁至 games/fgo/flows/servant_skill/。
+//! 从者选择/核验只读查询（供 Lua 任务 games/fgo/servant_enhance / servant_skill / bond_fill 调用）。
+//! 原 Zig 技能/追加技能升级循环已迁至 games/fgo/servant_skill/。
 //! 头像特征模板按 servant_id 进程内缓存，切换目标时释放旧缓存。
 
 const std = @import("std");

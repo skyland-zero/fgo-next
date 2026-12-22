@@ -1,5 +1,7 @@
 # 功能矩阵：MaaFgo / BBChannel / 本项目对照
 
+> **2026-12-23 迁移提示**：原 27 个 TS 流程已全部迁移为 `games/fgo/<task>/` LuaJIT 任务（无 `flow:` 前缀）；native 注册表仅保留 `preview`/`close-game`/`screenshot` 三项薄能力，战斗策略位于 `games/fgo/battle/strategies/`。下文为迁移前历史记录，任务入口与路径以 [flows.md](flows.md) 和 [lua-migration-plan.md](lua-migration-plan.md) 为准。
+
 > 状态：**2026-12-22 更新**。当前工作树共 27 个 TS 流程（`games/fgo/flows/<id>`，含 `craft_essence` 等，以及新骨架 `ordeal_call` / `event_quest` / `prism_shop` / `free_clear` / `bond_cycle`、`servant_enhance` 的种火补给闭环、`farm` 的战后掉落统计/计数停）；native 注册表（`games/fgo/native/task_defs.zig`）仅保留 5 条：`preview`、`close-game`、`screenshot`、`farm`、`interlude`。引擎级定时排程（`framework/engine/scheduler.zig` + REST/MCP/UI）已落地，仅在 `automation-server` 启工作线程。UI 任务目录已全量接入 5 native + 27 flow：`/api/tasks` 合并输出、`ui/src/taskCatalog.generated.ts` 由 flow.json 生成，332 个 flow 选项均带 help/分组/枚举中文标题，流程说明/阶段/风险提示与排程任务下拉已在 UI 展示。当前测试结论与 TODO 汇总见 [todo.md](todo.md)；2026-12-22 搓丸子/日常守卫实机验证明细见 todo.md 第 1/2 节。
 >
 > 来源：MaaFgo `assets/tasks/*.json`（35 个任务文件）、BBChannel 公开功能说明。

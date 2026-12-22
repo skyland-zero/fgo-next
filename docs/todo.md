@@ -1,5 +1,7 @@
 # 项目测试状态与 TODO（2026-12-22）
 
+> **2026-12-23 迁移提示**：LuaJIT 全量迁移已完成（27 个流程全部为 `games/fgo/<task>/` Lua 任务，策略在 `games/fgo/battle/strategies/`，QuickJS/TS 流程运行时已退役）。下文历史记录中的 `flow:<id>` / `games/fgo/flows/*.ts` 为迁移前路径，任务入口现统一为无前缀 `<id>`，详见 [lua-migration-plan.md](lua-migration-plan.md) 与 [flows.md](flows.md)。
+
 > 本文为跨模块 TODO 与实机测试状态的精简总览，方便快速定位当前已完成与待办项。
 > 历史变更记录见 [PLAN.md](../PLAN.md) 第 4 节「进度记录」；全量任务矩阵见 [feature-matrix.md](feature-matrix.md)。
 >
