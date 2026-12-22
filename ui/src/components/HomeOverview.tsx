@@ -60,6 +60,7 @@ import {
   copyUidToClipboard,
   currentDevice,
   devicePopoverOpen,
+  type HomeFavoriteCard,
   homeFavoriteCard,
   isRunning,
   lastTaskSummary,
@@ -311,15 +312,32 @@ export function HomeOverview() {
     }
   });
 
+  const favIsEquip = () => homeFavoriteCard()?.kind === "equip";
+  const favAspectRatio = () => (favIsEquip() ? 512 / 875 : 360 / 509);
+  const favThumbWidth = () => (favIsEquip() ? 96 : 116);
+  const favThumbHeight = 164;
+  const favCardUrl = (fav: HomeFavoriteCard): string =>
+    fav.kind === "equip"
+      ? catalogImageUrl(
+          backendBaseUrl(),
+          "equip_card",
+          fav.id,
+          undefined,
+          fav.rarity,
+          fav.v,
+        )
+      : catalogImageUrl(backendBaseUrl(), "servant_card", fav.id, fav.stage);
+
   const favPreviewVisible = () =>
     favPreviewOpen() && homeFavoriteCard() !== null;
   const favPreviewHeight = () => {
     const win = windowSize();
-    const byH = Math.max(280, Math.min(560, (win.height || 720) - 140));
-    const byW = Math.round((Math.max(240, (win.width || 960) - 80) * 509) / 360);
+    const ratio = favAspectRatio();
+    const byH = Math.max(280, Math.min(580, (win.height || 720) - 140));
+    const byW = Math.round(Math.max(240, (win.width || 960) - 80) / ratio);
     return Math.max(240, Math.min(byH, byW));
   };
-  const favPreviewWidth = () => Math.round((favPreviewHeight() * 360) / 509);
+  const favPreviewWidth = () => Math.round(favPreviewHeight() * favAspectRatio());
 
   const curBanner = () =>
     HERO_BANNERS.find((b) => b.id === profile().heroBanner) ?? HERO_BANNERS[0];
@@ -476,12 +494,7 @@ export function HomeOverview() {
                       }}
                     >
                       <Image
-                        src={catalogImageUrl(
-                          backendBaseUrl(),
-                          "servant_card",
-                          fav().id,
-                          fav().stage,
-                        )}
+                        src={favCardUrl(fav())}
                         class="w-full h-full"
                         style={{ objectFit: "cover", objectPosition: "50% 35%" }}
                         blurRadius={26}
@@ -493,7 +506,15 @@ export function HomeOverview() {
               </If>
             </View>
 
-            <View class={`relative gap-2 ${homeFavoriteCard() !== null ? "pr-[132px]" : ""}`}>
+            <View
+              class={`relative gap-2 ${
+                homeFavoriteCard() !== null
+                  ? favIsEquip()
+                    ? "pr-[116px]"
+                    : "pr-[132px]"
+                  : ""
+              }`}
+            >
               <View class="flex-row flex-wrap items-center gap-1.5">
                 <StatusBadge
                   text={serverText()}
@@ -583,15 +604,10 @@ export function HomeOverview() {
                       tooltip={`${fav().name || fav().id}（点击放大查看）`}
                       onPress={() => favPreviewOpen.set(true)}
                       class="rounded-[9px] overflow-hidden border border-black/[0.1] dark:border-white/[0.18] transition-transform duration-150 ease-out hover:scale-[1.03] active:scale-[0.98]"
-                      style={{ width: 116, height: 164 }}
+                      style={{ width: favThumbWidth(), height: favThumbHeight }}
                     >
                       <Image
-                        src={catalogImageUrl(
-                          backendBaseUrl(),
-                          "servant_card",
-                          fav().id,
-                          fav().stage,
-                        )}
+                        src={favCardUrl(fav())}
                         class="w-full h-full"
                         style={{ objectFit: "cover", objectPosition: "50% 50%" }}
                         fadeDuration={0}
@@ -892,8 +908,8 @@ export function HomeOverview() {
         open={favPreviewVisible()}
         role="dialog"
         animation="fade"
-        accessibilityLabel="看板从者卡面大图"
-        accessibilityDescription="放大查看首页右侧的看板从者卡面。"
+        accessibilityLabel="看板卡面大图"
+        accessibilityDescription="放大查看首页右侧的看板卡面。"
         onOpenChange={(e) => {
           if (!e.open) favPreviewOpen.set(false);
         }}
@@ -903,13 +919,7 @@ export function HomeOverview() {
         <If when={favPreviewVisible()}>
           {(() => {
             const fav = () => homeFavoriteCard()!;
-            const src = () =>
-              catalogImageUrl(
-                backendBaseUrl(),
-                "servant_card",
-                fav().id,
-                fav().stage,
-              );
+            const src = () => favCardUrl(fav());
             return (
               <View class="relative overflow-hidden">
                 <View

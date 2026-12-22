@@ -1,18 +1,22 @@
 import type { FlowContext, FlowModule } from "../../types/fgo";
-import { parseCraftEssenceOptions, runCraftEssence } from "../_shared/craft_essence";
+import { parseCraftEssenceOptions } from "../_shared/craft_essence";
+import { runCraftEssence } from "../_shared/craft_essence_runner";
 
-// 搓丸子 / 概念礼装强化（TS 骨架，不涉及战斗）。
-// 当前只完成选项/纯规划器/安全约束与模板预检；截图采集 craft_essence/ 模板后再接入页面适配层。
+// 搓丸子 / 概念礼装强化（fast 直喂 + qp_efficient 经验包；不涉及战斗）。
+// 模板缺失/未校准/身份或费用不明一律 fail-closed；默认 dry_run=true（显式关闭才执行强化）。
 const flow: FlowModule = {
   run(ctx: FlowContext): void {
     const opts = parseCraftEssenceOptions(ctx.options);
     const res = runCraftEssence(ctx, opts);
     if (!res.ok) {
       ctx.fail(
-        `flow:craft_essence 未执行（${res.outcome}）${res.reason ? ": " + res.reason : ""}`,
+        `flow:craft_essence 未完成（${res.outcome}）${res.reason ? ": " + res.reason : ""}`,
       );
     }
-    ctx.log("info", `flow:craft_essence 完成 outcome=${res.outcome}`);
+    ctx.log(
+      "info",
+      `flow:craft_essence 完成 outcome=${res.outcome} batches=${res.batches} bombs=${res.completedBombs} qp=${res.committedQp}${res.reason ? " reason=" + res.reason : ""}`,
+    );
   },
 };
 

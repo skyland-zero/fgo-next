@@ -1,7 +1,7 @@
 {
   "format": "AGPAK01",
   "formatVersion": 2,
-  "generatedAt": 1797914823,
+  "generatedAt": 1797924963,
   "compressionLevel": 6,
   "cardQuality": 65,
   "templateQuality": 92,
@@ -9,29 +9,29 @@
     {
       "id": "equip_cards_5",
       "file": "equip_cards_5.bin",
-      "count": 359,
+      "count": 387,
       "dedupSkipped": 0,
-      "sourceBytes": 10169708,
-      "binBytes": 10180500,
-      "payloadHash": "0xefb536eb9ad81f22"
+      "sourceBytes": 12597604,
+      "binBytes": 12609236,
+      "payloadHash": "0x1c66497c5f5a1c4d"
     },
     {
       "id": "equip_cards_4",
       "file": "equip_cards_4.bin",
-      "count": 1935,
+      "count": 1978,
       "dedupSkipped": 0,
-      "sourceBytes": 48895301,
-      "binBytes": 48953384,
-      "payloadHash": "0x28374671f85b40c5"
+      "sourceBytes": 57401212,
+      "binBytes": 57460585,
+      "payloadHash": "0x092153527d919438"
     },
     {
       "id": "equip_cards_3",
       "file": "equip_cards_3.bin",
-      "count": 236,
+      "count": 238,
       "dedupSkipped": 0,
-      "sourceBytes": 6716368,
-      "binBytes": 6723470,
-      "payloadHash": "0xd57c150e4cbc261b"
+      "sourceBytes": 7781162,
+      "binBytes": 7788324,
+      "payloadHash": "0xff175afc2295c675"
     }
   ]
 }

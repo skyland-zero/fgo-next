@@ -434,15 +434,19 @@ export function catalogImageUrl(
   id: string,
   stage?: string,
   rarity?: number,
+  version?: string | number,
 ): string {
-  const base = `${baseUrl}/api/catalog/image?kind=${kind}&id=${encodeURIComponent(id)}`;
+  let url = `${baseUrl}/api/catalog/image?kind=${kind}&id=${encodeURIComponent(id)}`;
   if (kind === "servant_card" && stage) {
-    return `${base}&stage=${encodeURIComponent(stage)}`;
+    url += `&stage=${encodeURIComponent(stage)}`;
   }
   if (kind === "equip_card" && rarity && rarity > 0) {
-    return `${base}&rarity=${encodeURIComponent(String(rarity))}`;
+    url += `&rarity=${encodeURIComponent(String(rarity))}`;
   }
-  return base;
+  if (version !== undefined && version !== "" && version !== 0) {
+    url += `&v=${encodeURIComponent(String(version))}`;
+  }
+  return url;
 }
 
 /** 启动「从游戏读取编队」任务（task_id = flow:formation_import）。 */

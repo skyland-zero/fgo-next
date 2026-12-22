@@ -16,25 +16,25 @@ test("renders light desktop workbench with Home portal by default without monito
   expect(texts).toContain("Lv.162");
   expect(texts).toContain("当前体力 AP");
   expect(texts).toContain("快捷启动台");
-  expect(texts).toContain("战斗相关");
-  expect(texts).toContain("日常行为");
-  expect(texts).toContain("基础流程");
-  expect(texts).toContain("其他");
+  expect(texts).toContain("战斗周回");
+  expect(texts).toContain("日常任务");
+  expect(texts).toContain("强化整备");
+  expect(texts).toContain("盘点工具");
+  expect(texts).toContain("图鉴");
+  expect(texts).toContain("性能");
   expect(texts).toContain("设置");
   // 首页不展示右侧预览窗口和日志，需查看时切换至实时预览或任务页。
   expect(app.shows("id:home-overview")).toBe(true);
   expect(app.shows("id:monitor-pane")).toBe(false);
   expect(app.shows("id:nav-home-btn")).toBe(true);
-  // 点击一级「常用」默认打开其中第一项（实时预览），直接进入独立监控视图。
+  // 点击一级「常用」默认打开其中第一项（一键日常）。
   await app.press("id:nav-pinned-btn");
-  expect(app.shows("id:monitor-pane")).toBe(true);
-  expect(app.shows("id:task-workbench")).toBe(false);
-  expect(app.texts()).toContain("实时预览");
-  expect(app.texts()).toContain("采样间隔(ms)");
+  expect(app.shows("id:task-workbench")).toBe(true);
+  expect(app.texts()).toContain("一键日常");
   await app.press("id:nav-home-btn");
   expect(app.shows("id:home-overview")).toBe(true);
   // 默认仅展开「常用」，其余分组默认折叠。
-  expect(app.shows("id:pin-task-item-farm")).toBe(true);
+  expect(app.shows("id:pin-task-item-flow:farm")).toBe(true);
   expect(app.shows("id:task-item-flow:mail")).toBe(false);
   expect(app.shows("id:task-item-close-game")).toBe(false);
 
@@ -58,13 +58,13 @@ test("filters tasks, switches task, and executes mock farm + preview + stop", as
   const app = await open("./App.tsx");
   await app.setViewport(740, 615);
 
-  // 展开「战斗相关」：旧版 native farm 已在菜单隐藏（仅保留后端供 MCP 回退），仅展示新版 flow:farm。
-  await app.press("折叠或展开 战斗相关");
+  // 展开「战斗周回」：旧版 native farm 已在菜单隐藏（仅保留后端供 MCP 回退），仅展示新版 flow:farm。
+  await app.press("折叠或展开 战斗周回");
   expect(app.shows("id:task-item-farm")).toBe(false);
   expect(app.shows("id:task-item-flow:farm")).toBe(true);
 
-  // 展开「日常行为」后打开 flow:mail，查看 flow.json 元数据生成的选项分组。
-  await app.press("折叠或展开 日常行为");
+  // 展开「日常任务」后打开 flow:mail，查看 flow.json 元数据生成的选项分组。
+  await app.press("折叠或展开 日常任务");
   await app.press("id:task-item-flow:mail");
   expect(app.shows("id:task-workbench")).toBe(true);
   expect(app.shows("id:monitor-pane")).toBe(false);
@@ -119,9 +119,9 @@ test("prompts AlertDialog on destructive task and switches settings theme", asyn
   const app = await open("./App.tsx");
   await app.setViewport(740, 615);
 
-  // 展开「基础流程」后点 close-game 触发二次确认 AlertDialog，点取消不启动。
+  // 展开「盘点工具」后点 close-game 触发二次确认 AlertDialog，点取消不启动。
   app.onDialog(() => "取消");
-  await app.press("折叠或展开 基础流程");
+  await app.press("折叠或展开 盘点工具");
   await app.press("id:task-item-close-game");
   await app.press("id:start-task-btn");
   expect(app.dialogs().length).toBe(1);
@@ -168,9 +168,9 @@ test("renders flow task metadata/options and scheduler task picker from task cat
   await app.setViewport(740, 615);
 
   // 骨架流程展示阶段徽标、说明、hint 与选项分组/说明 tooltip 数据。
-  await app.press("折叠或展开 日常行为");
+  await app.press("折叠或展开 日常任务");
   await app.press("id:task-item-flow:prism_shop");
-  expect(app.texts()).toContain("魔力棱镜商店白名单");
+  expect(app.texts()).toContain("绿方块商店");
   expect(app.texts()).toContain("仅规划不购买");
   expect(app.texts()).toContain("兑换物品与数量");
 

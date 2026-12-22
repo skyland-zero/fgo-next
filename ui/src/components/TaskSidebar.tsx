@@ -60,13 +60,13 @@ function TaskNavRow(props: { task: MockTaskMeta; testPrefix?: string }) {
   );
 }
 
-type NavGlyphKind = "home" | "pinned" | "formation" | "gallery" | "perf" | "battle" | "daily" | "flow" | "other" | "settings";
+type NavGlyphKind = "home" | "pinned" | "formation" | "gallery" | "perf" | "battle" | "daily" | "enhance" | "flow" | "other" | "settings";
 
 const GROUP_GLYPH: Record<string, NavGlyphKind> = {
-  战斗相关: "battle",
-  日常行为: "daily",
-  基础流程: "flow",
-  其他: "other",
+  战斗周回: "battle",
+  日常任务: "daily",
+  强化整备: "enhance",
+  盘点工具: "flow",
 };
 
 /** 一级导航统一 14×14 矢量图标（首页 / 常用 / 四个分组共用同一图标列）。 */
@@ -117,7 +117,7 @@ function NavGlyph(props: { kind: NavGlyphKind; active?: boolean }) {
             cx.lineTo(11.4, 11.4);
             cx.stroke();
           } else if (props.kind === "gallery") {
-            // 相框 + 山峰 + 太阳（卡面欣赏意象）
+            // 相框 + 山峰 + 太阳（图鉴意象）
             cx.beginPath();
             cx.roundRect(1.6, 2.4, 10.8, 9.2, 1.4);
             cx.stroke();
@@ -161,6 +161,18 @@ function NavGlyph(props: { kind: NavGlyphKind; active?: boolean }) {
             cx.lineTo(4.8, 4);
             cx.moveTo(9.2, 1.8);
             cx.lineTo(9.2, 4);
+            cx.stroke();
+          } else if (props.kind === "enhance") {
+            // 向上双折线箭头 + 底线（强化整备意象）
+            cx.beginPath();
+            cx.moveTo(3.2, 6.2);
+            cx.lineTo(7, 2.4);
+            cx.lineTo(10.8, 6.2);
+            cx.moveTo(3.2, 10.0);
+            cx.lineTo(7, 6.2);
+            cx.lineTo(10.8, 10.0);
+            cx.moveTo(3.2, 12.2);
+            cx.lineTo(10.8, 12.2);
             cx.stroke();
           } else if (props.kind === "flow") {
             cx.beginPath();
@@ -267,7 +279,12 @@ export function TaskSidebar() {
   };
   const showGalleryNav = () => {
     const q = searchQuery().trim().toLowerCase();
-    return !q || ["卡面", "欣赏", "图鉴", "从者", "立绘", "gallery", "card"].some((k) => k.includes(q));
+    return (
+      !q ||
+      ["图鉴", "卡面", "欣赏", "从者", "礼装", "立绘", "equip", "ce", "gallery", "card"].some((k) =>
+        k.includes(q),
+      )
+    );
   };
   const showPerfNav = () => {
     const q = searchQuery().trim().toLowerCase();
@@ -349,62 +366,6 @@ export function TaskSidebar() {
           </Button>
         </If>
 
-        <If when={showGalleryNav()}>
-          <Button
-            testID="nav-gallery-btn"
-            accessibilityLabel="卡面欣赏"
-            selected={isGallerySelected()}
-            onPress={() => selectGallery()}
-            class={`w-full min-h-[32px] pl-2 pr-1.5 py-0.5 rounded-[7px] flex-row items-center justify-between gap-1 transition-all duration-150 ease-out active:scale-[0.985] ${
-              isGallerySelected()
-                ? "bg-[#0067C0]/[0.12] dark:bg-[#3B82F6]/[0.2]"
-                : "bg-transparent hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
-            }`}
-          >
-            <View class="flex-1 flex-row items-center gap-1.5">
-              <NavGlyph kind="gallery" active={isGallerySelected()} />
-              <Text
-                class={`text-[14px] leading-[20px] flex-1 ${
-                  isGallerySelected()
-                    ? "font-semibold text-[#005A9E] dark:text-[#93C5FD]"
-                    : "font-normal text-[#374151] dark:text-foreground/85"
-                }`}
-                style={{ numberOfLines: 1 }}
-              >
-                卡面欣赏
-              </Text>
-            </View>
-          </Button>
-        </If>
-
-        <If when={showPerfNav()}>
-          <Button
-            testID="nav-perf-btn"
-            accessibilityLabel="性能"
-            selected={isPerfSelected()}
-            onPress={() => selectPerf()}
-            class={`w-full min-h-[32px] pl-2 pr-1.5 py-0.5 rounded-[7px] flex-row items-center justify-between gap-1 transition-all duration-150 ease-out active:scale-[0.985] ${
-              isPerfSelected()
-                ? "bg-[#0067C0]/[0.12] dark:bg-[#3B82F6]/[0.2]"
-                : "bg-transparent hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
-            }`}
-          >
-            <View class="flex-1 flex-row items-center gap-1.5">
-              <NavGlyph kind="perf" active={isPerfSelected()} />
-              <Text
-                class={`text-[14px] leading-[20px] flex-1 ${
-                  isPerfSelected()
-                    ? "font-semibold text-[#005A9E] dark:text-[#93C5FD]"
-                    : "font-normal text-[#374151] dark:text-foreground/85"
-                }`}
-                style={{ numberOfLines: 1 }}
-              >
-                性能
-              </Text>
-            </View>
-          </Button>
-        </If>
-
         <If when={pinnedTasks().length > 0}>
           <View class="gap-0.5">
             <Button
@@ -445,7 +406,7 @@ export function TaskSidebar() {
         <Each of={GROUP_ORDER} key={(g) => g}>
           {(groupName) => {
             const groupItems = () =>
-              filteredTasks().filter((t) => (t.group ?? "其他") === groupName());
+              filteredTasks().filter((t) => (t.group ?? "盘点工具") === groupName());
             const isCollapsed = () =>
               searchQuery().trim() === "" && Boolean(collapsedGroups()[groupName()]);
             return (
@@ -491,7 +452,15 @@ export function TaskSidebar() {
           }}
         </Each>
 
-        <If when={!showHomeNav() && !showFormationNav() && !showPerfNav() && filteredTasks().length === 0}>
+        <If
+          when={
+            !showHomeNav() &&
+            !showFormationNav() &&
+            !showGalleryNav() &&
+            !showPerfNav() &&
+            filteredTasks().length === 0
+          }
+        >
           <View class="py-8 px-3 items-center justify-center">
             <Text class="text-[14px] leading-[20px] text-muted-foreground">
               没有匹配的任务
@@ -500,8 +469,56 @@ export function TaskSidebar() {
         </If>
       </Scroll>
 
-      {/* 固定在导航栏底部的设置入口（不随列表滚动） */}
-      <View class="shrink-0 px-1.5 py-1.5 border-t border-black/[0.06] dark:border-white/[0.08]">
+      {/* 固定在导航栏底部的页面入口（不随列表滚动）：图鉴 / 性能 / 设置 */}
+      <View class="shrink-0 px-1.5 py-1.5 border-t border-black/[0.06] dark:border-white/[0.08] gap-0.5">
+        <Button
+          testID="nav-gallery-btn"
+          accessibilityLabel="图鉴"
+          selected={isGallerySelected()}
+          onPress={() => selectGallery()}
+          class={`w-full min-h-[32px] pl-2 pr-2 py-0.5 rounded-[7px] flex-row items-center gap-1.5 transition-all duration-150 ease-out active:scale-[0.985] ${
+            isGallerySelected()
+              ? "bg-[#0067C0]/[0.12] dark:bg-[#3B82F6]/[0.2]"
+              : "bg-transparent hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
+          }`}
+        >
+          <NavGlyph kind="gallery" active={isGallerySelected()} />
+          <Text
+            class={`text-[14px] leading-[20px] flex-1 ${
+              isGallerySelected()
+                ? "font-semibold text-[#005A9E] dark:text-[#93C5FD]"
+                : "font-normal text-[#374151] dark:text-foreground/85"
+            }`}
+            style={{ numberOfLines: 1 }}
+          >
+            图鉴
+          </Text>
+        </Button>
+
+        <Button
+          testID="nav-perf-btn"
+          accessibilityLabel="性能"
+          selected={isPerfSelected()}
+          onPress={() => selectPerf()}
+          class={`w-full min-h-[32px] pl-2 pr-2 py-0.5 rounded-[7px] flex-row items-center gap-1.5 transition-all duration-150 ease-out active:scale-[0.985] ${
+            isPerfSelected()
+              ? "bg-[#0067C0]/[0.12] dark:bg-[#3B82F6]/[0.2]"
+              : "bg-transparent hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
+          }`}
+        >
+          <NavGlyph kind="perf" active={isPerfSelected()} />
+          <Text
+            class={`text-[14px] leading-[20px] flex-1 ${
+              isPerfSelected()
+                ? "font-semibold text-[#005A9E] dark:text-[#93C5FD]"
+                : "font-normal text-[#374151] dark:text-foreground/85"
+            }`}
+            style={{ numberOfLines: 1 }}
+          >
+            性能
+          </Text>
+        </Button>
+
         <Button
           testID="open-settings-btn"
           accessibilityLabel="设置"

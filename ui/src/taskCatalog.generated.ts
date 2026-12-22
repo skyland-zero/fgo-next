@@ -406,11 +406,11 @@ export const GENERATED_FLOW_TASKS: MockTaskMeta[] = [
   },
   {
     "id": "flow:craft_essence",
-    "name": "搓丸子 / 概念礼装强化（TS 骨架）",
-    "description": "TS 骨架：概念礼装搓丸子（1★/2★ 经验包与锁定 1★ 满破丸子），策略 fast/qp_efficient。纯规划与安全约束已实现；页面适配层与 craft_essence/ 模板待实机采集。模板缺失时 fail-closed 不点击。",
+    "name": "搓丸子 / 概念礼装强化（TS）",
+    "description": "概念礼装搓丸子：fast=1/2★ 未强化素材直接喂锁定满破丸子；qp_efficient=制作 1★ 经验包并集中转移给锁定丸子（省 QP）。静态 UI 用局部模板，OCR 只读名称/等级/计数/QP/剩余经验；默认 dry_run=true（显式关闭才执行强化），缺模板/身份或费用不明一律 fail-closed，绝不解锁或消耗有偿资源。",
     "group": "日常行为",
     "implemented": true,
-    "phase": "骨架",
+    "phase": "待校准",
     "options": [
       {
         "key": "mode",
@@ -429,6 +429,22 @@ export const GENERATED_FLOW_TASKS: MockTaskMeta[] = [
         "section": "强化规划"
       },
       {
+        "key": "ball_star",
+        "label": "丸子星级（1★/2★）",
+        "type": "select",
+        "default": "1",
+        "choices": [
+          "1",
+          "2"
+        ],
+        "choice_titles": [
+          "1★ 丸子（上限 50）",
+          "2★ 丸子（上限 55）"
+        ],
+        "help": "搓丸子目标底卡星级：1★ 上限 50 级 / 2★ 上限 55 级；qp_efficient 恒用 1★。",
+        "section": "强化规划"
+      },
+      {
         "key": "target_level",
         "label": "目标等级",
         "type": "number",
@@ -440,8 +456,56 @@ export const GENERATED_FLOW_TASKS: MockTaskMeta[] = [
         "key": "max_rounds",
         "label": "最多强化轮数",
         "type": "number",
-        "default": "1",
-        "help": "最多执行的强化轮数上限。",
+        "default": "10",
+        "help": "最多执行的强化批数上限（兼容旧 key；max_batches 未设时使用）。",
+        "section": "强化规划"
+      },
+      {
+        "key": "max_batches",
+        "label": "最多强化批数（含突破/做包/转移）",
+        "type": "number",
+        "default": "10",
+        "help": "单次运行最多强化批数（含底卡突破、经验包制作与转移）；默认 10。",
+        "section": "强化规划"
+      },
+      {
+        "key": "max_qp",
+        "label": "QP 预算上限（0=不限）",
+        "type": "number",
+        "default": "100000",
+        "help": "单次运行允许消耗的 QP 上限；0=不限（仅由批数限制）；默认 100000。",
+        "section": "安全限制"
+      },
+      {
+        "key": "build_base",
+        "label": "无底卡时自动制作满破底卡",
+        "type": "bool",
+        "default": "true",
+        "help": "没有可用锁定满破丸子时，是否用 5 张同名未锁 1★ 原始礼装制作并锁定满破底卡。",
+        "section": "强化规划"
+      },
+      {
+        "key": "eat3",
+        "label": "允许把 3★ 礼装当素材（破坏性）",
+        "type": "bool",
+        "default": "false",
+        "help": "破坏性选项：允许把 3★ 礼装当素材喂掉；默认关闭，日常清理恒为关闭。",
+        "section": "安全限制"
+      },
+      {
+        "key": "eat4",
+        "label": "允许把 4★ 礼装当素材（破坏性）",
+        "type": "bool",
+        "default": "false",
+        "help": "破坏性选项：允许把 4★ 礼装当素材喂掉；默认关闭，日常清理恒为关闭。",
+        "section": "安全限制"
+      },
+      {
+        "key": "max_bombs",
+        "label": "最多完成丸子数（qp_efficient 默认 8）",
+        "type": "number",
+        "default": "8",
+        "help": "qp_efficient 最多完成多少个锁定满级丸子（默认 8）；fast 默认 1。",
         "section": "强化规划"
       },
       {
@@ -449,16 +513,16 @@ export const GENERATED_FLOW_TASKS: MockTaskMeta[] = [
         "label": "仅规划不强化",
         "type": "bool",
         "default": "true",
-        "help": "仅规划概念礼装强化路径，不点击任何页面；骨架阶段默认开启。",
+        "help": "仅做模板预检与规划，不导航不点击不强化；需显式关闭才会执行实际强化。",
         "section": "强化规划"
       }
     ],
-    "hint": "骨架阶段默认 dry_run=true，缺 craft_essence/ 模板 fail-closed，不执行有效点击。"
+    "hint": "默认 dry_run=true，缺 craft_essence/ 模板 fail-closed；绝不触碰锁定保护、高星/已强化素材需白名单。"
   },
   {
     "id": "flow:daily_routine",
     "name": "每日任务全流程（TS 调度器）",
-    "description": "纯开关调度器：按独立开关依次调用 登录、每日免费召唤(全卡池多池绕圈)、冠位戴冠战(可选职阶/编队/免罐跳过)、每周任务(未开跳过重规划)、冬木3AP补足、任务栏全部领取、种树存体力。所有子任务均可独立运行，默认严禁吃苹果与有偿石。",
+    "description": "纯开关调度器：按独立开关依次调用 登录、每日免费召唤(全卡池多池绕圈)、搓丸子礼装栏位守卫(空闲≤阈值自动 fast 清理)、冠位戴冠战(可选职阶/编队/免罐跳过)、每周任务(未开跳过重规划)、冬木3AP补足、任务栏全部领取、种树存体力。所有子任务均可独立运行，默认严禁吃苹果与有偿石；搓丸子只吃 1★/2★ 未强化礼装且受 QP 预算限制。",
     "group": "日常行为",
     "implemented": true,
     "phase": "待校准",
@@ -496,11 +560,51 @@ export const GENERATED_FLOW_TASKS: MockTaskMeta[] = [
         "section": "任务开关与领奖"
       },
       {
-        "key": "enable_grand",
-        "label": "3. 启用冠位戴冠战调度",
+        "key": "enable_craft_essence",
+        "label": "3. 搓丸子清理礼装栏位",
         "type": "bool",
         "default": "false",
-        "help": "是否执行步骤 3：冠位戴冠战调度（默认关闭）。",
+        "help": "是否执行步骤 3：礼装栏位空闲 ≤ 触发阈值时，用 fast 模式搓丸子（只吃 1★/2★ 未强化礼装）清理到目标空闲；免费召唤遇满包时也会先清理再重试一次。",
+        "section": "搓丸子 / 礼装栏位清理"
+      },
+      {
+        "key": "craft_trigger_free_slots",
+        "label": "触发搓丸子的礼装空闲格阈值(≤)",
+        "type": "number",
+        "default": "15",
+        "help": "礼装栏位空闲格数 ≤ 该值时触发日常搓丸子清理（默认 15）。",
+        "section": "搓丸子 / 礼装栏位清理"
+      },
+      {
+        "key": "craft_target_free_slots",
+        "label": "清理目标礼装空闲格(≥)",
+        "type": "number",
+        "default": "40",
+        "help": "日常搓丸子计划把礼装空闲格清理到至少该值（默认 40）。",
+        "section": "搓丸子 / 礼装栏位清理"
+      },
+      {
+        "key": "craft_max_batches",
+        "label": "日常搓丸子最多强化批数",
+        "type": "number",
+        "default": "3",
+        "help": "单次日常最多执行的搓丸子强化批数上限（默认 3）。",
+        "section": "搓丸子 / 礼装栏位清理"
+      },
+      {
+        "key": "craft_max_qp",
+        "label": "日常搓丸子 QP 预算上限",
+        "type": "number",
+        "default": "100000",
+        "help": "单次日常搓丸子允许消耗的 QP 预算上限（默认 100000；0=不限）。",
+        "section": "搓丸子 / 礼装栏位清理"
+      },
+      {
+        "key": "enable_grand",
+        "label": "4. 启用冠位戴冠战调度",
+        "type": "bool",
+        "default": "false",
+        "help": "是否执行步骤 4：冠位戴冠战调度（默认关闭）。",
         "section": "任务开关与领奖"
       },
       {
@@ -627,7 +731,7 @@ export const GENERATED_FLOW_TASKS: MockTaskMeta[] = [
         "key": "grand_formation_mode",
         "label": "冠位编队方式(空=沿用记住队)",
         "type": "select",
-        "default": "specified",
+        "default": "smart",
         "choices": [
           "",
           "specified",
@@ -701,25 +805,25 @@ export const GENERATED_FLOW_TASKS: MockTaskMeta[] = [
       },
       {
         "key": "enable_weekly",
-        "label": "4. 自动规划清每周任务",
+        "label": "5. 自动规划清每周任务",
         "type": "bool",
         "default": "true",
-        "help": "是否执行步骤 4：自动规划并清理每周御主任务。",
+        "help": "是否执行步骤 5：自动规划并清理每周御主任务。",
         "section": "任务开关与领奖"
       },
       {
         "key": "enable_fuyuki_fallback",
-        "label": "5. 不足3关时补冬木3AP",
+        "label": "6. 不足3关时补冬木3AP",
         "type": "bool",
         "default": "true",
-        "help": "是否执行步骤 5：周常不足 3 关时补冬木 3 AP 关卡。",
+        "help": "是否执行步骤 6：周常不足 3 关时补冬木 3 AP 关卡。",
         "section": "任务开关与领奖"
       },
       {
         "key": "fuyuki_formation_mode",
         "label": "常规/冬木编队方式",
         "type": "select",
-        "default": "specified",
+        "default": "smart",
         "choices": [
           "",
           "specified",
@@ -783,10 +887,10 @@ export const GENERATED_FLOW_TASKS: MockTaskMeta[] = [
       },
       {
         "key": "enable_claim",
-        "label": "6. 任务栏全部领取",
+        "label": "7. 任务栏全部领取",
         "type": "bool",
         "default": "true",
-        "help": "是否执行步骤 6：领取任务栏全部可领奖励。",
+        "help": "是否执行步骤 7：领取任务栏全部可领奖励。",
         "section": "任务开关与领奖"
       },
       {
@@ -799,10 +903,10 @@ export const GENERATED_FLOW_TASKS: MockTaskMeta[] = [
       },
       {
         "key": "enable_tree",
-        "label": "7. 种树存体力(剩余AP换青铜果)",
+        "label": "8. 种树存体力(剩余AP换青铜果)",
         "type": "bool",
         "default": "true",
-        "help": "是否执行步骤 7：种树，把剩余自然 AP 兑换为青铜果实。",
+        "help": "是否执行步骤 8：种树，把剩余自然 AP 兑换为青铜果实。",
         "section": "任务开关与领奖"
       }
     ],
@@ -1803,7 +1907,7 @@ export const GENERATED_FLOW_TASKS: MockTaskMeta[] = [
         "key": "formation_mode",
         "label": "编队方式(空=沿用游戏内记住队)",
         "type": "select",
-        "default": "specified",
+        "default": "smart",
         "choices": [
           "",
           "specified",
@@ -1982,7 +2086,7 @@ export const GENERATED_FLOW_TASKS: MockTaskMeta[] = [
   {
     "id": "flow:login",
     "name": "登录游戏（TS）",
-    "description": "TS 驱动的启动与登录流程（替代 native login）：调用极薄 fgo.launch-app 启动进程，并在 TS 轮询公告/开始/进入/更新/断网至主界面。",
+    "description": "TS 驱动的启动与登录流程（替代 native login）：调用极薄 fgo.launch-app 启动进程，并在 TS 轮询点击界面/点击屏幕/游戏公告/游玩指引/断网至主界面。",
     "group": "基础流程",
     "implemented": true,
     "phase": "待校准",
@@ -1999,7 +2103,7 @@ export const GENERATED_FLOW_TASKS: MockTaskMeta[] = [
         "key": "timeout_ms",
         "label": "登录超时(ms)",
         "type": "number",
-        "default": "90000",
+        "default": "150000",
         "help": "单步/登录等待超时（毫秒）。",
         "section": "登录设置"
       }
@@ -3332,7 +3436,7 @@ export const GENERATED_FLOW_TASKS: MockTaskMeta[] = [
   {
     "id": "flow:story_push",
     "name": "自动推主线 / 自由关（TS）",
-    "description": "TS 驱动的 0 AP 主线物语与自由关推进流程（替代 native story-push / free-quest）：列表 OCR 识别、纯决策推进、防续关/防苹果门控与结算推进均在 TS，战斗委托 fgo.quest-battle。需先停在对应列表页起步；缺 story/{start_confirm,skip,skip_yes,reward_continue} 模板待维护后实拍补齐。",
+    "description": "TS 驱动的 0 AP 主线物语与自由关推进流程（替代 native story-push / free-quest）：列表 OCR 识别、纯决策推进、防续关/防苹果门控与结算推进均在 TS，战斗委托 fgo.quest-battle。需先停在对应列表页起步；静态状态已模板化（败北/AP恢复/跳过/开始/通关标题复用 battle/、apempty、settle/ 模板），仍缺 story/{skip_yes,reward_continue} 实拍模板待补齐。",
     "group": "战斗相关",
     "implemented": true,
     "phase": "待校准",
@@ -3461,7 +3565,7 @@ export const GENERATED_FLOW_TASKS: MockTaskMeta[] = [
         "section": "编队设置"
       }
     ],
-    "hint": "需先停在对应 0 AP 剧情/自由本列表页；缺 story/ 模板待维护后实拍补齐，默认严禁苹果。"
+    "hint": "需先停在对应 0 AP 剧情/自由本列表页；缺 story/{skip_yes,reward_continue} 模板待补齐，默认严禁苹果。"
   },
   {
     "id": "flow:weekly_missions",
@@ -3499,7 +3603,7 @@ export const GENERATED_FLOW_TASKS: MockTaskMeta[] = [
         "key": "formation_mode",
         "label": "编队方式",
         "type": "select",
-        "default": "specified",
+        "default": "smart",
         "choices": [
           "",
           "specified",

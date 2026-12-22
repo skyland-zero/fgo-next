@@ -249,7 +249,7 @@ export function EquipPackDialog(props: {
               礼装卡面扩展包
             </Text>
             <Text class="text-[12px] leading-[16px] text-muted-foreground">
-              按星级独立下载（WebP 360×509），不包含 1 星与 2 星礼装；默认勾选 5 星和 4 星。
+              按星级独立下载（WebP 360×615），不包含 1 星与 2 星礼装；默认勾选 5 星和 4 星。
             </Text>
           </View>
           <ActionButton

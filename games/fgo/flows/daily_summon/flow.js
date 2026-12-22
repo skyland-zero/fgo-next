@@ -135,6 +135,32 @@ function isSummonPage(ctx) {
 function isStorageFull(ctx) {
   return ctx.match("giftbox/礼物盒已满提示", SUMMON_TH.storageFull, SUMMON_ROI.storageFull) !== null;
 }
+function isEquipStorageFull(ctx) {
+  return ctx.match("grand/ce_full_title", 0.06, { x: 400, y: 120, w: 480, h: 100 }) !== null;
+}
+function dismissStorageFullPopup(ctx) {
+  const center = { x: 450, y: 480, w: 380, h: 200 };
+  const close = ctx.match("enhance/close_btn", 0.08, center) || ctx.match("popup/close_text", 0.15, center) || ctx.match("enhance/close_btn", 0.08, SUMMON_ROI.storageFull) || ctx.match("popup/close_text", 0.15, SUMMON_ROI.storageFull);
+  if (!close)
+    return false;
+  ctx.tapHit(close);
+  ctx.sleep(700);
+  return true;
+}
+function stopForStorageFull(ctx, draws) {
+  ctx.log("warn", "daily_summon: 检测到仓库/礼物盒/礼装满提示，关闭弹窗并返回主界面（storage_full）");
+  if (isEquipStorageFull(ctx) || isStorageFull(ctx))
+    dismissStorageFullPopup(ctx);
+  returnFromSummonToMain(ctx, 8);
+  return {
+    ok: false,
+    outcome: "failed",
+    fpDraws: draws.fpDraws,
+    singleDraws: draws.singleDraws,
+    bannersScanned: draws.bannersScanned,
+    reason: "storage_full"
+  };
+}
 function waitMain(ctx, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
   while (!ctx.cancelled() && Date.now() < deadline) {
@@ -227,13 +253,15 @@ function returnToCurrentBanner(ctx) {
     ctx.refresh();
     if (handleNetworkError(ctx))
       continue;
-    if (isStorageFull(ctx)) {
-      ctx.log("error", "daily_summon: 检测到持有上限提示，立即停机（fail-closed）");
-      return false;
+    if (isStorageFull(ctx) || isEquipStorageFull(ctx)) {
+      ctx.log("warn", "daily_summon: 返回卡池时检测到持有上限提示，关闭弹窗后返回 storage_full");
+      dismissStorageFullPopup(ctx);
+      returnFromSummonToMain(ctx, 8);
+      return "storage_full";
     }
     const onBanner = ctx.match("summon/prev_arrow", SUMMON_TH.prevArrow, SUMMON_ROI.prevArrow) !== null;
     if (onBanner && !isResultPage(ctx)) {
-      return true;
+      return "ok";
     }
     const back = ctx.match("summon/back", SUMMON_TH.back, SUMMON_ROI.back);
     if (back) {
@@ -244,7 +272,8 @@ function returnToCurrentBanner(ctx) {
     ctx.sleep(400);
   }
   ctx.refresh();
-  return ctx.match("summon/prev_arrow", SUMMON_TH.prevArrow, SUMMON_ROI.prevArrow) !== null && !isResultPage(ctx);
+  const ok = ctx.match("summon/prev_arrow", SUMMON_TH.prevArrow, SUMMON_ROI.prevArrow) !== null && !isResultPage(ctx);
+  return ok ? "ok" : "failed";
 }
 function confirmAndWaitResult(ctx) {
   let decided = 0;
@@ -255,7 +284,7 @@ function confirmAndWaitResult(ctx) {
     ctx.refresh();
     if (handleNetworkError(ctx))
       continue;
-    if (isStorageFull(ctx))
+    if (isStorageFull(ctx) || isEquipStorageFull(ctx))
       return "storage_full";
     if (isResultPage(ctx))
       return "result";
@@ -324,16 +353,8 @@ function runAllDailyFreeSummons(ctx, opts) {
     ctx.refresh();
     if (handleNetworkError(ctx))
       continue;
-    if (isStorageFull(ctx)) {
-      ctx.log("error", "daily_summon: 检测到仓库/礼物盒已满，立即停机");
-      return {
-        ok: false,
-        outcome: "failed",
-        fpDraws,
-        singleDraws,
-        bannersScanned,
-        reason: "storage_full"
-      };
+    if (isStorageFull(ctx) || isEquipStorageFull(ctx)) {
+      return stopForStorageFull(ctx, { fpDraws, singleDraws, bannersScanned });
     }
     if (!isSummonPage(ctx)) {
       ctx.log("error", "daily_summon: 巡检卡池时离开召唤页，fail-closed");
@@ -360,15 +381,7 @@ function runAllDailyFreeSummons(ctx, opts) {
       ctx.sleep(1000);
       const res = confirmAndWaitResult(ctx);
       if (res === "storage_full") {
-        ctx.log("error", "daily_summon: 抽卡时触发持有上限，立即停机");
-        return {
-          ok: false,
-          outcome: "failed",
-          fpDraws,
-          singleDraws,
-          bannersScanned,
-          reason: "storage_full"
-        };
+        return stopForStorageFull(ctx, { fpDraws, singleDraws, bannersScanned });
       }
       if (res === "timeout") {
         ctx.log("error", "daily_summon: 等待抽卡结果超时");
@@ -400,7 +413,18 @@ function runAllDailyFreeSummons(ctx, opts) {
         }
         break;
       }
-      if (!returnToCurrentBanner(ctx)) {
+      const bannerRet = returnToCurrentBanner(ctx);
+      if (bannerRet === "storage_full") {
+        return {
+          ok: false,
+          outcome: "failed",
+          fpDraws,
+          singleDraws,
+          bannersScanned,
+          reason: "storage_full"
+        };
+      }
+      if (bannerRet !== "ok") {
         return {
           ok: false,
           outcome: "failed",
@@ -557,7 +581,7 @@ function runFpPaidLoop(ctx, opts) {
       return { ok: false, outcome: "failed", fpDraws: draws, singleDraws: 0, bannersScanned: 1, reason: res };
     }
     draws++;
-    if (res === "main" || !returnToCurrentBanner(ctx)) {
+    if (res === "main" || returnToCurrentBanner(ctx) !== "ok") {
       return { ok: false, outcome: "failed", fpDraws: draws, singleDraws: 0, bannersScanned: 1, reason: "return_banner_failed" };
     }
   }
@@ -601,7 +625,7 @@ function runTalismanSummon(ctx, opts) {
       return { ok: false, outcome: "failed", fpDraws: 0, singleDraws: draws, bannersScanned: 1, reason: res };
     }
     draws++;
-    if (res === "main" || !returnToCurrentBanner(ctx)) {
+    if (res === "main" || returnToCurrentBanner(ctx) !== "ok") {
       return { ok: false, outcome: "failed", fpDraws: 0, singleDraws: draws, bannersScanned: 1, reason: "return_banner_failed" };
     }
   }

@@ -14,7 +14,7 @@ export interface MockTaskMeta extends TaskDef {
   confirmText?: string;
 }
 
-export const GROUP_ORDER = ["战斗相关", "日常行为", "基础流程", "其他"] as const;
+export const GROUP_ORDER = ["战斗周回", "日常任务", "强化整备", "盘点工具"] as const;
 
 export const APPLE_KIND_CHOICES = [
   { value: "0", title: "金苹果（黄金果实）" },
@@ -216,10 +216,143 @@ const NATIVE_MOCK_TASKS: MockTaskMeta[] = [
   },
 ];
 
+const TASK_GROUP_OVERRIDES: Record<string, (typeof GROUP_ORDER)[number]> = {
+  // 常用置顶任务仍保留所属分组（搜索时归组展示）
+  "flow:daily_routine": "日常任务",
+  "flow:farm": "战斗周回",
+  preview: "盘点工具",
+  // 战斗周回
+  "flow:story_push": "战斗周回",
+  "flow:free_clear": "战斗周回",
+  "flow:ordeal_call": "战斗周回",
+  "flow:grand_duel": "战斗周回",
+  "flow:event_quest": "战斗周回",
+  "flow:rankup_quest": "战斗周回",
+  interlude: "战斗周回",
+  "flow:bond_cycle": "战斗周回",
+  farm: "战斗周回",
+  // 日常任务
+  "flow:mission_claim": "日常任务",
+  "flow:weekly_missions": "日常任务",
+  "flow:mail": "日常任务",
+  "flow:daily_summon": "日常任务",
+  "flow:bronze_tree": "日常任务",
+  "flow:lottery": "日常任务",
+  "flow:prism_shop": "日常任务",
+  // 强化整备
+  "flow:servant_enhance": "强化整备",
+  "flow:servant_skill": "强化整备",
+  "flow:craft_essence": "强化整备",
+  "flow:formation_import": "强化整备",
+  "flow:bond_fill": "强化整备",
+  // 盘点工具
+  "flow:bag_scan": "盘点工具",
+  "flow:equip_scan": "盘点工具",
+  "flow:bag_tidy": "盘点工具",
+  "flow:login": "盘点工具",
+  "flow:map_nav": "盘点工具",
+  screenshot: "盘点工具",
+  "close-game": "盘点工具",
+  "flow:spike_demo": "盘点工具",
+};
+
+const LEGACY_GROUP_MAP: Record<string, (typeof GROUP_ORDER)[number]> = {
+  战斗相关: "战斗周回",
+  日常行为: "日常任务",
+  基础流程: "盘点工具",
+  其他: "盘点工具",
+};
+
+const TASK_DISPLAY_ORDER: readonly string[] = [
+  // 常用
+  "flow:daily_routine",
+  "flow:farm",
+  "preview",
+  // 战斗周回
+  "flow:story_push",
+  "flow:free_clear",
+  "flow:ordeal_call",
+  "flow:grand_duel",
+  "flow:event_quest",
+  "flow:rankup_quest",
+  "interlude",
+  "flow:bond_cycle",
+  "farm",
+  // 日常任务
+  "flow:mission_claim",
+  "flow:weekly_missions",
+  "flow:mail",
+  "flow:daily_summon",
+  "flow:bronze_tree",
+  "flow:lottery",
+  "flow:prism_shop",
+  // 强化整备
+  "flow:servant_enhance",
+  "flow:servant_skill",
+  "flow:craft_essence",
+  "flow:formation_import",
+  "flow:bond_fill",
+  // 盘点工具
+  "flow:bag_scan",
+  "flow:equip_scan",
+  "flow:bag_tidy",
+  "flow:login",
+  "flow:map_nav",
+  "screenshot",
+  "close-game",
+  "flow:spike_demo",
+];
+
+const TASK_ORDER_INDEX = new Map<string, number>(
+  TASK_DISPLAY_ORDER.map((id, i) => [id, i]),
+);
+
+export function formatTaskGroup(id: string, rawGroup: string | undefined): string {
+  const override = TASK_GROUP_OVERRIDES[id];
+  if (override) return override;
+  if (rawGroup) {
+    if ((GROUP_ORDER as readonly string[]).includes(rawGroup)) return rawGroup;
+    const mapped = LEGACY_GROUP_MAP[rawGroup];
+    if (mapped) return mapped;
+  }
+  return "盘点工具";
+}
+
+export function sortTasksForNav<T extends { id: string }>(list: T[]): T[] {
+  return [...list].sort((a, b) => {
+    const ia = TASK_ORDER_INDEX.get(a.id) ?? 9999;
+    const ib = TASK_ORDER_INDEX.get(b.id) ?? 9999;
+    return ia !== ib ? ia - ib : a.id.localeCompare(b.id);
+  });
+}
+
 const TASK_DISPLAY_NAMES: Record<string, string> = {
   farm: "自动刷本（原生）",
   "flow:daily_routine": "一键日常",
   "flow:farm": "自动刷本",
+  "flow:story_push": "主线 / 自由关",
+  "flow:free_clear": "0 AP 自由本",
+  "flow:ordeal_call": "白纸化地球",
+  "flow:grand_duel": "冠位戴冠战",
+  "flow:event_quest": "活动关卡",
+  "flow:rankup_quest": "强化任务",
+  interlude: "幕间物语",
+  "flow:bond_cycle": "羁绊轮换",
+  "flow:mission_claim": "御主任务领取",
+  "flow:weekly_missions": "每周任务清理",
+  "flow:mail": "整理礼物盒",
+  "flow:daily_summon": "每日召唤",
+  "flow:bronze_tree": "种树存体力",
+  "flow:lottery": "活动奖池",
+  "flow:prism_shop": "绿方块商店",
+  "flow:servant_enhance": "强化从者",
+  "flow:servant_skill": "技能升级",
+  "flow:craft_essence": "礼装搓丸子",
+  "flow:formation_import": "读取编队",
+  "flow:bond_fill": "补齐礼装",
+  "flow:bag_scan": "全面盘点",
+  "flow:equip_scan": "礼装盘点",
+  "flow:bag_tidy": "仓库整理",
   "flow:spike_demo": "流程示例",
 };
 
@@ -528,10 +661,11 @@ function normalizeTaskOptions(options: TaskDef["options"]): TaskDef["options"] {
 
 const PINNED_FLOW_IDS = new Set(["flow:daily_routine", "flow:farm"]);
 
-export const MOCK_TASKS: MockTaskMeta[] = [
+export const MOCK_TASKS: MockTaskMeta[] = sortTasksForNav([
   ...NATIVE_MOCK_TASKS.map((t) => ({
     ...t,
     name: formatTaskDisplayName(t.id, t.name),
+    group: formatTaskGroup(t.id, t.group),
     description: formatTaskDescription(t.id, t.description),
     hint: formatTaskHint(t.id, t.hint) || undefined,
     options: normalizeTaskOptions(t.options),
@@ -539,12 +673,13 @@ export const MOCK_TASKS: MockTaskMeta[] = [
   ...GENERATED_FLOW_TASKS.map((t) => ({
     ...t,
     name: formatTaskDisplayName(t.id, t.name),
+    group: formatTaskGroup(t.id, t.group),
     description: formatTaskDescription(t.id, t.description),
     hint: formatTaskHint(t.id, t.hint) || undefined,
     options: normalizeTaskOptions(t.options),
     pinned: PINNED_FLOW_IDS.has(t.id) ? true : undefined,
   })),
-];
+]);
 
 export interface MockScene {
   screenLabel: string;

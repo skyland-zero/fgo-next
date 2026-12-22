@@ -697,8 +697,8 @@ pub fn equipsCatalogJson(allocator: std.mem.Allocator, io: std.Io, templates_dir
         std.mem.sort(Entry, list.items, {}, struct {
             fn less(_: void, a: Entry, b: Entry) bool {
                 if (a.rarity != b.rarity) return a.rarity > b.rarity;
-                if (a.collection_no != b.collection_no) return a.collection_no < b.collection_no;
-                return std.mem.order(u8, a.id, b.id) == .lt;
+                if (a.collection_no != b.collection_no) return a.collection_no > b.collection_no;
+                return std.mem.order(u8, a.id, b.id) == .gt;
             }
         }.less);
     }

@@ -1,6 +1,6 @@
 {
   "title": "每日任务全流程（TS 调度器）",
-  "description": "纯开关调度器：按独立开关依次调用 登录、每日免费召唤(全卡池多池绕圈)、冠位戴冠战(可选职阶/编队/免罐跳过)、每周任务(未开跳过重规划)、冬木3AP补足、任务栏全部领取、种树存体力。所有子任务均可独立运行，默认严禁吃苹果与有偿石。",
+  "description": "纯开关调度器：按独立开关依次调用 登录、每日免费召唤(全卡池多池绕圈)、搓丸子礼装栏位守卫(空闲≤阈值自动 fast 清理)、冠位戴冠战(可选职阶/编队/免罐跳过)、每周任务(未开跳过重规划)、冬木3AP补足、任务栏全部领取、种树存体力。所有子任务均可独立运行，默认严禁吃苹果与有偿石；搓丸子只吃 1★/2★ 未强化礼装且受 QP 预算限制。",
   "group": "日常行为",
   "options": [
     {
@@ -36,11 +36,51 @@
       "section": "任务开关与领奖"
     },
     {
-      "key": "enable_grand",
-      "label": "3. 启用冠位戴冠战调度",
+      "key": "enable_craft_essence",
+      "label": "3. 搓丸子清理礼装栏位",
       "type": "bool",
       "default": "false",
-      "help": "是否执行步骤 3：冠位戴冠战调度（默认关闭）。",
+      "help": "是否执行步骤 3：礼装栏位空闲 ≤ 触发阈值时，用 fast 模式搓丸子（只吃 1★/2★ 未强化礼装）清理到目标空闲；免费召唤遇满包时也会先清理再重试一次。",
+      "section": "搓丸子 / 礼装栏位清理"
+    },
+    {
+      "key": "craft_trigger_free_slots",
+      "label": "触发搓丸子的礼装空闲格阈值(≤)",
+      "type": "number",
+      "default": "15",
+      "help": "礼装栏位空闲格数 ≤ 该值时触发日常搓丸子清理（默认 15）。",
+      "section": "搓丸子 / 礼装栏位清理"
+    },
+    {
+      "key": "craft_target_free_slots",
+      "label": "清理目标礼装空闲格(≥)",
+      "type": "number",
+      "default": "40",
+      "help": "日常搓丸子计划把礼装空闲格清理到至少该值（默认 40）。",
+      "section": "搓丸子 / 礼装栏位清理"
+    },
+    {
+      "key": "craft_max_batches",
+      "label": "日常搓丸子最多强化批数",
+      "type": "number",
+      "default": "3",
+      "help": "单次日常最多执行的搓丸子强化批数上限（默认 3）。",
+      "section": "搓丸子 / 礼装栏位清理"
+    },
+    {
+      "key": "craft_max_qp",
+      "label": "日常搓丸子 QP 预算上限",
+      "type": "number",
+      "default": "100000",
+      "help": "单次日常搓丸子允许消耗的 QP 预算上限（默认 100000；0=不限）。",
+      "section": "搓丸子 / 礼装栏位清理"
+    },
+    {
+      "key": "enable_grand",
+      "label": "4. 启用冠位戴冠战调度",
+      "type": "bool",
+      "default": "false",
+      "help": "是否执行步骤 4：冠位戴冠战调度（默认关闭）。",
       "section": "任务开关与领奖"
     },
     {
@@ -241,18 +281,18 @@
     },
     {
       "key": "enable_weekly",
-      "label": "4. 自动规划清每周任务",
+      "label": "5. 自动规划清每周任务",
       "type": "bool",
       "default": "true",
-      "help": "是否执行步骤 4：自动规划并清理每周御主任务。",
+      "help": "是否执行步骤 5：自动规划并清理每周御主任务。",
       "section": "任务开关与领奖"
     },
     {
       "key": "enable_fuyuki_fallback",
-      "label": "5. 不足3关时补冬木3AP",
+      "label": "6. 不足3关时补冬木3AP",
       "type": "bool",
       "default": "true",
-      "help": "是否执行步骤 5：周常不足 3 关时补冬木 3 AP 关卡。",
+      "help": "是否执行步骤 6：周常不足 3 关时补冬木 3 AP 关卡。",
       "section": "任务开关与领奖"
     },
     {
@@ -323,10 +363,10 @@
     },
     {
       "key": "enable_claim",
-      "label": "6. 任务栏全部领取",
+      "label": "7. 任务栏全部领取",
       "type": "bool",
       "default": "true",
-      "help": "是否执行步骤 6：领取任务栏全部可领奖励。",
+      "help": "是否执行步骤 7：领取任务栏全部可领奖励。",
       "section": "任务开关与领奖"
     },
     {
@@ -339,10 +379,10 @@
     },
     {
       "key": "enable_tree",
-      "label": "7. 种树存体力(剩余AP换青铜果)",
+      "label": "8. 种树存体力(剩余AP换青铜果)",
       "type": "bool",
       "default": "true",
-      "help": "是否执行步骤 7：种树，把剩余自然 AP 兑换为青铜果实。",
+      "help": "是否执行步骤 8：种树，把剩余自然 AP 兑换为青铜果实。",
       "section": "任务开关与领奖"
     }
   ],
@@ -381,7 +421,8 @@
       "summonfinish",
       "networkerror",
       "cross",
-      "lottery/draw100_help_close_cn"
+      "lottery/draw100_help_close_cn",
+      "craft_essence/"
     ],
     "native_tasks": [
       "fgo.launch-app",

@@ -117,7 +117,9 @@
       "fpsummon",
       "storysummon",
       "fpcontinue",
-      "summonfinish"
+      "summonfinish",
+      "grand/",
+      "popup/"
     ],
     "native_tasks": [],
     "ocr": false
@@ -440,6 +442,39 @@
   "craft_essence": {
     "templates": [
       "craft_essence/"
+    ],
+    "native_tasks": [],
+    "ocr": true
+  },
+  "craft_essence_runner": {
+    "templates": [
+      "craft_essence/",
+      "enhance/",
+      "giftbox/",
+      "inventory/",
+      "grand/",
+      "popup/",
+      "scrollbar/",
+      "bond_fill/",
+      "menu",
+      "menu_cn",
+      "后退按钮",
+      "networkerror"
+    ],
+    "native_tasks": [],
+    "ocr": true
+  },
+  "equip_capacity": {
+    "templates": [
+      "inventory/",
+      "menu",
+      "menu_cn",
+      "后退按钮",
+      "enhance/",
+      "networkerror",
+      "scrollbar/",
+      "bond_fill/",
+      "grand/"
     ],
     "native_tasks": [],
     "ocr": true

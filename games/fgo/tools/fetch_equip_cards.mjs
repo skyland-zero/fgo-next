@@ -1,18 +1,21 @@
 // 从 Atlas Academy CN（nice_equip.json）抓取 5★ / 4★ / 3★ 概念礼装完整卡面，
-// 直接转码为 WebP 360x509 (q65, compression_level 6) 落盘到 games/fgo/templates/equip_card_cn/<rarity>/<id>.webp（已入库跟踪），
-// 并为每个星级生成 __meta__.json（供打包进 equip_cards_<rarity>.bin 后在「卡面欣赏」离线显示中文名/图鉴号/分类）。
+// 对 equiplist.tsv 中有但 CN API 尚未收录的条目自动从 Atlas Academy JP（nice_equip.json）补齐（保留表内中文名），
+// 按源图原始比例（512×875 -> 360×615）直接转码为 WebP (q65, compression_level 6) 落盘到 games/fgo/templates/equip_card_cn/<rarity>/<id>.webp（已入库跟踪），
+// 并为每个星级生成 __meta__.json（供打包进 equip_cards_<rarity>.bin 后在「图鉴」离线显示中文名/图鉴号/分类）。
 // 仅在国服新增礼装或手动刷新时运行；日常构建与 CI 发布直接从仓库内的 equip_card_cn/ 离线打包。
 // 1★ 与 2★ 礼装按需求跳过；支持断点续传（已存在的 .webp 自动跳过）。
 //
 // 用法：
 //   bun games/fgo/tools/fetch_equip_cards.mjs [--rarities 5,4,3] [--jobs 8] [--q 65] [--force] [--limit N]
 
-import { mkdirSync, existsSync, writeFileSync, renameSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, existsSync, readFileSync, writeFileSync, renameSync, rmSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 
 const ROOT = resolve(import.meta.dirname, "../../..");
 const OUT_ROOT = resolve(ROOT, "games/fgo/templates/equip_card_cn");
+const EQUIP_TSV_PATH = resolve(ROOT, "games/fgo/tables/equiplist.tsv");
 const NICE_EQUIP_URL = "https://api.atlasacademy.io/export/CN/nice_equip.json";
+const JP_NICE_EQUIP_URL = "https://api.atlasacademy.io/export/JP/nice_equip.json";
 const FFMPEG = process.env.FFMPEG || "ffmpeg";
 // 见 docs/atlas-assets.md：9408380（我的小小龙）在 Atlas CN 404，使用同路径 JP 兜底。
 const FALLBACK_URLS = {
@@ -103,7 +106,7 @@ async function convertPngToWebp(pngBytes, outPath, quality) {
       "-loglevel", "error",
       "-y",
       "-i", "pipe:0",
-      "-vf", "scale=360:509:flags=lanczos",
+      "-vf", "scale=360:-1:flags=lanczos",
       "-c:v", "libwebp",
       "-compression_level", "6",
       "-q:v", String(quality),
@@ -139,14 +142,17 @@ const allEquips = await res.json();
 
 /** @type {Map<number, Array<{ id: string, no: number, name: string, rarity: number, flag: string, tag: string, url: string }>>} */
 const byRarity = new Map([[5, []], [4, []], [3, []]]);
+const seenIds = new Set();
 for (const e of allEquips) {
   const r = Number(e?.rarity || 0);
   if (!opts.rarities.has(r)) continue;
   const url = firstCharaGraphUrl(e);
   if (!url) continue;
+  const id = String(e.id);
   const flag = String(e?.flag || "unknown");
+  seenIds.add(id);
   byRarity.get(r).push({
-    id: String(e.id),
+    id,
     no: Number(e.collectionNo || 0),
     name: String(e.name || e.id).replace(/[\t\r\n]+/g, " ").trim(),
     rarity: r,
@@ -154,6 +160,58 @@ for (const e of allEquips) {
     tag: FLAG_LABELS[flag] || "其他",
     url,
   });
+}
+
+// 补齐 equiplist.tsv 中存在但 Atlas CN nice_equip.json 尚未收录的 3★~5★ 礼装（从 Atlas JP 兜底取图与 flag，保留表内中文名）。
+if (existsSync(EQUIP_TSV_PATH)) {
+  const tsvMissing = [];
+  const tsvLines = readFileSync(EQUIP_TSV_PATH, "utf8").split(/\r?\n/).slice(1);
+  for (const line of tsvLines) {
+    if (!line.trim()) continue;
+    const cols = line.split("\t");
+    const id = (cols[0] || "").trim();
+    const no = Number(cols[1] || 0);
+    const name = (cols[2] || "").replace(/[\t\r\n]+/g, " ").trim();
+    const r = Number(cols[3] || 0);
+    const rawTag = (cols[5] || "").trim();
+    if (!id || seenIds.has(id) || !opts.rarities.has(r)) continue;
+    tsvMissing.push({ id, no, name, r, rawTag });
+  }
+  if (tsvMissing.length > 0) {
+    console.log(`[equip-cards] ${tsvMissing.length} equiplist.tsv entries missing from CN; fetching ${JP_NICE_EQUIP_URL}...`);
+    const jpRes = await fetch(JP_NICE_EQUIP_URL, {
+      headers: { "User-Agent": "automation/fetch_equip_cards (personal automation project)" },
+    });
+    if (!jpRes.ok) throw new Error(`HTTP ${jpRes.status} fetching JP nice_equip.json`);
+    const jpEquips = await jpRes.json();
+    const jpById = new Map(jpEquips.map((e) => [String(e.id), e]));
+    let filled = 0;
+    const stillMissing = [];
+    for (const m of tsvMissing) {
+      const je = jpById.get(m.id);
+      const url = firstCharaGraphUrl(je);
+      if (!je || !url) {
+        stillMissing.push(m);
+        continue;
+      }
+      const flag = String(je?.flag || "unknown");
+      seenIds.add(m.id);
+      byRarity.get(m.r).push({
+        id: m.id,
+        no: m.no || Number(je.collectionNo || 0),
+        name: m.name || String(je.name || m.id).replace(/[\t\r\n]+/g, " ").trim(),
+        rarity: m.r,
+        flag,
+        tag: FLAG_LABELS[flag] || m.rawTag || "其他",
+        url,
+      });
+      filled++;
+    }
+    console.log(`[equip-cards] JP fallback filled ${filled}/${tsvMissing.length} missing entries`);
+    if (stillMissing.length > 0) {
+      console.warn(`[equip-cards] WARNING: ${stillMissing.length} entries missing in both CN and JP:`, stillMissing.map((x) => `${x.id}:${x.name}`));
+    }
+  }
 }
 
 for (const r of [5, 4, 3]) {

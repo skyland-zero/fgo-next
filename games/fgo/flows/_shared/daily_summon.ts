@@ -87,6 +87,38 @@ function isStorageFull(ctx: FlowContext): boolean {
   return ctx.match("giftbox/礼物盒已满提示", SUMMON_TH.storageFull, SUMMON_ROI.storageFull) !== null;
 }
 
+function isEquipStorageFull(ctx: FlowContext): boolean {
+  return ctx.match("grand/ce_full_title", 0.06, { x: 400, y: 120, w: 480, h: 100 }) !== null;
+}
+
+function dismissStorageFullPopup(ctx: FlowContext): boolean {
+  const center = { x: 450, y: 480, w: 380, h: 200 };
+  const close =
+    ctx.match("enhance/close_btn", 0.08, center) ||
+    ctx.match("popup/close_text", 0.15, center) ||
+    ctx.match("enhance/close_btn", 0.08, SUMMON_ROI.storageFull) ||
+    ctx.match("popup/close_text", 0.15, SUMMON_ROI.storageFull);
+  if (!close) return false;
+  ctx.tapHit(close);
+  ctx.sleep(700);
+  return true;
+}
+
+/** 满包弹窗：仅点识别到的关闭按钮并尽力回主界面，返回结构化 storage_full 供上层触发清理后重试。 */
+function stopForStorageFull(ctx: FlowContext, draws: { fpDraws: number; singleDraws: number; bannersScanned: number }): DailySummonSummary {
+  ctx.log("warn", "daily_summon: 检测到仓库/礼物盒/礼装满提示，关闭弹窗并返回主界面（storage_full）");
+  if (isEquipStorageFull(ctx) || isStorageFull(ctx)) dismissStorageFullPopup(ctx);
+  returnFromSummonToMain(ctx, 8);
+  return {
+    ok: false,
+    outcome: "failed",
+    fpDraws: draws.fpDraws,
+    singleDraws: draws.singleDraws,
+    bannersScanned: draws.bannersScanned,
+    reason: "storage_full",
+  };
+}
+
 function waitMain(ctx: FlowContext, timeoutMs: number): boolean {
   const deadline = Date.now() + timeoutMs;
   while (!ctx.cancelled() && Date.now() < deadline) {
@@ -177,17 +209,19 @@ export function openSummonPage(ctx: FlowContext): boolean {
 }
 
 /** 抽完一次后回到当前卡池按钮页（点左上「关闭」退回本池；严禁点 fpcontinue 以免误耗 20000 友情点进行 100 连！）。 */
-function returnToCurrentBanner(ctx: FlowContext): boolean {
+function returnToCurrentBanner(ctx: FlowContext): "ok" | "storage_full" | "failed" {
   for (let i = 0; i < 8 && !ctx.cancelled(); i++) {
     ctx.refresh();
     if (handleNetworkError(ctx)) continue;
-    if (isStorageFull(ctx)) {
-      ctx.log("error", "daily_summon: 检测到持有上限提示，立即停机（fail-closed）");
-      return false;
+    if (isStorageFull(ctx) || isEquipStorageFull(ctx)) {
+      ctx.log("warn", "daily_summon: 返回卡池时检测到持有上限提示，关闭弹窗后返回 storage_full");
+      dismissStorageFullPopup(ctx);
+      returnFromSummonToMain(ctx, 8);
+      return "storage_full";
     }
     const onBanner = ctx.match("summon/prev_arrow", SUMMON_TH.prevArrow, SUMMON_ROI.prevArrow) !== null;
     if (onBanner && !isResultPage(ctx)) {
-      return true;
+      return "ok";
     }
     const back = ctx.match("summon/back", SUMMON_TH.back, SUMMON_ROI.back);
     if (back) {
@@ -198,10 +232,10 @@ function returnToCurrentBanner(ctx: FlowContext): boolean {
     ctx.sleep(400);
   }
   ctx.refresh();
-  return (
+  const ok =
     ctx.match("summon/prev_arrow", SUMMON_TH.prevArrow, SUMMON_ROI.prevArrow) !== null &&
-    !isResultPage(ctx)
-  );
+    !isResultPage(ctx);
+  return ok ? "ok" : "failed";
 }
 
 function confirmAndWaitResult(ctx: FlowContext): "result" | "storage_full" | "main" | "timeout" {
@@ -212,7 +246,7 @@ function confirmAndWaitResult(ctx: FlowContext): "result" | "storage_full" | "ma
   while (!ctx.cancelled() && Date.now() < deadline) {
     ctx.refresh();
     if (handleNetworkError(ctx)) continue;
-    if (isStorageFull(ctx)) return "storage_full";
+    if (isStorageFull(ctx) || isEquipStorageFull(ctx)) return "storage_full";
     if (isResultPage(ctx)) return "result";
     if (isSummonMain(ctx)) return "main";
     if (decided < 8) {
@@ -302,16 +336,8 @@ export function runAllDailyFreeSummons(
   while (!ctx.cancelled() && bannersScanned < maxBanners * 2 && fpDraws + singleDraws < maxTotal) {
     ctx.refresh();
     if (handleNetworkError(ctx)) continue;
-    if (isStorageFull(ctx)) {
-      ctx.log("error", "daily_summon: 检测到仓库/礼物盒已满，立即停机");
-      return {
-        ok: false,
-        outcome: "failed",
-        fpDraws,
-        singleDraws,
-        bannersScanned,
-        reason: "storage_full",
-      };
+    if (isStorageFull(ctx) || isEquipStorageFull(ctx)) {
+      return stopForStorageFull(ctx, { fpDraws, singleDraws, bannersScanned });
     }
     if (!isSummonPage(ctx)) {
       ctx.log("error", "daily_summon: 巡检卡池时离开召唤页，fail-closed");
@@ -339,15 +365,7 @@ export function runAllDailyFreeSummons(
       ctx.sleep(1000);
       const res = confirmAndWaitResult(ctx);
       if (res === "storage_full") {
-        ctx.log("error", "daily_summon: 抽卡时触发持有上限，立即停机");
-        return {
-          ok: false,
-          outcome: "failed",
-          fpDraws,
-          singleDraws,
-          bannersScanned,
-          reason: "storage_full",
-        };
+        return stopForStorageFull(ctx, { fpDraws, singleDraws, bannersScanned });
       }
       if (res === "timeout") {
         ctx.log("error", "daily_summon: 等待抽卡结果超时");
@@ -378,7 +396,18 @@ export function runAllDailyFreeSummons(
         }
         break;
       }
-      if (!returnToCurrentBanner(ctx)) {
+      const bannerRet = returnToCurrentBanner(ctx);
+      if (bannerRet === "storage_full") {
+        return {
+          ok: false,
+          outcome: "failed",
+          fpDraws,
+          singleDraws,
+          bannersScanned,
+          reason: "storage_full",
+        };
+      }
+      if (bannerRet !== "ok") {
         return {
           ok: false,
           outcome: "failed",
@@ -579,7 +608,7 @@ export function runFpPaidLoop(ctx: FlowContext, opts?: LoopSummonOptions): Daily
       return { ok: false, outcome: "failed", fpDraws: draws, singleDraws: 0, bannersScanned: 1, reason: res };
     }
     draws++;
-    if (res === "main" || !returnToCurrentBanner(ctx)) {
+    if (res === "main" || returnToCurrentBanner(ctx) !== "ok") {
       return { ok: false, outcome: "failed", fpDraws: draws, singleDraws: 0, bannersScanned: 1, reason: "return_banner_failed" };
     }
   }
@@ -627,7 +656,7 @@ export function runTalismanSummon(ctx: FlowContext, opts?: LoopSummonOptions): D
       return { ok: false, outcome: "failed", fpDraws: 0, singleDraws: draws, bannersScanned: 1, reason: res };
     }
     draws++;
-    if (res === "main" || !returnToCurrentBanner(ctx)) {
+    if (res === "main" || returnToCurrentBanner(ctx) !== "ok") {
       return { ok: false, outcome: "failed", fpDraws: 0, singleDraws: draws, bannersScanned: 1, reason: "return_banner_failed" };
     }
   }

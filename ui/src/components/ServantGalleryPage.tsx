@@ -6,11 +6,13 @@ import {
   createMotion,
   effect,
   Image,
+  List,
   Scroll,
   signal,
   Text,
   View,
   windowSize,
+  type ListRef,
 } from "nsh";
 import { Button, Dialog, Input } from "nsh/base";
 import {
@@ -228,6 +230,7 @@ export function ServantGalleryPage() {
   const globalStage = signal("saved");
   const pageIndex = signal(0);
   const viewerState = signal<{ id: string; stage: string } | null>(null);
+  let servantListRef: ListRef | undefined;
 
   const equipCatalog = signal<EquipCatalogItem[]>([]);
   const equipLoading = signal(false);
@@ -241,8 +244,18 @@ export function ServantGalleryPage() {
   const equipTagFilter = signal("all");
   const equipPageIndex = signal(0);
   const equipViewerId = signal<string | null>(null);
+  let equipListRef: ListRef | undefined;
 
   const contentMotion = createMotion({ enter: "fadeIn", duration: 180 });
+
+  function compareCatalogNewestFirst(
+    a: { rarity: number; collection_no: number; id: string },
+    b: { rarity: number; collection_no: number; id: string },
+  ): number {
+    if (b.rarity !== a.rarity) return b.rarity - a.rarity;
+    if (b.collection_no !== a.collection_no) return b.collection_no - a.collection_no;
+    return b.id.localeCompare(a.id);
+  }
 
   async function loadEquipsAndPacks(): Promise<void> {
     equipLoading.set(true);
@@ -252,7 +265,7 @@ export function ServantGalleryPage() {
         fetchEquipCatalog(backendBaseUrl(), backendToken() || undefined, true),
         fetchEquipPacksStatus(backendBaseUrl(), backendToken() || undefined),
       ]);
-      equipCatalog.set(list);
+      equipCatalog.set([...list].sort(compareCatalogNewestFirst));
       equipPacksStatus.set(packs);
       equipLoaded.set(true);
     } catch (e) {
@@ -275,6 +288,10 @@ export function ServantGalleryPage() {
     }
     return set;
   });
+  const equipPackVersion = (rarity: number): number => {
+    const p = equipPacksStatus()?.packs?.find((x) => x.rarity === rarity);
+    return p?.local_size ?? 0;
+  };
   const installedEquipPackCount = () => installedEquipRarities().size;
 
   const equipTagItems = computed(() => {
@@ -330,6 +347,7 @@ export function ServantGalleryPage() {
     void equipRarityFilter();
     void equipTagFilter();
     equipPageIndex.set(0);
+    equipListRef?.scrollToOffset({ offset: 0, animated: false });
   });
 
   const equipPageCount = () => Math.max(1, Math.ceil(equipFiltered().length / PAGE_SIZE));
@@ -377,11 +395,7 @@ export function ServantGalleryPage() {
         backendBaseUrl(),
         backendToken() || undefined,
       );
-      const sorted = [...list].sort((a, b) => {
-        if (b.rarity !== a.rarity) return b.rarity - a.rarity;
-        if (a.collection_no !== b.collection_no) return a.collection_no - b.collection_no;
-        return a.id.localeCompare(b.id);
-      });
+      const sorted = [...list].sort(compareCatalogNewestFirst);
       catalog.set(sorted);
     } catch (e) {
       loadError.set(e instanceof Error ? e.message : String(e));
@@ -429,13 +443,14 @@ export function ServantGalleryPage() {
     });
   });
 
-  // 筛选条件变化时回到第一页
+  // 筛选条件变化时回到第一页顶部
   effect(() => {
     void query();
     void ownedFilter();
     void classFilter();
     void rarityFilter();
     pageIndex.set(0);
+    servantListRef?.scrollToOffset({ offset: 0, animated: false });
   });
 
   const pageCount = () => Math.max(1, Math.ceil(filtered().length / PAGE_SIZE));
@@ -459,6 +474,12 @@ export function ServantGalleryPage() {
     if (cw >= 460) return 3;
     return 2;
   };
+  const cardWidthEstimate = () => {
+    const c = cols();
+    return Math.max(100, (contentWidth() - 32 - (c - 1) * 10) / c);
+  };
+  const servantRowEstimate = () => Math.round(cardWidthEstimate() * (509 / 360) + 46);
+  const equipRowEstimate = () => Math.round(cardWidthEstimate() * (875 / 512) + 46);
   const equipRows = computed(() => chunkRows(equipPageItems(), cols()));
   const rows = computed(() => chunkRows(pageItems(), cols()));
 
@@ -496,6 +517,11 @@ export function ServantGalleryPage() {
     return Math.max(250, Math.min(540, h - 180));
   };
   const viewerWidth = () => Math.round((viewerHeight() * 360) / 509);
+  const equipViewerHeight = () => {
+    const h = windowSize().height || 720;
+    return Math.max(280, Math.min(580, h - 160));
+  };
+  const equipViewerWidth = () => Math.round((equipViewerHeight() * 512) / 875);
   const viewerWide = () => (windowSize().width || 800) >= 680;
 
   return (
@@ -509,7 +535,7 @@ export function ServantGalleryPage() {
           <View class="flex-row items-center justify-between gap-2 flex-wrap">
             <View class="flex-row items-center gap-2 min-w-0">
               <Text class="text-[16px] leading-[22px] font-semibold text-foreground">
-                卡面欣赏
+                图鉴
               </Text>
               <SegmentedPills
                 testID="gallery-mode-switch"
@@ -653,39 +679,47 @@ export function ServantGalleryPage() {
           </If>
         </View>
 
-        {/* 主内容网格：从者 */}
+        {/* 主内容网格：从者（原生虚拟化 List，只渲染视口附近行） */}
         <If when={mode() === "servant"}>
-          <Scroll
+          <List
+            ref={(node) => {
+              servantListRef = node;
+            }}
+            testID="gallery-servant-list"
             scrollbar
             class="flex-1 min-h-0"
             contentClass="px-4 py-3 gap-2.5"
+            each={rows()}
+            estimatedItemSize={servantRowEstimate()}
+            keyExtractor={(row, idx) => `${clampedPage()}-${cols()}-${row[0]?.id ?? idx}`}
+            header={
+              <If when={Boolean(loadError())}>
+                <View class="px-3 py-2.5 rounded-[8px] border border-[#DC2626]/30 bg-[#FEF2F2] dark:bg-[#3F1919] flex-row items-center justify-between gap-2">
+                  <Text class="text-[13px] leading-[18px] text-[#B91C1C] dark:text-[#FCA5A5] flex-1">
+                    {`加载从者目录失败：${loadError()}`}
+                  </Text>
+                  <ActionButton
+                    label="重试"
+                    size="xs"
+                    variant="secondary"
+                    onPress={() => void loadCatalog()}
+                  />
+                </View>
+              </If>
+            }
+            empty={
+              <If when={!loading() && !loadError()}>
+                <View class="py-16 items-center justify-center gap-1.5">
+                  <Text class="text-[14px] leading-[20px] font-medium text-foreground">
+                    未找到匹配的从者
+                  </Text>
+                  <Text class="text-[12px] leading-[16px] text-muted-foreground">
+                    试试调整搜索关键字或筛选条件
+                  </Text>
+                </View>
+              </If>
+            }
           >
-          <If when={Boolean(loadError())}>
-            <View class="px-3 py-2.5 rounded-[8px] border border-[#DC2626]/30 bg-[#FEF2F2] dark:bg-[#3F1919] flex-row items-center justify-between gap-2">
-              <Text class="text-[13px] leading-[18px] text-[#B91C1C] dark:text-[#FCA5A5] flex-1">
-                {`加载从者目录失败：${loadError()}`}
-              </Text>
-              <ActionButton
-                label="重试"
-                size="xs"
-                variant="secondary"
-                onPress={() => void loadCatalog()}
-              />
-            </View>
-          </If>
-
-          <If when={!loading() && !loadError() && filtered().length === 0}>
-            <View class="py-16 items-center justify-center gap-1.5">
-              <Text class="text-[14px] leading-[20px] font-medium text-foreground">
-                未找到匹配的从者
-              </Text>
-              <Text class="text-[12px] leading-[16px] text-muted-foreground">
-                试试调整搜索关键字或筛选条件
-              </Text>
-            </View>
-          </If>
-
-          <Each of={rows()} key={(_, ri) => `${clampedPage()}-${cols()}-${ri}`}>
             {(row) => {
               const blanks = () => Math.max(0, cols() - row().length);
               return (
@@ -791,8 +825,7 @@ export function ServantGalleryPage() {
                 </View>
               );
             }}
-          </Each>
-          </Scroll>
+          </List>
 
           {/* 底部分页条：从者 */}
           <If when={filtered().length > PAGE_SIZE}>
@@ -810,7 +843,10 @@ export function ServantGalleryPage() {
                   size="xs"
                   variant="outline"
                   disabled={clampedPage() <= 0}
-                  onPress={() => pageIndex.set(Math.max(0, clampedPage() - 1))}
+                  onPress={() => {
+                    pageIndex.set(Math.max(0, clampedPage() - 1));
+                    servantListRef?.scrollToOffset({ offset: 0, animated: false });
+                  }}
                 />
                 <ActionButton
                   testID="gallery-next-page-btn"
@@ -818,165 +854,182 @@ export function ServantGalleryPage() {
                   size="xs"
                   variant="outline"
                   disabled={clampedPage() >= pageCount() - 1}
-                  onPress={() =>
-                    pageIndex.set(Math.min(pageCount() - 1, clampedPage() + 1))
-                  }
+                  onPress={() => {
+                    pageIndex.set(Math.min(pageCount() - 1, clampedPage() + 1));
+                    servantListRef?.scrollToOffset({ offset: 0, animated: false });
+                  }}
                 />
               </View>
             </View>
           </If>
         </If>
 
-        {/* 主内容网格：礼装 */}
+        {/* 主内容网格：礼装（原生虚拟化 List，只渲染视口附近行） */}
         <If when={mode() === "equip"}>
-          <Scroll
+          <List
+            ref={(node) => {
+              equipListRef = node;
+            }}
+            testID="gallery-equip-list"
             scrollbar
             class="flex-1 min-h-0"
             contentClass="px-4 py-3 gap-2.5"
-          >
-            <If when={Boolean(equipLoadError())}>
-              <View class="px-3 py-2.5 rounded-[8px] border border-[#DC2626]/30 bg-[#FEF2F2] dark:bg-[#3F1919] flex-row items-center justify-between gap-2">
-                <Text class="text-[13px] leading-[18px] text-[#B91C1C] dark:text-[#FCA5A5] flex-1">
-                  {`加载礼装目录失败：${equipLoadError()}`}
-                </Text>
-                <ActionButton
-                  label="重试"
-                  size="xs"
-                  variant="secondary"
-                  onPress={() => void loadEquipsAndPacks()}
-                />
-              </View>
-            </If>
+            each={installedEquipPackCount() > 0 ? equipRows() : []}
+            estimatedItemSize={equipRowEstimate()}
+            keyExtractor={(row, idx) => `eq-${equipClampedPage()}-${cols()}-${row[0]?.id ?? idx}`}
+            header={
+              <If
+                when={
+                  Boolean(equipLoadError()) ||
+                  (!equipLoading() && installedEquipPackCount() === 0) ||
+                  (installedEquipPackCount() > 0 && missingFilteredEquipRarity() > 0)
+                }
+              >
+                <View class="gap-2.5">
+                  <If when={Boolean(equipLoadError())}>
+                    <View class="px-3 py-2.5 rounded-[8px] border border-[#DC2626]/30 bg-[#FEF2F2] dark:bg-[#3F1919] flex-row items-center justify-between gap-2">
+                      <Text class="text-[13px] leading-[18px] text-[#B91C1C] dark:text-[#FCA5A5] flex-1">
+                        {`加载礼装目录失败：${equipLoadError()}`}
+                      </Text>
+                      <ActionButton
+                        label="重试"
+                        size="xs"
+                        variant="secondary"
+                        onPress={() => void loadEquipsAndPacks()}
+                      />
+                    </View>
+                  </If>
 
-            {/* 未安装任何礼装卡面扩展包时的引导提示 */}
-            <If when={!equipLoading() && installedEquipPackCount() === 0}>
-              <View class="px-4 py-4 rounded-[10px] border border-[#0067C0]/25 bg-[#EBF3FC]/70 dark:bg-[#1E3A5F]/35 dark:border-[#60A5FA]/30 flex-row items-center justify-between gap-4 flex-wrap">
-                <View class="gap-1 flex-1 min-w-[220px]">
-                  <Text class="text-[14px] leading-[20px] font-semibold text-foreground">
-                    礼装完整卡面为可选扩展资源包
+                  {/* 未安装任何礼装卡面扩展包时的引导提示 */}
+                  <If when={!equipLoading() && installedEquipPackCount() === 0}>
+                    <View class="px-4 py-4 rounded-[10px] border border-[#0067C0]/25 bg-[#EBF3FC]/70 dark:bg-[#1E3A5F]/35 dark:border-[#60A5FA]/30 flex-row items-center justify-between gap-4 flex-wrap">
+                      <View class="gap-1 flex-1 min-w-[220px]">
+                        <Text class="text-[14px] leading-[20px] font-semibold text-foreground">
+                          礼装完整卡面为可选扩展资源包
+                        </Text>
+                        <Text class="text-[12px] leading-[18px] text-muted-foreground">
+                          可按 5 星 / 4 星 / 3 星分开选择下载（默认勾选 5 星和 4 星，不含 1/2 星）。下载后立即生效，后续更新会保留。
+                        </Text>
+                      </View>
+                      <ActionButton
+                        testID="gallery-equip-empty-download-btn"
+                        label="选择并下载"
+                        size="sm"
+                        variant="primary"
+                        onPress={() => equipPackDialogOpen.set(true)}
+                      />
+                    </View>
+                  </If>
+
+                  {/* 已装部分星级时，筛选到未装星级给出补下载条 */}
+                  <If when={installedEquipPackCount() > 0 && missingFilteredEquipRarity() > 0}>
+                    <View class="px-3.5 py-2.5 rounded-[8px] border border-[#F59E0B]/30 bg-[#FEF3C7]/75 dark:bg-[#3A2B12]/60 flex-row items-center justify-between gap-3 flex-wrap">
+                      <Text class="text-[12px] leading-[16px] text-[#9A5B13] dark:text-[#FCD34D] flex-1">
+                        {`尚未安装 ${missingFilteredEquipRarity()} 星礼装卡面扩展包（当前仅显示已收录缩略图）。`}
+                      </Text>
+                      <ActionButton
+                        testID="gallery-equip-missing-rarity-btn"
+                        label={`下载 ${missingFilteredEquipRarity()} 星包`}
+                        size="xs"
+                        variant="secondary"
+                        onPress={() => equipPackDialogOpen.set(true)}
+                      />
+                    </View>
+                  </If>
+                </View>
+              </If>
+            }
+            empty={
+              <If when={!equipLoading() && !equipLoadError() && installedEquipPackCount() > 0}>
+                <View class="py-16 items-center justify-center gap-1.5">
+                  <Text class="text-[14px] leading-[20px] font-medium text-foreground">
+                    未找到匹配的礼装
                   </Text>
-                  <Text class="text-[12px] leading-[18px] text-muted-foreground">
-                    可按 5 星 / 4 星 / 3 星分开选择下载（默认勾选 5 星和 4 星，不含 1/2 星）。下载后立即生效，后续更新会保留。
+                  <Text class="text-[12px] leading-[16px] text-muted-foreground">
+                    试试调整搜索关键字或筛选条件
                   </Text>
                 </View>
-                <ActionButton
-                  testID="gallery-equip-empty-download-btn"
-                  label="选择并下载"
-                  size="sm"
-                  variant="primary"
-                  onPress={() => equipPackDialogOpen.set(true)}
-                />
-              </View>
-            </If>
-
-            {/* 已装部分星级时，筛选到未装星级给出补下载条 */}
-            <If when={installedEquipPackCount() > 0 && missingFilteredEquipRarity() > 0}>
-              <View class="px-3.5 py-2.5 rounded-[8px] border border-[#F59E0B]/30 bg-[#FEF3C7]/75 dark:bg-[#3A2B12]/60 flex-row items-center justify-between gap-3 flex-wrap">
-                <Text class="text-[12px] leading-[16px] text-[#9A5B13] dark:text-[#FCD34D] flex-1">
-                  {`尚未安装 ${missingFilteredEquipRarity()} 星礼装卡面扩展包（当前仅显示已收录缩略图）。`}
-                </Text>
-                <ActionButton
-                  testID="gallery-equip-missing-rarity-btn"
-                  label={`下载 ${missingFilteredEquipRarity()} 星包`}
-                  size="xs"
-                  variant="secondary"
-                  onPress={() => equipPackDialogOpen.set(true)}
-                />
-              </View>
-            </If>
-
-            <If when={!equipLoading() && !equipLoadError() && installedEquipPackCount() > 0 && equipFiltered().length === 0}>
-              <View class="py-16 items-center justify-center gap-1.5">
-                <Text class="text-[14px] leading-[20px] font-medium text-foreground">
-                  未找到匹配的礼装
-                </Text>
-                <Text class="text-[12px] leading-[16px] text-muted-foreground">
-                  试试调整搜索关键字或筛选条件
-                </Text>
-              </View>
-            </If>
-
-            <If when={installedEquipPackCount() > 0}>
-              <Each of={equipRows()} key={(_, ri) => `eq-${equipClampedPage()}-${cols()}-${ri}`}>
-                {(row) => {
-                  const blanks = () => Math.max(0, cols() - row().length);
-                  return (
-                    <View class="flex-row items-stretch gap-2.5">
-                      <Each of={row()} key={(e) => e.id}>
-                        {(e) => {
-                          const primarySrc = () =>
-                            e().has_card
-                              ? catalogImageUrl(
-                                  backendBaseUrl(),
-                                  "equip_card",
-                                  e().id,
-                                  undefined,
-                                  e().rarity,
-                                )
-                              : e().image
-                                ? catalogImageUrl(backendBaseUrl(), "equip", e().id)
-                                : "";
-                          const fallbackSrc = () =>
-                            e().image
-                              ? catalogImageUrl(backendBaseUrl(), "equip", e().id)
-                              : "";
-                          return (
-                            <Button
-                              testID={`gallery-equip-card-${e().id}`}
-                              accessibilityLabel={`欣赏 ${e().name} 礼装卡面`}
-                              onPress={() => equipViewerId.set(e().id)}
-                              class="flex-1 min-w-0 flex-col rounded-[8px] border border-black/[0.08] dark:border-white/[0.1] bg-white/80 hover:bg-white dark:bg-white/[0.05] dark:hover:bg-white/[0.09] overflow-hidden transition-all duration-150 ease-out active:scale-[0.985]"
+              </If>
+            }
+          >
+            {(row) => {
+              const blanks = () => Math.max(0, cols() - row().length);
+              return (
+                <View class="flex-row items-stretch gap-2.5">
+                  <Each of={row()} key={(e) => e.id}>
+                    {(e) => {
+                      const primarySrc = () =>
+                        e().has_card
+                          ? catalogImageUrl(
+                              backendBaseUrl(),
+                              "equip_card",
+                              e().id,
+                              undefined,
+                              e().rarity,
+                              equipPackVersion(e().rarity),
+                            )
+                          : e().image
+                            ? catalogImageUrl(backendBaseUrl(), "equip", e().id)
+                            : "";
+                      const fallbackSrc = () =>
+                        e().image
+                          ? catalogImageUrl(backendBaseUrl(), "equip", e().id)
+                          : "";
+                      return (
+                        <Button
+                          testID={`gallery-equip-card-${e().id}`}
+                          accessibilityLabel={`欣赏 ${e().name} 礼装卡面`}
+                          onPress={() => equipViewerId.set(e().id)}
+                          class="flex-1 min-w-0 flex-col rounded-[8px] border border-black/[0.08] dark:border-white/[0.1] bg-white/80 hover:bg-white dark:bg-white/[0.05] dark:hover:bg-white/[0.09] overflow-hidden transition-all duration-150 ease-out active:scale-[0.985]"
+                        >
+                          <View
+                            class="relative w-full overflow-hidden bg-black/[0.04]"
+                            style={{ aspectRatio: 512 / 875 }}
+                          >
+                            <View class="absolute inset-0">
+                              <SafeImage
+                                src={primarySrc()}
+                                fallbackSrc={fallbackSrc()}
+                                label={e().name}
+                                objectFit={e().has_card ? "cover" : "contain"}
+                                objectPosition="50% 50%"
+                                class="w-full h-full"
+                              />
+                            </View>
+                          </View>
+                          <View class="px-2 py-1.5 w-full border-t border-black/[0.05] dark:border-white/[0.07] gap-0.5">
+                            <Text
+                              class="text-[12px] leading-[16px] font-semibold text-foreground text-left"
+                              style={{ numberOfLines: 1 }}
                             >
-                              <View
-                                class="relative w-full overflow-hidden bg-black/[0.04]"
-                                style={{ aspectRatio: 360 / 509 }}
+                              {e().name}
+                            </Text>
+                            <View class="flex-row items-center justify-between gap-1">
+                              <Text
+                                class="text-[10px] leading-[14px] text-[#B45309] dark:text-[#FCD34D] shrink-0"
+                                style={{ numberOfLines: 1 }}
                               >
-                                <View class="absolute inset-0">
-                                  <SafeImage
-                                    src={primarySrc()}
-                                    fallbackSrc={fallbackSrc()}
-                                    label={e().name}
-                                    objectFit={e().has_card ? "cover" : "contain"}
-                                    objectPosition="50% 50%"
-                                    class="w-full h-full"
-                                  />
-                                </View>
-                              </View>
-                              <View class="px-2 py-1.5 w-full border-t border-black/[0.05] dark:border-white/[0.07] gap-0.5">
-                                <Text
-                                  class="text-[12px] leading-[16px] font-semibold text-foreground text-left"
-                                  style={{ numberOfLines: 1 }}
-                                >
-                                  {e().name}
-                                </Text>
-                                <View class="flex-row items-center justify-between gap-1">
-                                  <Text
-                                    class="text-[10px] leading-[14px] text-[#B45309] dark:text-[#FCD34D] shrink-0"
-                                    style={{ numberOfLines: 1 }}
-                                  >
-                                    {starText(e().rarity)}
-                                  </Text>
-                                  <Text
-                                    class="text-[10px] leading-[14px] text-muted-foreground shrink-0"
-                                    style={{ numberOfLines: 1 }}
-                                  >
-                                    {e().filter_tag && e().filter_tag !== "-" ? e().filter_tag : ""}
-                                  </Text>
-                                </View>
-                              </View>
-                            </Button>
-                          );
-                        }}
-                      </Each>
-                      <Each of={Array.from({ length: blanks() }, (_, i) => i)} key={(i) => String(i)}>
-                        {() => <View class="flex-1 min-w-0" />}
-                      </Each>
-                    </View>
-                  );
-                }}
-              </Each>
-            </If>
-          </Scroll>
+                                {starText(e().rarity)}
+                              </Text>
+                              <Text
+                                class="text-[10px] leading-[14px] text-muted-foreground shrink-0"
+                                style={{ numberOfLines: 1 }}
+                              >
+                                {e().filter_tag && e().filter_tag !== "-" ? e().filter_tag : ""}
+                              </Text>
+                            </View>
+                          </View>
+                        </Button>
+                      );
+                    }}
+                  </Each>
+                  <Each of={Array.from({ length: blanks() }, (_, i) => i)} key={(i) => String(i)}>
+                    {() => <View class="flex-1 min-w-0" />}
+                  </Each>
+                </View>
+              );
+            }}
+          </List>
 
           {/* 底部分页条：礼装 */}
           <If when={installedEquipPackCount() > 0 && equipFiltered().length > PAGE_SIZE}>
@@ -994,7 +1047,10 @@ export function ServantGalleryPage() {
                   size="xs"
                   variant="outline"
                   disabled={equipClampedPage() <= 0}
-                  onPress={() => equipPageIndex.set(Math.max(0, equipClampedPage() - 1))}
+                  onPress={() => {
+                    equipPageIndex.set(Math.max(0, equipClampedPage() - 1));
+                    equipListRef?.scrollToOffset({ offset: 0, animated: false });
+                  }}
                 />
                 <ActionButton
                   testID="gallery-equip-next-page-btn"
@@ -1002,9 +1058,10 @@ export function ServantGalleryPage() {
                   size="xs"
                   variant="outline"
                   disabled={equipClampedPage() >= equipPageCount() - 1}
-                  onPress={() =>
-                    equipPageIndex.set(Math.min(equipPageCount() - 1, equipClampedPage() + 1))
-                  }
+                  onPress={() => {
+                    equipPageIndex.set(Math.min(equipPageCount() - 1, equipClampedPage() + 1));
+                    equipListRef?.scrollToOffset({ offset: 0, animated: false });
+                  }}
                 />
               </View>
             </View>
@@ -1214,6 +1271,7 @@ export function ServantGalleryPage() {
                         const fav = homeFavoriteCard();
                         return Boolean(
                           fav &&
+                            (fav.kind ?? "servant") === "servant" &&
                             fav.id === curId() &&
                             (fav.stage ?? "") === reqStage(),
                         );
@@ -1313,6 +1371,7 @@ export function ServantGalleryPage() {
                     item.id,
                     undefined,
                     item.rarity,
+                    equipPackVersion(item.rarity),
                   )
                 : item.image
                   ? catalogImageUrl(backendBaseUrl(), "equip", item.id)
@@ -1343,7 +1402,7 @@ export function ServantGalleryPage() {
                 <View class={`relative p-4 gap-4 ${viewerWide() ? "flex-row items-stretch" : "flex-col items-center"}`}>
                   <View
                     class="rounded-[10px] overflow-hidden border border-white/60 dark:border-white/20 shadow-lg bg-black/[0.04] shrink-0"
-                    style={{ width: viewerWidth(), height: viewerHeight() }}
+                    style={{ width: equipViewerWidth(), height: equipViewerHeight() }}
                   >
                     <ViewerCardImage
                       src={cardSrc}
@@ -1354,7 +1413,7 @@ export function ServantGalleryPage() {
 
                   <View
                     class="w-[248px] max-w-full flex-col justify-between gap-3 shrink-0"
-                    style={viewerWide() ? { height: viewerHeight() } : { height: 180 }}
+                    style={viewerWide() ? { height: equipViewerHeight() } : { height: 180 }}
                   >
                     <View class="gap-1.5">
                       <View class="flex-row items-start justify-between gap-2 min-h-[44px]">
@@ -1391,29 +1450,76 @@ export function ServantGalleryPage() {
                       </Text>
                     </View>
 
-                    <View class="flex-row items-center justify-between gap-2 pt-2 border-t border-black/[0.06] dark:border-white/[0.08]">
-                      <ActionButton
-                        testID="gallery-equip-viewer-prev-btn"
-                        label="← 上一张"
-                        size="xs"
-                        variant="outline"
-                        disabled={equipFiltered().length <= 1}
-                        onPress={() => stepEquipViewer(-1)}
-                      />
-                      <Text
-                        class="text-[11px] leading-[14px] text-muted-foreground"
-                        style={{ fontVariant: ["tabular-nums"] }}
-                      >
-                        {`${equipViewerIndex() + 1} / ${equipFiltered().length}`}
-                      </Text>
-                      <ActionButton
-                        testID="gallery-equip-viewer-next-btn"
-                        label="下一张 →"
-                        size="xs"
-                        variant="outline"
-                        disabled={equipFiltered().length <= 1}
-                        onPress={() => stepEquipViewer(1)}
-                      />
+                    <View class="gap-2 shrink-0">
+                      {(() => {
+                        const isHomeBg = () => {
+                          const fav = homeFavoriteCard();
+                          const item = e();
+                          return Boolean(
+                            item &&
+                              fav &&
+                              fav.kind === "equip" &&
+                              fav.id === item.id,
+                          );
+                        };
+                        return (
+                          <ActionButton
+                            testID="gallery-equip-set-home-fav-btn"
+                            label={isHomeBg() ? "取消首页背景" : "设为首页背景"}
+                            size="sm"
+                            variant="outline"
+                            disabled={!e()?.has_card}
+                            onPress={() => {
+                              const item = e();
+                              if (!item) return;
+                              if (isHomeBg()) {
+                                setHomeFavoriteCard(null);
+                                pushToast("已恢复首页内置背景", "ok", {
+                                  id: "gallery-home-fav",
+                                });
+                              } else {
+                                setHomeFavoriteCard({
+                                  kind: "equip",
+                                  id: item.id,
+                                  rarity: item.rarity,
+                                  name: item.name,
+                                  v: equipPackVersion(item.rarity),
+                                });
+                                pushToast(
+                                  `已将礼装「${item.name}」设为首页背景`,
+                                  "ok",
+                                  { id: "gallery-home-fav" },
+                                );
+                              }
+                            }}
+                          />
+                        );
+                      })()}
+
+                      <View class="flex-row items-center justify-between gap-2 pt-2 border-t border-black/[0.06] dark:border-white/[0.08]">
+                        <ActionButton
+                          testID="gallery-equip-viewer-prev-btn"
+                          label="← 上一张"
+                          size="xs"
+                          variant="outline"
+                          disabled={equipFiltered().length <= 1}
+                          onPress={() => stepEquipViewer(-1)}
+                        />
+                        <Text
+                          class="text-[11px] leading-[14px] text-muted-foreground"
+                          style={{ fontVariant: ["tabular-nums"] }}
+                        >
+                          {`${equipViewerIndex() + 1} / ${equipFiltered().length}`}
+                        </Text>
+                        <ActionButton
+                          testID="gallery-equip-viewer-next-btn"
+                          label="下一张 →"
+                          size="xs"
+                          variant="outline"
+                          disabled={equipFiltered().length <= 1}
+                          onPress={() => stepEquipViewer(1)}
+                        />
+                      </View>
                     </View>
                   </View>
                 </View>

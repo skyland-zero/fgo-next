@@ -1,5 +1,6 @@
 import type { FlowContext, FlowModule } from "../../types/fgo";
 import { runBronzeTree } from "../_shared/bronze_tree";
+import { runSpaceReliefIfNeeded } from "../_shared/craft_essence_runner";
 import { runAllDailyFreeSummons } from "../_shared/daily_summon";
 import {
   GRAND_CLASSES,
@@ -29,11 +30,12 @@ import { runWeeklyMissions } from "../_shared/weekly_missions";
 // 每日任务纯开关调度器（所有子能力均可作为独立 flow 单独运行）：
 //   1. login    → fgo.login
 //   2. summon   → _shared/daily_summon（全卡池多友情池绕圈全扫，严禁碰有偿石）
-//   3. grand    → _shared/grand_duel（独立职阶/编队，支持免罐跳过与罐数阈值防溢出）
-//   4. weekly   → _shared/weekly_missions（最小 AP 规划，未开放自动跳过重规划）
-//   5. fuyuki   → 冬木 1-0-0 (强校验 AP<=3) 补足每日 3 次通关差额
-//   6. claim    → _shared/mission_claim（默认全部领取 4 个页签）
-//   7. tree     → _shared/bronze_tree（剩余自然 AP 全换青铜果实）
+//   3. craft    → _shared/craft_essence_runner（礼装栏位空闲 ≤ 阈值时 fast 清理；仅 1★/2★ 未强化，受 QP 预算限制）
+//   4. grand    → _shared/grand_duel（独立职阶/编队，支持免罐跳过与罐数阈值防溢出）
+//   5. weekly   → _shared/weekly_missions（最小 AP 规划，未开放自动跳过重规划）
+//   6. fuyuki   → 冬木 1-0-0 (强校验 AP<=3) 补足每日 3 次通关差额
+//   7. claim    → _shared/mission_claim（默认全部领取 4 个页签）
+//   8. tree     → _shared/bronze_tree（剩余自然 AP 全换青铜果实）
 
 const FUYUKI_XA = {
   questId: 93000001,
@@ -79,6 +81,17 @@ const flow: FlowModule = {
 
     const enableLogin = asBool(ctx.options.enable_login, true);
     const enableSummon = asBool(ctx.options.enable_summon, true);
+    const enableCraftEssence = asBool(ctx.options.enable_craft_essence, false);
+    const craftTriggerFreeSlots = Math.max(0, asInt(ctx.options.craft_trigger_free_slots, 15));
+    const craftTargetFreeSlots = Math.max(0, asInt(ctx.options.craft_target_free_slots, 40));
+    const craftMaxBatches = Math.max(1, asInt(ctx.options.craft_max_batches, 3));
+    const craftMaxQp = Math.max(0, asInt(ctx.options.craft_max_qp, 100000));
+    const craftCfg = {
+      triggerFreeSlots: craftTriggerFreeSlots,
+      targetFreeSlots: craftTargetFreeSlots,
+      maxBatches: craftMaxBatches,
+      maxQp: craftMaxQp,
+    };
     const enableGrand = asBool(ctx.options.enable_grand, false);
     const enableWeekly = asBool(ctx.options.enable_weekly, true);
     const enableFuyuki = asBool(ctx.options.enable_fuyuki_fallback, true);
@@ -112,6 +125,27 @@ const flow: FlowModule = {
     let estApSpent = 0;
     let totalBattlesDone = 0;
     let dailySnapshot: RawMissionEntry[] | null = null;
+    let craftGuardDone = false;
+
+    const runCraftGuard = (label: string): void => {
+      craftGuardDone = true;
+      const rr = runSpaceReliefIfNeeded(ctx, craftCfg);
+      if (!rr.attempted) {
+        ctx.log("info", `daily_routine [${label}]: 搓丸子未触发 (${rr.reason})`);
+        return;
+      }
+      if (!rr.ok) {
+        ctx.log(
+          "warn",
+          `daily_routine [${label}]: 搓丸子未完全成功 (${rr.reason})，继续后续步骤 (batches=${rr.batches} qp=${rr.committedQp})`,
+        );
+        return;
+      }
+      ctx.log(
+        "info",
+        `daily_routine [${label}]: 搓丸子完成 batches=${rr.batches} qp=${rr.committedQp} 空闲=${rr.before?.free ?? "?"}→${rr.after?.free ?? "?"}`,
+      );
+    };
 
     const remainingBudget = (): number => {
       if (dailyMaxAp <= 0) return 0;
@@ -121,21 +155,47 @@ const flow: FlowModule = {
 
     // 1) 登录
     if (enableLogin && !dryRun) {
-      ctx.log("info", "daily_routine [1/7]: 登录");
+      ctx.log("info", "daily_routine [1/8]: 登录");
       if (!runLogin(ctx)) ctx.fail("登录未抵达主界面");
     }
 
     // 2) 每日免费召唤（全卡池多友情池/多免费单抽绕圈）
     if (enableSummon && !dryRun) {
-      ctx.log("info", "daily_routine [2/7]: 每日免费召唤");
-      const s = runAllDailyFreeSummons(ctx);
+      ctx.log("info", "daily_routine [2/8]: 每日免费召唤");
+      let s = runAllDailyFreeSummons(ctx);
+      if (!s.ok && s.reason === "storage_full" && enableCraftEssence) {
+        ctx.log("warn", "daily_routine: 免费召唤遇满包弹窗，先搓丸子清理礼装栏位后重试一次");
+        const rr = runSpaceReliefIfNeeded(ctx, craftCfg);
+        craftGuardDone = true;
+        if (rr.attempted) {
+          ctx.log(
+            "info",
+            `daily_routine: 满包应急搓丸子 attempted=true ok=${rr.ok} reason=${rr.reason} batches=${rr.batches} qp=${rr.committedQp} 空闲=${rr.before?.free ?? "?"}→${rr.after?.free ?? "?"}`,
+          );
+        } else {
+          ctx.log("info", `daily_routine: 满包应急未触发搓丸子 (${rr.reason})`);
+        }
+        if (rr.ok) {
+          s = runAllDailyFreeSummons(ctx);
+        }
+      }
       if (!s.ok) ctx.fail(`每日免费召唤失败: ${s.reason ?? s.outcome}`);
       ctx.log("info", `daily_routine: 免费召唤 fp10=${s.fpDraws} single=${s.singleDraws} banners=${s.bannersScanned}`);
     }
 
-    // 3) 冠位戴冠战调度（任何异常/跳过/免罐不想刷都不阻断后续领奖与种树）
+    // 3) 搓丸子礼装栏位守卫（空闲 ≤ 触发阈值时 fast 清理到目标空闲；失败仅 warn 不阻断日常）
+    if (enableCraftEssence && !dryRun) {
+      if (craftGuardDone) {
+        ctx.log("info", "daily_routine [3/8]: 搓丸子守卫已在免费召唤满包应急中执行，跳过重复清理");
+      } else {
+        ctx.log("info", "daily_routine [3/8]: 搓丸子礼装栏位守卫");
+        runCraftGuard("3/8");
+      }
+    }
+
+    // 4) 冠位戴冠战调度（任何异常/跳过/免罐不想刷都不阻断后续领奖与种树）
     if (enableGrand && !(grandOnZeroPod === "skip" && grandOnNormalPod === "skip")) {
-      ctx.log("info", `daily_routine [3/7]: 冠位戴冠战探测 (${grandClass} ${grandDiff})`);
+      ctx.log("info", `daily_routine [4/8]: 冠位戴冠战探测 (${grandClass} ${grandDiff})`);
       const probe = probeGrandDuel(ctx, grandClass, grandDiff, grandVariant);
       if (!probe.ok) {
         ctx.log("warn", `daily_routine: 冠位探测失败 (${probe.reason ?? "unknown"})，跳过`);
@@ -193,12 +253,12 @@ const flow: FlowModule = {
       // 无论探测成功/跳过/体力不足，先用冠位专属返回退回主界面，再交接给后续步骤。
       returnFromGrandToMain(ctx, 5);
     } else if (enableGrand) {
-      ctx.log("info", "daily_routine [3/7]: 免罐与非免罐均设为 skip，免进冠位页直接跳过");
+      ctx.log("info", "daily_routine [4/8]: 免罐与非免罐均设为 skip，免进冠位页直接跳过");
     }
 
-    // 4) 每周御主任务自动规划（未开放跳过重规划）
+    // 5) 每周御主任务自动规划（未开放跳过重规划）
     if (enableWeekly && !budgetExhausted()) {
-      ctx.log("info", "daily_routine [4/7]: 每周任务识别与规划");
+      ctx.log("info", "daily_routine [5/8]: 每周任务识别与规划");
       const wr = runWeeklyMissions(ctx, {
         dryRun,
         maxReplanSkips: maxSkips,
@@ -218,7 +278,7 @@ const flow: FlowModule = {
       }
     }
 
-    // 5) 冬木 3 AP 补足剩余每日通关次数（冠位与周常场次会自动抵扣）
+    // 6) 冬木 3 AP 补足剩余每日通关次数（冠位与周常场次会自动抵扣）
     if (enableFuyuki && !dryRun && !budgetExhausted()) {
       if (!dailySnapshot) {
         const read = readDailyAndWeeklyMissions(ctx);
@@ -226,7 +286,7 @@ const flow: FlowModule = {
       }
       const need = dailySnapshot ? computeRemainingDailyClears(dailySnapshot) : 0;
       if (need > 0) {
-        ctx.log("info", `daily_routine [5/7]: 每日通关差 ${need} 次，补刷冬木 X-A (<=3 AP)`);
+        ctx.log("info", `daily_routine [6/8]: 每日通关差 ${need} 次，补刷冬木 X-A (<=3 AP)`);
         for (let i = 0; i < need && !ctx.cancelled(); i++) {
           if (dailyMaxAp > 0 && estApSpent + FUYUKI_XA.expectedMaxAp > dailyMaxAp) {
             ctx.log("info", `daily_routine: 达到每日 AP 预算 (${estApSpent}/${dailyMaxAp})，停止冬木补关`);
@@ -260,21 +320,21 @@ const flow: FlowModule = {
           estApSpent += FUYUKI_XA.expectedMaxAp;
         }
       } else {
-        ctx.log("info", "daily_routine [5/7]: 每日通关任务已达成或未读到待补项，无需冬木补关");
+        ctx.log("info", "daily_routine [6/8]: 每日通关任务已达成或未读到待补项，无需冬木补关");
       }
     }
 
-    // 6) 全部领取御主任务栏奖励（默认 daily/weekly/limited/extra）
+    // 7) 全部领取御主任务栏奖励（默认 daily/weekly/limited/extra）
     if (enableClaim && !dryRun) {
-      ctx.log("info", `daily_routine [6/7]: 任务栏全部领取 (${claimTabs.join(",")})`);
+      ctx.log("info", `daily_routine [7/8]: 任务栏全部领取 (${claimTabs.join(",")})`);
       const cr = claimAllMissions(ctx, claimTabs);
       if (!cr.ok) ctx.fail(`任务栏领取中止: ${cr.reason ?? "unknown"}`);
       ctx.log("info", `daily_routine: 已领取页签=${cr.claimedTabs.join(",") || "无"}`);
     }
 
-    // 7) 种树存体力（剩余自然 AP 全换青铜果实）
+    // 8) 种树存体力（剩余自然 AP 全换青铜果实）
     if (enableTree && !dryRun) {
-      ctx.log("info", "daily_routine [7/7]: 种树存体力");
+      ctx.log("info", "daily_routine [8/8]: 种树存体力");
       const tr = runBronzeTree(ctx, false);
       if (!tr.ok) ctx.fail(`种树中止: ${tr.reason ?? tr.outcome}`);
       ctx.log("info", `daily_routine: 种树结果=${tr.outcome}`);

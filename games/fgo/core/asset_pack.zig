@@ -14,7 +14,7 @@
 //!   - `servant_eye_strip_68x28.bin`（从者眼带填充裁剪包）：
 //!       - `<stem>`              ：68x28（1px padding）raw RGB（5712B/张，无损零解码，供现算 r0/r1/r2/coarse）
 //!   - `equip_cards_{5,4,3}.bin`（按星级拆分的礼装卡面可选扩展包，不含 1/2 星）：
-//!       - `equip_card/<id>`     ：礼装完整卡面（equip_card_cn/<r>/*.webp -> WebP 360x509, q65 m6）
+//!       - `equip_card/<id>`     ：礼装完整卡面（equip_card_cn/<r>/*.webp -> WebP 360x615, q65 m6，源图 512x875）
 //!       - `__meta__`            ：包内礼装中文名/图鉴号/分类 JSON（供卡面欣赏离线合并展示）
 //!
 //! v2 内存与并发设计：

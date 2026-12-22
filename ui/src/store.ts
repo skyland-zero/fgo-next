@@ -31,10 +31,12 @@ import {
   formatOptionLabel,
   formatTaskDescription,
   formatTaskDisplayName,
+  formatTaskGroup,
   formatTaskHint,
   GROUP_ORDER,
   MOCK_DEVICES,
   MOCK_TASKS,
+  sortTasksForNav,
   type AccountProfile,
   type MockScene,
   type MockTaskMeta,
@@ -73,7 +75,7 @@ export interface LogEntry {
 export type NavPage = "home" | "task" | "formation" | "gallery" | "perf" | "settings";
 export type ColorSchemePref = "light" | "dark" | "system";
 export type TaskFilterMode = "all" | "ready";
-export type GroupFilterMode = "all" | "战斗相关" | "日常行为" | "基础流程" | "其他";
+export type GroupFilterMode = "all" | "战斗周回" | "日常任务" | "强化整备" | "盘点工具";
 
 const LOG_LIMIT = 300;
 const STORAGE_OPTS_KEY = "automation_mock_task_opts_v1";
@@ -157,9 +159,14 @@ async function safeStorageSet(key: string, value: string): Promise<void> {
 }
 
 export interface HomeFavoriteCard {
+  /** "servant"（默认，兼容旧设置）| "equip" */
+  kind?: "servant" | "equip";
   id: string;
   stage?: string;
+  rarity?: number;
   name?: string;
+  /** 礼装扩展包 local_size，用作 URL 缓存版本避免切换/升级扩展包后命中旧图缓存。 */
+  v?: number;
 }
 
 export interface PersistedPrefs {
@@ -191,11 +198,12 @@ export interface RecentQuestEntry {
 export const recentQuests = signal<RecentQuestEntry[]>([]);
 
 /**
- * 仅在 UI 导航菜单 / 下拉列表中隐藏的旧版任务 ID（Zig 后端与 tasks() 仍保留注册，
+ * 仅在 UI 导航菜单 / 下拉列表中隐藏的旧版或调试任务 ID（Zig 后端与 tasks() 仍保留注册，
  * 供 MCP / 调试回退、运行中任务及历史排程/选项解析使用）：
  * - "farm": 原生 Zig 版自动刷本；已被新版 TS 外层编排 "flow:farm"（「常用 → 自动刷本」）取代。
+ * - "flow:spike_demo": 流程调试示例；仅作自检演示，不放进默认侧边栏。
  */
-export const HIDDEN_MENU_TASK_IDS = new Set<string>(["farm"]);
+export const HIDDEN_MENU_TASK_IDS = new Set<string>(["farm", "flow:spike_demo"]);
 
 const DEFAULT_PREFS: PersistedPrefs = {
   baseUrl: DEFAULT_BASE_URL,
@@ -835,26 +843,29 @@ function applyRealStatus(incoming: Status | undefined): void {
 function mergeRealTasks(remote: TaskDef[]): void {
   if (!Array.isArray(remote) || remote.length === 0) return;
   const localById = new Map(tasks().map((t) => [t.id, t]));
-  const next: MockTaskMeta[] = remote.map((r) => {
-    const local = localById.get(r.id);
-    return {
-      ...(local ?? {}),
-      ...r,
-      name: formatTaskDisplayName(r.id, r.name || local?.name || r.id),
-      description: formatTaskDescription(r.id, r.description ?? local?.description),
-      options: (r.options ?? local?.options)?.map((o) => ({
-        ...o,
-        label: formatOptionLabel(o.key, o.label),
-        help: formatOptionHelp(o.help),
-        choice_titles: o.choice_titles?.map(formatChoiceTitle),
-      })),
-      implemented: local?.implemented ?? true,
-      phase: r.phase || local?.phase || "done",
-      pinned: local?.pinned,
-      hint: formatTaskHint(r.id, r.hint || local?.hint) || undefined,
-      confirmText: r.confirm_text || local?.confirmText,
-    };
-  });
+  const next: MockTaskMeta[] = sortTasksForNav(
+    remote.map((r) => {
+      const local = localById.get(r.id);
+      return {
+        ...(local ?? {}),
+        ...r,
+        name: formatTaskDisplayName(r.id, r.name || local?.name || r.id),
+        group: formatTaskGroup(r.id, r.group || local?.group),
+        description: formatTaskDescription(r.id, r.description ?? local?.description),
+        options: (r.options ?? local?.options)?.map((o) => ({
+          ...o,
+          label: formatOptionLabel(o.key, o.label),
+          help: formatOptionHelp(o.help),
+          choice_titles: o.choice_titles?.map(formatChoiceTitle),
+        })),
+        implemented: local?.implemented ?? true,
+        phase: r.phase || local?.phase || "done",
+        pinned: local?.pinned,
+        hint: formatTaskHint(r.id, r.hint || local?.hint) || undefined,
+        confirmText: r.confirm_text || local?.confirmText,
+      };
+    }),
+  );
   tasks.set(next);
   if (next.length > 0 && !next.some((t) => t.id === selectedTaskId())) {
     selectedTaskId.set(next[0].id);
@@ -1545,15 +1556,18 @@ export function setServantCardStage(servantId: string, stageStem: string): void 
   savePrefsNow();
 }
 
-/** 设置或清除首页 Hero 渐变融边背景从者卡面（纯 UI 展示偏好）。 */
+/** 设置或清除首页 Hero 渐变融边背景与右侧看板卡面（支持从者与礼装，纯 UI 展示偏好）。 */
 export function setHomeFavoriteCard(card: HomeFavoriteCard | null): void {
   if (!card || !card.id.trim()) {
     homeFavoriteCard.set(null);
   } else {
     homeFavoriteCard.set({
+      ...(card.kind === "equip" ? { kind: "equip" as const } : {}),
       id: card.id.trim(),
       ...(card.stage?.trim() ? { stage: card.stage.trim() } : {}),
+      ...(typeof card.rarity === "number" && card.rarity > 0 ? { rarity: card.rarity } : {}),
       ...(card.name?.trim() ? { name: card.name.trim() } : {}),
+      ...(typeof card.v === "number" && card.v > 0 ? { v: card.v } : {}),
     });
   }
   savePrefsNow();
@@ -1615,12 +1629,19 @@ function applyStoredPrefs(p: Partial<PersistedPrefs>): void {
     p.homeFavoriteCard.id.trim()
   ) {
     homeFavoriteCard.set({
+      ...(p.homeFavoriteCard.kind === "equip" ? { kind: "equip" as const } : {}),
       id: p.homeFavoriteCard.id.trim(),
       ...(typeof p.homeFavoriteCard.stage === "string" && p.homeFavoriteCard.stage.trim()
         ? { stage: p.homeFavoriteCard.stage.trim() }
         : {}),
+      ...(typeof p.homeFavoriteCard.rarity === "number" && p.homeFavoriteCard.rarity > 0
+        ? { rarity: p.homeFavoriteCard.rarity }
+        : {}),
       ...(typeof p.homeFavoriteCard.name === "string" && p.homeFavoriteCard.name.trim()
         ? { name: p.homeFavoriteCard.name.trim() }
+        : {}),
+      ...(typeof p.homeFavoriteCard.v === "number" && p.homeFavoriteCard.v > 0
+        ? { v: p.homeFavoriteCard.v }
         : {}),
     });
   }
