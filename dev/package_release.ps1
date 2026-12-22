@@ -210,6 +210,7 @@ NEO · FGO v$Version (Windows x64)
     'templates/EquipFaces/list',
     'templates/EquipFaces/team',
     'templates/equipfaces_cn',
+    'templates/equip_card_cn',
     'templates/map/atlas',
     'templates/NarrowFigures',
     'templates/servant_card_cn',

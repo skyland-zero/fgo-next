@@ -30,7 +30,7 @@ pub const ConnectionContext = struct {
 };
 
 const version_body =
-    "{\"impl\":\"zig\",\"protocol\":3,\"version\":\"0.1.0\",\"build\":0}\n";
+    "{\"impl\":\"zig\",\"protocol\":3,\"version\":\"" ++ api.server_version ++ "\",\"build\":0}\n";
 
 pub const max_request_body_bytes: usize = 1 << 20;
 

@@ -1,7 +1,7 @@
 {
   "name": "NEO · FGO",
   "id": "local.automation",
-  "version": "0.1.0",
+  "version": "0.0.0-dev",
   "build": 1,
   "icon": "src/assets/app_icon.png",
   "appearance": "light",

@@ -81,8 +81,25 @@ pwsh -NoProfile -File dev/package_release.ps1 -SkipBuild -Version 0.2.1 -Build 3
   - `zig-out\bin\automation-build-asset-packs.exe --equip-cards-only` 生成 `games/fgo/features/equip_cards_{5,4,3}.bin` 与 `equip_cards_manifest.json`（每包内嵌 `__meta__` JSON，支持离线显示名称/图鉴号/分类）。
   - `package_release.ps1` 默认同时输出 **完整安装包**（`NEO-FGO-Setup-<Ver>.exe` / `pkg-<Ver>-full.nfpkg`，不含礼装卡面）和 **完整安装包（带礼装卡面）**（`NEO-FGO-Setup-<Ver>-with-ce.exe` / `pkg-<Ver>-full-with-ce.nfpkg`），并将 `equip_cards_{5,4,3}.bin` 写入 `latest.json` 的 `asset_packs` 供应用内「卡面欣赏 → 礼装」按星级下载（默认勾选 5/4 星；落盘 `<安装目录>\features\`，热生效且后续更新/普通卸载保留）。跳过礼装扩展包可加 `-SkipCePacks`。
 - 产物：`latest.json`、`latest.json.sig`、`pkg-<Ver>-full.nfpkg`、`NEO-FGO-Setup-<Ver>.exe`、`pkg-<Ver>-full-with-ce.nfpkg`、`NEO-FGO-Setup-<Ver>-with-ce.exe`、`equip_cards_{5,4,3}.bin`、可选 `pkg-<Ver>-delta-<Prev>.nfpkg`，以及 `files-<Ver>.json` / `report-<Ver>.json`（文件清单与体积/哈希报告）。
-- 把 manifest/sig、full/delta 包和 Setup exe 上传到同一 GitHub Release 的资源即可被应用内更新读取。
+- 把 manifest/sig、full/delta 包、Setup exe（含 `-with-ce`）和 `equip_cards_{5,4,3}.bin` 上传到同一 GitHub Release 的资源即可被应用内更新与礼装卡面下载读取。
 - 单文件 `release_tool` 子命令：`keygen/sign/pack/unpack/make-installer/version`。
+
+## CI 发布流水线与版本规范
+
+工作流位于 `.github/workflows/release.yml`（Windows x64）：
+
+- **版本规范（SemVer 2.0，与 `manifest.zig` 对齐）**：
+  - 仓库基线版本（`ui/nsh.json`、`build.zig.zon`、`framework/protocol/api.zig`）：`0.0.0-dev`。
+  - 开发期发布 tag 建议递增：`v0.0.0-dev.1` → `v0.0.0-dev.2` → …（手动触发留空版本号时默认生成 `0.0.0-dev.<run_number>`）；后续首个正式版再切到 `v0.1.0`（SemVer 自动满足 `0.0.0-dev < 0.0.0-dev.1 < 0.0.0-dev.2 < 0.1.0`）。
+  - 避免反复覆盖同一个 `v0.0.0-dev` tag（否则会破坏历史版本对比与增量包 `deltas` 键名）。
+- **前置 Secret**：在 GitHub 仓库 `Settings → Secrets and variables → Actions` 配置 `UPDATE_SIGNING_KEY_B64`，值为本地 `keys\update.secret` 的 Base64：
+  ```powershell
+  [Convert]::ToBase64String([IO.File]::ReadAllBytes('keys\update.secret'))
+  ```
+- **Prerelease 与 `/releases/latest`**：GitHub 的 `/releases/latest/download/latest.json` 会跳过 `prerelease: true` 的 Release。在首个正式版发布前，若希望应用内自动更新与礼装扩展包下载直接可用，发布 `v0.0.0-dev.*` 时保持 `prerelease=false`（流水线默认如此，且手动触发可按需切换）。
+- **触发方式**：
+  - 推送 tag：`git tag v0.0.0-dev.1 && git push origin v0.0.0-dev.1`
+  - 或在 GitHub Actions 手动运行 `Release`（可选填 `version`、`notes`、`previous_tag`、`refresh_ce_cards`、`skip_ce_packs`）。
 
 ## 安装与卸载
 

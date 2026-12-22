@@ -1,0 +1,343 @@
+name: Release
+
+# 发布流水线（Windows x64）：
+#   - 推送 tag（如 v0.0.0-dev.1、v0.1.0）自动构建并发布 GitHub Release
+#   - 也可在 Actions 页面手动触发（默认生成 0.0.0-dev.<run_number>）
+# 产物：
+#   - latest.json / latest.json.sig（Ed25519 签名清单，含可选 asset_packs）
+#   - 完整安装包：NEO-FGO-Setup-<Ver>.exe / pkg-<Ver>-full.nfpkg（不含礼装卡面）
+#   - 完整安装包（带礼装卡面）：NEO-FGO-Setup-<Ver>-with-ce.exe / pkg-<Ver>-full-with-ce.nfpkg
+#   - 礼装卡面扩展包：equip_cards_{5,4,3}.bin（不含 1/2 星，供应用内按星级下载）
+#   - 可选增量包：pkg-<Ver>-delta-<PrevVer>.nfpkg（指定 previous_tag 时生成）
+#
+# 前置 Secret：
+#   - UPDATE_SIGNING_KEY_B64：keys/update.secret（32 字节原始 Ed25519 种子）的 Base64 字符串
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "版本号（不含 v 前缀；留空默认为 0.0.0-dev.<run_number>）"
+        required: false
+        type: string
+        default: ""
+      notes:
+        description: "中文更新说明（留空自动生成）"
+        required: false
+        type: string
+        default: ""
+      previous_tag:
+        description: "可选：上一个 Release tag（如 v0.0.0-dev.1），用于生成增量包"
+        required: false
+        type: string
+        default: ""
+      prerelease:
+        description: "标记为 Prerelease（注意：GitHub /releases/latest 会跳过 prerelease，会影响应用内更新与礼装包默认拉取）"
+        required: false
+        type: boolean
+        default: false
+      refresh_ce_cards:
+        description: "忽略缓存重新从 Atlas Academy CN 抓取礼装卡面"
+        required: false
+        type: boolean
+        default: false
+      skip_ce_packs:
+        description: "跳过礼装卡面扩展包与带礼装安装包"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release-windows:
+    name: build + package + publish (Windows x64)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    shell: pwsh
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve version and validate signing secret
+        id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_NOTES: ${{ inputs.notes }}
+          INPUT_PREV_TAG: ${{ inputs.previous_tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_REFRESH_CE: ${{ inputs.refresh_ce_cards }}
+          INPUT_SKIP_CE: ${{ inputs.skip_ce_packs }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+          SIGNING_KEY_B64: ${{ secrets.UPDATE_SIGNING_KEY_B64 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          if ($env:EVENT_NAME -eq 'push' -and $env:REF_NAME.StartsWith('v')) {
+            $ver = $env:REF_NAME.Substring(1)
+            $prerelease = 'false'
+            $refreshCe = 'false'
+            $skipCe = 'false'
+            $prevTag = ''
+            $notes = ''
+          } else {
+            $raw = [string]$env:INPUT_VERSION
+            $raw = $raw.Trim()
+            if ($raw.StartsWith('v')) { $raw = $raw.Substring(1) }
+            $ver = if ($raw) { $raw } else { "0.0.0-dev.$($env:RUN_NUMBER)" }
+            $prerelease = if ($env:INPUT_PRERELEASE -eq 'true') { 'true' } else { 'false' }
+            $refreshCe = if ($env:INPUT_REFRESH_CE -eq 'true') { 'true' } else { 'false' }
+            $skipCe = if ($env:INPUT_SKIP_CE -eq 'true') { 'true' } else { 'false' }
+            $prevTag = ([string]$env:INPUT_PREV_TAG).Trim()
+            $notes = ([string]$env:INPUT_NOTES).Trim()
+          }
+
+          if ($ver -notmatch '^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$') {
+            throw "无效的 SemVer 版本号: $ver"
+          }
+
+          $buildNum = [int]$env:RUN_NUMBER
+          if ($buildNum -le 0) { $buildNum = 1 }
+
+          $tag = "v$ver"
+          $makeLatest = if ($prerelease -eq 'true') { 'false' } else { 'true' }
+
+          # 解码 Ed25519 签名私钥到 RUNNER_TEMP（不写入仓库目录）。
+          if (-not $env:SIGNING_KEY_B64) {
+            throw '缺少仓库 Secret: UPDATE_SIGNING_KEY_B64（keys/update.secret 的 Base64 内容）'
+          }
+          $keyBytes = [Convert]::FromBase64String($env:SIGNING_KEY_B64.Trim())
+          if ($keyBytes.Length -ne 32) {
+            throw "UPDATE_SIGNING_KEY_B64 解码后长度必须为 32 字节，实际为 $($keyBytes.Length)"
+          }
+          $keyPath = Join-Path $env:RUNNER_TEMP 'update.secret'
+          [System.IO.File]::WriteAllBytes($keyPath, $keyBytes)
+
+          # 生成更新说明文件
+          $notesPath = Join-Path $env:RUNNER_TEMP 'release-notes.txt'
+          if (-not $notes) { $notes = "NEO · FGO v$ver`n- 详见 GitHub Release 说明" }
+          [System.IO.File]::WriteAllText($notesPath, $notes, [System.Text.UTF8Encoding]::new($false))
+
+          # 定位 7-Zip
+          $sevenZip = 'C:\Program Files\7-Zip\7z.exe'
+          if (-not (Test-Path $sevenZip)) {
+            $cmd7z = Get-Command 7z -ErrorAction SilentlyContinue
+            if ($cmd7z) { $sevenZip = $cmd7z.Source } else { throw '未找到 7z.exe' }
+          }
+
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "build=$buildNum" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "prerelease=$prerelease" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "make_latest=$makeLatest" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "refresh_ce=$refreshCe" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "skip_ce=$skipCe" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "prev_tag=$prevTag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "key_path=$keyPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "notes_path=$notesPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "sevenzip=$sevenZip" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "[meta] version=$ver tag=$tag build=$buildNum prerelease=$prerelease skip_ce=$skipCe prev_tag=$prevTag"
+
+      - name: Setup MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Setup Zig 0.17.1
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install ffmpeg (for WebP encoding)
+        run: |
+          if (Get-Command ffmpeg -ErrorAction SilentlyContinue) {
+            Write-Host "ffmpeg already present"
+            ffmpeg -version | Select-Object -First 1
+          } else {
+            choco install ffmpeg -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'choco install ffmpeg failed' }
+          }
+
+      - name: Cache nsh toolchain
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~\AppData\Local\nsh
+            ui\.nsh\rust\target
+          key: ${{ runner.os }}-nsh-nightly-v1-${{ hashFiles('ui/nsh.json') }}
+          restore-keys: |
+            ${{ runner.os }}-nsh-nightly-v1-
+
+      - name: Install nsh (nightly)
+        run: |
+          $nshBin = Join-Path $env:LOCALAPPDATA 'nsh\bin'
+          if (-not (Test-Path (Join-Path $nshBin 'nsh.exe'))) {
+            $env:NSH_VERSION = 'nightly'
+            Invoke-RestMethod 'https://nsh.dev/install.ps1' | Invoke-Expression
+          }
+          $nshBin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          & (Join-Path $nshBin 'nsh.exe') --version
+
+      - name: Cache Zig build
+        uses: actions/cache@v4
+        with:
+          path: |
+            .zig-cache
+            zig-out
+          key: ${{ runner.os }}-zig-0.17.1-rel-${{ hashFiles('build.zig', 'build.zig.zon', '**/*.zig', '**/*.c') }}
+          restore-keys: |
+            ${{ runner.os }}-zig-0.17.1-rel-
+
+      - name: Cache feature and base asset packs
+        uses: actions/cache@v4
+        with:
+          path: |
+            games\fgo\features\.cache.tsv
+            games\fgo\features\.asset_cache.tsv
+            games\fgo\features\catalog_images.bin
+            games\fgo\features\servant_cards_extra.bin
+            games\fgo\features\equipfaces_cn_48x20.bin
+            games\fgo\features\equipfaces_list_48x20.bin
+            games\fgo\features\narrow_figures_48x20.bin
+            games\fgo\features\servant_eye_strip_68x28.bin
+            games\fgo\features\servant_face_coarse.bin
+            games\fgo\features\servant_scan_coarse.bin
+            games\fgo\features\servant_scan_fine.bin
+            games\fgo\features\manifest.json
+            games\fgo\features\assets_manifest.json
+          key: ${{ runner.os }}-fgo-packs-v1-${{ hashFiles('games/fgo/tools/build_features.zig', 'games/fgo/tools/build_asset_packs.zig', 'games/fgo/core/asset_pack.zig', 'games/fgo/core/feature_pack.zig', 'games/fgo/tables/equiplist.tsv', 'games/fgo/tables/servantlist.tsv') }}
+          restore-keys: |
+            ${{ runner.os }}-fgo-packs-v1-
+
+      - name: Cache CE card packs
+        if: steps.meta.outputs.skip_ce != 'true' && steps.meta.outputs.refresh_ce != 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            games\fgo\templates\equip_card_cn
+            games\fgo\features\.equip_cards_cache.tsv
+            games\fgo\features\equip_cards_5.bin
+            games\fgo\features\equip_cards_4.bin
+            games\fgo\features\equip_cards_3.bin
+            games\fgo\features\equip_cards_manifest.json
+          key: ${{ runner.os }}-fgo-ce-cards-v1-${{ hashFiles('games/fgo/tools/fetch_equip_cards.mjs') }}
+          restore-keys: |
+            ${{ runner.os }}-fgo-ce-cards-v1-
+
+      - name: Build feature and asset packer tools
+        run: |
+          zig build -Doptimize=ReleaseFast build-features build-asset-packs
+          if ($LASTEXITCODE -ne 0) { throw 'zig build packer tools failed' }
+
+      - name: Build feature packs and base asset packs
+        run: |
+          & .\zig-out\bin\automation-build-features.exe
+          if ($LASTEXITCODE -ne 0) { throw 'automation-build-features failed' }
+          & .\zig-out\bin\automation-build-asset-packs.exe
+          if ($LASTEXITCODE -ne 0) { throw 'automation-build-asset-packs failed' }
+
+      - name: Fetch and pack CE card expansion packs (5/4/3 star)
+        if: steps.meta.outputs.skip_ce != 'true'
+        env:
+          REFRESH_CE: ${{ steps.meta.outputs.refresh_ce }}
+        run: |
+          $fetchArgs = @('games/fgo/tools/fetch_equip_cards.mjs', '--jobs', '8')
+          if ($env:REFRESH_CE -eq 'true') { $fetchArgs += '--force' }
+          & bun @fetchArgs
+          if ($LASTEXITCODE -ne 0) { throw 'fetch_equip_cards failed' }
+          $packArgs = @('--equip-cards-only')
+          if ($env:REFRESH_CE -eq 'true') { $packArgs += '--full' }
+          & .\zig-out\bin\automation-build-asset-packs.exe @packArgs
+          if ($LASTEXITCODE -ne 0) { throw 'automation-build-asset-packs --equip-cards-only failed' }
+
+      - name: Build TS flows and typecheck UI
+        run: |
+          & bun dev/build_flows.ts
+          if ($LASTEXITCODE -ne 0) { throw 'build_flows.ts failed' }
+          Push-Location ui
+          try {
+            & nsh check
+            if ($LASTEXITCODE -ne 0) { throw 'nsh check failed' }
+          } finally { Pop-Location }
+
+      - name: Download previous release full package (optional delta)
+        id: prev
+        if: steps.meta.outputs.prev_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREV_TAG: ${{ steps.meta.outputs.prev_tag }}
+        run: |
+          $prevDir = Join-Path $env:RUNNER_TEMP 'prev-pkg'
+          New-Item -ItemType Directory -Force -Path $prevDir | Out-Null
+          & gh release download $env:PREV_TAG -p 'pkg-*-full.nfpkg' -D $prevDir
+          if ($LASTEXITCODE -ne 0) { throw "无法下载历史包: $($env:PREV_TAG)" }
+          $pkg = Get-ChildItem $prevDir -Filter 'pkg-*-full.nfpkg' | Select-Object -First 1
+          if (-not $pkg) { throw "未在 $($env:PREV_TAG) 找到 pkg-*-full.nfpkg" }
+          if ($pkg.Name -notmatch '^pkg-(.+)-full\.nfpkg$') { throw "无法解析历史版本号: $($pkg.Name)" }
+          $prevVer = $Matches[1]
+          "spec=$prevVer=$($pkg.FullName)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "[delta] using $prevVer from $($pkg.FullName)"
+
+      - name: Package dual installers and signed manifest
+        env:
+          REL_VERSION: ${{ steps.meta.outputs.version }}
+          REL_BUILD: ${{ steps.meta.outputs.build }}
+          REL_NOTES_PATH: ${{ steps.meta.outputs.notes_path }}
+          REL_KEY_PATH: ${{ steps.meta.outputs.key_path }}
+          REL_SEVENZIP: ${{ steps.meta.outputs.sevenzip }}
+          REL_SKIP_CE: ${{ steps.meta.outputs.skip_ce }}
+          REL_PREV_SPEC: ${{ steps.prev.outputs.spec }}
+        run: |
+          $psArgs = @(
+            '-NoProfile', '-File', 'dev/package_release.ps1',
+            '-Version', $env:REL_VERSION,
+            '-Build', $env:REL_BUILD,
+            '-NotesFile', $env:REL_NOTES_PATH,
+            '-Key', $env:REL_KEY_PATH,
+            '-SevenZip', $env:REL_SEVENZIP
+          )
+          if ($env:REL_SKIP_CE -eq 'true') { $psArgs += '-SkipCePacks' }
+          if ($env:REL_PREV_SPEC) { $psArgs += @('-Previous', $env:REL_PREV_SPEC) }
+          & pwsh @psArgs
+          if ($LASTEXITCODE -ne 0) { throw 'package_release.ps1 failed' }
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: NEO · FGO ${{ steps.meta.outputs.tag }}
+          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
+          make_latest: ${{ steps.meta.outputs.make_latest }}
+          generate_release_notes: true
+          fail_on_unmatched_files: false
+          files: |
+            release/v${{ steps.meta.outputs.version }}/latest.json
+            release/v${{ steps.meta.outputs.version }}/latest.json.sig
+            release/v${{ steps.meta.outputs.version }}/pkg-${{ steps.meta.outputs.version }}-full.nfpkg
+            release/v${{ steps.meta.outputs.version }}/NEO-FGO-Setup-${{ steps.meta.outputs.version }}.exe
+            release/v${{ steps.meta.outputs.version }}/pkg-${{ steps.meta.outputs.version }}-full-with-ce.nfpkg
+            release/v${{ steps.meta.outputs.version }}/NEO-FGO-Setup-${{ steps.meta.outputs.version }}-with-ce.exe
+            release/v${{ steps.meta.outputs.version }}/equip_cards_5.bin
+            release/v${{ steps.meta.outputs.version }}/equip_cards_4.bin
+            release/v${{ steps.meta.outputs.version }}/equip_cards_3.bin
+            release/v${{ steps.meta.outputs.version }}/pkg-${{ steps.meta.outputs.version }}-delta-*.nfpkg
+            release/v${{ steps.meta.outputs.version }}/files-${{ steps.meta.outputs.version }}.json
+            release/v${{ steps.meta.outputs.version }}/report-${{ steps.meta.outputs.version }}.json
+
+      - name: Cleanup signing key
+        if: always()
+        run: |
+          $keyPath = Join-Path $env:RUNNER_TEMP 'update.secret'
+          if (Test-Path $keyPath) { Remove-Item -Force $keyPath }

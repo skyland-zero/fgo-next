@@ -17,7 +17,7 @@ const Engine = engine_mod.Engine;
 
 const protocol_version = "2024-11-05";
 const server_name = "automation";
-const server_version = "0.1.0";
+const server_version = api.server_version;
 
 const Obj = std.json.ObjectMap;
 const Arr = std.json.Array;
