@@ -85,6 +85,9 @@ export interface FlowContext {
   diffRatio(snapshot: number, roi: Rect): number;
   swipe(x1: number, y1: number, x2: number, y2: number, ms: number, holdMs?: number): void;
   dragHold(x1: number, y1: number, x2: number, y2: number, holdMs: number, ms?: number): void;
+  touchDown(x: number, y: number): void;
+  touchMove(x: number, y: number): void;
+  touchUp(): void;
   cancelled(): boolean;
   fail(message: string): never;
   runNative(taskId: NativeTaskId | string, argsJson?: string): void;

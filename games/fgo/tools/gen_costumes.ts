@@ -1,6 +1,6 @@
 // 从 Atlas Academy CN（nice_servant_lore.json）提取灵衣中文名，生成 games/fgo/tables/costumes.tsv。
 // 仅保留 servantlist.tsv 中实际存在的灵衣 stem（f_<costumeId>0），供编队卡面角标与卡面欣赏页展示。
-// 用法：bun games/fgo/tools/gen_costumes.mjs
+// 用法：bun games/fgo/tools/gen_costumes.ts
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";

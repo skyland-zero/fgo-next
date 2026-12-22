@@ -241,7 +241,7 @@ jobs:
           REFRESH_CE: ${{ steps.meta.outputs.refresh_ce }}
         run: |
           if ($env:REFRESH_CE -eq 'true') {
-            & bun games/fgo/tools/fetch_equip_cards.mjs --jobs 8 --force
+            & bun games/fgo/tools/fetch_equip_cards.ts --jobs 8 --force
             if ($LASTEXITCODE -ne 0) { throw 'fetch_equip_cards failed' }
           }
           $packArgs = @('--equip-cards-only')

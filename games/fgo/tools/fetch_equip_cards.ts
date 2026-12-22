@@ -6,7 +6,7 @@
 // 1★ 与 2★ 礼装按需求跳过；支持断点续传（已存在的 .webp 自动跳过）。
 //
 // 用法：
-//   bun games/fgo/tools/fetch_equip_cards.mjs [--rarities 5,4,3] [--jobs 8] [--q 65] [--force] [--limit N]
+//   bun games/fgo/tools/fetch_equip_cards.ts [--rarities 5,4,3] [--jobs 8] [--q 65] [--force] [--limit N]
 
 import { mkdirSync, existsSync, readFileSync, writeFileSync, renameSync, rmSync, statSync } from "node:fs";
 import { resolve } from "node:path";
@@ -60,7 +60,7 @@ function parseArgs(argv) {
     } else if (a === "--force") {
       opts.force = true;
     } else if (a === "--help" || a === "-h") {
-      console.log("Usage: bun games/fgo/tools/fetch_equip_cards.mjs [--rarities 5,4,3] [--jobs 8] [--q 65] [--force] [--limit N]");
+      console.log("Usage: bun games/fgo/tools/fetch_equip_cards.ts [--rarities 5,4,3] [--jobs 8] [--q 65] [--force] [--limit N]");
       process.exit(0);
     } else {
       throw new Error(`Unknown arg: ${a}`);

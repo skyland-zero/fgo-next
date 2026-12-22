@@ -1,5 +1,5 @@
 // 生成可核对的概念礼装清单（按 图鉴ID/名称/星级/份数/满破/锁定/装备中 汇总）。
-// 用法：node games/fgo/tools/equip_report.mjs [equip_audit.json] [out.md]
+// 用法：bun games/fgo/tools/equip_report.ts [equip_audit.json] [out.md]
 // 默认读取 <仓库>/zig-out/bin/equip_audit.json（开发环境便携数据目录 = exe 同目录），
 // 写出同目录 equip_checklist_enriched.md；可用参数或 AUTOMATION_DATA_DIR 覆盖。
 // 未收录（EquipFaces 未覆盖）的卡面由盘点流程点击详情页 OCR 名称；本脚本用 MaaFgo catalog
@@ -200,7 +200,7 @@ const header = [];
 const now = audit.generated_at_epoch ? new Date(audit.generated_at_epoch * 1000).toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC') : '—';
 header.push('# 概念礼装盘点清单（可核对）');
 header.push('');
-header.push(`> 由 \`games/fgo/tools/equip_report.mjs\` 从 \`${path.basename(inPath)}\` 生成（数据时间 ${now}）。`);
+header.push(`> 由 \`games/fgo/tools/equip_report.ts\` 从 \`${path.basename(inPath)}\` 生成（数据时间 ${now}）。`);
 header.push('> 数据来源：游戏内「灵基一览 → 概念礼装」按种类筛选逐页扫描；星级/满破/锁定/装备中由卡面图标模板识别，未收录卡面点开详情页只读 OCR 名称。');
 header.push('> `满破/锁定/装备中` 列格式为「是/否/?未知」；`装备中` 仅所持栏位适用，保管室记为 0/0/0。');
 header.push('');

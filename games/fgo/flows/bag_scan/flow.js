@@ -947,7 +947,7 @@ function enterEnhanceServantSelect(ctx) {
   if (tryDirect())
     return true;
   if (!isMainInterface(ctx)) {
-    if (!returnToMain(ctx, { maxSteps: 6, stepSleepMs: 900, refresh: refreshOk3 })) {
+    if (!returnToMain(ctx, { maxSteps: 6, stepSleepMs: 900, refresh: () => refreshOk3(ctx) })) {
       ctx.log("warn", "[所持栏位] 未能回到主界面");
       return false;
     }
@@ -1138,7 +1138,7 @@ function exitEnhanceToMain(ctx) {
       }
       if (sawClose)
         continue;
-      if (returnToMain(ctx, { maxSteps: 4, stepSleepMs: 800, refresh: refreshOk3 }))
+      if (returnToMain(ctx, { maxSteps: 4, stepSleepMs: 800, refresh: () => refreshOk3(ctx) }))
         return true;
       break;
     }

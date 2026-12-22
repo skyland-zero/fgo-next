@@ -1305,7 +1305,7 @@ function ensureTerminal(ctx) {
       ctx.sleep(1000);
       continue;
     }
-    if (returnToMain(ctx, { maxSteps: 3, stepSleepMs: 900, refresh: refreshOk })) {
+    if (returnToMain(ctx, { maxSteps: 3, stepSleepMs: 900, refresh: () => refreshOk(ctx) })) {
       return true;
     }
     ctx.sleep(600);
@@ -1712,7 +1712,7 @@ function findNpBaseCard(ctx, item) {
         maxLevelSeen = c.lvl;
     }
     for (const c of pageCands) {
-      if (c.np !== item.np_level)
+      if (c.np === null || c.np !== item.np_level)
         continue;
       if (c.lvl !== null && c.lvl >= maxLevelSeen)
         return { loc: c.loc, np: c.np };

@@ -77,7 +77,7 @@ pwsh -NoProfile -File dev/package_release.ps1 -SkipBuild -Version 0.2.1 -Build 3
 
 - 脚本以 `--prefix` 把 ReleaseFast 产物装到临时目录，不覆盖正在使用的 `zig-out\bin`；`nsh package --target windows --app-version <Ver> --build <Build>` 生成 UI 运行器与 `nsh\`（改名 `NEO · FGO UI.exe`）；`zig-out\bin\automation-launcher.exe` 改名 `NEO · FGO.exe`。
 - 礼装卡面扩展包（可选，不含 1/2 星）：
-  - `games/fgo/templates/equip_card_cn/<r>/`（WebP 360×615 q65，保持源图 512×875 比例，已入库跟踪）；仅在国服新增礼装或需刷新时运行 `bun games/fgo/tools/fetch_equip_cards.mjs`（CN 源抓取，`9408380` 走 JP 同路径兜底）。
+  - `games/fgo/templates/equip_card_cn/<r>/`（WebP 360×615 q65，保持源图 512×875 比例，已入库跟踪）；仅在国服新增礼装或需刷新时运行 `bun games/fgo/tools/fetch_equip_cards.ts`（CN 源抓取，`9408380` 走 JP 同路径兜底）。
   - `zig-out\bin\automation-build-asset-packs.exe --equip-cards-only` 生成 `games/fgo/features/equip_cards_{5,4,3}.bin` 与 `equip_cards_manifest.json`（每包内嵌 `__meta__` JSON，支持离线显示名称/图鉴号/分类）。
   - `package_release.ps1` 默认同时输出 **完整安装包**（`NEO-FGO-Setup-<Ver>.exe` / `pkg-<Ver>-full.nfpkg`，不含礼装卡面）和 **完整安装包（带礼装卡面）**（`NEO-FGO-Setup-<Ver>-with-ce.exe` / `pkg-<Ver>-full-with-ce.nfpkg`），并将 `equip_cards_{5,4,3}.bin` 写入 `latest.json` 的 `asset_packs` 供应用内「卡面欣赏 → 礼装」按星级下载（默认勾选 5/4 星；落盘 `<安装目录>\features\`，热生效且后续更新/普通卸载保留）。跳过礼装扩展包可加 `-SkipCePacks`。
 - 产物：`latest.json`、`latest.json.sig`、`pkg-<Ver>-full.nfpkg`、`NEO-FGO-Setup-<Ver>.exe`、`pkg-<Ver>-full-with-ce.nfpkg`、`NEO-FGO-Setup-<Ver>-with-ce.exe`、`equip_cards_{5,4,3}.bin`、可选 `pkg-<Ver>-delta-<Prev>.nfpkg`，以及 `files-<Ver>.json` / `report-<Ver>.json`（文件清单与体积/哈希报告）。

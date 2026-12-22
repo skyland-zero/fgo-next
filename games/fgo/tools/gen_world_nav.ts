@@ -9,8 +9,8 @@
  *     后续所有查询均为 O(log N) 二分，启动期零内存/零 IO 开销。
  *
  * 用法：
- *   node games/fgo/tools/gen_world_nav.mjs
- *   node games/fgo/tools/gen_world_nav.mjs --input nice_war.json --out games/fgo/tables/nav/world_nav.fnav
+ *   bun games/fgo/tools/gen_world_nav.ts
+ *   bun games/fgo/tools/gen_world_nav.ts --input nice_war.json --out games/fgo/tables/nav/world_nav.fnav
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -69,7 +69,7 @@ function parseArgs(argv) {
     if (argv[i] === "--input" && argv[i + 1]) input = path.resolve(argv[++i]);
     else if (argv[i] === "--out" && argv[i + 1]) out = path.resolve(argv[++i]);
     else if (argv[i] === "--help" || argv[i] === "-h") {
-      console.log("Usage: node gen_world_nav.mjs [--input nice_war.json] [--out world_nav.fnav]");
+      console.log("Usage: bun gen_world_nav.ts [--input nice_war.json] [--out world_nav.fnav]");
       process.exit(0);
     }
   }

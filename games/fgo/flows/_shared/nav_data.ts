@@ -2,7 +2,7 @@ import type { FlowContext } from "../../types/fgo";
 
 // FGO 国服导航离线表 TS 查询封装（底层数据：games/fgo/tables/nav/world_nav.fnav，FNAV v2）。
 // 仅依赖只读 native 查询 `fgo.nav-query`；运行期在流程内做轻量缓存避免重复 IPC。
-// 数据来源：Atlas Academy CN `export/CN/nice_war.json`（由 games/fgo/tools/gen_world_nav.mjs 生成）。
+// 数据来源：Atlas Academy CN `export/CN/nice_war.json`（由 games/fgo/tools/gen_world_nav.ts 生成）。
 
 export const WF_UNRELEASED_CN = 1 << 0;
 export const WF_HAS_2D_MAP = 1 << 1;

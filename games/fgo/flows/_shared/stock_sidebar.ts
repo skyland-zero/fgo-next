@@ -106,7 +106,7 @@ export function enterEnhanceServantSelect(ctx: FlowContext): boolean {
   if (tryDirect()) return true;
 
   if (!isMainInterface(ctx)) {
-    if (!returnToMain(ctx, { maxSteps: 6, stepSleepMs: 900, refresh: refreshOk })) {
+    if (!returnToMain(ctx, { maxSteps: 6, stepSleepMs: 900, refresh: () => refreshOk(ctx) })) {
       ctx.log("warn", "[所持栏位] 未能回到主界面");
       return false;
     }
@@ -283,7 +283,7 @@ export function exitEnhanceToMain(ctx: FlowContext): boolean {
         }
       }
       if (sawClose) continue;
-      if (returnToMain(ctx, { maxSteps: 4, stepSleepMs: 800, refresh: refreshOk })) return true;
+      if (returnToMain(ctx, { maxSteps: 4, stepSleepMs: 800, refresh: () => refreshOk(ctx) })) return true;
       break;
     }
     return refreshOk(ctx) && isMainInterface(ctx);

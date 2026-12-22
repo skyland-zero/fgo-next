@@ -203,7 +203,7 @@ pub fn findServantListById(rows: []const ServantListRow, id: []const u8) ?*const
     return null;
 }
 
-/// 从者数值成长表（Atlas Academy nice 的 atkGrowth/hpGrowth 每级绝对值，games/fgo/tools/gen_servantstats.mjs 生成）。
+/// 从者数值成长表（Atlas Academy nice 的 atkGrowth/hpGrowth 每级绝对值，games/fgo/tools/gen_servantstats.ts 生成）。
 /// atk_raw/hp_raw 为逗号分隔的每级数值（下标 = 等级-1），仅供选人身份核验。
 pub const ServantStatsRow = struct {
     id: []const u8,
@@ -520,7 +520,7 @@ pub fn lookupEquipListById(id: []const u8) ?*const EquipListRow {
     return &rows[i];
 }
 
-/// 灵衣中文名表（Atlas Academy CN nice_servant_lore.json，由 games/fgo/tools/gen_costumes.mjs 生成）。
+/// 灵衣中文名表（Atlas Academy CN nice_servant_lore.json，由 games/fgo/tools/gen_costumes.ts 生成）。
 pub const CostumeRow = struct {
     stem: []const u8,
     servant_id: []const u8,

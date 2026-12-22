@@ -48,6 +48,20 @@ function findLocalTsc(): string | null {
       if (existsSync(candidate)) return candidate;
     }
   }
+  const localAppData = process.env.LOCALAPPDATA;
+  if (localAppData) {
+    const nshRoot = join(localAppData, "nsh");
+    if (existsSync(nshRoot)) {
+      const tsDirs = readdirSync(nshRoot)
+        .filter((d) => /^typescript-.+-win32-x64$/i.test(d))
+        .sort()
+        .reverse();
+      for (const d of tsDirs) {
+        const candidate = join(nshRoot, d, "package", "lib", "tsc.exe");
+        if (existsSync(candidate)) return candidate;
+      }
+    }
+  }
   return Bun.which("tsc") ?? null;
 }
 

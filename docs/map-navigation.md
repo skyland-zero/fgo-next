@@ -9,7 +9,7 @@
 | 层级 | 文件 | 职责 |
 |---|---|---|
 | 离线数据表 | [world_nav.fnav](file:///D:/Coding/neo-fgo/games/fgo/tables/nav/world_nav.fnav)（~228 KB，FNAV v2） | Atlas Academy CN `export/CN/nice_war.json` 离线产物：231 war / 326 map / 5,209 spot（含 `spotAdds` 改名别名与同图重名位）/ 15,353 quest（含 `releaseConditions` 前置）/ 1,134 road |
-| 离线生成脚本 | [gen_world_nav.mjs](file:///D:/Coding/neo-fgo/games/fgo/tools/gen_world_nav.mjs) | 拉取（或 `--input` 离线读）Atlas CN JSON 生成 `.fnav` 并自动全量解码回读校验 |
+| 离线生成脚本 | [gen_world_nav.ts](file:///D:/Coding/neo-fgo/games/fgo/tools/gen_world_nav.ts) | 拉取（或 `--input` 离线读）Atlas CN JSON 生成 `.fnav` 并自动全量解码回读校验 |
 | Zig 查询层 | [nav_world.zig](file:///D:/Coding/neo-fgo/games/fgo/core/nav_world.zig) + `fgo.nav-query` | 懒加载单例 + 文件 `mtime`/`size` 自动热更新 + O(log N) 二分查询，单次 JSON 返回严格 `< 60 KB`（对齐 QuickJS 64 KB 缓冲） |
 | Zig 相机定位 | [nav_atlas.zig](file:///D:/Coding/neo-fgo/games/fgo/core/nav_atlas.zig) + `fgo.atlas-locate` | 裁剪当前帧中心 `880×320` 缩放到 `0.3×`，在 `map/atlas/<part>-<sub>.png` 内反查相机坐标 |
 | TS 查询封装 | [nav_data.ts](file:///D:/Coding/neo-fgo/games/fgo/flows/_shared/nav_data.ts) | `fgo.nav-query` 类型封装 + 流程内缓存 + `getAllWarSpots` 自动分页 + 地名归一化 |
@@ -112,7 +112,7 @@ const res = navigateToQuest(ctx, {
 
 `map_nav.ts` 按以下顺序自动分流（配置在 [special_nav.ts](file:///D:/Coding/neo-fgo/games/fgo/flows/_shared/special_nav.ts)）：
 
-1. **未开放章节（`war.unreleasedCn`）**：当前为终章_序 `406`、终章 `407`（CN `spots=0`），直接返回 `"unavailable"`。等国服开放后重跑 `gen_world_nav.mjs` 即可自动转正，TS 无需改动。
+1. **未开放章节（`war.unreleasedCn`）**：当前为终章_序 `406`、终章 `407`（CN `spots=0`），直接返回 `"unavailable"`。等国服开放后重跑 `gen_world_nav.ts` 即可自动转正，TS 无需改动。
 2. **普通 2D 地图（默认 `mode: "map"`）**：
    - **有 `map/atlas/*.png`（22 章：`100–107`、`201–204`、`301–308`、`310`、`402`）**：用 `fgo.atlas-locate` 反查相机，经 `ATLAS_MAP_BINDINGS` 线性拟合仿射参数（`s ≈ 1.25`）把 Atlas `(x, y)` 转为画面位移平移并点击。注意平安京 `307` 绑定的实际 `mapId` 是 **`30702`**。
    - **无 `map/atlas/*.png`（奏章Ⅱ–Ⅳ、87 张活动图等）**：用 `panWithLabelAnchors` 读 `MAP_BODY_AREA` 内可见地名（匹配主名与 `spotAdds` 别名），取**同屏唯一锚点**反推视角偏移 `offset = median(screen - 1.25 * atlas)` 定向拖动。
@@ -151,10 +151,10 @@ const res = navigateToQuest(ctx, {
 
 ```powershell
 # 在线拉取最新 Atlas Academy CN nice_war.json 并重新生成 world_nav.fnav
-node games/fgo/tools/gen_world_nav.mjs
+bun games/fgo/tools/gen_world_nav.ts
 
 # 或指定本地缓存文件离线生成
-node games/fgo/tools/gen_world_nav.mjs --input nice_war.json
+bun games/fgo/tools/gen_world_nav.ts --input nice_war.json
 ```
 
 `nav_world.zig` 会自动比对 `world_nav.fnav` 的 `mtime` 与文件大小，下次调用 `fgo.nav-query` 时自动热加载，无需重启 `automation-server` / `automation-mcp`。

@@ -324,7 +324,7 @@ function ensureTerminal(ctx: FlowContext): boolean {
       ctx.sleep(1000);
       continue;
     }
-    if (returnToMain(ctx, { maxSteps: 3, stepSleepMs: 900, refresh: refreshOk })) {
+    if (returnToMain(ctx, { maxSteps: 3, stepSleepMs: 900, refresh: () => refreshOk(ctx) })) {
       return true;
     }
     ctx.sleep(600);
@@ -749,7 +749,7 @@ function findNpBaseCard(ctx: FlowContext, item: ServantPlanItem): { loc: LocateR
       if (c.lvl !== null && c.lvl > maxLevelSeen) maxLevelSeen = c.lvl;
     }
     for (const c of pageCands) {
-      if (c.np !== item.np_level) continue;
+      if (c.np === null || c.np !== item.np_level) continue;
       // 优先最高等级副本作为基底：避免把 Lv1 副本强化成 NP5 基底、留下高等级 NP1 副本导致变还误判，
       // 也避免基底卡本身混进素材候选（素材页基底卡不可选，选 Lv1 基底会白白少一份可用素材）。
       if (c.lvl !== null && c.lvl >= maxLevelSeen) return { loc: c.loc, np: c.np };
@@ -827,7 +827,7 @@ function selectNpMaterials(ctx: FlowContext, item: ServantPlanItem): boolean {
     if (ctx.cancelled()) return false;
     const cx = Math.round(loc.center.x);
     const cy = Math.round(loc.center.y);
-    const before = selected;
+    const before: number = selected;
     tapLocated(ctx, loc);
     let now = waitSelectedChange(ctx, () => readNpSelected(ctx), before, 2200);
     if (now === before) {
@@ -1396,7 +1396,7 @@ function selectBurnCardCopies(ctx: FlowContext, item: ServantPlanItem, selectedS
       if (ctx.cancelled()) return null;
       const cx = Math.round(loc.center.x);
       const cy = Math.round(loc.center.y);
-      const before = selected;
+      const before: number = selected;
       tapLocated(ctx, loc);
       let now = waitBurnCountChange(ctx, before, 2200);
       if (now === before) {

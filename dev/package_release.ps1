@@ -299,7 +299,7 @@ NEO · FGO v$Version (Windows x64)
     }
   }
   if (-not $SkipCePacks -and -not $ceReady) {
-    throw "missing equip card expansion packs in games/fgo/features/ (equip_cards_{5,4,3}.bin). Run fetch_equip_cards.mjs + automation-build-asset-packs --equip-cards-only, or pass -SkipCePacks."
+    throw "missing equip card expansion packs in games/fgo/features/ (equip_cards_{5,4,3}.bin). Run bun games/fgo/tools/fetch_equip_cards.ts + automation-build-asset-packs --equip-cards-only, or pass -SkipCePacks."
   }
   if (-not $SkipCePacks -and $ceReady) {
     $stageCe = Join-Path $work 'stage-with-ce'

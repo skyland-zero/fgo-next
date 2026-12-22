@@ -2,7 +2,7 @@
 
 > 更新：2026-12-18（TS 策略包落地）
 > 数据源：`games/fgo/strategies/`（TS 源码）→ `bun games/fgo/tools/build_strategies.ts` → `games/fgo/strategies/dist/`
-> 校验：`node games/fgo/tools/validate_strategies.mjs`
+> 校验：`bun games/fgo/tools/validate_strategies.ts`
 > 原 `games/fgo/tables/quest_strategies.json`（139 条）已全量迁入 TS 并删除运行时加载路径；新增 `rank_up` 阿摩耳〔卡莲〕特例，共 140 条。
 
 ## 1. 总览
@@ -105,4 +105,4 @@ TS 回合/波次 hook 已启用（与原静态规则同一份输出契约 `Direc
 2. **识别扩展**：天气（神秘干眼已可用回合表绕开）、地形（天地天空大旋转）、隐藏计数（与无聊精灵、龙沙龙）、身份（狼游戏）、轮换耐性（闪耀的王冠）、Storm Border 耐久（阿尔比恩）、感染计数（丧尸危机）等。
 3. **动作级 hook**：邪龙小姐测验（按色卡选卡）、与无聊精灵计数、半人马魅惑链等需要后续受控动作 API；当前 v1 只做指令级 patch。
 4. **编队介入**：当前静态/TS 规则支持 `formation`/`formationSkip`/`noSupport`，既有 20 条幕间编队已迁移；进阶关卡 `noSupport` 可后续在特例文件补充推荐编队（仅当队伍能力决定机制成败时）。
-5. **校验流程**：每次改策略源码后运行 `bun games/fgo/tools/build_strategies.ts && node games/fgo/tools/validate_strategies.mjs`；运行时 `reload_strategies` 或下一场战斗自动检测 manifest/包哈希热更新。
+5. **校验流程**：每次改策略源码后运行 `bun games/fgo/tools/build_strategies.ts && bun games/fgo/tools/validate_strategies.ts`；运行时 `reload_strategies` 或下一场战斗自动检测 manifest/包哈希热更新。

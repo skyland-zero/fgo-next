@@ -196,7 +196,7 @@ FGO 同样可用 `automation-mcp -game games/fgo ...`（`games/fgo/game.json` �
 - 关卡策略打包产物 `games/fgo/strategies/dist/manifest.json` + `<category>.js` 由 `games/fgo/core/strategy_runtime.zig` 经 `framework/flow/strategy_vm.zig` 加载；复用 `flow_quickjs.dll` 但不占用流程 VM/context：向 `flow_bridge_vm_new` 传全拒绝 host 回调，`vm_eval` 加载调度 prelude + bundle，再经 `vm_call_hook("__strategy", req_json)` 调用纯 JSON 调度函数。
 - 策略脚本只接收 JSON 状态、返回 JSON 指令 patch；不暴露 `refresh/match/tapHit` 等流程 ctx 能力（策略不会收到 ctx 对象）。每次调用前空 `eval` 重置桥接层超时起点；单次调用超时/内存受限。
 - 运行时热更新按 manifest + bundle 内容哈希检测：变化时新建 VM 执行 `meta` 校验并原子替换，失败保留旧版本；`flow_quickjs.dll` 缺失或首次加载失败则 warn 一次并回落默认智能自动战斗。
-- 策略构建/校验见 `games/fgo/strategies/README.md`（`bun games/fgo/tools/build_strategies.ts`、`node games/fgo/tools/validate_strategies.mjs`）。
+- 策略构建/校验见 `games/fgo/strategies/README.md`（`bun games/fgo/tools/build_strategies.ts`、`bun games/fgo/tools/validate_strategies.ts`）。
 
 ## 已知边界/下一步
 

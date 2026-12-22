@@ -35,8 +35,7 @@ import {
 } from "./ui";
 
 // qrcode-generator（MIT, Kazuhiko Arase）：纯前端 QR，无外部服务。
-// @ts-ignore
-import qrcodeLib from "../lib/qrcode.js";
+import qrcodeLib from "../lib/qrcode";
 const qrcode = qrcodeLib as (
   type: number,
   level: string,

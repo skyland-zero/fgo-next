@@ -1288,6 +1288,84 @@ function readQpCost(ctx: FlowContext, allowZero: boolean): number | null {
   return null;
 }
 
+/** 从 OCR 文本中提取最后一个数字（支持千分位逗号；无数字返回 null）。 */
+function extractLastNumber(text: string): number | null {
+  const norm = normalizeDigitsText(text);
+  const ms = norm.match(/\d{1,3}(?:,\d{3})+|\d+/g);
+  if (!ms || ms.length === 0) return null;
+  const v = parseInt(ms[ms.length - 1].replace(/,/g, ""), 10);
+  return Number.isFinite(v) ? v : null;
+}
+
+interface ConfirmCostRead {
+  readonly value: number;
+  readonly raw: string;
+  readonly via: string;
+}
+
+/**
+ * 读强化确认框「强化所需的量子」数值（动态 OCR）。
+ * 用 ocrLines 按「所需」标签行关联数值行（同标签行或垂直最近的数值行，排除「持有量子」行），
+ * 兼容不同素材数导致的弹窗排布差异；再退化到旧 confirmCost ROI。失败返回 null（调用方 fail-closed）。
+ */
+function readConfirmCost(ctx: FlowContext): ConfirmCostRead | null {
+  const dialogArea: Rect = { x: 340, y: 300, w: 600, h: 190 };
+  try {
+    const lines = ctx.ocrLines(dialogArea);
+    if (lines.length > 0) {
+      ctx.log(
+        "info",
+        "craft_essence: confirm_ocr " +
+          lines.map((l) => `"${shortText(l.text, 30)}"@${l.x},${l.y},${l.w},${l.h}`).join(" | "),
+      );
+      type L = (typeof lines)[number];
+      let label: { line: L; cy: number } | null = null;
+      const numeric: { line: L; cy: number; value: number }[] = [];
+      for (const l of lines) {
+        const compact = normalizeDigitsText(l.text).replace(/\s+/g, "");
+        const cy = l.y + l.h / 2;
+        if (!label && /所需|所須/.test(compact) && !/持有|所持/.test(compact)) label = { line: l, cy };
+        const value = extractLastNumber(l.text);
+        if (value !== null) numeric.push({ line: l, cy, value });
+      }
+      if (label) {
+        const isHold = (t: string): boolean => /持有|所持/.test(t);
+        if (!isHold(label.line.text)) {
+          const sameLineVal = extractLastNumber(label.line.text);
+          if (sameLineVal !== null) return { value: sameLineVal, raw: label.line.text, via: "label_line" };
+        }
+        const candidates = numeric.filter((n) => !isHold(n.line.text));
+        candidates.sort((a, b) => Math.abs(a.cy - label!.cy) - Math.abs(b.cy - label!.cy));
+        if (candidates.length > 0 && Math.abs(candidates[0].cy - label.cy) <= 32) {
+          return { value: candidates[0].value, raw: candidates[0].line.text, via: "nearest_number" };
+        }
+      }
+    }
+  } catch (_e) {
+    // fall through
+  }
+  try {
+    const raw = ctx.ocr(R.confirmCost);
+    const value = parseNumberText(raw, true);
+    if (value !== null && value >= 0) return { value, raw, via: "roi" };
+  } catch (_e) {
+    // ignore
+  }
+  return null;
+}
+
+/** 确认框身份：标题模板 + 至少一个底部「取消/决定」按钮（避免亮色背景上标题模板假阳性）。 */
+function confirmDialogParts(
+  ctx: FlowContext,
+): { title: Hit; cancel: Hit | null; decide: Hit | null } | null {
+  const title = ctx.match(EXTRA_T.confirmTitle, TH.confirmTitle, R.confirmTitle);
+  if (!title) return null;
+  const cancel = ctx.match(T.confirmCancel, TH.confirmCancel, R.confirmCancel);
+  const decide = matchAnyIn(ctx, CONFIRM_DECIDE_SPECS, R.confirmDecide);
+  if (!cancel && !decide) return null;
+  return { title, cancel, decide };
+}
+
 function ocrTextArea(ctx: FlowContext, roi: Rect): string {
   try {
     const lines = ctx.ocrLines(roi);
@@ -1409,7 +1487,9 @@ function submitEnhancement(
   ctx.sleep(800);
   const deadline = Date.now() + 45000;
   let confirmed = false;
+  let acceptedViaWarning = false;
   let lastOcrAt = 0;
+  let titleDiagLogged = 0;
   for (;;) {
     check(ctx);
     if (!refreshOk(ctx)) throw new Error("强化提交后刷新失败");
@@ -1437,29 +1517,37 @@ function submitEnhancement(
         cancelUpgradedWarning(ctx);
         return { state: "blocked", reason: "upgraded_warning_confirm_failed" };
       }
+      acceptedViaWarning = true;
       continue;
     }
-    // 普通二次确认框：标题 + 决定按钮
-    const title = ctx.match(EXTRA_T.confirmTitle, TH.confirmTitle, R.confirmTitle);
-    if (title) {
+    // 普通二次确认框：标题 + 取消/决定按钮（标题模板在亮色背景可能假阳性，必须组合判定）
+    const confirm = confirmDialogParts(ctx);
+    if (confirm) {
       if (confirmed) {
         ctx.sleep(300);
         continue;
       }
-      const decide = matchAnyIn(ctx, CONFIRM_DECIDE_SPECS, R.confirmDecide);
-      if (!decide) {
+      if (!confirm.decide) {
         cancelConfirmDialog(ctx);
         return { state: "blocked", reason: "confirm_decide_missing" };
       }
-      const confirmCost = parseNumberText(ctx.ocr(R.confirmCost), true);
-      if (confirmCost === null || confirmCost !== expectedCost) {
+      const costRead = readConfirmCost(ctx);
+      if (costRead === null) {
+        if (Date.now() - titleDiagLogged > 3000) {
+          titleDiagLogged = Date.now();
+          ctx.log("warn", "craft_essence: 确认框费用OCR未读出，暂不点击，继续等待确认框/结果");
+        }
+        ctx.sleep(300);
+        continue;
+      }
+      if (costRead.value !== expectedCost) {
         cancelConfirmDialog(ctx);
         return {
           state: "blocked",
-          reason: `confirm_cost_mismatch: expected=${expectedCost} ocr=${confirmCost === null ? "null" : confirmCost}`,
+          reason: `confirm_cost_mismatch: expected=${expectedCost} ocr=${costRead.value} via=${costRead.via} raw=${shortText(costRead.raw, 40)}`,
         };
       }
-      ctx.tapHit(decide);
+      ctx.tapHit(confirm.decide);
       confirmed = true;
       ctx.sleep(900);
       continue;
@@ -1478,21 +1566,21 @@ function submitEnhancement(
     // 返还经验等带关闭按钮的提示
     if (!isCraftSelectedPage(ctx)) {
       const c = ctx.match(T.closeBtn, TH.closeBtn, X.centerPopup);
-      if (c && confirmed) {
+      if (c && (confirmed || acceptedViaWarning)) {
         ctx.tapHit(c);
         ctx.sleep(700);
         continue;
       }
     }
     if (isCraftSelectedPage(ctx)) {
-      if (!confirmed) {
+      if (!confirmed && !acceptedViaWarning) {
         // 强化按钮点击后未出现确认框且仍停在强化页：可能点击被吞（按钮未命中）或已直接完成；仅接受有明确结果，否则停止。
         if (Date.now() + 3000 > deadline) throw new Error("提交强化后未出现确认框");
         ctx.sleep(300);
         continue;
       }
       // 回强化页后再次确认没有残留确认框
-      if (ctx.match(EXTRA_T.confirmTitle, TH.confirmTitle, R.confirmTitle)) continue;
+      if (confirmDialogParts(ctx)) continue;
       return { state: "returned" };
     }
     if (Date.now() >= deadline) throw new Error("等待强化结果超时（45s）");
@@ -1539,7 +1627,8 @@ function ensureCurrentBaseLocked(ctx: FlowContext, expected: CardObs): CardObs {
 
 function rawHeaderFilter(ballStar: number): (lv: ParsedLevel | null) => boolean {
   const initMax = maxLevelFor(ballStar, 0);
-  return (lv) => lv !== null && lv.max === initMax;
+  // 原始未强化卡必为 Lv.1/初始上限（isUsableRawObs 同条件），表头即可排除已强化/已突破卡。
+  return (lv) => lv !== null && lv.current === 1 && lv.max === initMax;
 }
 
 function isUsableRawObs(obs: CardObs, ballStar: number): boolean {
@@ -1624,8 +1713,7 @@ function buildNewBase(ctx: FlowContext, opts: CraftEssenceOptions, state: RunSta
   scanList(ctx, rawHeaderFilter(ballStar), (c) => {
     if (!isUsableRawObs(c.obs, ballStar)) return false;
     if ((c.obs.equipId || c.obs.name) !== chosen!.key) return false;
-    if (sameIdentity(c.obs, base)) return false; // 排除已作底卡的那一张（素材页本来也不含底卡）
-    if (c.obs.equipId === base.equipId) return false;
+    // 底卡已选入强化页，素材列表本来就不含该底卡；同名同级副本是突破所需材料，不能按身份排除。
     picks.push(c);
     return picks.length >= 4;
   });
@@ -1703,7 +1791,8 @@ function acquireTargetBase(ctx: FlowContext, opts: CraftEssenceOptions, state: R
   let found: ScannedCell | null = null;
   scanList(
     ctx,
-    (lv) => lv !== null && lv.max === finalMax,
+    // 未完成丸子必为 level < targetLevel，表头直接排除满级 50/50 锁定卡，避免逐张长按。
+    (lv) => lv !== null && lv.max === finalMax && lv.current < targetLevel,
     (c) => {
       if (isIncompleteMlbBomb(obsAsCard(c.obs), ballStar, targetLevel) && c.obs.equipId !== "") {
         found = c;
@@ -1853,7 +1942,8 @@ function tryTransferPackets(
   scanList(ctx, packetHeaderFilter, (c) => {
     if (c.obs.rarity !== 1 || c.obs.equipId === "") return false;
     if (!isExpPacketMaterial(obsAsCard(c.obs))) return false;
-    if (sameIdentity(c.obs, target)) return false;
+    // 同名经验包是喂给同名锁定丸子的主要来源（底卡不在素材列表内），只排除与目标完全同一张卡。
+    if (sameCard(c.obs, target)) return false;
     picks.push(c);
     return picks.length >= 20;
   });

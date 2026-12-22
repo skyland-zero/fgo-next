@@ -87,7 +87,7 @@ function ocrHasAny(ctx: FlowContext, roi: Rect, needles: readonly string[]): boo
   return false;
 }
 
-function brightCount(ctx: FlowContext, roi: Rect, level = LOTTERY_TH.brightLevel): number {
+function brightCount(ctx: FlowContext, roi: Rect, level: number = LOTTERY_TH.brightLevel): number {
   return ctx.countPixels(roi, level, level, level);
 }
 

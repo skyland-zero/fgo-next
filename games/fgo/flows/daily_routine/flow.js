@@ -2262,6 +2262,64 @@ function readQpCost(ctx, allowZero) {
   }
   return null;
 }
+function extractLastNumber(text) {
+  const norm = normalizeDigitsText(text);
+  const ms = norm.match(/\d{1,3}(?:,\d{3})+|\d+/g);
+  if (!ms || ms.length === 0)
+    return null;
+  const v = parseInt(ms[ms.length - 1].replace(/,/g, ""), 10);
+  return Number.isFinite(v) ? v : null;
+}
+function readConfirmCost(ctx) {
+  const dialogArea = { x: 340, y: 300, w: 600, h: 190 };
+  try {
+    const lines = ctx.ocrLines(dialogArea);
+    if (lines.length > 0) {
+      ctx.log("info", "craft_essence: confirm_ocr " + lines.map((l) => `"${shortText(l.text, 30)}"@${l.x},${l.y},${l.w},${l.h}`).join(" | "));
+      let label = null;
+      const numeric = [];
+      for (const l of lines) {
+        const compact = normalizeDigitsText(l.text).replace(/\s+/g, "");
+        const cy = l.y + l.h / 2;
+        if (!label && /所需|所須/.test(compact) && !/持有|所持/.test(compact))
+          label = { line: l, cy };
+        const value = extractLastNumber(l.text);
+        if (value !== null)
+          numeric.push({ line: l, cy, value });
+      }
+      if (label) {
+        const isHold = (t) => /持有|所持/.test(t);
+        if (!isHold(label.line.text)) {
+          const sameLineVal = extractLastNumber(label.line.text);
+          if (sameLineVal !== null)
+            return { value: sameLineVal, raw: label.line.text, via: "label_line" };
+        }
+        const candidates = numeric.filter((n) => !isHold(n.line.text));
+        candidates.sort((a, b) => Math.abs(a.cy - label.cy) - Math.abs(b.cy - label.cy));
+        if (candidates.length > 0 && Math.abs(candidates[0].cy - label.cy) <= 32) {
+          return { value: candidates[0].value, raw: candidates[0].line.text, via: "nearest_number" };
+        }
+      }
+    }
+  } catch (_e) {}
+  try {
+    const raw = ctx.ocr(CRAFT_ESSENCE_ROI.confirmCost);
+    const value = parseNumberText(raw, true);
+    if (value !== null && value >= 0)
+      return { value, raw, via: "roi" };
+  } catch (_e) {}
+  return null;
+}
+function confirmDialogParts(ctx) {
+  const title = ctx.match(EXTRA_T.confirmTitle, CRAFT_ESSENCE_TH.confirmTitle, CRAFT_ESSENCE_ROI.confirmTitle);
+  if (!title)
+    return null;
+  const cancel = ctx.match(CRAFT_ESSENCE_TMPL.confirmCancel, CRAFT_ESSENCE_TH.confirmCancel, CRAFT_ESSENCE_ROI.confirmCancel);
+  const decide = matchAnyIn(ctx, CONFIRM_DECIDE_SPECS, CRAFT_ESSENCE_ROI.confirmDecide);
+  if (!cancel && !decide)
+    return null;
+  return { title, cancel, decide };
+}
 function ocrTextArea(ctx, roi) {
   try {
     const lines = ctx.ocrLines(roi);
@@ -2353,7 +2411,9 @@ function submitEnhancement(ctx, expectedCost, opts, allowUpgradedWarning = false
   ctx.sleep(800);
   const deadline = Date.now() + 45000;
   let confirmed = false;
+  let acceptedViaWarning = false;
   let lastOcrAt = 0;
+  let titleDiagLogged = 0;
   for (;; ) {
     check(ctx);
     if (!refreshOk3(ctx))
@@ -2381,28 +2441,36 @@ function submitEnhancement(ctx, expectedCost, opts, allowUpgradedWarning = false
         cancelUpgradedWarning(ctx);
         return { state: "blocked", reason: "upgraded_warning_confirm_failed" };
       }
+      acceptedViaWarning = true;
       continue;
     }
-    const title = ctx.match(EXTRA_T.confirmTitle, CRAFT_ESSENCE_TH.confirmTitle, CRAFT_ESSENCE_ROI.confirmTitle);
-    if (title) {
+    const confirm = confirmDialogParts(ctx);
+    if (confirm) {
       if (confirmed) {
         ctx.sleep(300);
         continue;
       }
-      const decide = matchAnyIn(ctx, CONFIRM_DECIDE_SPECS, CRAFT_ESSENCE_ROI.confirmDecide);
-      if (!decide) {
+      if (!confirm.decide) {
         cancelConfirmDialog(ctx);
         return { state: "blocked", reason: "confirm_decide_missing" };
       }
-      const confirmCost = parseNumberText(ctx.ocr(CRAFT_ESSENCE_ROI.confirmCost), true);
-      if (confirmCost === null || confirmCost !== expectedCost) {
+      const costRead = readConfirmCost(ctx);
+      if (costRead === null) {
+        if (Date.now() - titleDiagLogged > 3000) {
+          titleDiagLogged = Date.now();
+          ctx.log("warn", "craft_essence: 确认框费用OCR未读出，暂不点击，继续等待确认框/结果");
+        }
+        ctx.sleep(300);
+        continue;
+      }
+      if (costRead.value !== expectedCost) {
         cancelConfirmDialog(ctx);
         return {
           state: "blocked",
-          reason: `confirm_cost_mismatch: expected=${expectedCost} ocr=${confirmCost === null ? "null" : confirmCost}`
+          reason: `confirm_cost_mismatch: expected=${expectedCost} ocr=${costRead.value} via=${costRead.via} raw=${shortText(costRead.raw, 40)}`
         };
       }
-      ctx.tapHit(decide);
+      ctx.tapHit(confirm.decide);
       confirmed = true;
       ctx.sleep(900);
       continue;
@@ -2419,20 +2487,20 @@ function submitEnhancement(ctx, expectedCost, opts, allowUpgradedWarning = false
     }
     if (!isCraftSelectedPage(ctx)) {
       const c = ctx.match(CRAFT_ESSENCE_TMPL.closeBtn, CRAFT_ESSENCE_TH.closeBtn, X.centerPopup);
-      if (c && confirmed) {
+      if (c && (confirmed || acceptedViaWarning)) {
         ctx.tapHit(c);
         ctx.sleep(700);
         continue;
       }
     }
     if (isCraftSelectedPage(ctx)) {
-      if (!confirmed) {
+      if (!confirmed && !acceptedViaWarning) {
         if (Date.now() + 3000 > deadline)
           throw new Error("提交强化后未出现确认框");
         ctx.sleep(300);
         continue;
       }
-      if (ctx.match(EXTRA_T.confirmTitle, CRAFT_ESSENCE_TH.confirmTitle, CRAFT_ESSENCE_ROI.confirmTitle))
+      if (confirmDialogParts(ctx))
         continue;
       return { state: "returned" };
     }
@@ -2480,7 +2548,7 @@ function ensureCurrentBaseLocked(ctx, expected) {
 }
 function rawHeaderFilter(ballStar) {
   const initMax = maxLevelFor(ballStar, 0);
-  return (lv) => lv !== null && lv.max === initMax;
+  return (lv) => lv !== null && lv.current === 1 && lv.max === initMax;
 }
 function isUsableRawObs(obs, ballStar) {
   return obs.equipId !== "" && obs.rarity === ballStar && obs.current === 1 && obs.maxLevel === maxLevelFor(ballStar, 0) && obs.limitBreak === 0 && obs.locked === false && obs.marked === false;
@@ -2540,10 +2608,6 @@ function buildNewBase(ctx, opts, state, ballStar) {
     if (!isUsableRawObs(c.obs, ballStar))
       return false;
     if ((c.obs.equipId || c.obs.name) !== chosen.key)
-      return false;
-    if (sameIdentity(c.obs, base))
-      return false;
-    if (c.obs.equipId === base.equipId)
       return false;
     picks.push(c);
     return picks.length >= 4;
@@ -2616,7 +2680,7 @@ function acquireTargetBase(ctx, opts, state, ballStar) {
     throw new Error("底卡列表未能切最密档");
   scrollCraftListTop(ctx);
   let found = null;
-  scanList(ctx, (lv) => lv !== null && lv.max === finalMax, (c) => {
+  scanList(ctx, (lv) => lv !== null && lv.max === finalMax && lv.current < targetLevel, (c) => {
     if (isIncompleteMlbBomb(obsAsCard(c.obs), ballStar, targetLevel) && c.obs.equipId !== "") {
       found = c;
       return true;
@@ -2750,7 +2814,7 @@ function tryTransferPackets(ctx, target, opts, state) {
       return false;
     if (!isExpPacketMaterial(obsAsCard(c.obs)))
       return false;
-    if (sameIdentity(c.obs, target))
+    if (sameCard(c.obs, target))
       return false;
     picks.push(c);
     return picks.length >= 20;

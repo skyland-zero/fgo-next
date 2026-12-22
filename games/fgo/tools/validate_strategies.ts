@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // 校验 games/fgo/strategies/dist 下的 TS 策略打包产物：manifest、类别 bundle、字段 schema、
 // key/id 唯一性、formation 从者/礼装 ID 白名单与计数一致性。
-// 用法: node games/fgo/tools/validate_strategies.mjs [distDir]
+// 用法: bun games/fgo/tools/validate_strategies.ts [distDir]
 import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";

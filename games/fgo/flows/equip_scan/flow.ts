@@ -136,8 +136,15 @@ const SIG_MATCH_L1 = 8;
 /// 按 24 个分量的 L1 距离与「组质心」比较，<=8 归为同一组。阈值 10 会把外观相近的
 /// 不同纪念礼装（如简中 7/8 周年）合并成一组，导致清单少算种类；拆分后的同 ID 行
 /// 由报告脚本按图鉴 ID 合并。
+interface SignatureGroup {
+  rarity: number;
+  id: string;
+  centroid: number[];
+  count: number;
+}
+
 class SignatureBank {
-  private groups: Array<{ rarity: number; id: string; centroid: number[]; count: number }> = [];
+  private groups: SignatureGroup[] = [];
 
   private static vec(sig: string): number[] | null {
     if (sig.length !== 24) return null;
@@ -153,7 +160,7 @@ class SignatureBank {
   match(rarity: number, sig: string): string {
     const v = SignatureBank.vec(sig);
     if (!v) return "unk_" + rarity + "_bad";
-    let best: { g: (typeof this.groups)[number]; d: number } | null = null;
+    let best: { g: SignatureGroup; d: number } | null = null;
     for (const g of this.groups) {
       if (g.rarity !== rarity) continue;
       let d = 0;
