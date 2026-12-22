@@ -10,7 +10,6 @@ games/fgo/assets/cards-src/
 games/fgo/assets/portraits-src/
 games/fgo/assets/cards-missing.txt
 games/fgo/assets/atlas_cn_manifest.tsv
-games/fgo/templates/equip_card_cn/
 servant_inventory.json
 games/fgo/features/*.bin
 servant_inventory_equips.json

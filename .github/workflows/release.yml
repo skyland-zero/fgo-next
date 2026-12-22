@@ -223,21 +223,6 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-fgo-packs-v1-
 
-      - name: Cache CE card packs
-        if: steps.meta.outputs.skip_ce != 'true' && steps.meta.outputs.refresh_ce != 'true'
-        uses: actions/cache@v4
-        with:
-          path: |
-            games\fgo\templates\equip_card_cn
-            games\fgo\features\.equip_cards_cache.tsv
-            games\fgo\features\equip_cards_5.bin
-            games\fgo\features\equip_cards_4.bin
-            games\fgo\features\equip_cards_3.bin
-            games\fgo\features\equip_cards_manifest.json
-          key: ${{ runner.os }}-fgo-ce-cards-v1-${{ hashFiles('games/fgo/tools/fetch_equip_cards.mjs') }}
-          restore-keys: |
-            ${{ runner.os }}-fgo-ce-cards-v1-
-
       - name: Build feature and asset packer tools
         run: |
           zig build -Doptimize=ReleaseFast build-features build-asset-packs
@@ -250,15 +235,15 @@ jobs:
           & .\zig-out\bin\automation-build-asset-packs.exe
           if ($LASTEXITCODE -ne 0) { throw 'automation-build-asset-packs failed' }
 
-      - name: Fetch and pack CE card expansion packs (5/4/3 star)
+      - name: Pack CE card expansion packs (5/4/3 star)
         if: steps.meta.outputs.skip_ce != 'true'
         env:
           REFRESH_CE: ${{ steps.meta.outputs.refresh_ce }}
         run: |
-          $fetchArgs = @('games/fgo/tools/fetch_equip_cards.mjs', '--jobs', '8')
-          if ($env:REFRESH_CE -eq 'true') { $fetchArgs += '--force' }
-          & bun @fetchArgs
-          if ($LASTEXITCODE -ne 0) { throw 'fetch_equip_cards failed' }
+          if ($env:REFRESH_CE -eq 'true') {
+            & bun games/fgo/tools/fetch_equip_cards.mjs --jobs 8 --force
+            if ($LASTEXITCODE -ne 0) { throw 'fetch_equip_cards failed' }
+          }
           $packArgs = @('--equip-cards-only')
           if ($env:REFRESH_CE -eq 'true') { $packArgs += '--full' }
           & .\zig-out\bin\automation-build-asset-packs.exe @packArgs

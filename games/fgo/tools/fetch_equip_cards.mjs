@@ -1,6 +1,7 @@
 // 从 Atlas Academy CN（nice_equip.json）抓取 5★ / 4★ / 3★ 概念礼装完整卡面，
-// 直接转码为 WebP 360x509 (q65, compression_level 6) 落盘到 games/fgo/templates/equip_card_cn/<rarity>/<id>.webp，
+// 直接转码为 WebP 360x509 (q65, compression_level 6) 落盘到 games/fgo/templates/equip_card_cn/<rarity>/<id>.webp（已入库跟踪），
 // 并为每个星级生成 __meta__.json（供打包进 equip_cards_<rarity>.bin 后在「卡面欣赏」离线显示中文名/图鉴号/分类）。
+// 仅在国服新增礼装或手动刷新时运行；日常构建与 CI 发布直接从仓库内的 equip_card_cn/ 离线打包。
 // 1★ 与 2★ 礼装按需求跳过；支持断点续传（已存在的 .webp 自动跳过）。
 //
 // 用法：
