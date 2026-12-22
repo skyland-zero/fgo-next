@@ -383,3 +383,56 @@ AGPL-3.0）`assets/resource/cn/image/`，已登记：
 |---|---|---|
 | `mission/claim_result_title.png` | `(552,84,176,48)` `bright-rim`（opaque 3469/8448） | 正：`0.0000`（`last.jpg`）/ `0.0050`（带气泡实拍）；负：`0.1477`（终端）/ `0.1585`（导航）/ `0.1822`（公告）/ `0.1952`（周常页）；「领取结果」顶栏标题，thr 0.05 |
 | `mission/claim_result_close_r.png` | `(640,538,130,52)` `none` | 正：`0.0000`（`last.jpg`）/ `0.0015`（带气泡实拍）；负：`0.0914`（公告）/ `0.1658`（导航）/ `0.1683`（周常页）/ `0.2119`（终端）；仅在 `claim_result_title` 命中且完整「关闭」未命中时使用右半「闭」按钮，thr 0.03 |
+
+### `craft_essence/` 搓丸子 / 概念礼装强化模板（2026-12-22 追加）
+
+`flow:craft_essence`（`fast` / `qp_efficient`）与 `daily_routine` 步骤 3 礼装栏位守卫使用；`craft_essence/` 模板与两处参考项目语义（MaaFgo `expball_*`、fgo-davinci-workshop `craft-essence-enhancement`）对应，但下表逐文件登记实际来源。
+
+**取自 MaaFgo（AGPL-3.0，`assets/resource/`）的模板（原字节复制或加 alpha mask 派生）：**
+
+| 文件 | 来源文件 | 用途 |
+|---|---|---|
+| `craft_essence/auto_config_off.png`、`auto_config_on.png` | `cn/image/强化从者/自动配置关闭.png` / `自动配置打开.png` | 推荐选择弹窗「自动配置」开关状态（ON/OFF），`avgColor` 亮度复核 |
+| `craft_essence/card_empty_a.png`、`card_empty_b.png` | `cn/image/搓丸子/卡片空位.png`、`base/image/搓丸子/卡片空位另一种.png` | 卡片网格空位判定 |
+| `craft_essence/card_marked.png` | `base/image/搓丸子/卡片已标记.png` | 详情页已标记角标（素材白名单排除） |
+| `craft_essence/ce_up_bar.png` | `cn/image/搓丸子/礼装强化菜单入口.png` | 合成页「概念礼装强化」入口 |
+| `craft_essence/decide_alt.png`、`decide_btn.png` | `cn/image/决定.png`、`cn/image/battle/编队决定.png` | 素材页/确认框「决定」备用模板 |
+| `craft_essence/detail_close.png` | `cn/image/友情召唤/详情关闭按钮.png` | 卡片详情页关闭 |
+| `craft_essence/high_star_confirm.png` | `cn/image/搓丸子/高星素材确认决定.png` | 高星素材警告（默认拒绝确认） |
+| `craft_essence/lock_off.png`、`lock_on.png` | `cn/image/友情召唤/详情未锁定.png` / `详情已锁定.png` | 详情页锁图标（未锁→锁 保护核验） |
+| `craft_essence/list_mark.png` | `cn/image/搓丸子/统一锁定列表标志.png` | 概念礼装选择/素材列表页标识 |
+| `craft_essence/list_no_scrollbar.png`、`list_row3_empty.png`、`list_row4_empty.png`、`scroll_bottom.png` | `base/image/搓丸子/国服素材列表无滚动栏.png`、`国服素材列表第三/四行空位.png`、`列表滚动到底标志.png` | 无滚动条短列表不翻页、3/4 行空位与列表触底 |
+| `craft_essence/mark_mode_off.png`、`mark_mode_on.png` | `cn/image/搓丸子/统一标记模式关闭.png` / `开启.png` | 列表统一标记模式开关 |
+| `craft_essence/no_material.png` | `cn/image/强化从者/无素材提示.png` | 素材耗尽提示 |
+| `craft_essence/recommend_btn.png` | `base/image/搓丸子/推荐选择国服.png` | 已选强化页「推荐选择」开启态 |
+| `craft_essence/selected_frame.png` | `base/image/搓丸子/素材选中绿框.png`（117×127 加透明字芯/边框 mask 派生，opaque 1428） | 素材已选中绿框（点击前/计数复核） |
+| `craft_essence/sort_count_off.png`、`sort_count_on.png`、`sort_level_off.png`、`sort_level_on.png` | `cn/image/搓丸子/持有数排序未选中/已选中.png`、`等级排序未选中/已选中.png` | 排序切换 |
+| `craft_essence/star1_selected.png`–`star4_selected.png` | `cn/image/搓丸子/1星已选中.png`–`4星已选中.png` | 筛选面板星级选中态 |
+| `craft_essence/type_selected.png`、`type_unselected.png` | `cn/image/搓丸子/概念礼装类型已选.png` / `未选.png` | 筛选面板礼装类型 |
+
+**取自 fgo-davinci-workshop（MIT，`src-tauri/resources/servers/cn/templates/enhancement_ce/`）的模板：**
+
+| 文件 | 来源文件 | 用途 |
+|---|---|---|
+| `craft_essence/confirm_title_compact.png` | `dialog_enhancement_ce_confirm_compact.png` | 强化确认框标题备用 |
+| `craft_essence/filter_title.png` | `dialog_enhancement_ce_filter.png` | 筛选面板标题 |
+| `craft_essence/recommend_empty_alt.png` | `dialog_enhancement_ce_recommend_empty.png` | 推荐无匹配提示备用 |
+| `craft_essence/recommend_title_alt.png` | `dialog_enhancement_ce_recommend_material.png` | 推荐素材选择标题备用 |
+
+**本项目 MuMu 国服实机自采/校准模板（不来自第三方；文字模板均为 alpha 字芯 mask，阈值 SQDIFF_NORMED 越低越像）：**
+
+| 文件 | 来源 / 尺寸 | 正/负样本对拍（分数）与阈值 |
+|---|---|---|
+| `craft_essence/page_title.png` | 国服实机帧，页标题「概念礼装强化&进化」（500×56） | thr 0.02 |
+| `craft_essence/material_title.png` | 国服实机帧，素材选择页标题「请选择作为强化素材的概念礼装」（420×30） | thr 0.006 |
+| `craft_essence/clear_btn.png` | 国服实机帧，激活态「清除」亮字 mask（46×26） | 正 0.000 / live 0.001；负 ≥0.12；thr 0.05 |
+| `craft_essence/upgrade_btn.png` | 国服实机帧，已选强化页激活态「强化」深蓝字芯 mask（88×42） | 正 0.000；live 0.006~0.094（按钮动效）；负：素材页 0.365、禁用/弹窗态 0.24~0.41；thr 0.15 |
+| `craft_essence/confirm_title.png` | 国服实机帧，确认框「概念礼装强化」白字字芯 mask（175×38） | 正 0.000；负：已选页 0.211、素材页；主界面终端亮底偶发 0.023 → 须与取消/决定按钮组合判定（`confirmDialogParts`），不单模板成立；thr 0.05 |
+| `craft_essence/confirm_cancel.png` | 国服实机帧，确认框「取消」深字 mask（90×38） | 正 0.000；负：已选页 0.673、主界面 0.790；thr 0.05 |
+| `craft_essence/tap_hint.png` | 国服实机帧，强化结果页「请点击游戏界面」（330×55） | 正 0.000；负 >1.1；thr 0.05 |
+| `craft_essence/recommend_title.png`、`recommend_close.png`、`recommend_empty.png` | 国服实机帧，推荐选择弹窗标题/关闭/无匹配提示（190×40、120×44、430×44） | 正 0.000；`recommend_empty` 收紧到 0.003 修复在已选页误命中 0.10；`recommend_title` 0.004 / `recommend_close` 0.06 |
+| `craft_essence/upgraded_warning.png` | 国服实机帧 `warn_live2.png`（攻击力素材灵基确认弹窗红色标题「强化用素材的灵基确认」）裁剪 `(462,28,370,44)` 字芯 mask | 正：锁定态 0.000034 / 解锁态 0.000014；负：已选强化页 1.193、确认框 1.184；thr 0.05 |
+| `craft_essence/warn_slider_locked.png`、`warn_slider_unlocked.png` | 同上，滑块右端锁/解锁图标（56×58，`warn_live2.png` 裁剪 `(340,494)`、`warn_unlocked.png` 裁剪 `(888,496)`） | 各自正 0.000；对侧 0.080 / 0.084；thr 0.03（拖滑块后必须命中 unlocked 才允许点「决定」） |
+| `craft_essence/warn_decide.png`、`warn_cancel.png` | 同上，`warn_unlocked.png` 裁剪 `(750,596,105,46)` / `(388,602,100,44)` 深字字芯 mask | 正 0.000；负：锁定态「决定」变灰 0.532（不可点）、确认框 0.834；取消按钮确认框 0.277；thr 0.05 |
+
+`equiplist_lowstar.tsv`（20 条 1★/2★ 概念礼装目录，`id/name/rarity`）由 `_shared/craft_essence.ts` 的 `LOW_STAR_EQUIPS` 同步，数据来源 **MaaFgo** `agent/custom/expball_catalog.json`（AGPL-3.0）；动态内容（名称/等级/剩余经验/QP/费用/计数器）只走 OCR。

@@ -81,7 +81,7 @@ const flow: FlowModule = {
 
     const enableLogin = asBool(ctx.options.enable_login, true);
     const enableSummon = asBool(ctx.options.enable_summon, true);
-    const enableCraftEssence = asBool(ctx.options.enable_craft_essence, false);
+    const enableCraftEssence = asBool(ctx.options.enable_craft_essence, true);
     const craftTriggerFreeSlots = Math.max(0, asInt(ctx.options.craft_trigger_free_slots, 15));
     const craftTargetFreeSlots = Math.max(0, asInt(ctx.options.craft_target_free_slots, 40));
     const craftMaxBatches = Math.max(1, asInt(ctx.options.craft_max_batches, 3));

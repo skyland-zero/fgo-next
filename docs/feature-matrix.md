@@ -1,6 +1,6 @@
 # 功能矩阵：MaaFgo / BBChannel / 本项目对照
 
-> 状态：**2026-12-21 更新**。当前工作树共 26 个 TS 流程（`games/fgo/flows/<id>`，含新骨架 `craft_essence` / `ordeal_call` / `event_quest` / `prism_shop` / `free_clear` / `bond_cycle`，以及 `servant_enhance` 的种火补给闭环、`farm` 的战后掉落统计/计数停）；native 注册表（`games/fgo/native/task_defs.zig`）仅保留 5 条：`preview`、`close-game`、`screenshot`、`farm`、`interlude`。引擎级定时排程（`framework/engine/scheduler.zig` + REST/MCP/UI）已落地，仅在 `automation-server` 启工作线程。UI 任务目录已全量接入 5 native + 26 flow：`/api/tasks` 合并输出、`ui/src/taskCatalog.generated.ts` 由 flow.json 生成，314 个 flow 选项均带 help/分组/枚举中文标题，流程说明/阶段/风险提示与排程任务下拉已在 UI 展示。当前测试结论与 TODO 汇总见 [todo.md](todo.md)；2026-12-20 维护后 MCP 实机验证明细（含修复项与剩余失败）见 todo.md 第 3 节首条。
+> 状态：**2026-12-22 更新**。当前工作树共 27 个 TS 流程（`games/fgo/flows/<id>`，含 `craft_essence` 等，以及新骨架 `ordeal_call` / `event_quest` / `prism_shop` / `free_clear` / `bond_cycle`、`servant_enhance` 的种火补给闭环、`farm` 的战后掉落统计/计数停）；native 注册表（`games/fgo/native/task_defs.zig`）仅保留 5 条：`preview`、`close-game`、`screenshot`、`farm`、`interlude`。引擎级定时排程（`framework/engine/scheduler.zig` + REST/MCP/UI）已落地，仅在 `automation-server` 启工作线程。UI 任务目录已全量接入 5 native + 27 flow：`/api/tasks` 合并输出、`ui/src/taskCatalog.generated.ts` 由 flow.json 生成，332 个 flow 选项均带 help/分组/枚举中文标题，流程说明/阶段/风险提示与排程任务下拉已在 UI 展示。当前测试结论与 TODO 汇总见 [todo.md](todo.md)；2026-12-22 搓丸子/日常守卫实机验证明细见 todo.md 第 1/2 节。
 >
 > 来源：MaaFgo `assets/tasks/*.json`（35 个任务文件）、BBChannel 公开功能说明。
 >
@@ -42,7 +42,7 @@ MaaFgo 按用途分四组：基础流程 / 战斗相关 / 日常行为 / 其他�
 | 技能升级 | 日常 | `flow:servant_skill(kind=skill)` | flows/servant_skill | 🧪 旧版摩根 16 次跑通；2026-12-20 TS `check_only=true` 实机选中久远寺有珠并读出 1/1/1（run 41）；升级闭环待复验 |
 | 被动升级 | 日常 | `flow:servant_skill(kind=append)` | flows/servant_skill | 🛠 已迁 TS（5 槽 + 解放分支 + `fgo.servant-verify` `mode=skill`）；2026-12-20 `check_only=true` 已导航到追加技能页但标题模板 `enhance/append_interface` 得分 0.148 > 0.02 未识别（run 43/44），待重标模板 |
 | 强化从者 | 日常 | `flow:servant_enhance` | flows/servant_enhance + _shared/{archive_embers,giftbox,ember_farm,ember_refill_plan}.ts | 🛠 2026-12-20 `stop_after=enter` 实机自动进入从者强化页成功（run 39，无消耗）；全闭环与种火本/友情池补给待模板校准 |
-| 搓丸子 | 日常 | `flow:craft_essence`（TS 骨架） | flows/craft_essence + _shared/craft_essence.ts | ⚪ 骨架：纯规划器 fast/qp_efficient 与安全约束已实现；`craft_essence/` 模板与页面适配待实机采集。**旧矩阵误标为 `flow:lottery`，lottery 实际只做活动奖池抽奖** |
+| 搓丸子 | 日常 | `flow:craft_essence` | flows/craft_essence + _shared/{craft_essence,craft_essence_runner,equip_capacity}.ts | ✅ 2026-12-22 实机（MCP）：`fast`（1★/2★ 推荐自动填充直喂锁定满破丸子，QP 3,552，剩余经验 111,400→85,400）与 `qp_efficient`（1★ 同名突破至上限 20 经验包→推荐 2★/1★ 自动强化→同名锁定丸子转移，含已强化素材灵基确认滑块/确认框费用校验/剩余经验复核/多批与批数上限；3 批共 2,364 QP：转移 1,776 + 突破 60 + 自动强化 528，及单批 888 QP 转移验证）均跑通；日常 `daily_routine` 步骤 3 守卫（容量探针/触发/未触发/满包兜底）已接入。**旧矩阵误标为 `flow:lottery`，lottery 实际只做活动奖池抽奖** |
 | 整理礼物盒 | 日常 | `flow:mail` + `flow:lottery(mode=infinity_pool)` | flows/mail + flows/lottery | 🛠 已迁 TS，待真机阈值/落点校准 |
 | 种树 | 日常 | `flow:bronze_tree` | flows/bronze_tree + _shared/bronze_tree.ts | 🛠 剩余自然 AP 兑换青铜果实；`tree/` 8 张模板待维护后校准 |
 | 茶壶开关 / 满羁绊停（扩展） | 战斗选项 | `flow:farm` 选项 `teapot` / `bond_stop` | _shared/{teapot,bond_stop}.ts + quest_prep/settle 钩子 | ⚪ 骨架：默认 skip/off 完全不影响现有行为；启用时缺 `teapot/`、`bond_stop/` 模板 fail-closed；slots 模式待编队槽位映射实机校准 |
@@ -64,7 +64,7 @@ MaaFgo 按用途分四组：基础流程 / 战斗相关 / 日常行为 / 其他�
 | 令咒技能编入序列 | `plan.zig` TurnPlan.master_skills 语义扩展 | 待细化 |
 | 吃苹果续刷 | farm 选项 `apples`/`apple_kind` | 已接入 |
 | 满羁绊停 / 掉落计数停 | 满羁绊停：`_shared/bond_stop.ts` + `settle.ts` beforeAdvance 钩子；掉落计数停：`_shared/{drop_tracker,settlement_report}.ts` + `flow:farm` 选项 `record_stats`/`drop_stop_rules` | 满羁绊停骨架已接入 `flow:farm`（`bond_stop=all`，默认 off，模板待采集；`slots` 号位映射待实机校准）；掉落统计/计数停（掉落页 OCR 一次、`settlement_stats.json`、规则按本次任务累计达标保留现场）已接入 farm，需采集 `drop_tracker/` 模板并校准 ROI |
-| 搓丸子联动（卖纹章/自动喂从者/每 10 循环调度） | `flow:craft_essence`（TS 骨架） | 破坏性消耗默认 `dry_run=true`、显式关闭才执行；跨任务联动（卖纹章/每 10 循环）暂不做 |
+| 搓丸子联动（卖纹章/自动喂从者/每 10 循环调度） | `flow:craft_essence` + `daily_routine` 步骤 3 | 日常礼装栏位守卫已接入（空闲 ≤ `craft_trigger_free_slots`=15 触发，目标 `craft_target_free_slots`=40，`craft_max_batches`=3，`craft_max_qp`=100000；`enable_craft_essence` 默认开启）；`eat3`/`eat4` 默认关闭且日常恒 false；`dry_run` 默认 `true`；跨任务联动（卖纹章/每 10 循环）暂不做 |
 | 抽友情池 / 无限池 / 邮箱整理 | `flow:daily_summon` / `flow:lottery(mode=infinity_pool)` / `flow:mail` | 盒满识别停机共用礼物盒逻辑；友情池补给入口在 `servant_enhance` 的 `refill_*=fp`（需 `confirm_paid_fp=true`，骨架待校准） |
 | 梦火续杯 / 羁绊轮换（扩展） | `flow:bond_cycle` | 复用 `bond_stop` 的 `onTargetMax` 每场仅回调一次；显式从者白名单/轮换候选、梦火库存与保留、每从者上限、羁绊礼装未领停止；账本 `bond_cycle_ledger.json`；`bond_cycle/` 模板与页面适配待实机校准 |
 | 引擎级定时排程（扩展） | `framework/engine/scheduler.zig` + REST `/api/scheduler*` + MCP `scheduler_*` + 设置页 `SchedulerSettings` | `<安装目录>\scheduler.json`；interval/daily(HH:MM) 触发，仅任务空闲且设备就绪时启动，同一时刻只跑一个任务；仅 `automation-server` 启 1MB 栈工作线程（MCP 调试实例不抢设备） |
@@ -88,13 +88,13 @@ TS 流程（`games/fgo/flows/<id>/`，27 个）：如下表。
 | `flow:free_clear` | 战斗 | ⚪ 骨架 | 0 AP 自由本多章连清：离线 22 章/261 关 + 首通台账 + 0 AP 硬门控/连续非 0 熔断 + quest_prep/settle 循环；`free_clear/` 模板与适配待校准，`dry_run=true` 可离线校验 |
 | `flow:bond_cycle` | 战斗 | ⚪ 骨架 | 梦火续杯/羁绊轮换：复用 `bond_stop` 观察 + 显式白名单/库存保留/每从者梦火上限/轮换候选 + `bond_cycle_ledger.json`；`bond_cycle/` 模板与页面适配待实机校准 |
 | `flow:ordeal_call` | 战斗 | ⚪ 骨架 | 白纸化地球：Atlas 导航 + `_shared/storm_pod.ts` 预算 + 战斗循环骨架；`ORDEAL_SPOT_OVERRIDES` 为空、`ordeal_call/` / `storm_pod/` 模板待实机采集 |
-| `flow:login` / `flow:daily_routine` | 基础/日常 | 🧪 已跑通待复验 | 登录 + 日常开关调度（登录、免费召唤、冠位、周常、任务领取、补 AP、种树） |
+| `flow:login` / `flow:daily_routine` | 基础/日常 | 🧪 已跑通待复验 | 登录 + 日常开关调度（登录、免费召唤含满包结构化返回与搓丸子应急重试、搓丸子礼装栏位守卫、冠位、周常、任务领取、补 AP、种树） |
 | `flow:daily_summon` | 日常 | 🧪/🛠 | 免费友情/每日单抽/常驻1抽已迁 TS；`paid_story` 显式门控、`talisman` 待校准 |
 | `flow:mission_claim` / `flow:weekly_missions` | 日常 | 🛠 | 2026-12-20 `mission_claim read_only` 修复每日页签竞态后读出每日 2 + 每周 8（run 14）；`weekly_missions dry_run` 通过（run 9）；领取/实刷待复验 |
 | `flow:bronze_tree` | 日常 | 🛠 | 种树（AP→青铜果实）；`tree/` 模板待校准 |
 | `flow:servant_enhance` / `flow:servant_skill` | 日常 | 🧪/🛠 | 2026-12-20 强化 `stop_after=enter` 与技能 `check_only`（skill）实机通过（run 39/41）；追加技能界面标题模板待重标（run 43/44）；完整强化/升级闭环待跑 |
 | `flow:mail` / `flow:lottery` | 日常 | 🛠 | 礼物盒整理；活动奖池单箱/无限池连抽（**仅活动池，不含搓丸子**） |
-| `flow:craft_essence` | 日常 | ⚪ 骨架 | 搓丸子/概念礼装强化：纯规划器 fast/qp_efficient 与安全约束已实现；`craft_essence/` 模板与页面适配待实机采集；默认 `dry_run=true` |
+| `flow:craft_essence` | 日常 | ✅ 已实机验证 | 搓丸子/概念礼装强化：fast + qp_efficient 完整实现（模板预检/导航/筛选/长按详情核验/推荐自动填充/费用 OCR/已强化素材灵基确认滑块/锁定保护/经验包制作与转移/批数与 QP 预算/安全回主界面）；默认 `dry_run=true`，`eat3`/`eat4` 默认关闭，绝不解锁或消耗有偿资源；日常守卫已接入 |
 | `flow:bag_scan` / `flow:bag_tidy` | 基础 | 🧪/✅ | 2026-12-21 `bag_scan` 改为三排序列表直读等级/牵绊/宝具；`bag_tidy` 实机完成 NP 强化 + 灵基变还（从者 918→850 页签、369→196 副本，变还 68 份，保留 4★/5★ 95 副本完整）；最终审计校验和通过、dry_run 计划 BURN=0/FEED_NP=0；真礼装/保管室/道具段为既有遗留项 |
 | `flow:equip_scan` | 基础 | 🧪 | 2026-12-21 只读礼装全量盘点：所持真礼装 **928 份 / 275 种**（按图鉴 ID 合并，卡面签名 307 组；5★112 / 4★540 / 3★226 / 2★24 / 1★26），逐卡满破/锁定/装备中状态；未收录低星卡面经卡面签名分组 + 详情页只读 OCR 名称（184 次），报告 `equip_checklist_enriched.md`；经验值礼装已扫 51 份，页签 987 表明仍有 8 张（疑为一整行 4★ 经验卡漏扫）；保管室段未扫。不强化/不变还/不解锁 |
 | `flow:formation_import` / `flow:bond_fill` | 其他 | 🛠 | 游戏编队只读导入、空槽羁绊礼装补齐 |
@@ -105,6 +105,6 @@ TS 流程（`games/fgo/flows/<id>/`，27 个）：如下表。
 ## 4. 约定
 
 - `games/fgo/native/task_defs.zig` 为 native 任务注册表；TS 流程通过 `games/fgo/flows/<id>/flow.json` 注册，启动 id 为 `flow:<id>`。
-- 标记 ⚪ 骨架的新流程（`craft_essence` / `ordeal_call` / `event_quest` / `prism_shop` / `free_clear` / `bond_cycle`）只完成选项、纯逻辑/循环与 fail-closed 预检；模板采集和实机校准前不会执行有效点击。
+- 标记 ⚪ 骨架的新流程（`ordeal_call` / `event_quest` / `prism_shop` / `free_clear` / `bond_cycle`）只完成选项、纯逻辑/循环与 fail-closed 预检；模板采集和实机校准前不会执行有效点击。
 - 引擎级定时排程与具体游戏流程解耦：只负责按时间/间隔启动已注册任务；仅任务空闲且设备连接就绪时执行，设备未就绪或已有任务运行会保持排队/重试，不会抢占调试实例。
 - 移植与识别纪律见 `AGENTS.md`（静态 UI 一律带 alpha mask 模板、点击必须识别驱动、默认 ReleaseFast）。

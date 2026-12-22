@@ -410,7 +410,7 @@ export const GENERATED_FLOW_TASKS: MockTaskMeta[] = [
     "description": "概念礼装搓丸子：fast=1/2★ 未强化素材直接喂锁定满破丸子；qp_efficient=制作 1★ 经验包并集中转移给锁定丸子（省 QP）。静态 UI 用局部模板，OCR 只读名称/等级/计数/QP/剩余经验；默认 dry_run=true（显式关闭才执行强化），缺模板/身份或费用不明一律 fail-closed，绝不解锁或消耗有偿资源。",
     "group": "日常行为",
     "implemented": true,
-    "phase": "待校准",
+    "phase": "已实机",
     "options": [
       {
         "key": "mode",
@@ -563,8 +563,8 @@ export const GENERATED_FLOW_TASKS: MockTaskMeta[] = [
         "key": "enable_craft_essence",
         "label": "3. 搓丸子清理礼装栏位",
         "type": "bool",
-        "default": "false",
-        "help": "是否执行步骤 3：礼装栏位空闲 ≤ 触发阈值时，用 fast 模式搓丸子（只吃 1★/2★ 未强化礼装）清理到目标空闲；免费召唤遇满包时也会先清理再重试一次。",
+        "default": "true",
+        "help": "是否执行步骤 3：礼装栏位空闲 ≤ 触发阈值时，用 fast 模式搓丸子（只吃 1★/2★ 未强化礼装）清理到目标空闲；免费召唤遇满包时也会先清理再重试一次（默认开启）。",
         "section": "搓丸子 / 礼装栏位清理"
       },
       {

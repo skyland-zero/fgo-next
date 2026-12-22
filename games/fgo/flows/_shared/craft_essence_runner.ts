@@ -878,7 +878,6 @@ function scanList(
         if (!refreshOk(ctx)) throw new Error("列表扫描刷新失败");
         if (cellEmpty(ctx, row, col)) continue;
         const lv = headerLevelAt(ctx, row, col);
-        if (lv) ctx.log("info", `scanList p${page} r${row}c${col} lv=${lv.current}/${lv.max}`);
         // 表头 OCR 偶发漏读：lv=null 时也长按预览核验，避免漏扫同格导致重复/缺组。
         if (lv !== null && !headerFilter(lv)) continue;
         const obs = previewCell(ctx, row, col);
@@ -1273,27 +1272,48 @@ function readRemainExp(ctx: FlowContext): number | null {
 
 function readQpCost(ctx: FlowContext, allowZero: boolean): number | null {
   const rois: Rect[] = [R.qpCost, { x: 690, y: 625, w: 220, h: 50 }, { x: 650, y: 620, w: 300, h: 60 }];
-  for (const roi of rois) {
+  const diag: string[] = [];
+  for (let ri = 0; ri < rois.length; ri++) {
+    const roi = rois[ri];
     for (let t = 0; t < 2; t++) {
       try {
-        const v = parseNumberText(ctx.ocr(roi), true);
+        const raw = ctx.ocr(roi);
+        const v = parseNumberText(raw, true) ?? extractLastNumber(raw);
+        diag.push(`r${ri}:${JSON.stringify(shortText(raw, 24))}->${v === null ? "null" : v}`);
         if (v !== null && v >= 0 && (allowZero || v > 0)) return v;
       } catch (_e) {
-        // retry
+        diag.push(`r${ri}:ERR`);
       }
       ctx.sleep(120);
       refreshOk(ctx);
     }
   }
+  try {
+    const lines = ctx.ocrLines({ x: 560, y: 590, w: 720, h: 130 });
+    const txt = lines.map((l) => `"${shortText(l.text, 20)}"@${l.x},${l.y}`).join(" | ");
+    ctx.log("warn", `craft_essence: QP读数失败 diag=[${diag.join(";")}] lines=${txt}`);
+  } catch (_e) {
+    ctx.log("warn", `craft_essence: QP读数失败 diag=[${diag.join(";")}]`);
+  }
   return null;
 }
 
-/** 从 OCR 文本中提取最后一个数字（支持千分位逗号；无数字返回 null）。 */
+/**
+ * 从 OCR 文本中提取最后一个数字（支持千分位逗号，也兼容 OCR 把逗号误读为句点/空格或被标签污染，
+ * 如 "1,776" / "1.776" / "好1.776" / "1 776"；无数字返回 null）。
+ */
 function extractLastNumber(text: string): number | null {
-  const norm = normalizeDigitsText(text);
-  const ms = norm.match(/\d{1,3}(?:,\d{3})+|\d+/g);
-  if (!ms || ms.length === 0) return null;
-  const v = parseInt(ms[ms.length - 1].replace(/,/g, ""), 10);
+  const norm = normalizeDigitsText(text).replace(/\s+/g, "");
+  if (!norm) return null;
+  // 优先按千分位分组匹配（逗号或 OCR 误读的句点）
+  const grouped = norm.match(/\d{1,3}(?:[.,]\d{3})+/g);
+  if (grouped && grouped.length > 0) {
+    const v = parseInt(grouped[grouped.length - 1].replace(/[.,]/g, ""), 10);
+    if (Number.isFinite(v)) return v;
+  }
+  const runs = norm.match(/\d+/g);
+  if (!runs || runs.length === 0) return null;
+  const v = parseInt(runs[runs.length - 1], 10);
   return Number.isFinite(v) ? v : null;
 }
 
@@ -1314,7 +1334,7 @@ function readConfirmCost(ctx: FlowContext): ConfirmCostRead | null {
     const lines = ctx.ocrLines(dialogArea);
     if (lines.length > 0) {
       ctx.log(
-        "info",
+        "debug",
         "craft_essence: confirm_ocr " +
           lines.map((l) => `"${shortText(l.text, 30)}"@${l.x},${l.y},${l.w},${l.h}`).join(" | "),
       );
@@ -1346,7 +1366,7 @@ function readConfirmCost(ctx: FlowContext): ConfirmCostRead | null {
   }
   try {
     const raw = ctx.ocr(R.confirmCost);
-    const value = parseNumberText(raw, true);
+    const value = parseNumberText(raw, true) ?? extractLastNumber(raw);
     if (value !== null && value >= 0) return { value, raw, via: "roi" };
   } catch (_e) {
     // ignore
@@ -1951,7 +1971,13 @@ function tryTransferPackets(
     closeMaterialList(ctx);
     return { status: "empty" };
   }
-  ctx.log("info", `craft_essence: 素材列表找到 ${picks.length} 张可转移经验包`);
+  ctx.log(
+    "info",
+    "craft_essence: 素材列表找到 " +
+      picks.length +
+      " 张可转移经验包: " +
+      picks.map((p) => `${p.obs.name} Lv.${p.obs.current}/${p.obs.maxLevel} r${p.row}c${p.col}`).join(", "),
+  );
   selectMaterialCells(ctx, picks, 0);
   clickMaterialDecide(ctx, true);
   const cost = readQpCost(ctx, false);
@@ -2032,10 +2058,6 @@ function makeExpPacket(ctx: FlowContext, opts: CraftEssenceOptions, state: RunSt
   clearMaterialListSelection(ctx);
   let pick: ScannedCell | null = null;
   scanList(ctx, rawHeaderFilter(1), (c) => {
-    ctx.log(
-      "info",
-      `packetPick r${c.row}c${c.col} name=${c.obs.name} id=${c.obs.equipId} lv=${c.obs.current}/${c.obs.maxLevel} lb=${c.obs.limitBreak} lock=${c.obs.locked} mark=${c.obs.marked} usable=${isUsableRawObs(c.obs, 1)}`,
-    );
     if (!isUsableRawObs(c.obs, 1)) return false;
     if ((c.obs.equipId || c.obs.name) !== chosen!.key) return false;
     pick = c;

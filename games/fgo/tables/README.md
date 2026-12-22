@@ -25,6 +25,7 @@
 | `servantlist.tsv` | `games/fgo/tools/gen_servantlist.ps1` | MaaFgo `agent/custom/servant_list.json`（AGPL-3.0），构建从者库：图鉴号/名称/职阶/稀有度/头像模板清单；列 `id, collection_no, name, class, rarity, images`（images 为逗号分隔的模板 stem，无 `.png`），排除 2 个无正式图鉴号的内部变体 |
 | `class_cn.tsv` | 手工维护（见下「职阶中文名」节） | 英文 class → 国服 UI 中文职阶名；className 以 Atlas Academy CN 为准，中文名按国服筛选面板实拍登记。注意 `pretender`=身披角色者、`foreigner`=降临者 |
 | `equiplist.tsv` | `games/fgo/tools/gen_equiplist.ps1` | MaaFgo `agent/custom/equip_list.json`（AGPL-3.0），构建礼装库：列 `id, collection_no, name, rarity, images, filter_tag`；1176 条 |
+| `equiplist_lowstar.tsv` | 与 `games/fgo/flows/_shared/craft_essence.ts` 的 `LOW_STAR_EQUIPS` 同步 | MaaFgo `agent/custom/expball_catalog.json`（AGPL-3.0）的 20 条 1★/2★ 概念礼装目录（不属于 3★+ 的 `equiplist.tsv`），列 `id, name, rarity`；`flow:craft_essence` 用于核验详情页 OCR 名称与星级 |
 | （已迁移）`../strategies/` | `bun games/fgo/tools/build_strategies.ts` + `bun games/fgo/tools/validate_strategies.ts` | 关卡战斗策略已迁为 TS 源码 + `dist/manifest.json`/`dist/<category>.js`，原 `quest_strategies.json` 已删除；见 `../strategies/README.md` |
 | `battlemeta.tsv` | `games/fgo/tools/gen_battlemeta.ts` | MaaFgo `agent/battle_editor/data/catalog.json`（AGPL-3.0），结构化战斗元数据：从者 ATK / 宝具类型·颜色·倍率·标记 + 3 技能 tags/充能/CD/目标/选项/回合；477 条 |
 | `mysticcode.tsv` | `games/fgo/tools/gen_battlemeta.ts` | MaaFgo `agent/battle_editor/data/catalog.json`（AGPL-3.0）与 `agent/custom/mystic_code_data.json`（AGPL-3.0），御主礼装 28 套：名称/男女图标/order_change/回合 |

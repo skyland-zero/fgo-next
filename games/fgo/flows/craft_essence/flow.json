@@ -132,6 +132,6 @@
       "checkpoint_bytes": 8192
     }
   },
-  "phase": "待校准",
+  "phase": "已实机",
   "hint": "默认 dry_run=true，缺 craft_essence/ 模板 fail-closed；绝不触碰锁定保护、高星/已强化素材需白名单。"
 }

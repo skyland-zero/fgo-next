@@ -7,6 +7,7 @@
 
 `games/fgo/templates/` 与 `games/fgo/tables/` 中含有从 **MaaFgo**、**FGO-py**（均为 AGPL-3.0）
 以及 Kazemai 的理想鄉（AGPL-3.0，FGO-py 同款图像源）取得或派生的模板图片与数据表；
+其中 `games/fgo/templates/craft_essence/` 另含取自 **fgo-davinci-workshop**（MIT）的 4 张 CN 模板。
 其中部分图片经过裁切、缩放、alpha mask 或格式转换。为在公开分发时满足这些素材的
 copyleft 要求，整个仓库按 AGPL-3.0 提供，完整源码即本仓库本身。
 
@@ -37,8 +38,8 @@ Aniplex 等权利人），部分经 Atlas Academy 等公开资源站抓取。本
 | OpenCV（裁剪 shim DLL） | Apache-2.0 | `third_party/opencv-shim/prebuilt/`，随附 `LICENSE-OpenCV.txt` |
 | websocket.zig | MIT（Karl Seguin） | `third_party/websocket/`，LICENSE 见其目录 |
 | quickjs-ng 0.18.0 | MIT（Fabrice Bellard 等） | `third_party/quickjs/`，LICENSE 与 SOURCE.txt 见其目录 |
-| fgo-davinci-workshop | MIT | 个别静态文字/按钮模板（含 `grand/popup_enter.png`），以及 `games/fgo/strategies/general/grand_duel.ts` 冠位出卡策略设计参考（`docs/grand-battle-auto-strategy.md`）、`games/fgo/flows/_shared/special_nav.ts` LB7 九层映射（`lb7_preferred_layer`），来源见 `games/fgo/templates/README.md` |
-| MaaFgo / FGO-py / Kazemai | AGPL-3.0 | 模板与表数据，来源逐条登记于 `games/fgo/templates/README.md`；`games/fgo/flows/_shared/data/places_data.ts` 派生自 `places.tsv`（FGO-py `fgoReishift.py`） |
+| fgo-davinci-workshop | MIT | 个别静态文字/按钮模板（含 `grand/popup_enter.png`、`games/fgo/templates/craft_essence/` 下 `confirm_title_compact.png` / `filter_title.png` / `recommend_empty_alt.png` / `recommend_title_alt.png` 及 `support/`、`settle/`、`battle/` 等既有条目，见 `games/fgo/templates/README.md`），以及 `games/fgo/strategies/general/grand_duel.ts` 冠位出卡策略设计参考（`docs/grand-battle-auto-strategy.md`）、`games/fgo/flows/_shared/special_nav.ts` LB7 九层映射（`lb7_preferred_layer`）、`craft_essence` 的 fast/qp_efficient 语义参考（`docs/state-machines/craft-essence-enhancement-automation.md`），来源见 `games/fgo/templates/README.md` |
+| MaaFgo / FGO-py / Kazemai | AGPL-3.0 | 模板与表数据，来源逐条登记于 `games/fgo/templates/README.md`；`games/fgo/flows/_shared/data/places_data.ts` 派生自 `places.tsv`（FGO-py `fgoReishift.py`）；`games/fgo/templates/craft_essence/` 中 30 余张模板取自 MaaFgo `assets/resource/{cn,base}/image/{搓丸子,强化从者,友情召唤,battle}`（含 `selected_frame.png` 的 mask 派生），`games/fgo/tables/equiplist_lowstar.tsv` 与 `_shared/craft_essence.ts` 低星目录取自 `agent/custom/expball_catalog.json`，`fast`/`qp_efficient` 规划语义参考 `agent/custom/expball_{policy,action}.py` |
 | Chaldea Data / Atlas Academy CN API | 公开数据 / AGPL-3.0 兼容参考 | `games/fgo/tools/gen_mission_data.ts` 拉取 `data.chaldea.center/questPhases.*.json` 与 `api.atlasacademy.io`（`nice_master_mission.json` / `nice/CN/war/`），生成 `games/fgo/flows/_shared/data/mission_data.ts`；`games/fgo/tools/gen_world_nav.ts` 拉取 `api.atlasacademy.io/export/CN/nice_war.json`，离线生成 `games/fgo/tables/nav/world_nav.fnav`（FNAV v2，231 war / 5,209 spot / 15,353 quest）；条件语义参考 MaaFgo `tools/update_quest_data.py` 与 Chaldea `MissionSolver` |
 
 各 vendored 组件自带的 LICENSE/NOTICE 文件随源码一并保留，详见 `third_party/README.md`。
