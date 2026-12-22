@@ -66,7 +66,7 @@ jobs:
         shell: pwsh
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Resolve version and validate signing secret
         id: meta
@@ -173,7 +173,7 @@ jobs:
           }
 
       - name: Cache nsh toolchain
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~\AppData\Local\nsh
@@ -193,7 +193,7 @@ jobs:
           & (Join-Path $nshBin 'nsh.exe') --version
 
       - name: Cache Zig build
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             .zig-cache
@@ -203,7 +203,7 @@ jobs:
             ${{ runner.os }}-zig-0.17.1-rel-
 
       - name: Cache feature and base asset packs
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             games\fgo\features\.cache.tsv
@@ -301,7 +301,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'package_release.ps1 failed' }
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: NEO · FGO ${{ steps.meta.outputs.tag }}
