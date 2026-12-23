@@ -1,6 +1,6 @@
 //! 国服导航单文件二进制表读取器（FNAV v2，2026-12-19）。
 //!
-//! 数据源：`games/fgo/tables/nav/world_nav.fnav`（由 `games/fgo/tools/gen_world_nav.ts`
+//! 数据源：`games/fgo/tables/nav/world_nav.fnav`（由 `games/fgo/tools/gen_world_nav.zig`
 //! 从 Atlas Academy CN `export/CN/nice_war.json` 离线生成；~228 KB gzip，解压 ~608 KB）。
 //!
 //! 生命周期与性能：
@@ -20,7 +20,7 @@ const max_file_bytes: usize = 8 * 1024 * 1024;
 const max_raw_bytes: usize = 16 * 1024 * 1024;
 const max_reply_bytes: usize = 60 * 1024;
 
-// War flags（与 gen_world_nav.ts 保持一致）
+// War flags（与 gen_world_nav.zig 保持一致）
 pub const wf_unreleased_cn: u32 = 1 << 0;
 pub const wf_has_2d_map: u32 = 1 << 1;
 pub const wf_blank_earth: u32 = 1 << 2;

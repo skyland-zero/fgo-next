@@ -226,6 +226,46 @@ pub fn build(b: *std.Build) void {
     const build_asset_packs_step = b.step("build-asset-packs", "Build offline display-asset packer (automation-build-asset-packs)");
     build_asset_packs_step.dependOn(&build_asset_packs_install.step);
 
+    // FGO 开发/维护工具（Zig 实现，源文件在 games/fgo/tools/*.zig）。
+    // `zig build fgo-tools` 安装全部到 zig-out/bin；每个子步骤可直接传参运行：
+    //   zig build gen-world-nav -- --input nice_war.json --out ...
+    const fgo_tools_step = b.step("fgo-tools", "Build all FGO developer tools (automation-*.exe)");
+    const fgo_tool_defs = [_]struct {
+        name: []const u8,
+        src: []const u8,
+        step: []const u8,
+        desc: []const u8,
+    }{
+        .{ .name = "automation-download-cards", .src = "games/fgo/tools/download_cards.zig", .step = "download-cards", .desc = "Download JP servant card source PNGs (download_cards.zig)" },
+        .{ .name = "automation-download-faces", .src = "games/fgo/tools/download_faces.zig", .step = "download-faces", .desc = "Download servant portraits (download_faces.zig)" },
+        .{ .name = "automation-fetch-equip-cards", .src = "games/fgo/tools/fetch_equip_cards.zig", .step = "fetch-equip-cards", .desc = "Fetch and convert 5/4/3-star equip card WebP (fetch_equip_cards.zig; args: [--rarities ...] [--jobs N] [--q N] [--force] [--limit N])" },
+        .{ .name = "automation-gen-battlemeta", .src = "games/fgo/tools/gen_battlemeta.zig", .step = "gen-battlemeta", .desc = "Generate battlemeta.tsv / mysticcode.tsv from MaaFgo catalog (gen_battlemeta.zig)" },
+        .{ .name = "automation-gen-costumes", .src = "games/fgo/tools/gen_costumes.zig", .step = "gen-costumes", .desc = "Generate costumes.tsv from Atlas CN lore (gen_costumes.zig)" },
+        .{ .name = "automation-gen-servantstats", .src = "games/fgo/tools/gen_servantstats.zig", .step = "gen-servantstats", .desc = "Generate servantstats.tsv from Atlas JP growth data (gen_servantstats.zig)" },
+        .{ .name = "automation-gen-world-nav", .src = "games/fgo/tools/gen_world_nav.zig", .step = "gen-world-nav", .desc = "Generate world_nav.fnav from Atlas CN wars (gen_world_nav.zig; args: [--input nice_war.json] [--out world_nav.fnav])" },
+        .{ .name = "automation-equip-report", .src = "games/fgo/tools/equip_report.zig", .step = "equip-report", .desc = "Generate enriched equip checklist Markdown (equip_report.zig; args: [equip_audit.json] [out.md])" },
+        .{ .name = "automation-roster-report", .src = "games/fgo/tools/roster_report.zig", .step = "roster-report", .desc = "Generate servant-details.md from servant_details.json (roster_report.zig; args: [servant_details.json] [out.md])" },
+        .{ .name = "automation-interlude-watch", .src = "games/fgo/tools/interlude_watch.zig", .step = "interlude-watch", .desc = "Run interlude long-term watcher over automation-mcp stdio (interlude_watch.zig)" },
+        .{ .name = "automation-watch-supervisor", .src = "games/fgo/tools/watch_supervisor.zig", .step = "watch-supervisor", .desc = "Supervise/restart interlude-watch process (watch_supervisor.zig)" },
+    };
+    inline for (fgo_tool_defs) |def| {
+        const tool_exe = b.addExecutable(.{
+            .name = def.name,
+            .root_module = b.createModule(.{
+                .root_source_file = b.path(def.src),
+                .target = target,
+                .optimize = optimize,
+                .strip = strip,
+            }),
+        });
+        const tool_install = b.addInstallArtifact(tool_exe, .{});
+        fgo_tools_step.dependOn(&tool_install.step);
+        const tool_cmd = b.addRunArtifact(tool_exe);
+        const tool_step = b.step(def.step, def.desc);
+        tool_step.dependOn(&tool_cmd.step);
+        tool_cmd.addPassthruArgs();
+    }
+
     // 离线性能基准工具（合成帧驱动真实管线，见 dev/bench_perf.zig 头注释）。
     const perf_bench_exe = b.addExecutable(.{
         .name = "automation-perf-bench",

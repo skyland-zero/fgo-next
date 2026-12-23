@@ -27,9 +27,9 @@
 | `equiplist.tsv` | `games/fgo/tools/gen_equiplist.ps1` | MaaFgo `agent/custom/equip_list.json`（AGPL-3.0），构建礼装库：列 `id, collection_no, name, rarity, images, filter_tag`；1176 条 |
 | `equiplist_lowstar.tsv` | 与 `games/fgo/flows/_shared/craft_essence.ts` 的 `LOW_STAR_EQUIPS` 同步 | MaaFgo `agent/custom/expball_catalog.json`（AGPL-3.0）的 20 条 1★/2★ 概念礼装目录（不属于 3★+ 的 `equiplist.tsv`），列 `id, name, rarity`；`flow:craft_essence` 用于核验详情页 OCR 名称与星级 |
 | （已迁移）`../strategies/` | `bun games/fgo/tools/build_strategies.ts` + `bun games/fgo/tools/validate_strategies.ts` | 关卡战斗策略已迁为 TS 源码 + `dist/manifest.json`/`dist/<category>.js`，原 `quest_strategies.json` 已删除；见 `../strategies/README.md` |
-| `battlemeta.tsv` | `games/fgo/tools/gen_battlemeta.ts` | MaaFgo `agent/battle_editor/data/catalog.json`（AGPL-3.0），结构化战斗元数据：从者 ATK / 宝具类型·颜色·倍率·标记 + 3 技能 tags/充能/CD/目标/选项/回合；477 条 |
-| `mysticcode.tsv` | `games/fgo/tools/gen_battlemeta.ts` | MaaFgo `agent/battle_editor/data/catalog.json`（AGPL-3.0）与 `agent/custom/mystic_code_data.json`（AGPL-3.0），御主礼装 28 套：名称/男女图标/order_change/回合 |
-| `nav/world_nav.fnav` | `games/fgo/tools/gen_world_nav.ts` | Atlas Academy CN `export/CN/nice_war.json`；FNAV v2 单文件二进制表（头部 12B + gzip-9 全局字符串池 + 差分 zigzag varint，约 228 KB），覆盖 231 war / 326 map / 5,209 spot（含 `spotAdds` 别名与同图重名位）/ 15,353 quest（含 `releaseConditions` 前置）/ 1,134 road；由 `core/nav_world.zig` 懒加载并按 mtime/size 热更新，经只读 `fgo.nav-query` 供 TS 查询 |
+| `battlemeta.tsv` | `games/fgo/tools/gen_battlemeta.zig` | MaaFgo `agent/battle_editor/data/catalog.json`（AGPL-3.0），结构化战斗元数据：从者 ATK / 宝具类型·颜色·倍率·标记 + 3 技能 tags/充能/CD/目标/选项/回合；477 条 |
+| `mysticcode.tsv` | `games/fgo/tools/gen_battlemeta.zig` | MaaFgo `agent/battle_editor/data/catalog.json`（AGPL-3.0）与 `agent/custom/mystic_code_data.json`（AGPL-3.0），御主礼装 28 套：名称/男女图标/order_change/回合 |
+| `nav/world_nav.fnav` | `games/fgo/tools/gen_world_nav.zig` | Atlas Academy CN `export/CN/nice_war.json`；FNAV v2 单文件二进制表（头部 12B + gzip-9 全局字符串池 + 差分 zigzag varint，约 228 KB），覆盖 231 war / 326 map / 5,209 spot（含 `spotAdds` 别名与同图重名位）/ 15,353 quest（含 `releaseConditions` 前置）/ 1,134 road；由 `core/nav_world.zig` 懒加载并按 mtime/size 热更新，经只读 `fgo.nav-query` 供 TS 查询 |
 
 ## 职阶中文名（`class_cn.tsv`）
 

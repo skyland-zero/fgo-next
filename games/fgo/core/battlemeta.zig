@@ -1,6 +1,6 @@
 //! 结构化战斗元数据（M1 数据层）。
 //!
-//! 数据由 `games/fgo/tools/gen_battlemeta.ts` 从 MaaFgo catalog.json / mystic_code_data.json
+//! 数据由 `games/fgo/tools/gen_battlemeta.zig` 从 MaaFgo catalog.json / mystic_code_data.json
 //! （AGPL-3.0，只取数据不拷贝代码）生成，经 build.zig 匿名导入内嵌：
 //!   - games/fgo/tables/battlemeta.tsv：每行一个从者（id=collectionNo）
 //!   - games/fgo/tables/mysticcode.tsv：每行一个御主礼装（28 套）
@@ -11,7 +11,7 @@
 //!   - 行内的 `opt_kinds`、`name`、`male_icon`、`female_icon` 直接借用
 //!     内嵌 TSV 的常量内存（进程生命周期），不要单独释放。
 //!
-//! tags 位定义与生成脚本完全一致（见 games/fgo/tools/gen_battlemeta.ts 顶部注释）。
+//! tags 位定义与生成脚本完全一致（见 games/fgo/tools/gen_battlemeta.zig 顶部注释）。
 
 const std = @import("std");
 

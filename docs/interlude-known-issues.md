@@ -95,9 +95,9 @@ else if (saw_settle) { idle_ticks += 1; if (idle_ticks >= 22) break; }
 监控脚本未识别子进程死亡，继续对其发 RPC，全部超时，任务停机近 2 小时未恢复。
 
 **修复（监控层，已生效）**：
-1. `games/fgo/tools/interlude_watch.ts`：监听 automation-mcp 子进程 `exit`，非正常退出时记录 fatal 并
+1. `games/fgo/tools/interlude_watch.zig`：监听 automation-mcp 子进程 `exit`，非正常退出时记录 fatal 并
    `process.exit(2)`；正常收尾置 `shuttingDown` 标志避免误重启。
-2. 新增 `games/fgo/tools/watch_supervisor.ts` 守护进程：监控脚本以非 0 退出时，5 秒后自动重启；
+2. 新增 `games/fgo/tools/watch_supervisor.zig` 守护进程：监控脚本以非 0 退出时，5 秒后自动重启；
    正常退出（收到 STOP_INTERLUDE）则不重启。
 3. 当前由守护进程（PID 22860）常驻托管，已验证在 23:11 自动拉起任务并恢复正常刷本。
 
