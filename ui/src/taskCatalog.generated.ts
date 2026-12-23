@@ -3427,7 +3427,7 @@ export const GENERATED_FLOW_TASKS: MockTaskMeta[] = [
   {
     "id": "story_push",
     "name": "自动推主线 / 自由关（Lua）",
-    "description": "Lua 驱动的 0 AP 主线/主线物语与自由关推进流程：终章/Ordeal Call 地图「下一个」入口识别驱动、概要版跳过、剧情跳过、受限编队弹窗与战前准备/战斗/结算均复用 shared 公用模块；防续关/防苹果门控，默认严禁苹果与有偿石。",
+    "description": "Lua 驱动的 0 AP 主线/主线物语与自由关推进流程：终章/Ordeal Call 地图「下一个」入口识别驱动、概要版跳过、剧情跳过、受限编队弹窗与战前准备/战斗/结算均复用 shared 公用模块；默认不使用续关/苹果，显式配置后按令咒优先、灵脉石其次逐关限额续关，绝不使用圣晶石或苹果。",
     "group": "战斗相关",
     "implemented": true,
     "phase": "Lua",
@@ -3509,6 +3509,78 @@ export const GENERATED_FLOW_TASKS: MockTaskMeta[] = [
         "advanced": true
       },
       {
+        "key": "revive_command_spell",
+        "label": "失败时用令咒续关",
+        "type": "select",
+        "default": "1",
+        "choices": [
+          "0",
+          "1",
+          "2",
+          "3",
+          "4",
+          "5"
+        ],
+        "choice_titles": [
+          "不使用",
+          "单关卡最多 1 次",
+          "单关卡最多 2 次",
+          "单关卡最多 3 次",
+          "单关卡最多 4 次",
+          "单关卡最多 5 次"
+        ],
+        "help": "单关卡内最多使用令咒续关的次数。令咒优先；达到上限、令咒不足或入口不可用时再按配置尝试灵脉石。绝不使用圣晶石。",
+        "section": "续关设置"
+      },
+      {
+        "key": "revive_leyline_stone",
+        "label": "失败时用灵脉石续关",
+        "type": "select",
+        "default": "2",
+        "choices": [
+          "0",
+          "1",
+          "2",
+          "3",
+          "4",
+          "5"
+        ],
+        "choice_titles": [
+          "不使用",
+          "单关卡最多 1 次",
+          "单关卡最多 2 次",
+          "单关卡最多 3 次",
+          "单关卡最多 4 次",
+          "单关卡最多 5 次"
+        ],
+        "help": "单关卡内最多使用灵脉石续关的次数（令咒优先，令咒不可用或达到上限后使用）。要求灵脉石库存为正数；库存不足/无法确认时停机保留现场，绝不使用圣晶石。",
+        "section": "续关设置"
+      },
+      {
+        "key": "max_refresh",
+        "label": "助战列表刷新上限",
+        "type": "select",
+        "default": "5",
+        "choices": [
+          "0",
+          "1",
+          "2",
+          "3",
+          "4",
+          "5"
+        ],
+        "choice_titles": [
+          "不刷新",
+          "最多刷新 1 次",
+          "最多刷新 2 次",
+          "最多刷新 3 次",
+          "最多刷新 4 次",
+          "最多刷新 5 次"
+        ],
+        "help": "未找到合适助战（或提示无好友）时刷新助战列表的最多次数；默认 5 次，达到上限仍无合适助战则停机保留现场。",
+        "section": "编队设置"
+      },
+      {
         "key": "formation_mode",
         "label": "编队方式",
         "type": "select",
@@ -3555,7 +3627,7 @@ export const GENERATED_FLOW_TASKS: MockTaskMeta[] = [
         "section": "编队设置"
       }
     ],
-    "hint": "可从 0 AP 剧情/自由本列表页或终章/Ordeal Call 地图起步；复用 _shared 编队与战斗链路，默认严禁苹果与有偿石。"
+    "hint": "可从 0 AP 剧情/自由本列表页或终章/Ordeal Call 地图起步；复用 _shared 编队与战斗链路，默认严禁苹果、圣晶石与续关。"
   },
   {
     "id": "weekly_missions",

@@ -133,7 +133,7 @@ function M.run()
     eq(skills.target_column_for_active({ true, false, true }, 3), 1, "target_column_for_active")
 
     -- strategy bundle sanity（p1 已覆盖规则，这里确认 p2 依赖仍可用）
-    eq(strategy.count(), 176, "strategy count")
+    eq(strategy.count(), 187, "strategy count")
     eq(#strategy.validate(), 0, "strategy validate")
     local rule = strategy.match("冠位钻研战[魔术师]", "")
     check(rule ~= nil, "strategy match grand duel caster")
@@ -159,7 +159,7 @@ function M.run()
         eq(resp.matched, true, "strategy_match_publish matched")
         check(type(resp.name) == "string" and #resp.name > 0, "strategy_match_publish name")
         eq(resp.target_mode, "multi_class_sweep", "strategy_match_publish target_mode")
-        eq(resp.rule_count, 176, "strategy_match_publish rule_count")
+        eq(resp.rule_count, 187, "strategy_match_publish rule_count")
         check(type(resp.keys) == "table" and #resp.keys > 0, "strategy_match_publish keys")
     end
     local captured_none = nil

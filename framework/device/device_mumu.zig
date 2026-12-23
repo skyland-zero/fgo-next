@@ -803,6 +803,11 @@ pub const MuMuDevice = struct {
                 self.io.sleep(std.Io.Duration.fromMilliseconds(16), .awake) catch {};
             }
         }
+        if (ms == 0 and hold_ms == 0) {
+            // MuMu 立即 down→up 偶发 touch_up 卡死（实机 2026-12-23 选卡只选中第一张后整线程阻塞）；
+            // 对齐 MaaFramework click 的 50ms 按下保持，sleep 期间不持 mu 不挡抓帧。
+            self.io.sleep(std.Io.Duration.fromMilliseconds(50), .awake) catch {};
+        }
         if (hold_ms > 0) {
             self.io.sleep(std.Io.Duration.fromMilliseconds(hold_ms), .awake) catch {};
         }

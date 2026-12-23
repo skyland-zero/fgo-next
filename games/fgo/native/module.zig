@@ -622,6 +622,8 @@ fn runFormationCacheQuery(ctx: *fgo.context.Context, args_json: []const u8, out:
     var reuse = false;
     var formation_slot: ?u8 = null;
     var expected_mc: ?i32 = null;
+    var known_ids: ?[6]i32 = null;
+    var known_support_slot: ?i8 = null;
     if (args_json.len > 0) {
         const parsed = std.json.parseFromSlice(std.json.Value, arena.allocator(), args_json, .{}) catch return false;
         if (parsed.value == .object) {
@@ -635,6 +637,21 @@ fn runFormationCacheQuery(ctx: *fgo.context.Context, args_json: []const u8, out:
             if (obj.get("expected_mystic_code_id")) |v| if (v == .integer and v.integer >= 0 and v.integer <= 99999) {
                 expected_mc = @intCast(v.integer);
             };
+            if (obj.get("support_slot")) |v| if (v == .integer and v.integer >= 0 and v.integer <= 5) {
+                known_support_slot = @intCast(v.integer);
+            };
+            if (obj.get("servant_ids")) |v| if (v == .array and v.array.items.len == 6) {
+                var arr: [6]i32 = undefined;
+                var ok_ids = true;
+                for (v.array.items, 0..) |it, i| {
+                    if (it != .integer or it.integer < 0 or it.integer > 9999) {
+                        ok_ids = false;
+                        break;
+                    }
+                    arr[i] = @intCast(it.integer);
+                }
+                if (ok_ids) known_ids = arr;
+            };
         }
     }
     if (!reuse) {
@@ -643,6 +660,23 @@ fn runFormationCacheQuery(ctx: *fgo.context.Context, args_json: []const u8, out:
             return true;
         };
     }
+    // 防御：不在队伍确认页时（编队编辑页/过渡帧）拒绝覆盖编队缓存，避免误清御主礼装 ID
+    // 导致整场禁用御主技能；短暂轮询等待过渡完成。
+    if (!core.mystic_code.onConfirmPage(ctx)) {
+        var reached = false;
+        for (0..6) |_| {
+            _ = ctx.sleepMs(250);
+            _ = ctx.refresh() catch break;
+            if (core.mystic_code.onConfirmPage(ctx)) {
+                reached = true;
+                break;
+            }
+        }
+        if (!reached) {
+            out.appendSlice(ctx.deps.allocator, "{\"ok\":false,\"error\":\"not_formation_confirm\"}") catch return false;
+            return true;
+        }
+    }
     const tc_pre = core.team.cache(ctx);
     if (formation_slot) |s| tc_pre.formation_slot = s;
     if (expected_mc) |m| tc_pre.expected_mystic_code_id = m;
@@ -650,6 +684,27 @@ fn runFormationCacheQuery(ctx: *fgo.context.Context, args_json: []const u8, out:
     defer detect.deinit();
     core.support.cacheFormation(ctx, &detect);
     const tc = core.team.cache(ctx);
+    var corrected = false;
+    if (known_ids) |ids| {
+        for (ids, 0..) |id, i| {
+            if (id > 0) {
+                tc.servant_ids[i] = id;
+                corrected = true;
+            }
+        }
+    }
+    if (known_support_slot) |ss| {
+        tc.support_slot = ss;
+        corrected = true;
+    }
+    if (corrected) {
+        core.team.updateProfile(ctx, tc.*);
+        ctx.logf("debug", "编队缓存已按已知阵容校准 ID=[{d},{d},{d},{d},{d},{d}] sup={d}", .{
+            tc.servant_ids[0], tc.servant_ids[1], tc.servant_ids[2],
+            tc.servant_ids[3], tc.servant_ids[4], tc.servant_ids[5],
+            tc.support_slot,
+        });
+    }
     return appendFmtJson(
         ctx,
         out,

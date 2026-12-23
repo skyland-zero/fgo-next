@@ -950,6 +950,13 @@ function M.install_turn_methods(Turn)
         return highest_alive(hp, 6) or 1
     end
 
+    function Turn:findShielderSlot()
+        for i = 1, 3 do
+            if self:slotActive(i) and self.servant_class[i] == 0 then return i end
+        end
+        return nil
+    end
+
     function Turn:minAllyHpSlot(st)
         local best_slot = self.main_carry
         local best_hp = 999999
@@ -983,7 +990,11 @@ function M.install_turn_methods(Turn)
                 sc = sc + st.np[j] * 0.35
             end
             if j == self.main_carry then sc = sc + 45.0 end
-            if np_t == 2 then
+            local is_support_dps = self.directive.support_main_dps == true and bh.is_servant_friend(j)
+            if is_support_dps then
+                -- 助战主 DPS 即使宝具是支援型（如超人俄里翁自强化宝具）也要优先吃充能。
+                sc = sc + 25.0
+            elseif np_t == 2 then
                 if self.profile == "fast" and ((not st.is_final_wave) or charge_amt >= 30) then
                     sc = sc - 120.0
                 else
@@ -1004,10 +1015,20 @@ function M.install_turn_methods(Turn)
         return best_j
     end
 
+    function Turn:isHoldingNp()
+        local hold = self.directive.hold_np_turns or 0
+        return hold > 0 and self.total_turn <= hold
+    end
+
     function Turn:hasReadyAttackNp(st)
+        -- hold_np_turns 生效的回合不把宝具视为“本回合可用”，
+        -- 让 sync_buff_with_np 跳过 1 回合增伤/充能技能，避免在留 NP 回合浪费。
+        if self:isHoldingNp() then return false end
         for i = 1, 3 do
-            if self:slotActive(i) and st.np[i] >= 100 and self:npTypeOf(i) ~= 2 then
-                return true
+            if self:slotActive(i) and st.np[i] >= 100 then
+                if self:npTypeOf(i) ~= 2 then return true end
+                -- 助战主 DPS 即使宝具是支援型（自强化/功能宝具），满 NP 也视为输出窗口。
+                if self.directive.support_main_dps and bh.is_servant_friend(i) then return true end
             end
         end
         return false
@@ -1015,8 +1036,9 @@ function M.install_turn_methods(Turn)
 
     function Turn:anyDpsNeedsNp(st)
         for i = 1, 3 do
-            if self:slotActive(i) and self:npTypeOf(i) ~= 2 and st.np[i] < 100 then
-                return true
+            if self:slotActive(i) and st.np[i] < 100 then
+                if self:npTypeOf(i) ~= 2 then return true end
+                if self.directive.support_main_dps and bh.is_servant_friend(i) then return true end
             end
         end
         return false
@@ -1115,11 +1137,21 @@ function M.install_turn_methods(Turn)
     end
 
     function Turn:decideSkillCastSmart(pos, skill, st)
+        -- 奥伯龙(316) 3 技能「梦之终结」：目标在回合结束会被强化解除并永久睡眠，
+        -- 不能作为常规增伤技能自动施放（仅适合确定斩杀回合手动使用）。
+        if self.servant_id[pos] == 316 and skill == 3 then return nil end
         local bm = self:battleMetaOf(pos)
         if bm and bm.skills and bm.skills[skill] then
             local min_np = bm.skills[skill].min_np or 0
             if min_np > 0 and st.np[pos] < min_np then
                 logf("debug", "跳过从者%d技能%d：当前NP=%d%% < 最低需求%d%%", pos, skill, st.np[pos], min_np)
+                return nil
+            end
+            -- 需要满 NP 才能发动且会清空 NP 的增益技（如 U-奥尔加玛丽 3 技能）：
+            -- 满 NP 时优先保留给攻击宝具清场/输出，不把 100%+ NP 换成 buff。
+            if min_np >= 100 and self:npTypeOf(pos) ~= 2 then
+                logf("debug", "跳过从者%d技能%d：满NP消耗型技能，保留NP给宝具（当前NP=%d%%）",
+                    pos, skill, st.np[pos])
                 return nil
             end
         end
@@ -1203,6 +1235,47 @@ function M.install_turn_methods(Turn)
         local bm_pos = self:battleMetaOf(pos)
         if bm_pos and bm_pos.skills[skill] then extra_tags = bm_pos.skills[skill].tags or 0 end
 
+        -- 通用保护：带 survive 的混合技能（无敌/对肃正/目标集中/毅力/防御等）
+        -- 在敌宝具已满或受保护对象血线告急时，优先于充能/增伤施放；
+        -- 避免被 sync_buff_with_np 或单回合技能上限挤掉，导致关键保命技能没交。
+        if has_tag(smeta, SB.survive) and not final_sweep_easy then
+            self:ensureServantHp(st)
+            self:ensureEnemyNpFull(st)
+            local shielder = nil
+            if d.protect_shielder then shielder = self:findShielderSlot() end
+            local base_thresh = d.force_safe and 5800 or (fast and 3000 or 4200)
+            local shielder_low = shielder ~= nil and (st.hp[shielder] or 999999) < (base_thresh + 6000)
+            local enemy_urgent = st.enemy_np_full and (self.profile == "safe" or is_boss_wave or d.force_safe)
+            local own_low = self.profile == "safe" and (st.hp[pos] or 999999) < 4500
+            if enemy_urgent or shielder_low or own_low then
+                local tgt = pos
+                if smeta.target_kind == 1 then
+                    tgt = shielder or self.main_carry
+                end
+                local prio = 8
+                if shielder ~= nil and pos == shielder then
+                    prio = 2
+                elseif shielder ~= nil and smeta.target_kind == 1 then
+                    prio = 4
+                end
+                return {
+                    target_slot = tgt,
+                    prio = prio,
+                    untargeted_known = untargeted,
+                    is_control = false,
+                    enemy_target = nil,
+                }
+            end
+            -- protect_shielder：把玛修自身/单体的保护技能保留给危险回合，
+            -- 不因附带的增伤/充能提前交掉（自强化混合技能如俄里翁 S2 不受限）。
+            if d.protect_shielder then
+                local shielder2 = self:findShielderSlot()
+                if shielder2 ~= nil and (pos == shielder2 or smeta.target_kind == 1) then
+                    return nil
+                end
+            end
+        end
+
         if d.sync_buff_with_np and not final_sweep_easy and not self:hasReadyAttackNp(st)
             and has_tag(smeta, SB.short_1t) and (has_tag(smeta, SB_OFFENSE) or has_tag(smeta, SB.np_charge)) then
             return nil
@@ -1236,6 +1309,7 @@ function M.install_turn_methods(Turn)
                     if not self:slotActive(j) then goto continue_heal end
                     local key_hp = st.hp[j]
                     if d.protect_support and bh.is_servant_friend(j) then key_hp = key_hp - 6000 end
+                    if d.protect_shielder and self.servant_class[j] == 0 then key_hp = key_hp - 12000 end
                     if key_hp < min_hp then
                         min_hp = key_hp
                         min_pos = j
@@ -1257,7 +1331,8 @@ function M.install_turn_methods(Turn)
                 self:ensureServantHp(st)
                 self:ensureEnemyNpFull(st)
                 local protect_bonus = 0
-                if d.protect_support and bh.is_servant_friend(pos) then protect_bonus = 4000 end
+                if d.protect_support and bh.is_servant_friend(pos) then protect_bonus = protect_bonus + 4000 end
+                if d.protect_shielder and self.servant_class[pos] == 0 then protect_bonus = protect_bonus + 6000 end
                 local base_thresh = d.force_safe and 5800 or (fast and 3000 or 4200)
                 local low_hp = st.hp[pos] < (base_thresh + protect_bonus)
                 local urgent = st.enemy_np_full and (self.profile == "safe" or (st.is_final_wave and st.enemy_hp_max >= 60000))
@@ -1394,18 +1469,48 @@ function M.install_turn_methods(Turn)
         while not cancelled() do
             if skill_cap > 0 and cast_count >= skill_cap then break end
             local best_pos, best_skill, best_dec = nil, nil, nil
+            local copy_guard = self.directive.boss_copies_last_buff == true
+            local cands = {}
+            local has_safe = false
             for pos = 1, 3 do
                 if self:slotActive(pos) then
                     for skill = 1, 3 do
                         if self.countdown_s[pos][skill] == 0 and bh.is_skill_ready(pos, skill) then
                             local dec = self:decideSkillCastSmart(pos, skill, st)
-                            if dec and (best_dec == nil or dec.prio < best_dec.prio) then
-                                best_dec = dec
-                                best_pos = pos
-                                best_skill = skill
+                            if dec then
+                                local copyable = false
+                                if copy_guard then
+                                    local bm_p = self:battleMetaOf(pos)
+                                    local tags_p = 0
+                                    if bm_p and bm_p.skills and bm_p.skills[skill] then
+                                        tags_p = bm_p.skills[skill].tags or 0
+                                    else
+                                        local meta_p = self:metaOf(pos)
+                                        if meta_p and meta_p.skills and meta_p.skills[skill] then
+                                            tags_p = meta_p.skills[skill].tags or 0
+                                        end
+                                    end
+                                    copyable = bit.band(tags_p, SB_OFFENSE) ~= 0
+                                end
+                                cands[#cands + 1] = { pos = pos, skill = skill, dec = dec, copyable = copyable }
+                                if not copyable then has_safe = true end
                             end
                         end
                     end
+                end
+            end
+            if #cands == 0 then break end
+            local best_eff = nil
+            for _, c in ipairs(cands) do
+                -- 7-2 万象解析：Boss 会复制本回合我方最后使用的增伤技能；
+                -- 有安全技能（充能/防御/回复等）时把增伤技能先放、安全技能留到最后。
+                local eff = c.dec.prio
+                if copy_guard and has_safe and not c.copyable then eff = eff + 1000 end
+                if best_eff == nil or eff < best_eff then
+                    best_eff = eff
+                    best_pos = c.pos
+                    best_skill = c.skill
+                    best_dec = c.dec
                 end
             end
             if not best_dec then break end
@@ -1531,10 +1636,17 @@ function M.install_turn_methods(Turn)
             tech_logf("warn", "御主技能菜单按钮点击被宿主拒绝 rc=%d", rc)
             return false
         end
-        sleep(self.profile == "fast" and 220 or 320)
-        refresh_or_log()
-        local open = bh.master_menu_open()
-        if open == true then return true end
+        -- 展开动画约 0.3~0.6s：单次 220ms 采样会落在动画中（模板分 0.17~0.25）而误判未展开。
+        sleep(self.profile == "fast" and 180 or 280)
+        local open = nil
+        for attempt = 1, 10 do
+            refresh_or_log()
+            open = bh.master_menu_open()
+            if open == true then return true end
+            if attempt < 10 then
+                sleep(self.profile == "fast" and 70 or 110)
+            end
+        end
         if before then
             local after = bh.master_menu_sig()
             if after and #after == #before then
@@ -1543,9 +1655,12 @@ function M.install_turn_methods(Turn)
                     diff_sum = diff_sum + math.abs((after[i] or 0) - (before[i] or 0))
                 end
                 local diff = diff_sum / #before
-                if diff >= 10.0 then
-                    tech_logf("info", "御主技能菜单已展开（画面变化 diff=%.1f）", diff)
+                if diff >= 10.0 and open == nil then
+                    tech_logf("info", "御主技能菜单已展开（模板不可用，画面变化 diff=%.1f）", diff)
                     return true
+                elseif diff >= 10.0 then
+                    tech_logf("warn", "御主技能菜单疑似展开但探测均未命中（画面变化 diff=%.1f），按未展开处理", diff)
+                    return false
                 end
                 tech_logf("debug", "御主技能菜单未展开（画面变化 diff=%.1f）", diff)
             end
@@ -1579,6 +1694,7 @@ function M.install_turn_methods(Turn)
     function Turn:orderChangeCandidate(st)
         local mc = self:currentMysticCode()
         if not mc or not mc.order_change or self.order_changed then return nil end
+        if self.directive.disable_order_change then return nil end
         local no_hold = self.directive.no_wave_hold or self.directive.target_mode == "rush_break"
         if self.profile == "fast" and not no_hold and not self.directive.force_safe and st.hp_readable then
             if (not st.is_final_wave) and st.enemy_hp_sum <= 28000 and st.enemy_hp_max <= 18000 then return nil end
@@ -1761,7 +1877,11 @@ function M.install_turn_methods(Turn)
             end
             local sm = mc.skills[pick]
             tech_logf("info", "ARES 御主技能：技能%d -> 目标敌位%d (CD%d)", pick, self.target, sm.cd)
-            bh.tap_master_skill(pick)
+            local tap_rc = bh.tap_master_skill(pick)
+            if tap_rc ~= 0 then
+                tech_logf("warn", "ARES 御主技能%d点击被宿主拒绝 rc=%d（菜单探测/界面状态不符），保持不点击", pick, tap_rc)
+                break
+            end
             sleep(self.profile == "fast" and 110 or 200)
             refresh_or_log()
             if M.handle_skill_modal_or_failure(self.profile, 10, pick, nil) then
@@ -1846,6 +1966,9 @@ function M.install_turn_methods(Turn)
                         local sm = mc.skills[idx]
                         local tags = sm.tags or 0
                         local skip = d.avoid_buff_skills and bit.band(tags, 15) ~= 0
+                        -- 7-2 万象解析：Boss 会复制本回合我方最后一个技能付与的增伤；
+                        -- 御主技能在从者技能之后发动，因此复制守卫下直接跳过增伤类御主技能。
+                        if d.boss_copies_last_buff and bit.band(tags, 15) ~= 0 then skip = true end
                         if not skip then
                             local prio = 999
                             local target = self.main_carry
@@ -1922,7 +2045,11 @@ function M.install_turn_methods(Turn)
         end
         local sm = mc.skills[best_idx]
         tech_logf("info", "御主技能：%s 技能%d -> 位%d (礼装 %d:%s)", self.profile, best_idx, best_target, mc.id, mc.name)
-        bh.tap_master_skill(best_idx)
+        local tap_rc = bh.tap_master_skill(best_idx)
+        if tap_rc ~= 0 then
+            tech_logf("warn", "御主技能%d点击被宿主拒绝 rc=%d（菜单探测/界面状态不符），保持不点击", best_idx, tap_rc)
+            return 0
+        end
         sleep(fast and 110 or 200)
         refresh_or_log()
         if M.handle_skill_modal_or_failure(self.profile, 9, best_idx, nil) then
@@ -1986,6 +2113,7 @@ max_alive_hp = function(hp, n)
     for i = 1, (n or 6) do if (hp[i] or 0) > mx then mx = hp[i] end end
     return mx
 end
+M.max_alive_hp = max_alive_hp
 
 highest_alive = function(hp, n)
     local best = nil

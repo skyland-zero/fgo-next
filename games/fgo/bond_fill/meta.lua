@@ -9,6 +9,7 @@ return {
     hint = "只填空从者/礼装位，已有人选不替换（除非显式 replace_existing）；依赖本地从者礼装库。",
     data = {
         "servant_inventory.json",
+        "servant_details.json",
         "servant_inventory_equips.json",
     },
     templates = {

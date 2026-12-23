@@ -26,7 +26,7 @@ pub const Config = struct {
     /// 指定模板相对名（如 "servant_face_cn/f_1000100"；空=不指定）。
     template: []u8 = &.{},
     /// 刷新次数上限（无好友可用时刷新，超过即失败）。
-    max_refresh: u32 = 3,
+    max_refresh: u32 = 5,
     /// 强制优先选择剧情固定 NPC/客将从者助战（规则指定时）。
     force_npc: bool = false,
 
@@ -92,7 +92,7 @@ pub fn parseConfig(allocator: std.mem.Allocator, json: []const u8) ParseError!Co
         .servant_id = fieldInt(json, "servant_id", 0),
         .equip_id = try fieldString(allocator, json, "equip_id"),
         .template = try fieldString(allocator, json, "template"),
-        .max_refresh = @intCast(std.math.clamp(fieldInt(json, "max_refresh", 3), 0, 99)),
+        .max_refresh = @intCast(std.math.clamp(fieldInt(json, "max_refresh", 5), 0, 99)),
         .force_npc = fieldBool(json, "force_npc", false),
     };
 }
@@ -113,7 +113,7 @@ pub const SupportTab = enum(u8) {
     mix = 9,
 };
 
-const tab_x = [10]i32{ 91, 159, 228, 296, 362, 434, 497, 565, 629, 698 };
+const tab_x = [10]i32{ 150, 211, 272, 332, 393, 454, 515, 575, 636, 698 };
 const tab_y: i32 = 130;
 
 const MetaCandidate = struct {
@@ -643,6 +643,8 @@ fn resolveRowServant(
         if (lr.collection_no == 386 and std.mem.indexOf(u8, np_text, "希望之剑") != null) rank += 300;
         if (lr.collection_no == 215 and (std.mem.indexOf(u8, np_text, "魔境") != null or std.mem.indexOf(u8, np_text, "死溢") != null)) rank += 250;
         if (lr.collection_no == 357 and (std.mem.indexOf(u8, np_text, "夏日") != null or std.mem.indexOf(u8, np_text, "妖精") != null)) rank += 250;
+        // U-奥尔加玛丽(4000100)：宝具「既已过去的人理之终」；名字 OCR 易被字体干扰，用宝具名兜底。
+        if (lr.collection_no == 444 and (std.mem.indexOf(u8, np_text, "人理之终") != null or std.mem.indexOf(u8, np_text, "既已过去") != null)) rank += 400;
 
         if (rank > best_rank) {
             best_rank = rank;
@@ -1470,14 +1472,16 @@ fn scanVisibleManualMatch(
             s_ok = cardMatchesServantFace(ctx, card_roi, servant_id, s_row);
             ctx.techLogf("debug", "support manual y={d} face={} want={d} row={}", .{ hit.y, s_ok, servant_id, s_row != null });
             if (!s_ok and allow_ocr and s_row != null) {
-                const name_y = hit.y + 62;
-                if (name_y + 20 <= 720) {
+                // 助战列表卡片行：“从者 + 名”在上，“宝具 + 名”在下；ROI 需完整包含整行文字（过窄会
+                // 切到字形导致 OCR 认成宝具行/乱码），按实机 200px 行距校准偏移。
+                const name_y = hit.y + 25;
+                if (name_y + 24 <= 720) {
                     var pair: [2]vision.Rect = undefined;
-                    pair[0] = .{ .x = 230, .y = name_y, .w = 520, .h = @min(34, 720 - name_y) };
+                    pair[0] = .{ .x = 230, .y = name_y, .w = 520, .h = @min(52, 720 - name_y) };
                     var pair_n: usize = 1;
-                    const np_y = hit.y + 99;
-                    if (np_y + 18 <= 720) {
-                        pair[1] = .{ .x = 360, .y = np_y, .w = 440, .h = @min(30, 720 - np_y) };
+                    const np_y = hit.y + 72;
+                    if (np_y + 24 <= 720) {
+                        pair[1] = .{ .x = 230, .y = np_y, .w = 520, .h = @min(52, 720 - np_y) };
                         pair_n = 2;
                     }
                     var pair_got: [2]?[]u8 = .{ null, null };
@@ -1667,7 +1671,7 @@ pub fn locateVisibleQuery(
                 "support/equip_id";
         }
     }
-    if (!found and !has_ref) {
+    if (!found and !has_ref and !has_manual) {
         if (detect.find("support/npc", .{ .x = 40, .y = 160, .w = 1200, .h = 560 }, 0.08)) |p| {
             found = true;
             kind = "npc";
@@ -1687,7 +1691,7 @@ pub fn locateVisibleQuery(
             team_mod.cache(ctx).forced_npc = true;
         }
     }
-    if (!found and has_ref) {
+    if (!found and has_ref and !has_manual) {
         var cards: [4]ScannedCard = undefined;
         const n = scanVisibleSupportCards(ctx, &detect, lrows, srows, mrows, team_mod.cache(ctx), &cards);
         var best: ?ScannedCard = null;
@@ -2287,5 +2291,5 @@ test "parseConfig 解析与默认值" {
     var empty = try parseConfig(alloc, "  ");
     defer empty.deinit(alloc);
     try std.testing.expectEqual(@as(i32, 0), empty.servant_id);
-    try std.testing.expectEqual(@as(u32, 3), empty.max_refresh);
+    try std.testing.expectEqual(@as(u32, 5), empty.max_refresh);
 }

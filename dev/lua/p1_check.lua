@@ -359,7 +359,7 @@ end
 
 -- ------------------------------------------------------------ strategy
 local function test_strategy()
-    eq(strategy.count(), 176, "strategy count 176")
+    eq(strategy.count(), 187, "strategy count 187")
     local errs = strategy.validate()
     eq(#errs, 0, "strategy validate errors: " .. table.concat(errs, "; "))
 

@@ -5,6 +5,7 @@
 
 local host = require("shared.host")
 local json = require("shared.json")
+local bh = require("shared.battle_host")
 local formation = require("shared.formation")
 local popup = require("shared.popup")
 local screen = require("shared.screen")
@@ -30,7 +31,7 @@ local APPLE_PTS = {
     { x = 835, y = 415, w = 80, h = 50 }, -- 蓝苹果 3
     { x = 867, y = 292, w = 80, h = 50 }, -- 彩苹果 4（仅显式 apple_kind=4）
 }
-local TAB_X = { 91, 159, 228, 296, 362, 434, 497, 565, 629, 698 }
+local TAB_X = { 150, 211, 272, 332, 393, 454, 515, 575, 636, 698 }
 local TAB_Y = 130
 local CASTER_RESTRICTION_ROI = { x = 150, y = 0, w = 330, h = 95 }
 
@@ -129,6 +130,11 @@ function M.is_battle_page()
     return match_hit("attack", 0.05, ATTACK_ROI) ~= nil
 end
 
+--- 已进入战斗运行态：主战斗页或选卡/回合开始帧（中断续跑时可直接交战斗引擎接管）。
+local function is_battle_live()
+    return M.is_battle_page() or bh.are_command_cards_visible() or bh.is_turn_begin()
+end
+
 local function find_ap_empty()
     return match_hit("apempty", 0.08, AP_EMPTY_ROI)
 end
@@ -171,6 +177,66 @@ local function tap_no_friend_refresh()
         return false
     end
     return true
+end
+
+--- 助战页刷新列表：以同帧 support/header_select 命中 token 绑定点击区域。
+local function tap_support_refresh()
+    local ev = find_support_evidence()
+    if not ev or ev.tok == nil then
+        host.log("warn", "quest_prep: 缺少助战页同帧证据，拒绝刷新列表")
+        return false
+    end
+    local ok, err = host.tap_roi(ev.tok, SUPPORT_REFRESH_ROI)
+    if not ok then
+        host.log("warn", "quest_prep: 刷新列表 tap_roi 失败: " .. tostring(err))
+        return false
+    end
+    return true
+end
+
+local SUPPORT_REFRESH_TITLE_ROI = { x = 520, y = 105, w = 260, h = 60 }
+local SUPPORT_REFRESH_BODY_ROI = { x = 340, y = 280, w = 600, h = 120 }
+local SUPPORT_REFRESH_CONFIRM_ROI = { x = 756, y = 535, w = 144, h = 49 }
+local SUPPORT_REFRESH_CLOSE_ROI = { x = 500, y = 515, w = 290, h = 70 }
+
+local function ocr_lines_joined(roi)
+    local parts = {}
+    local ok, lines = pcall(host.ocr_lines, roi)
+    if ok and type(lines) == "table" and lines ~= json.null then
+        for _, ln in ipairs(lines) do
+            if type(ln) == "table" and ln ~= json.null and type(ln.text) == "string" then
+                local t = trim(ln.text)
+                if t ~= "" then parts[#parts + 1] = t end
+            end
+        end
+    end
+    if #parts > 0 then return table.concat(parts, " ") end
+    local ok2, raw = pcall(host.ocr_text, roi)
+    if ok2 and type(raw) == "string" then return raw end
+    return ""
+end
+
+--- 刷新助战列表会弹出「列表更新 / 将更新…成员列表 / 是否确认执行？」确认框，需点「是」才会真正刷新。
+--- 仅用弹窗专属标题+正文窄 ROI 双证据，避免把页面右上「列表更新」按钮/助战卡片文案误判成弹窗。
+local function find_support_refresh_confirm()
+    local title = ocr_lines_joined(SUPPORT_REFRESH_TITLE_ROI)
+    if string.find(title, "列表更新", 1, true) == nil then return nil end
+    local body = ocr_lines_joined(SUPPORT_REFRESH_BODY_ROI)
+    local body_hit = string.find(body, "是否确认", 1, true) ~= nil
+        or string.find(body, "成员列表", 1, true) ~= nil
+        or string.find(body, "确认执行", 1, true) ~= nil
+    if not body_hit then return nil end
+    return match_hit("battle/是", 0.08, SUPPORT_REFRESH_CONFIRM_ROI)
+end
+
+--- 刷新过于频繁时游戏弹出「列表更新无法连续进行操作，请稍后再次尝试」提示（非确认框）。
+local function is_support_refresh_cooldown_dialog()
+    local title = ocr_lines_joined(SUPPORT_REFRESH_TITLE_ROI)
+    if string.find(title, "列表更新", 1, true) == nil then return false end
+    local body = ocr_lines_joined(SUPPORT_REFRESH_BODY_ROI)
+    return string.find(body, "无法连续", 1, true) ~= nil
+        or string.find(body, "请稍后", 1, true) ~= nil
+        or string.find(body, "再度进行", 1, true) ~= nil
 end
 
 local function eat_apple(apple_kind)
@@ -220,17 +286,24 @@ end
 
 -- ---------------------------------------------------------------- 助战选择
 
-local function is_exact_support_match(resp, want_servant, want_equip)
+local function is_exact_support_match(resp, want_servant, want_equip, force_npc)
     if not resp or resp.found ~= true or type(resp.hitId) ~= "number" then return false end
     local kind = resp.kind
+    if force_npc then
+        return kind == "npc" or kind == "guest_npc" or kind == "template"
+    end
+    -- 指定助战目标时绝不接受剧情客将/NPC 兜底，否则会静默借错人导致主线机制失败。
+    if want_servant or want_equip then
+        if kind == "servant_equip" then return true end
+        if want_servant and not want_equip and kind == "servant_id" then return true end
+        if not want_servant and want_equip and kind == "equip_id" then return true end
+        return false
+    end
     if kind == "npc" or kind == "guest_npc" or kind == "template" then return true end
-    if kind == "servant_equip" then return true end
-    if want_servant and not want_equip and kind == "servant_id" then return true end
-    if not want_servant and want_equip and kind == "equip_id" then return true end
     return false
 end
 
-local function support_locate_payload(opts, effective_servant_id, effective_equip_id)
+local function support_locate_payload(opts, effective_servant_id, effective_equip_id, force_npc)
     local tpl = opts.support_template
     if tpl == nil or tpl == json.null then tpl = "" end
     if type(tpl) ~= "string" then tpl = tostring(tpl) end
@@ -238,7 +311,7 @@ local function support_locate_payload(opts, effective_servant_id, effective_equi
         template = tpl,
         servant_id = effective_servant_id,
         equip_id = effective_equip_id,
-        force_npc = opts.force_npc == true,
+        force_npc = force_npc == true,
         reuse_frame = true,
     }
 end
@@ -250,11 +323,11 @@ local function manual_fallback_rank(resp)
     return 0
 end
 
-local function pick_support_once(opts, effective_servant_id, effective_equip_id)
+local function pick_support_once(opts, effective_servant_id, effective_equip_id, force_npc)
     local want_servant = effective_servant_id > 0
     local want_equip = type(effective_equip_id) == "string" and #effective_equip_id > 0
     local want_manual = want_servant or want_equip
-    local payload = support_locate_payload(opts, effective_servant_id, effective_equip_id)
+    local payload = support_locate_payload(opts, effective_servant_id, effective_equip_id, force_npc)
 
     local first, first_err = call_native("fgo.support-locate", payload)
     if first_err then
@@ -264,7 +337,7 @@ local function pick_support_once(opts, effective_servant_id, effective_equip_id)
     if type(first) ~= "table" or first == json.null then
         return { picked = false, forced_npc = false }
     end
-    if is_exact_support_match(first, want_servant, want_equip) then
+    if is_exact_support_match(first, want_servant, want_equip, force_npc) then
         local suffix = ""
         if type(first.name) == "string" and first.name ~= "" then
             suffix = suffix .. " (" .. first.name .. ")"
@@ -280,9 +353,12 @@ local function pick_support_once(opts, effective_servant_id, effective_equip_id)
         return {
             picked = true,
             forced_npc = first.kind == "npc" or first.kind == "guest_npc",
+            collection_no = tonumber(first.collection_no) or 0,
+            name = type(first.name) == "string" and first.name or "",
         }
     end
-    if first.has_ref ~= true then return { picked = false, forced_npc = false } end
+    -- 指定目标时即使当前帧 has_ref=false 也继续切换职阶栏搜索；刷新由外层有界控制。
+    if not want_manual and first.has_ref ~= true then return { picked = false, forced_npc = false } end
 
     local active_tab = first.active_tab
     if active_tab == json.null then active_tab = nil end
@@ -313,7 +389,14 @@ local function pick_support_once(opts, effective_servant_id, effective_equip_id)
                 return { picked = false, forced_npc = false, failed = true }
             end
         end
-        local max_swipes = ti <= 1 and 1 or 0
+        -- 目标职阶栏优先多翻几页（好友列表按登录顺序，含多名 EXTRA 好友时目标可能在第二页之后）；
+        -- 其余栏位只做有限扫描，避免助战页停留过久。
+        local max_swipes = 0
+        if ti == 0 then
+            max_swipes = 5
+        elseif ti == 1 then
+            max_swipes = 2
+        end
         for sw = 0, max_swipes do
             if Svc.cancelled() ~= 0 then break end
             local resp, rerr = call_native("fgo.support-locate", payload)
@@ -323,7 +406,7 @@ local function pick_support_once(opts, effective_servant_id, effective_equip_id)
             end
             if type(resp) == "table" and resp ~= json.null
                 and resp.found == true and type(resp.hitId) == "number" then
-                if is_exact_support_match(resp, want_servant, want_equip) then
+                if is_exact_support_match(resp, want_servant, want_equip, force_npc) then
                     local suffix = ""
                     if type(resp.name) == "string" and resp.name ~= "" then
                         suffix = suffix .. " (" .. resp.name .. ")"
@@ -339,6 +422,8 @@ local function pick_support_once(opts, effective_servant_id, effective_equip_id)
                     return {
                         picked = true,
                         forced_npc = resp.kind == "npc" or resp.kind == "guest_npc",
+                        collection_no = tonumber(resp.collection_no) or 0,
+                        name = type(resp.name) == "string" and resp.name or "",
                     }
                 end
                 if not want_manual and type(resp.score) == "number" and resp.score >= 165 then
@@ -349,7 +434,12 @@ local function pick_support_once(opts, effective_servant_id, effective_equip_id)
                         return { picked = false, forced_npc = false, failed = true }
                     end
                     Svc.sleep(300)
-                    return { picked = true, forced_npc = false }
+                    return {
+                        picked = true,
+                        forced_npc = false,
+                        collection_no = tonumber(resp.collection_no) or 0,
+                        name = type(resp.name) == "string" and resp.name or "",
+                    }
                 end
                 local rank = manual_fallback_rank(resp)
                 local rscore = type(resp.score) == "number" and resp.score or 0
@@ -362,7 +452,7 @@ local function pick_support_once(opts, effective_servant_id, effective_equip_id)
             end
             if sw < max_swipes then
                 host.swipe(640 / 1280, 560 / 720, 640 / 1280, 216 / 720, 280)
-                Svc.sleep(280)
+                Svc.sleep(520)
                 host.refresh()
             end
         end
@@ -395,11 +485,13 @@ local function pick_support_once(opts, effective_servant_id, effective_equip_id)
             return {
                 picked = true,
                 forced_npc = live.kind == "npc" or live.kind == "guest_npc",
+                collection_no = tonumber(live.collection_no) or 0,
+                name = type(live.name) == "string" and live.name or "",
             }
         end
     end
     if type(best_hit) == "number" then
-        local fallback, ferr = call_native("fgo.support-locate", { reuse_frame = true })
+        local fallback, ferr = call_native("fgo.support-locate", payload)
         if ferr then
             host.log("error", "quest_prep: fgo.support-locate 调用失败: " .. tostring(ferr))
             return { picked = false, forced_npc = false, failed = true }
@@ -413,6 +505,8 @@ local function pick_support_once(opts, effective_servant_id, effective_equip_id)
             return {
                 picked = true,
                 forced_npc = fallback.kind == "npc" or fallback.kind == "guest_npc",
+                collection_no = tonumber(fallback.collection_no) or 0,
+                name = type(fallback.name) == "string" and fallback.name or "",
             }
         end
     end
@@ -420,6 +514,41 @@ local function pick_support_once(opts, effective_servant_id, effective_equip_id)
 end
 
 -- ---------------------------------------------------------------- 主循环
+
+--- 仅执行当前战斗画面的一场 `fgo.battle-once` 热循环（不包含助战/编队/开战确认）。
+--- opts 与 run_quest_battle 同名字段（snake_case）；forced_npc 可由调用方显式覆盖。
+--- 返回 "won" | "failed" | "cancelled"。
+function M.run_battle_only(opts, forced_npc_override)
+    opts = opts or {}
+    local battle_args = {
+        strategy = js_truthy(opts.strategy) and opts.strategy or "auto",
+        max_turns = math.max(0, to_number(opts.max_turn, 0)),
+        profile = js_truthy(opts.battle_profile) and opts.battle_profile or "fast",
+        skip_story = opts.skip_story ~= false,
+        forced_npc = forced_npc_override == true or opts.forced_npc == true,
+    }
+    if js_truthy(opts.quest_title) then battle_args.quest_title = opts.quest_title end
+    if js_truthy(opts.config) then battle_args.config = opts.config end
+    if js_truthy(opts.plan) then battle_args.plan = opts.plan end
+    if js_truthy(opts.preset) then battle_args.preset = opts.preset end
+    if js_truthy(opts.skills) then battle_args.skills = opts.skills end
+
+    local args_json = json.encode(battle_args)
+    local pok, run_ok, run_err = pcall(host.run_native, "fgo.battle-once", args_json)
+    if not pok or run_ok ~= true then
+        local why = pok and run_err or run_ok
+        host.log("error", "quest_prep: fgo.battle-once 失败: " .. tostring(why))
+        if Svc.cancelled() ~= 0 then return "cancelled" end
+        return "failed"
+    end
+    if type(opts._active_guide_id) == "string" and opts._active_guide_id ~= "" then
+        local okm, merr = pcall(formation.mark_guide_cleared, opts._active_guide_id)
+        if not okm then
+            host.log("debug", "quest_prep: 记录通关攻略进度异常: " .. tostring(merr))
+        end
+    end
+    return "won"
+end
 
 --- 执行完整「战前准备 → 纯战斗热循环 fgo.battle-once」：
 --- 到达结算页立即返回，交由调用方走 settle.advance_settlement。
@@ -442,24 +571,60 @@ function M.run_quest_battle(opts)
         if n and n > 0 and n == n and n ~= math.huge then timeout_ms = n end
     end
     local apples_left = math.max(0, to_number(opts.apples, 0))
-    local max_refresh = math.max(0, to_number(opts.max_refresh, 3))
+    -- 助战列表刷新统一上限：默认最多 5 次（含无好友提示页刷新），达到上限仍无合适助战即停机保留现场。
+    local max_refresh = math.max(0, to_number(opts.max_refresh, 5))
     local refreshes = 0
     local forced_npc = opts.force_npc == true
+    local force_npc_enabled = forced_npc
+    local selected_support_collection_no = 0
     local formation_applied = false
     local before_battle_done = false
     local begin_taps = 0
+    local support_refresh_until = 0
+    local support_cooldown_until = 0
     local deadline = Svc.now_ms() + timeout_ms
 
+    local support_override = js_truthy(opts.support_servant_id)
     local effective_support_servant_id = to_number(opts.support_servant_id, 0)
+    local support_target_ids = {}
+    local function add_support_target(raw)
+        local n = tonumber(raw) or 0
+        if n <= 0 then return end
+        n = math.floor(n)
+        for _, x in ipairs(support_target_ids) do
+            if x == n then return end
+        end
+        support_target_ids[#support_target_ids + 1] = n
+    end
+    if effective_support_servant_id > 0 then add_support_target(effective_support_servant_id) end
     local es_raw = opts.support_equip_id
     if es_raw == json.null then es_raw = nil end
     local effective_support_equip_id = type(es_raw) == "string" and trim(es_raw) or ""
     -- 编制限制提示仅显示在助战选择页顶部，进入队伍确认页后会消失；在助战页缓存为战前攻略证据。
     local caster_restriction_seen = false
+    local guide_force_npc = false
+    local guide_no_support = false
+    local guide_formation_skip = false
+    local function apply_guide_support(tier)
+        if support_override or js_truthy(opts.support_equip_id) or js_truthy(opts.support_template) then return end
+        support_target_ids = {}
+        local ids = type(tier) == "table" and tier.support_servant_ids or nil
+        if type(ids) == "table" and ids ~= json.null then
+            for _, v in ipairs(ids) do add_support_target(v) end
+        end
+        if type(tier) == "table" then add_support_target(tier.support_servant_id) end
+        if #support_target_ids > 0 then
+            effective_support_servant_id = support_target_ids[1]
+            local shown = {}
+            for _, v in ipairs(support_target_ids) do shown[#shown + 1] = tostring(v) end
+            host.log("info", "quest_prep: 按内置攻略借指定助战主DPS servant_id=" .. table.concat(shown, "/"))
+        end
+    end
     -- 内置攻略编队（必须早于助战选择）：助战选择页在队伍确认页之前，先按关卡标题选定攻略档位，
-    -- 才能按档位 support_servant_id 定向借满配助战（例：终章_序概要 → 双梣档借满配梣）。
+    -- 才能按档位 support_servant_ids 定向借满配好友主 DPS（优先官方推荐，主 DPS 不要求自持）。
     local guide_tiers = opts.formation_tiers
     if guide_tiers == json.null then guide_tiers = nil end
+    local active_guide_id = nil
     local opts_formation_mode = opts.formation_mode
     if opts_formation_mode == json.null then opts_formation_mode = nil end
     local formation_mode = opts_formation_mode
@@ -468,23 +633,29 @@ function M.run_quest_battle(opts)
         local pre = formation.select_guide_formation({ coalesce(opts.quest_title, "") })
         if pre then
             guide_tiers = pre.guide.tiers
+            active_guide_id = pre.guide.id
+            guide_force_npc = pre.guide.force_npc == true or pre.tier.force_npc == true
+            guide_no_support = pre.guide.no_support == true or pre.tier.no_support == true
+            guide_formation_skip = pre.guide.formation_skip == true or pre.tier.formation_skip == true
+            if guide_force_npc then
+                force_npc_enabled = true
+                forced_npc = true
+                host.log("info", "quest_prep: 攻略要求固定NPC/客将助战，跳过好友主DPS定向")
+            elseif guide_no_support then
+                host.log("info", "quest_prep: 攻略要求不可编入助战，跳过好友主DPS定向")
+            else
+                apply_guide_support(pre.tier)
+            end
             host.log("info", "quest_prep: 命中内置攻略「" .. tostring(pre.guide.name) .. "」档位 "
                 .. tostring(pre.tier.id) .. "，按攻略编队")
-            local guide_sup = tonumber(pre.tier.support_servant_id) or 0
-            if guide_sup > 0
-                and not js_truthy(opts.support_servant_id)
-                and not js_truthy(opts.support_equip_id)
-                and not js_truthy(opts.support_template)
-                and not js_truthy(opts.force_npc) then
-                effective_support_servant_id = guide_sup
-                host.log("info", "quest_prep: 按内置攻略借指定助战 servant_id=" .. tostring(guide_sup))
-            end
         end
     end
-    if effective_support_servant_id <= 0
+    if #support_target_ids == 0
         and effective_support_equip_id == ""
         and not js_truthy(opts.support_template)
         and not js_truthy(opts.force_npc)
+        and not guide_force_npc
+        and not guide_no_support
         and js_truthy(opts_formation_mode)
         and opts_formation_mode ~= "builtin" then
         local spec = formation.resolve_formation_support({
@@ -494,6 +665,7 @@ function M.run_quest_battle(opts)
         if spec then
             effective_support_servant_id = tonumber(spec.servant_id) or 0
             effective_support_equip_id = type(spec.equip_id) == "string" and spec.equip_id or ""
+            if effective_support_servant_id > 0 then add_support_target(effective_support_servant_id) end
             host.log("info", "quest_prep: 从编队读取助战配置 servant_id=" .. tostring(effective_support_servant_id)
                 .. " equip_id=" .. (effective_support_equip_id ~= "" and effective_support_equip_id or "-"))
         end
@@ -504,13 +676,13 @@ function M.run_quest_battle(opts)
             or formation.on_formation_confirm_page()
             or formation.on_formation_edit_page()
             or formation.has_formation_dialog()
-            or M.is_battle_page()
+            or is_battle_live()
     end
 
     while Svc.cancelled() == 0 and Svc.now_ms() < deadline do
         host.refresh()
         local handled = false
-        if M.is_battle_page() then
+        if is_battle_live() then
             break
         end
         if settle.is_settle_like(is_non_settle) then
@@ -541,22 +713,80 @@ function M.run_quest_battle(opts)
             Svc.sleep(400)
             handled = true
         elseif M.is_support_page() then
+            if guide_no_support and not force_npc_enabled then
+                host.log("error", "quest_prep: 攻略要求不可编入助战但出现助战选择页，停机保留现场")
+                return battle_result("failed", apples_left, forced_npc)
+            end
             if not caster_restriction_seen
                 and match_hit("story/formation_restriction_caster", 0.05, CASTER_RESTRICTION_ROI) ~= nil then
                 caster_restriction_seen = true
                 host.log("info", "quest_prep: 识别到「编制限制：只可编入魔术师」")
             end
-            local sp = pick_support_once(opts, effective_support_servant_id, effective_support_equip_id)
-            if sp.failed then
-                return battle_result("failed", apples_left, forced_npc)
-            end
-            if sp.picked then
-                if sp.forced_npc then forced_npc = true end
-                Svc.sleep(500)
-            else
+            if Svc.now_ms() < support_refresh_until then
+                -- 刚确认刷新列表：等待刷新动画/列表重载完成，期间不重复点确认也不点刷新。
                 Svc.sleep(300)
+                handled = true
+            elseif Svc.now_ms() < support_cooldown_until then
+                -- 触发列表刷新冷却：关闭提示后等待冷却结束再继续扫描/刷新。
+                Svc.sleep(400)
+                handled = true
+            elseif is_support_refresh_cooldown_dialog() then
+                host.log("warn", "quest_prep: 助战列表刷新冷却中（无法连续操作），关闭提示并等待")
+                pcall(host.tap_ocr, SUPPORT_REFRESH_CLOSE_ROI, { "关闭" })
+                support_refresh_until = Svc.now_ms() + 1200
+                support_cooldown_until = Svc.now_ms() + 15000
+                Svc.sleep(600)
+                host.refresh()
+                handled = true
+            else
+                local refresh_yes = find_support_refresh_confirm()
+                if refresh_yes then
+                    host.log("info", "quest_prep: 确认刷新助战列表")
+                    if not tap_hit(refresh_yes) then
+                        return battle_result("failed", apples_left, forced_npc)
+                    end
+                    -- 防抖：确认点击后等待列表刷新完成，避免同一帧/残留画面被再次确认而误点助战卡片。
+                    support_refresh_until = Svc.now_ms() + 3200
+                    Svc.sleep(1400)
+                    host.refresh()
+                    handled = true
+                else
+                    local sid = 0
+                    if #support_target_ids > 0 then
+                        local idx = (refreshes % #support_target_ids) + 1
+                        sid = support_target_ids[idx]
+                    end
+                    local sp = pick_support_once(opts, sid, effective_support_equip_id, force_npc_enabled)
+                    if sp.failed then
+                        return battle_result("failed", apples_left, forced_npc)
+                    end
+                    if sp.picked then
+                        if sp.forced_npc then forced_npc = true end
+                        if sid > 0 and type(sp.collection_no) == "number" and sp.collection_no > 0 then
+                            selected_support_collection_no = sp.collection_no
+                        end
+                        Svc.sleep(500)
+                    elseif force_npc_enabled then
+                        Svc.sleep(300)
+                    elseif refreshes < max_refresh then
+                        if not tap_support_refresh() then
+                            host.log("warn", "quest_prep: 助战页刷新入口不可用，停机保留现场")
+                            return battle_result("failed", apples_left, forced_npc)
+                        end
+                        refreshes = refreshes + 1
+                        host.log("info", string.format(
+                            "quest_prep: 未找到合适助战，刷新助战列表（%d/%d）", refreshes, max_refresh))
+                        Svc.sleep(900)
+                        host.refresh()
+                    else
+                        local want = #support_target_ids > 0 and table.concat(support_target_ids, "/") or "智能择优"
+                        host.log("error", string.format(
+                            "quest_prep: 助战刷新达到上限(%d)仍无合适助战(%s)，停机保留现场", max_refresh, tostring(want)))
+                        return battle_result("failed", apples_left, forced_npc)
+                    end
+                    handled = true
+                end
             end
-            handled = true
         elseif formation.clear_formation_dialogs() then
             Svc.sleep(350)
             handled = true
@@ -600,6 +830,8 @@ function M.run_quest_battle(opts)
                         host.log("info", "quest_prep: 命中内置攻略「" .. tostring(guide.guide.name) .. "」档位 "
                             .. tostring(guide.tier.id) .. "，按攻略编队")
                         guide_tiers = guide.guide.tiers
+                        active_guide_id = guide.guide.id
+                        guide_formation_skip = guide.guide.formation_skip == true or guide.tier.formation_skip == true
                         local guide_sup = tonumber(guide.tier.support_servant_id) or 0
                         if guide_sup > 0 and effective_support_servant_id <= 0 then
                             host.log("warn", "quest_prep: 攻略档位期望助战 servant_id=" .. tostring(guide_sup)
@@ -615,7 +847,8 @@ function M.run_quest_battle(opts)
                     recommended_servants = opts.recommended_servants,
                     recommended_equips = opts.recommended_equips,
                     formation_tiers = guide_tiers,
-                    skip_write = opts.formation_skip,
+                    support_collection_no = selected_support_collection_no,
+                    skip_write = js_truthy(opts.formation_skip) or guide_formation_skip,
                 }
                 if not formation.prepare_formation(f_opts) then
                     return battle_result("failed", apples_left, forced_npc)
@@ -670,35 +903,14 @@ function M.run_quest_battle(opts)
     if Svc.cancelled() ~= 0 then
         return battle_result("cancelled", apples_left, forced_npc)
     end
-    if not M.is_battle_page() then
+    if not is_battle_live() then
         host.log("error", "quest_prep: 等待进入战斗超时，停机保留现场")
         return battle_result("failed", apples_left, forced_npc)
     end
 
-    local battle_args = {
-        strategy = js_truthy(opts.strategy) and opts.strategy or "auto",
-        max_turns = math.max(0, to_number(opts.max_turn, 0)),
-        profile = js_truthy(opts.battle_profile) and opts.battle_profile or "fast",
-        skip_story = opts.skip_story ~= false,
-        forced_npc = forced_npc,
-    }
-    if js_truthy(opts.quest_title) then battle_args.quest_title = opts.quest_title end
-    if js_truthy(opts.config) then battle_args.config = opts.config end
-    if js_truthy(opts.plan) then battle_args.plan = opts.plan end
-    if js_truthy(opts.preset) then battle_args.preset = opts.preset end
-    if js_truthy(opts.skills) then battle_args.skills = opts.skills end
-
-    local args_json = json.encode(battle_args)
-    local pok, run_ok, run_err = pcall(host.run_native, "fgo.battle-once", args_json)
-    if not pok or run_ok ~= true then
-        local why = pok and run_err or run_ok
-        host.log("error", "quest_prep: fgo.battle-once 失败: " .. tostring(why))
-        if Svc.cancelled() ~= 0 then
-            return battle_result("cancelled", apples_left, forced_npc)
-        end
-        return battle_result("failed", apples_left, forced_npc)
-    end
-    return battle_result("won", apples_left, forced_npc)
+    opts._active_guide_id = active_guide_id
+    local outcome = M.run_battle_only(opts, forced_npc)
+    return battle_result(outcome, apples_left, forced_npc)
 end
 
 return M

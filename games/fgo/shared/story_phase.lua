@@ -219,6 +219,7 @@ function M.create_route()
         list_settle_waits = 0,
         total_steps = 0,
         map_entry_tapped = false,
+        map_node_tapped = false,
         map_skips = 0,
     }
 end
@@ -236,6 +237,7 @@ function M.reset_phase_route(route)
     route.list_settle_waits = 0
     route.total_steps = 0
     route.map_entry_tapped = false
+    route.map_node_tapped = false
 end
 
 function M.mark_battle_completed(route)
@@ -246,6 +248,7 @@ function M.mark_battle_completed(route)
     route.story_skip_taps_without_confirm = 0
     route.story_choice_taps = 0
     route.map_entry_tapped = false
+    route.map_node_tapped = false
 end
 
 local function activity_seen(route)
@@ -255,7 +258,7 @@ end
 function M.phase_next(route, obs)
     route.total_steps = route.total_steps + 1
     if route.total_steps > M.MAX_TOTAL_STEPS then return { kind = "pause", reason = "单阶段步数超出上限" } end
-    if obs.defeat_prompt then return { kind = "pause", reason = "败北/续关，绝不消耗圣晶石或令咒" } end
+    if obs.defeat_prompt then return { kind = "pause", reason = "败北/续关画面，停机保留现场（不在当前推进阶段自动处理）" } end
     if obs.screen == "ap_recovery" then return { kind = "pause", reason = "AP 恢复弹窗，绝不消耗苹果或圣晶石" } end
     if obs.transition then
         route.unknown_waits = route.unknown_waits + 1
@@ -264,6 +267,7 @@ function M.phase_next(route, obs)
 
     if obs.summary_skip then
         route.map_entry_tapped = false
+        route.map_node_tapped = false
         route.completion_seen = true
         route.unknown_waits = 0
         route.list_settle_waits = 0
@@ -274,6 +278,7 @@ function M.phase_next(route, obs)
 
     if obs.map_start_confirm then
         route.map_entry_tapped = false
+        route.map_node_tapped = false
         route.start_confirmed = true
         route.unknown_waits = 0
         route.list_settle_waits = 0
@@ -284,6 +289,20 @@ function M.phase_next(route, obs)
         route.story_skip_taps_without_confirm = 0
         route.story_choice_taps = 0
         if activity_seen(route) then return { kind = "settled" } end
+        -- 地图节点版式分两步：先点下方节点标签展开关卡卡片，再点卡片上的「下一个」进入确认弹窗。
+        if obs.map_next_kind == "map_node" then
+            if route.map_node_tapped then
+                route.unknown_waits = route.unknown_waits + 1
+                if route.unknown_waits >= M.MAX_UNKNOWN_WAITS then
+                    return { kind = "pause", reason = "点击地图节点后未出现关卡卡片" }
+                end
+                return { kind = "wait", reason = "等待地图节点关卡卡片" }
+            end
+            if not obs.map_next_entry then return { kind = "pause", reason = "识别到地图节点但无命中中心" } end
+            route.map_node_tapped = true
+            route.unknown_waits = 0
+            return { kind = "tap", point = obs.map_next_entry, message = "点击地图「下一个」节点入口" }
+        end
         if route.map_entry_tapped then
             route.unknown_waits = route.unknown_waits + 1
             if route.unknown_waits >= M.MAX_UNKNOWN_WAITS then

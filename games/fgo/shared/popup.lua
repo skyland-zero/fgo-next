@@ -23,7 +23,7 @@ M.TH = {
 }
 
 local AP_DANGER_WORDS = { "体力恢复", "恢复AP", "行动力恢复", "AP恢复", "golden_apple" }
-local REVIVE_DANGER_WORDS = { "圣晶石", "令咒", "撤退", "续关", "继续挑战" }
+local REVIVE_DANGER_WORDS = { "圣晶石", "令咒", "灵脉石", "撤退", "续关", "继续挑战" }
 
 function M.classify_danger_text(text)
     local s = tostring(text or ""):gsub("%s+", "")

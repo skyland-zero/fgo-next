@@ -285,6 +285,11 @@ function Turn:applyVariantOverrides(v)
         "force_safe", "prefer_arts_charge", "no_wave_hold", "allow_support_np",
         "detect_immortal_boss", "focus_danger_np", "avoid_aoe_when_adds",
         "focus_immortal_for_guts", "prefer_same_color_chain", "protect_support",
+        "disable_order_change",
+        "stagger_aoe_np",
+        "boss_copies_last_buff",
+        "protect_shielder",
+        "support_main_dps",
         "max_skills_per_turn", "hold_np_turns", "avoid_buff_skills",
         "disable_master_skills", "buff_remove_on_boss", "sync_buff_with_np",
         "card_combo", "limited_mystic_code",
@@ -502,11 +507,13 @@ function Turn:updateTeamPlan(st)
             local np_t = self:npTypeOf(i)
             local sid = self.servant_id[i]
             local is_meta_sup = sid ~= 0 and bh.support_is_meta(sid)
+            local is_support_dps = self.directive.support_main_dps and bh.is_servant_friend(i)
             local role_fit
             if is_meta_sup then
                 role_fit = 0.45
             elseif np_t == 2 then
-                role_fit = 0.35
+                -- 支援型宝具不等于支援从者（如超人俄里翁以暴击/普攻为主 DPS）。
+                role_fit = is_support_dps and 1.25 or 0.35
             elseif np_t == 0 then
                 if st.enemy_alive <= 1 or (st.enemy_hp_max >= 55000 and st.is_final_wave) then role_fit = 1.35 else role_fit = 0.95 end
             else
@@ -521,6 +528,10 @@ function Turn:updateTeamPlan(st)
             local np_mult = skills.np_dmg_scale(self.servant_np_lv[i] or 1)
             local sk_mult = skills.skill_dmg_scale(self.servant_skill_lv[i])
             local score = atk_f * adv * role_fit * np_mult * sk_mult + np_ready_bonus + np_s
+            -- 助战主 DPS 优先：终章等关卡明确借好友主 DPS 时，把充能/增伤/减益目标锁定助战位。
+            if is_support_dps then
+                score = score + 8.0
+            end
             if score > best_score then
                 best_score = score
                 best_pos = i
@@ -660,7 +671,7 @@ function Turn:selectCard()
     skills.ensure_battle_speed_2x(self.profile, self)
     local ready = bh.is_hougu_ready_at_cards()
     local support_buf, area_buf, targeted_buf = {}, {}, {}
-    local np_hold = (self.directive.hold_np_turns or 0) > 0 and self.total_turn <= (self.directive.hold_np_turns or 0)
+    local np_hold = self:isHoldingNp()
     if not np_hold then
         for j = 1, 3 do
             if ready[j] and self:slotActive(j) then
@@ -715,7 +726,11 @@ function Turn:selectCard()
     local sim_hp = copy_array6(self.enemy_hp)
     local kept_area = {}
     if keep_area then
+        -- stagger_aoe_np：多敌（X-G 种子回合）时每回合只排 1 个攻击光炮，
+        -- 把其余已就绪光炮留到下一回合继续清种子/压 Boss，避免下回合断档。
+        local max_area_np = (self.directive.stagger_aoe_np and alive >= 2) and 1 or 99
         for _, j in ipairs(area_buf) do
+            if #kept_area >= max_area_np then break end
             local skip = false
             if hp_readable and #kept_area > 0 and not break_uncertain then
                 local left_hp = skills.max_alive_hp(sim_hp, 6)
@@ -1021,6 +1036,13 @@ function Turn:runTurn(turn_no)
     bh.log("debug", belief_mod.format_summary(self.belief, self.main_carry - 1, turn_no))
     skills.ensure_battle_settings_optimal()
     local t_skill0 = Svc.now_ms()
+    local enp_parts = {}
+    local enp_n = bh.enemy_grid() == 2 and 6 or 3
+    for i = 1, enp_n do
+        local en = bh.enemy_np(i)
+        enp_parts[#enp_parts + 1] = string.format("%d/%d", en[1] or 0, en[2] or 0)
+    end
+    skills.tech_logf("debug", "敌方充能: %s", table.concat(enp_parts, " "))
     local skills_cast = self:dispatchSkill(st)
     local master_cast = self:dispatchMasterSkills(st, turn_no)
     _ = master_cast

@@ -108,13 +108,23 @@ function M.scroll_to_top(opts)
     if o.should_continue and not o.should_continue() then return "left_page" end
     if M.is_scrollbar_at_top(o) then return "reached" end
     local target_y = o.top_tip_roi.y / 720
+    local fallback_swipes = 0
     for _ = 1, o.max_drags do
         if Svc.cancelled() ~= 0 then error("flow cancelled") end
         local thumb = M.find_scrollbar_thumb(o, false)
         if not thumb then
             host.log("info", "未识别到 FGO 右侧滚动条滑块，回退内容滑动回顶")
+            local max_fb = math.min(4, math.max(1, o.max_drags))
+            for _ = 1, max_fb do
+                if Svc.cancelled() ~= 0 then error("flow cancelled") end
+                host.swipe(640 / 1280, 230 / 720, 640 / 1280, 620 / 720, 320, 110)
+                Svc.sleep(450)
+                host.refresh()
+                if o.should_continue and not o.should_continue() then return "left_page" end
+            end
             return "fallback"
         end
+        fallback_swipes = fallback_swipes + 1
         host.log("info", string.format("识别到滚动条滑块 %s=(%d,%d) score=%.4f，拖动回顶", tostring(thumb.name), thumb.x, thumb.y, thumb.score))
         host.swipe(thumb.x / 1280, thumb.y / 720, thumb.x / 1280, target_y, o.swipe_ms, o.hold_ms)
         Svc.sleep(o.settle_ms)
@@ -137,6 +147,14 @@ function M.scroll_to_bottom(opts)
         local thumb = M.find_scrollbar_thumb(o, true)
         if not thumb then
             host.log("info", "未识别到 FGO 右侧滚动条滑块，回退内容滑动到底部")
+            local max_fb = math.min(4, math.max(1, o.max_drags))
+            for _ = 1, max_fb do
+                if Svc.cancelled() ~= 0 then error("flow cancelled") end
+                host.swipe(640 / 1280, 620 / 720, 640 / 1280, 230 / 720, 320, 110)
+                Svc.sleep(450)
+                host.refresh()
+                if o.should_continue and not o.should_continue() then return "left_page" end
+            end
             return "fallback"
         end
         host.log("info", string.format("识别到滚动条滑块 %s=(%d,%d) score=%.4f，拖动到底部", tostring(thumb.name), thumb.x, thumb.y, thumb.score))

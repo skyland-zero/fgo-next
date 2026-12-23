@@ -1,6 +1,6 @@
 ---
 name: template-tool
-description: Create and calibrate automation image templates in one Zig command - crop from screenshot, apply glyph-core alpha mask, measure positive and negative SQDIFF scores, avoid slow manual ffmpeg/PowerShell masking.
+description: Create and calibrate automation image templates in one Zig command - crop stable-background UI blocks directly, apply glyph-core alpha mask only when backgrounds are unstable, measure positive and negative SQDIFF scores, avoid slow manual ffmpeg/PowerShell masking.
 ---
 
 # Zig 模板制作工具使用指南
@@ -11,7 +11,7 @@ description: Create and calibrate automation image templates in one Zig command 
 
 ## 何时用
 
-- 要做一个带字芯 alpha mask 的静态 UI 模板（标题、按钮、标签、提示横幅）。
+- 要做静态 UI 模板（标题、按钮、标签、提示横幅）：背景稳定时直接整块裁剪（规则 `none`）；背景不稳定/多外观时才做字芯 alpha mask。
 - 要快速量某模板在正样本帧与负样本帧上的 SQDIFF 分数，决定阈值。
 - 旧模板漏匹配/误匹配，需要换裁剪范围或 mask 规则重做。
 
@@ -26,51 +26,57 @@ description: Create and calibrate automation image templates in one Zig command 
 ## 命令
 
 ```powershell
-# 裁剪 + mask + 在源帧上量正样本分数（一步完成）
+# 背景稳定的静态 UI：直接整块裁剪 + 在源帧上量分（推荐默认）
+pwsh -File tools/template_tool.ps1 make <截图> <输出.png> <x> <y> <w> <h> none --score
+
+# 背景不稳定/多外观：裁剪 + mask + 在源帧上量分
 pwsh -File tools/template_tool.ps1 make <截图> <输出.png> <x> <y> <w> <h> [规则] [--score]
 
 # 在任意帧上量分（不给 ROI 则全屏搜索）
 pwsh -File tools/template_tool.ps1 score <帧图> <模板.png> [rx ry rw rh]
 ```
 
+**默认整块裁剪**：背景稳定（按钮底色、固定面板、独立弹窗等）的静态 UI 直接含稳定背景裁剪一块，高度可贴边、宽度左右留余量；不需要 mask，稳定背景还能提高负样本区分度。只有背景不稳定（透出底图/滚动/动画/半透明叠加/多外观）时才用下面的 mask 规则。
+
 参数说明：
 
 | 参数 | 含义 |
 |---|---|
 | `<x> <y> <w> <h>` | 裁剪矩形，1280×720 基准坐标系；源图任意尺寸会自动缩放到 1280×720 再裁 |
-| 规则 | 预设名或 `rmin,gmin,bmax,rbmin`；默认 `yellow` |
+| 规则 | 预设名或 `rmin,gmin,bmax,rbmin`；默认 `none`（稳定背景整块裁剪），只有不稳定背景才显式用 mask |
 | `--score` | 生成后立即用源帧量正样本分数，必须放在规则之后 |
 | `score` 的 ROI | 可选，限制搜索范围，避免别处相似图案污染分数 |
 
 首次运行包装器会自动用 ReleaseFast 编译 exe 到 `zig-out/bin/template_tool.exe`（约 1s）。
 
-## mask 规则预设
+## 像素保留规则预设（仅背景不稳定时使用）
 
 | 预设 | 像素保留条件 | 适用 |
 |---|---|---|
+| `none` | 全部不透明 | **默认**：背景稳定的静态 UI 整块裁剪（按钮/独立弹窗/固定面板） |
 | `yellow` | R≥215, G≥165, B≤150, R−B≥70 | 金色/黄色标题字芯（如「技能 获得强化」） |
-| `yellow-soft` | R≥190, G≥150, B≤175, R−B≥55 | 偏暗/渐变的黄色字芯 |
+| `yellow-soft` | R≥190, G≥150, B≥175, R−B≥55 | 偏暗/渐变的黄色字芯 |
 | `white` | R,G,B≥200 | 白字字芯（如「强化任务」标题） |
 | `cyan` | B>R+20, G>R+10, 亮度>140 | 青色描边白字（如「请点击游戏界面」提示） |
 | `gray` | 通道差<20，亮度 80~190 | 中性灰字芯（如锁定行标题） |
+| `dark` | R,G,B≤16 | 压暗截图里的黑色字芯（仅作无法取得亮态实拍时的例外） |
 | `bright-rim` | 白/金亮芯（R≥150,G≥140,B≥110,亮度≥145）+ 1px 暗描边过渡 | 带深色描边的亮色小图标（如滚动条上下尖端） |
-| `none` | 全部不透明 | 仅做无 mask 的对照/图标类模板 |
 | 自定义 | `215,165,150,70` | 实机取样后写具体阈值 |
 
-颜色阈值要在实机截图上取字芯像素样本再定，别照抄。mask 太松会吃进背景导致分数漂移，
-太紧会把字芯打碎导致漏匹配。输出 PNG 的 alpha>127 即参与匹配。
+背景稳定时不要做 mask。确需 mask 时颜色阈值要在实机截图上取字芯像素样本再定，别照抄；
+mask 太松会吃进背景导致分数漂移，太紧会把字芯打碎导致漏匹配。输出 PNG 的 alpha>127 即参与匹配。
 
 ## 标准流程（必须做负样本）
 
 1. 用 MCP 在目标页面 `screenshot(inline=true)` 抓正样本；保存或从任务产物取。
-2. 目测/用既有 ROI 定裁剪矩形，尽量只包字芯、四周留 2~5px，别把大块背景裁进去。
-3. `make ... <规则> --score` 看正样本分数；分数应稳定远低于计划阈值。
+2. 先判断背景是否稳定：稳定则按完整 UI 块整块裁剪（`none`），高度可贴边、宽度左右留少量余量，别把无关相邻按钮裁进去；背景不稳定才裁字芯并选 mask。
+3. `make ... none --score` 或 `make ... <规则> --score` 看正样本分数；分数应稳定远低于计划阈值。
 4. 再取至少 2 张负样本帧（相邻页面、普通战斗帧、相似按钮），用 `score` 量分。
    负样本分数必须远离阈值。
 5. 阈值取「正样本最高分 + 余量」与「负样本最低分 − 余量」之间；
    SQDIFF 分数**越低越像**，`score <= threshold` 才命中。
-6. 把模板放进 `games/fgo/templates/<area>/`，在 `games/fgo/templates/README.md`
-   登记来源/裁剪/mask 与正负样本分数，在代码里写清 ROI 来源与阈值。
+6. 把模板放进 `games/fgo/templates/<area>/`，在 `games/fgo/templates/SOURCES.md`
+   登记来源/裁剪/是否 mask 与正负样本分数，在代码里写清 ROI 来源与阈值。
 7. MCP `reload_templates`，再跑一次任务级验证。
 
 ## 实例（2026-12-18 强化任务卡点）

@@ -83,6 +83,13 @@ function M.advance_settlement(opts)
 
     -- Lua 5.1/LuaJIT 兼容：不使用 goto，以内部函数 + return 模拟 continue。
     local function tick_else_branch()
+        -- 0) 额外流程处理（例如战后剧情跳过/确认）：返回 "handled" 表示本轮已点击。
+        if opts.extra_tick then
+            if opts.extra_tick() == "handled" then
+                idle = 0
+                return
+            end
+        end
         -- 1) 连续出击对话框 -> 关闭（不连续）
         if find("settle/continue_title", M.TH.settle_title, M.ROI.continue_title) then
             if tap_match("settle/continue_close", M.TH.settle_title, M.ROI.continue_close) then

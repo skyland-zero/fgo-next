@@ -2,7 +2,7 @@
 //! 用法：
 //!   zig run tools/template_tool.zig -- make <src图> <out.png> <x> <y> <w> <h> [规则|preset] [--score]
 //!   zig run tools/template_tool.zig -- score <帧图> <模板.png> [rx ry rw rh]
-//! 规则 preset：yellow / yellow-soft / white / cyan / gray / bright-rim / none；
+//! 规则 preset：yellow / yellow-soft / white / cyan / gray / dark / bright-rim / none；
 //! 或自定义 "rmin,gmin,bmax,rbmin"（如 "215,165,150,70"）。
 //! 依赖 zig-out/bin 下的 automation_stb.dll / automation_opencv_shim.dll。
 const std = @import("std");
@@ -80,13 +80,14 @@ fn writePng(alloc: std.mem.Allocator, stb: Stb, io: std.Io, path: []const u8, pi
     try f.writeStreamingAll(io, sink.buf.items);
 }
 
-const Rule = struct { r: i32 = 0, g: i32 = 0, b: i32 = 256, rb: i32 = 0, mode: enum { none, custom, white, cyan, gray, bright_rim } = .none };
+const Rule = struct { r: i32 = 0, g: i32 = 0, b: i32 = 256, rb: i32 = 0, mode: enum { none, custom, white, cyan, gray, dark, bright_rim } = .none };
 fn ruleFrom(s: []const u8) Rule {
     if (std.mem.eql(u8, s, "yellow")) return .{ .r = 215, .g = 165, .b = 150, .rb = 70, .mode = .custom };
     if (std.mem.eql(u8, s, "yellow-soft")) return .{ .r = 190, .g = 150, .b = 175, .rb = 55, .mode = .custom };
     if (std.mem.eql(u8, s, "white")) return .{ .mode = .white };
     if (std.mem.eql(u8, s, "cyan")) return .{ .mode = .cyan };
     if (std.mem.eql(u8, s, "gray")) return .{ .mode = .gray };
+    if (std.mem.eql(u8, s, "dark")) return .{ .mode = .dark };
     if (std.mem.eql(u8, s, "bright-rim")) return .{ .mode = .bright_rim };
     if (std.mem.eql(u8, s, "none")) return .{ .mode = .none };
     var it = std.mem.splitScalar(u8, s, ',');
@@ -104,6 +105,7 @@ fn keep(rule: Rule, r: i32, g: i32, b: i32) bool {
         .white => r >= 200 and g >= 200 and b >= 200,
         .cyan => b > r + 20 and g > r + 10 and @divTrunc(r + g + b, 3) > 140,
         .gray => @abs(r - g) < 20 and @abs(g - b) < 20 and @divTrunc(r + g + b, 3) >= 80 and @divTrunc(r + g + b, 3) <= 190,
+        .dark => r <= 16 and g <= 16 and b <= 16,
         .bright_rim => r >= 150 and g >= 140 and b >= 110 and @divTrunc(r + g + b, 3) >= 145,
     };
 }
@@ -138,7 +140,7 @@ pub fn main(init: std.process.Init) !void {
         const x0 = try intArg(args[4]); const y0 = try intArg(args[5]);
         const w = try intArg(args[6]); const h = try intArg(args[7]);
         if (x0 < 0 or y0 < 0 or w <= 0 or h <= 0 or x0 + w > 1280 or y0 + h > 720) return error.BadRoi;
-        const rule = ruleFrom(if (args.len > 8 and !std.mem.eql(u8, args[8], "--score")) args[8] else "yellow");
+        const rule = ruleFrom(if (args.len > 8 and !std.mem.eql(u8, args[8], "--score")) args[8] else "none");
         const out = try alloc.alloc(u8, @intCast(w * h * 4));
         const core = try alloc.alloc(bool, @intCast(w * h));
         var y: i32 = 0;

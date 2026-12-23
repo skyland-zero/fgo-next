@@ -92,6 +92,32 @@ local function trim(s)
     return (s:gsub("^%s+", ""):gsub("%s+$", ""))
 end
 
+-- 关卡标题/攻略 key 归一化：忽略空白、大小写、全角/半角与常见分隔标点，
+-- 避免地图节点 OCR 成「未确认坐标 X - G」时匹配不到「未确认坐标X-G」。
+local GUIDE_FULLWIDTH_MAP = {
+    ["Ａ"] = "a", ["Ｂ"] = "b", ["Ｃ"] = "c", ["Ｄ"] = "d", ["Ｅ"] = "e",
+    ["Ｆ"] = "f", ["Ｇ"] = "g", ["Ｈ"] = "h", ["Ｉ"] = "i", ["Ｊ"] = "j",
+    ["Ｋ"] = "k", ["Ｌ"] = "l", ["Ｍ"] = "m", ["Ｎ"] = "n", ["Ｏ"] = "o",
+    ["Ｐ"] = "p", ["Ｑ"] = "q", ["Ｒ"] = "r", ["Ｓ"] = "s", ["Ｔ"] = "t",
+    ["Ｕ"] = "u", ["Ｖ"] = "v", ["Ｗ"] = "w", ["Ｘ"] = "x", ["Ｙ"] = "y",
+    ["Ｚ"] = "z",
+    ["０"] = "0", ["１"] = "1", ["２"] = "2", ["３"] = "3", ["４"] = "4",
+    ["５"] = "5", ["６"] = "6", ["７"] = "7", ["８"] = "8", ["９"] = "9",
+    ["－"] = "-", ["‐"] = "-", ["‑"] = "-", ["—"] = "-", ["–"] = "-",
+    ["　"] = " ",
+}
+local function normalize_guide_text(s)
+    if type(s) ~= "string" then return "" end
+    s = string.lower(s)
+    for k, v in pairs(GUIDE_FULLWIDTH_MAP) do
+        s = s:gsub(k, v)
+    end
+    s = s:gsub("%s+", "")
+    s = s:gsub("[%-_/\\:：·・·•,，.。%(%)%[%]【】<>《》「」『』]", "")
+    return s
+end
+M.normalize_title = normalize_guide_text
+
 local function coalesce(v, def)
     if v == nil or v == json.null then return def end
     return v
@@ -166,7 +192,12 @@ local function find_auto_formation_confirm_btn()
 end
 
 local function find_formation_restriction_close()
-    if match_hit("bond_fill/编成限制", 0.10, RESTRICTION_TITLE_ROI) == nil then return nil end
+    -- 两种标题变体：「编成限制」（旧版）与「编制限制」（2026-12-23 实机）。
+    local title = match_hit("bond_fill/编成限制", 0.10, RESTRICTION_TITLE_ROI)
+    if title == nil then
+        title = match_hit("formation/restriction_limit_title", 0.05, RESTRICTION_TITLE_ROI)
+    end
+    if title == nil then return nil end
     local candidates = {
         { name = "popup/close_text", th = 0.15 },
         { name = "enhance/close_btn", th = 0.08 },
@@ -207,6 +238,20 @@ end
 function M.on_formation_edit_page()
     if M.on_formation_confirm_page() then return false end
     return match_hit("bond_fill/formation_confirm", BTN_TH, M.FORMATION_ROI.decide_btn) ~= nil
+end
+
+--- 点「决定」后轮询等待进入队伍确认页（过渡动画可能超过固定 900ms）。
+--- 只有确认页上才能可靠读取编队/御主礼装，提前 cache 会误清 mystic_code_id。
+local function wait_formation_confirm_page(timeout_ms)
+    local deadline = Svc.now_ms() + (timeout_ms or 4000)
+    while Svc.cancelled() == 0 do
+        host.refresh()
+        if M.on_formation_confirm_page() then return true end
+        if Svc.now_ms() >= deadline then break end
+        Svc.sleep(250)
+    end
+    host.refresh()
+    return M.on_formation_confirm_page()
 end
 
 local function find_team_index_hit()
@@ -332,6 +377,63 @@ local function load_owned_ids(file, field)
     return set
 end
 
+local function load_owned_collection_map()
+    local ok, raw = pcall(host.read_data, "servant_inventory.json")
+    if not ok or type(raw) ~= "string" or raw == "" then return nil end
+    local obj = json.decode(raw)
+    if type(obj) ~= "table" or obj == json.null or obj.scan_complete ~= true then return nil end
+    local arr = obj.servants
+    if not is_array_table(arr) then return nil end
+    local map = {}
+    for _, item in ipairs(arr) do
+        if type(item) == "table" and item ~= json.null
+            and type(item.id) == "string" and type(item.collection_no) == "number" then
+            map[item.id] = math.floor(item.collection_no)
+        end
+    end
+    return map
+end
+
+--- 读取 4/5★ 从者练度（servant_details.json）；用于攻略编队拒绝 1 级仓管。
+local function load_servant_level_map()
+    local ok, raw = pcall(host.read_data, "servant_details.json")
+    if not ok or type(raw) ~= "string" or raw == "" then return nil end
+    local obj = json.decode(raw)
+    if type(obj) ~= "table" or obj == json.null or obj.scan_complete ~= true then return nil end
+    local arr = obj.servants
+    if not is_array_table(arr) then return nil end
+    local map = {}
+    for _, item in ipairs(arr) do
+        if type(item) == "table" and item ~= json.null and type(item.id) == "string" then
+            local lv = tonumber(item.level) or 0
+            map[item.id] = lv
+        end
+    end
+    return map
+end
+
+--- 攻略编队可用性：必须持有；已知练度时禁止 1 级从者；玛修等未收录低星仅白名单放行。
+--- servant_details.json 只收录 4/5★ 练度：低星若已持有但不在练度表内按可用处理，
+--- 仅对练度表中明确 level=1 的仓管拒绝，保证通用低星降级档真实可选中。
+local function servant_usable(id, owned, levels)
+    if type(id) ~= "string" or id == "" then return false end
+    if owned and not owned[id] then return false end
+    if id == "800100" then return true end
+    if levels then
+        local lv = levels[id]
+        if type(lv) == "number" and lv < 2 then return false end
+    end
+    return true
+end
+
+local function all_servants_usable(list, owned, levels)
+    if type(list) ~= "table" or list == json.null then return false end
+    for _, id in ipairs(list) do
+        if not servant_usable(id, owned, levels) then return false end
+    end
+    return true
+end
+
 local function find_formation_entry(cfg, slot_no)
     if type(cfg) ~= "table" or cfg == json.null or not is_array_table(cfg.formations) then return nil end
     for _, f in ipairs(cfg.formations) do
@@ -378,7 +480,40 @@ function M.resolve_formation_support(opts)
     return extract_support_spec(cfg, target_slot)
 end
 
+-- 同名节点进度台账（如 2-7/2-8 都叫「变动坐标点0号」）：
+-- 通关后记录已完成的攻略 id，下次同名匹配优先未通关的分支；缺失/损坏时按攻略表顺序 fail-safe。
+M.GUIDE_PROGRESS_FILE = "story_guide_progress.json"
+
+local function load_guide_progress()
+    local ok, raw = pcall(host.read_data, M.GUIDE_PROGRESS_FILE)
+    if not ok or type(raw) ~= "string" or raw == "" then return { cleared = {} } end
+    local okd, obj = pcall(json.decode, raw)
+    if not okd or type(obj) ~= "table" or obj == json.null then return { cleared = {} } end
+    local cleared = {}
+    if type(obj.cleared) == "table" and obj.cleared ~= json.null then
+        for k, v in pairs(obj.cleared) do
+            if v == true then cleared[tostring(k)] = true end
+        end
+    end
+    return { cleared = cleared }
+end
+
+function M.mark_guide_cleared(guide_id)
+    if type(guide_id) ~= "string" or guide_id == "" then return false end
+    local ledger = load_guide_progress()
+    if ledger.cleared[guide_id] then return true end
+    ledger.cleared[guide_id] = true
+    local ok, written, werr = pcall(host.write_data, M.GUIDE_PROGRESS_FILE, json.encode(ledger))
+    if not ok or written ~= true then
+        host.log("debug", "formation: 写入同名攻略进度台账失败: " .. tostring(werr or written))
+        return false
+    end
+    host.log("info", "formation: 记录已通关攻略 " .. guide_id .. "（同名节点下次优先未通关分支）")
+    return true
+end
+
 --- 按最长 keys 匹配内置攻略，并在库存内从高到低选择第一档完全满足的编队梯度。
+--- 多个攻略共享同一最长 key（同名节点）时，用通关进度台账选择首个未通关的攻略。
 function M.select_guide_formation(quest_titles)
     local titles = {}
     if type(quest_titles) == "table" and quest_titles ~= json.null then
@@ -390,39 +525,96 @@ function M.select_guide_formation(quest_titles)
         end
     end
     if #titles == 0 then return nil end
-    local best = nil
+    local norm_titles = {}
+    for _, title in ipairs(titles) do
+        local nt = normalize_guide_text(title)
+        if nt ~= "" then norm_titles[#norm_titles + 1] = nt end
+    end
+    local best_len = 0
+    local candidates = {}
+    local seen_guide = {}
     for _, guide in ipairs(guide_data.GUIDES) do
-        local keys = type(guide.keys) == "table" and guide.keys or {}
-        for _, key in ipairs(keys) do
-            if type(key) == "string" and key ~= "" then
-                for _, title in ipairs(titles) do
-                    if string.find(title, key, 1, true) and (best == nil or utf8_len(key) > best.key_len) then
-                        best = { guide = guide, key_len = utf8_len(key) }
+        local context_keys = type(guide.context_keys) == "table" and guide.context_keys or nil
+        local context_ok = true
+        if context_keys and #context_keys > 0 then
+            context_ok = false
+            for _, key in ipairs(context_keys) do
+                if type(key) == "string" and key ~= "" then
+                    local nk = normalize_guide_text(key)
+                    if nk ~= "" then
+                        for _, title in ipairs(norm_titles) do
+                            if string.find(title, nk, 1, true) then
+                                context_ok = true
+                                break
+                            end
+                        end
                     end
+                end
+                if context_ok then break end
+            end
+        end
+        if context_ok then
+            local keys = type(guide.keys) == "table" and guide.keys or {}
+            local guide_len = 0
+            for _, key in ipairs(keys) do
+                if type(key) == "string" and key ~= "" then
+                    local nk = normalize_guide_text(key)
+                    if nk ~= "" then
+                        for _, title in ipairs(norm_titles) do
+                            if string.find(title, nk, 1, true) then
+                                local kl = utf8_len(nk)
+                                if kl > guide_len then guide_len = kl end
+                            end
+                        end
+                    end
+                end
+            end
+            if guide_len > 0 then
+                if guide_len > best_len then
+                    best_len = guide_len
+                    candidates = { guide }
+                    seen_guide = { [guide] = true }
+                elseif guide_len == best_len and not seen_guide[guide] then
+                    candidates[#candidates + 1] = guide
+                    seen_guide[guide] = true
                 end
             end
         end
     end
-    if not best then return nil end
+    if #candidates == 0 then return nil end
+    local guide = candidates[1]
+    if #candidates > 1 then
+        local ledger = load_guide_progress()
+        local picked = nil
+        for _, cand in ipairs(candidates) do
+            if not ledger.cleared[tostring(cand.id or "")] then
+                picked = cand
+                break
+            end
+        end
+        guide = picked or candidates[1]
+        local ids = {}
+        for _, cand in ipairs(candidates) do ids[#ids + 1] = tostring(cand.id or "-") end
+        host.log("info", string.format("formation: 同名节点候选 %s -> 选择 %s", table.concat(ids, "/"), tostring(guide.id)))
+    end
     local owned_s = load_owned_ids("servant_inventory.json", "servants")
     if not owned_s then
         host.log("warn", "formation: 从者库存未就绪，跳过攻略梯度编队")
         return nil
     end
-    local tiers = type(best.guide.tiers) == "table" and best.guide.tiers or {}
+    local levels = load_servant_level_map()
+    if not levels then
+        host.log("warn", "formation: 从者练度数据未就绪，攻略梯度仍会排除已知 1 级并优先 T1")
+    end
+    local tiers = type(guide.tiers) == "table" and guide.tiers or {}
     for _, tier in ipairs(tiers) do
         if type(tier) == "table" and is_array_table(tier.servants) and #tier.servants > 0 then
-            local all_owned = true
-            for _, id in ipairs(tier.servants) do
-                if not owned_s[id] then
-                    all_owned = false
-                    break
-                end
+            if all_servants_usable(tier.servants, owned_s, levels) then
+                return { guide = guide, tier = tier }
             end
-            if all_owned then return { guide = best.guide, tier = tier } end
         end
     end
-    host.log("warn", string.format("formation: 攻略「%s」所有档位均缺从者，回退常规编队", tostring(best.guide.name)))
+    host.log("warn", string.format("formation: 攻略「%s」所有档位均缺可用从者（未持有或 1 级），回退常规编队", tostring(guide.name)))
     return nil
 end
 
@@ -438,6 +630,18 @@ function M.cache_current_formation_profile(reuse_frame, meta)
         local mc = meta.expected_mystic_code_id
         if type(mc) == "number" and mc == mc and mc ~= 0 and mc >= 0 then
             payload.expected_mystic_code_id = mc
+        end
+        local ids = meta.servant_collection_ids
+        if is_array_table(ids) then
+            local arr = {}
+            for i = 1, 6 do
+                local v = tonumber(ids[i]) or 0
+                arr[i] = v >= 0 and math.floor(v) or 0
+            end
+            payload.servant_ids = arr
+        end
+        if type(meta.support_slot) == "number" and meta.support_slot >= 0 and meta.support_slot <= 5 then
+            payload.support_slot = math.floor(meta.support_slot)
         end
     end
     local ok, res, err = pcall(host.call_native, "fgo.formation-cache", payload)
@@ -469,14 +673,53 @@ end
 -- ---------------------------------------------------------------- 编辑流程
 
 local function read_cost()
-    local text = host.ocr_text(M.FORMATION_ROI.cost)
-    if type(text) ~= "string" then return nil end
+    local text = ""
+    local ok, lines = pcall(host.ocr_lines, M.FORMATION_ROI.cost)
+    if ok and type(lines) == "table" and lines ~= json.null then
+        local parts = {}
+        for _, ln in ipairs(lines) do
+            if type(ln) == "table" and ln ~= json.null and type(ln.text) == "string" then
+                local t = trim(ln.text)
+                if t ~= "" then parts[#parts + 1] = t end
+            end
+        end
+        text = table.concat(parts, " ")
+    end
+    if text == "" then
+        local raw = host.ocr_text(M.FORMATION_ROI.cost)
+        if type(raw) == "string" then text = raw end
+    end
+    if type(text) ~= "string" or text == "" then
+        host.log("warn", "formation: COST 区域 OCR 为空")
+        return nil
+    end
     local cleaned = text:gsub(",", "")
-    local used_s, max_s = string.match(cleaned, "(%d+)%s*/%s*(%d+)")
-    if not used_s then return nil end
+    local used_s, max_s = string.match(cleaned, "(%d+)%s*[/／|]%s*(%d+)")
+    if not used_s then
+        -- OCR 偶尔把斜杠识别成 7/1 或漏掉（如 124/112 -> 1247112 / 124112）：按数字串前后拆分。
+        local digits = cleaned:gsub("%D", "")
+        local n = #digits
+        if n >= 4 then
+            local half = math.floor(n / 2)
+            if n % 2 == 0 then
+                used_s = string.sub(digits, 1, half)
+                max_s = string.sub(digits, half + 1)
+            else
+                used_s = string.sub(digits, 1, half)
+                max_s = string.sub(digits, half + 2)
+            end
+        end
+    end
+    if not used_s or not max_s then
+        host.log("warn", "formation: COST OCR 原文无法解析: [" .. tostring(text) .. "]")
+        return nil
+    end
     local used = tonumber(used_s)
     local max = tonumber(max_s)
-    if not used or not max or max <= 0 or used > max then return nil end
+    if not used or not max or max < 10 or max > 999 or used <= 0 or used > 999 then
+        host.log("warn", string.format("formation: COST OCR 数值异常: [%s] -> %s/%s", tostring(text), tostring(used_s), tostring(max_s)))
+        return nil
+    end
     return { used = used, max = max }
 end
 
@@ -522,7 +765,9 @@ local function choose_servant_in_list(servant_id, max_swipes)
     if max_swipes == nil then max_swipes = 18 end
     if not list_scale.ensure_finest_list() then return false end
     scrollbar.scroll_to_top({ max_drags = 4 })
-    for _ = 0, max_swipes do
+    local nudges = 0
+    local attempts = 0
+    while attempts <= max_swipes do
         if Svc.cancelled() ~= 0 then break end
         local loc, err = call_native("fgo.servant-locate", {
             servant_id = servant_id,
@@ -533,16 +778,32 @@ local function choose_servant_in_list(servant_id, max_swipes)
             return false
         end
         if type(loc) == "table" and loc ~= json.null and loc.found == true and type(loc.hitId) == "number" then
-            local rc = Act.tap_detected(loc.hitId)
-            if rc ~= 0 then
-                host.log("warn", "formation: 从者定位 tap_detected 失败 rc=" .. tostring(rc))
-                return false
+            local cy = 720
+            if type(loc.center) == "table" and type(loc.center.y) == "number" then
+                cy = loc.center.y
             end
-            Svc.sleep(900)
-            return true
+            if cy > 684 and nudges < 2 then
+                -- 命中行贴近列表底部边缘（卡片被裁切，点击可能落到边缘无效区）：
+                -- 轻轻上滑把目标行移入完整可见区域，再重新定位拿新帧 hitId。
+                nudges = nudges + 1
+                host.swipe(600 / 1280, 520 / 720, 600 / 1280, 420 / 720, 260)
+                Svc.sleep(420)
+                host.refresh()
+            else
+                local rc = Act.tap_detected(loc.hitId)
+                if rc ~= 0 then
+                    host.log("warn", "formation: 从者定位 tap_detected 失败 rc=" .. tostring(rc))
+                    return false
+                end
+                Svc.sleep(900)
+                return true
+            end
+        else
+            attempts = attempts + 1
+            if attempts > max_swipes then break end
+            host.swipe(600 / 1280, 560 / 720, 600 / 1280, 240 / 720, 400, 120)
+            Svc.sleep(500)
         end
-        host.swipe(600 / 1280, 560 / 720, 600 / 1280, 240 / 720, 400, 120)
-        Svc.sleep(500)
     end
     return false
 end
@@ -598,8 +859,85 @@ local function clear_equip_slot(slot)
     return false
 end
 
+--- 把 lineup 中已知的己方从者 ID 映射为游戏图鉴 collection_no，并把已选助战 collection_no 填入助战位。
+--- 仅用于战斗身份缓存校准；未知 ID 留 0，战斗识别会继续按模板兜底。
+local function build_lineup_collection_ids(lineup, support_collection_no)
+    local map = load_owned_collection_map() or {}
+    local ids = { 0, 0, 0, 0, 0, 0 }
+    if type(lineup) ~= "table" or not is_array_table(lineup.slots) then return ids end
+    for i = 1, math.min(6, #lineup.slots) do
+        local s = lineup.slots[i]
+        if type(s) == "table" then
+            if s.support == true then
+                if type(support_collection_no) == "number" and support_collection_no > 0 then
+                    ids[i] = math.floor(support_collection_no)
+                end
+            elseif type(s.servant_id) == "string" and s.servant_id ~= "" then
+                local c = map[s.servant_id]
+                if type(c) == "number" and c > 0 then ids[i] = c end
+            end
+        end
+    end
+    return ids
+end
+
+local function settle_back_to_edit()
+    for _ = 1, 4 do
+        host.refresh()
+        if M.on_formation_edit_page() then return true end
+        Svc.sleep(300)
+    end
+    host.log("warn", "formation: 选人/礼装后未自动回到编队编辑页，尝试返回")
+    tap_hit_named("summon/back", BTN_TH, M.FORMATION_ROI.back)
+    Svc.sleep(700)
+    host.refresh()
+    return M.on_formation_edit_page()
+end
+
+local function load_equip_name_map()
+    local ok, raw = pcall(host.read_data, "servant_inventory_equips.json")
+    if not ok or type(raw) ~= "string" or raw == "" then return {} end
+    local obj = json.decode(raw)
+    if type(obj) ~= "table" or obj == json.null then return {} end
+    local arr = obj.equips
+    local map = {}
+    if is_array_table(arr) then
+        for _, item in ipairs(arr) do
+            if type(item) == "table" and type(item.id) == "string" and type(item.name) == "string" then
+                map[item.id] = item.name
+            end
+        end
+    end
+    return map
+end
+
+-- 通用礼装回退策略：COST 超限时优先卸下常见周回/QP/羁绊等非战斗礼装，其次从后援槽往前卸。
+-- 不依赖攻略写死礼装 ID，任何账号只靠“已装备礼装 + 库存名称”就能回退到可提交状态。
+local CE_DROP_FIRST_KEYWORDS = { "蒙娜丽莎", "芙尔摩斯", "午餐", "午茶", "豆沙公主", "学者" }
+local function ce_drop_rank(name)
+    local n = type(name) == "string" and name or ""
+    for _, kw in ipairs(CE_DROP_FIRST_KEYWORDS) do
+        if string.find(n, kw, 1, true) then return 0 end
+    end
+    return 1
+end
+
+local function sort_equip_drop_candidates(cands)
+    for i = 2, #cands do
+        local key = cands[i]
+        local j = i - 1
+        while j >= 1 and (cands[j].rank > key.rank
+            or (cands[j].rank == key.rank and cands[j].slot < key.slot)) do
+            cands[j + 1] = cands[j]
+            j = j - 1
+        end
+        cands[j + 1] = key
+    end
+end
+
 --- 将指定 lineup 写入游戏对应编队栏（仅在编辑页有识别证据时提交，失败回滚）。
-function M.apply_lineup(game_slot, lineup)
+--- 成功返回 true, collection_ids（6 槽位，0=未知）。
+function M.apply_lineup(game_slot, lineup, support_collection_no)
     host.refresh()
     local confirm_page = M.on_formation_confirm_page()
     if not confirm_page and not M.on_formation_edit_page() then return false end
@@ -634,13 +972,51 @@ function M.apply_lineup(game_slot, lineup)
         abort_edit_safely()
         return false
     end
+    local cur_equips = {}
+    if type(cur) == "table" and cur.ok == true and is_array_table(cur.slots) then
+        for si = 1, 6 do
+            local cs = cur.slots[si]
+            if type(cs) == "table" and type(cs.equip_id) == "string" then
+                cur_equips[si] = cs.equip_id
+            else
+                cur_equips[si] = ""
+            end
+        end
+    end
     local support_idx = detect_support_slot_index()
+    local owned_slots = {}
+    local template_support_idx = nil
+    for i = 1, #lineup_slots do
+        local s = lineup_slots[i]
+        if type(s) == "table" and s.support == true then
+            if template_support_idx == nil then template_support_idx = i - 1 end
+        elseif type(s) == "table" then
+            owned_slots[#owned_slots + 1] = s
+        end
+    end
+    if support_idx == nil then support_idx = template_support_idx end
+    -- 按实际助战/固定 NPC 槽位动态铺开己方从者：支持位保留原样，其余 5 槽按顺序写入。
+    local effective_slots = {}
+    local oi = 1
+    for i = 0, 5 do
+        if support_idx ~= nil and i == support_idx then
+            effective_slots[#effective_slots + 1] = { servant_id = "", equip_id = "", support = true }
+        else
+            local s = owned_slots[oi]
+            if type(s) == "table" then
+                effective_slots[#effective_slots + 1] = s
+            else
+                effective_slots[#effective_slots + 1] = { servant_id = "", equip_id = "", support = false }
+            end
+            oi = oi + 1
+        end
+    end
 
     local i = 0
-    while i < #SERVANT_SLOTS and i < #lineup_slots do
+    while i < #SERVANT_SLOTS and i < #effective_slots do
         if Svc.cancelled() ~= 0 then break end
-        local want = lineup_slots[i + 1]
-        if type(want) == "table" and not want.support and support_idx ~= i then
+        local want = effective_slots[i + 1]
+        if type(want) == "table" and not want.support then
             local have_servant = ""
             local have_equip = ""
             local have_equip_empty = false
@@ -662,38 +1038,121 @@ function M.apply_lineup(game_slot, lineup)
                     abort_edit_safely()
                     return false
                 end
-                host.refresh()
-                if not M.on_formation_edit_page() then
-                    tap_hit_named("summon/back", BTN_TH, M.FORMATION_ROI.back)
+                if not settle_back_to_edit() then
+                    host.log("error", "formation: 选人后未回到编队编辑页，放弃提交")
+                    abort_edit_safely()
+                    return false
                 end
-                Svc.sleep(700)
             end
-            if type(want.equip_id) == "string" and want.equip_id ~= "" and want.equip_id ~= have_equip then
+            local want_equip = type(want.equip_id) == "string" and want.equip_id or ""
+            if want.equip_clear == true then
                 if not have_equip_empty and have_equip ~= "" then
-                    clear_equip_slot(EQUIP_SLOTS[i + 1])
+                    host.log("info", string.format("formation: 槽位 %d 按攻略显式清空礼装", i + 1))
+                    if clear_equip_slot(EQUIP_SLOTS[i + 1]) then
+                        cur_equips[i + 1] = ""
+                    else
+                        host.log("warn", string.format("formation: 槽位 %d 礼装清空失败，继续", i + 1))
+                    end
+                    if not settle_back_to_edit() then
+                        host.log("error", "formation: 清空礼装后未回到编队编辑页，放弃提交")
+                        abort_edit_safely()
+                        return false
+                    end
+                end
+            elseif want_equip ~= "" and want_equip ~= have_equip then
+                if not have_equip_empty and have_equip ~= "" then
+                    if clear_equip_slot(EQUIP_SLOTS[i + 1]) then cur_equips[i + 1] = "" end
                 end
                 if not tap_page_roi(EQUIP_SLOTS[i + 1], "礼装槽位 " .. tostring(i + 1)) then
                     abort_edit_safely()
                     return false
                 end
                 Svc.sleep(900)
-                if not choose_equip_in_list(want.equip_id) then
-                    host.log("warn", string.format("formation: 槽位 %d 礼装 %s 未找到，保留原状", i + 1, tostring(want.equip_id)))
+                if not choose_equip_in_list(want_equip) then
+                    host.log("warn", string.format("formation: 槽位 %d 礼装 %s 未找到，回退为空槽", i + 1, tostring(want_equip)))
+                    cur_equips[i + 1] = ""
+                else
+                    cur_equips[i + 1] = want_equip
                 end
-                host.refresh()
-                if not M.on_formation_edit_page() then
-                    tap_hit_named("summon/back", BTN_TH, M.FORMATION_ROI.back)
+                if not settle_back_to_edit() then
+                    host.log("error", "formation: 选礼装后未回到编队编辑页，放弃提交")
+                    abort_edit_safely()
+                    return false
                 end
-                Svc.sleep(700)
             end
         end
         i = i + 1
     end
 
-    host.refresh()
-    local cost = read_cost()
+    if not settle_back_to_edit() then
+        host.log("error", "formation: 最终提交前未处于编队编辑页，放弃提交")
+        abort_edit_safely()
+        return false
+    end
+    local function reload_cost()
+        for attempt = 1, 3 do
+            local c = read_cost()
+            if c then return c end
+            if attempt < 3 then
+                Svc.sleep(300)
+                host.refresh()
+            end
+        end
+        return nil
+    end
+    local cost = reload_cost()
+    if not cost then
+        host.log("error", "formation: 最终 COST 读取失败，放弃提交")
+        abort_edit_safely()
+        return false
+    end
+    if cost.used > cost.max then
+        local name_map = load_equip_name_map()
+        local cands = {}
+        for si = 1, 6 do
+            local is_support_slot = support_idx ~= nil and (si - 1) == support_idx
+            local eid = cur_equips[si] or ""
+            if not is_support_slot and eid ~= "" then
+                local nm = name_map[eid]
+                cands[#cands + 1] = {
+                    slot = si,
+                    eid = eid,
+                    name = nm or "",
+                    rank = ce_drop_rank(nm),
+                }
+            end
+        end
+        sort_equip_drop_candidates(cands)
+        for _, cand in ipairs(cands) do
+            if Svc.cancelled() ~= 0 then break end
+            if cost.used <= cost.max then break end
+            host.log("info", string.format(
+                "formation: COST 超限(%d/%d)，回退卸下槽位 %d 礼装「%s」(%s) 以适配 COST",
+                cost.used, cost.max, cand.slot, cand.name ~= "" and cand.name or "未知", tostring(cand.eid)))
+            if clear_equip_slot(EQUIP_SLOTS[cand.slot]) then
+                cur_equips[cand.slot] = ""
+                if not settle_back_to_edit() then
+                    host.log("error", "formation: 卸礼装后未回到编队编辑页，放弃提交")
+                    abort_edit_safely()
+                    return false
+                end
+                cost = reload_cost()
+                if not cost then
+                    host.log("error", "formation: 卸礼装后 COST 读取失败，放弃提交")
+                    abort_edit_safely()
+                    return false
+                end
+                if cost.used <= cost.max then
+                    host.log("info", string.format("formation: 礼装回退完成，当前 COST %d/%d", cost.used, cost.max))
+                end
+            else
+                host.log("warn", string.format("formation: 槽位 %d 礼装卸下失败，跳过", cand.slot))
+            end
+        end
+    end
     if not cost or cost.used > cost.max then
-        host.log("error", "formation: 最终 COST 读取失败或超限，放弃提交")
+        host.log("error", string.format("formation: 最终 COST 仍超限或无法读取（%s），放弃提交",
+            cost and string.format("%d/%d", cost.used, cost.max) or "OCR失败"))
         abort_edit_safely()
         return false
     end
@@ -701,8 +1160,11 @@ function M.apply_lineup(game_slot, lineup)
         abort_edit_safely()
         return false
     end
-    Svc.sleep(900)
-    return true
+    if not wait_formation_confirm_page(4000) then
+        host.log("warn", "formation: 确认编队后等待队伍确认页超时（按当前画面处理）")
+    end
+    local ids = build_lineup_collection_ids({ slots = effective_slots }, support_collection_no)
+    return true, ids, (support_idx ~= nil and support_idx or 2)
 end
 
 --- 切换到第 10 栏并触发游戏内置自动编成（仅识别到确认按钮时点击）。
@@ -730,7 +1192,9 @@ function M.use_builtin_auto_formation()
         abort_edit_safely()
         return false
     end
-    Svc.sleep(900)
+    if not wait_formation_confirm_page(4000) then
+        host.log("warn", "formation: 自动编成后等待队伍确认页超时（按当前画面处理）")
+    end
     return true
 end
 
@@ -747,10 +1211,11 @@ local function expected_mystic_code_of(entry)
     return n
 end
 
-local function apply_guide_tier(tier)
+local function apply_guide_tier(tier, support_collection_no)
     local owned_e = load_owned_ids("servant_inventory_equips.json", "equips")
     local servants = is_array_table(tier.servants) and tier.servants or {}
-    local equips = is_array_table(tier.equips) and tier.equips or {}
+    local has_equips = is_array_table(tier.equips)
+    local equips = has_equips and tier.equips or {}
     local slots = {}
     local ri = 0
     for i = 0, 5 do
@@ -759,21 +1224,49 @@ local function apply_guide_tier(tier)
         else
             local sid_v = servants[ri + 1]
             local sid = type(sid_v) == "string" and sid_v or ""
-            local eid_raw_v = equips[ri + 1]
-            local eid_raw = type(eid_raw_v) == "string" and eid_raw_v or ""
-            local eid = ""
-            if eid_raw ~= "" and (owned_e == nil or owned_e[eid_raw]) then eid = eid_raw end
-            slots[#slots + 1] = { servant_id = sid, equip_id = eid, support = false }
+            local entry = { servant_id = sid, equip_id = "", support = false }
+            if has_equips then
+                local raw_v = equips[ri + 1]
+                local resolved = ""
+                local explicitly_empty = false
+                if type(raw_v) == "string" then
+                    if raw_v == "" then
+                        explicitly_empty = true
+                    elseif owned_e == nil or owned_e[raw_v] then
+                        resolved = raw_v
+                    else
+                        -- 攻略指定礼装但账号未持有：通用回退为保留当前礼装（不阻断战斗编队）。
+                        host.log("info", string.format(
+                            "formation: 攻略槽位 %d 指定礼装 %s 未持有，回退保留当前礼装", i + 1, tostring(raw_v)))
+                    end
+                elseif is_array_table(raw_v) then
+                    for _, cand in ipairs(raw_v) do
+                        if type(cand) == "string" and cand ~= "" and (owned_e == nil or owned_e[cand]) then
+                            resolved = cand
+                            break
+                        end
+                    end
+                    if resolved == "" then explicitly_empty = true end
+                else
+                    explicitly_empty = true
+                end
+                if explicitly_empty then entry.equip_clear = true end
+                entry.equip_id = resolved
+            end
+            slots[#slots + 1] = entry
             ri = ri + 1
         end
     end
-    if not M.apply_lineup(M.SMART_SLOT, { slot = M.SMART_SLOT, name = "guide:" .. tostring(tier.id), slots = slots }) then
+    local ok, collection_ids, support_idx = M.apply_lineup(M.SMART_SLOT, { slot = M.SMART_SLOT, name = "guide:" .. tostring(tier.id), slots = slots }, support_collection_no)
+    if not ok then
         return false
     end
     try_ensure_mystic_code(tier.mystic_code_id)
     M.cache_current_formation_profile(false, {
         formation_slot = M.SMART_SLOT,
         expected_mystic_code_id = expected_mystic_code_of(tier),
+        servant_collection_ids = collection_ids,
+        support_slot = type(support_idx) == "number" and support_idx or 2,
     })
     return true
 end
@@ -829,9 +1322,9 @@ function M.prepare_formation(opts)
             return false
         end
         local entry = find_formation_entry(cfg, slot)
-        local ok
+        local ok, collection_ids, support_idx
         if entry and has_configured_servant(entry) then
-            ok = M.apply_lineup(slot, entry)
+            ok, collection_ids, support_idx = M.apply_lineup(slot, entry, opts.support_collection_no)
         else
             ok = M.switch_game_team_tab(slot)
         end
@@ -840,11 +1333,14 @@ function M.prepare_formation(opts)
         M.cache_current_formation_profile(false, {
             formation_slot = slot,
             expected_mystic_code_id = expected_mystic_code_of(entry),
+            servant_collection_ids = collection_ids,
+            support_slot = collection_ids and (type(support_idx) == "number" and support_idx or 2) or nil,
         })
         return true
     end
 
     -- smart / auto：优先攻略梯度编队（按库存逐级降级）→ 攻略平铺推荐 → 回退指定槽 → 可选自动编成
+    local levels = load_servant_level_map()
     if mode == "smart" then
         local tiers = coalesce(opts.formation_tiers, nil)
         if type(tiers) == "table" and #tiers > 0 then
@@ -852,13 +1348,14 @@ function M.prepare_formation(opts)
             if owned_s then
                 for _, tier in ipairs(tiers) do
                     if type(tier) == "table" and type(tier.servants) == "table"
-                        and all_owned_ids(tier.servants, owned_s) then
+                        and all_servants_usable(tier.servants, owned_s, levels) then
                         local label = tier.label
                         if label == nil or label == json.null then label = tier.id end
                         host.log("info", string.format(
                             "formation: 按内置攻略梯度 %s 组队（%s）", tostring(tier.id), tostring(label)))
-                        if apply_guide_tier(tier) then return true end
-                        break
+                        if apply_guide_tier(tier, opts.support_collection_no) then return true end
+                        host.log("error", "formation: 攻略梯度编队写入失败，停机保留现场（不回退旧编队）")
+                        return false
                     end
                 end
             else
@@ -875,7 +1372,7 @@ function M.prepare_formation(opts)
             if owned_s then
                 all_owned = true
                 for _, id in ipairs(rec_s) do
-                    if id ~= nil and id ~= "" and id ~= json.null and not owned_s[id] then
+                    if id ~= nil and id ~= "" and id ~= json.null and not servant_usable(id, owned_s, levels) then
                         all_owned = false
                         break
                     end
@@ -899,8 +1396,13 @@ function M.prepare_formation(opts)
                         ri = ri + 1
                     end
                 end
-                if M.apply_lineup(M.SMART_SLOT, { slot = M.SMART_SLOT, name = "smart", slots = slots }) then
-                    M.cache_current_formation_profile(false, { formation_slot = M.SMART_SLOT })
+                local smart_ok, smart_ids, smart_support_idx = M.apply_lineup(M.SMART_SLOT, { slot = M.SMART_SLOT, name = "smart", slots = slots }, opts.support_collection_no)
+                if smart_ok then
+                    M.cache_current_formation_profile(false, {
+                        formation_slot = M.SMART_SLOT,
+                        servant_collection_ids = smart_ids,
+                        support_slot = type(smart_support_idx) == "number" and smart_support_idx or 2,
+                    })
                     return true
                 end
             end

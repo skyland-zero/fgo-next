@@ -2050,21 +2050,19 @@ pub const Detect = struct {
             hint_id = team_mod.cache(self.ctx).servant_ids[pos];
         }
         if (hint_id != 0) {
+            // 编队确认页/攻略编队写入的已知识别结果优先于 81x63 portrait SQDIFF 猜测：
+            // 同一职阶的相近立绘（如杀阶 314 与 75）分数差极小，模板 argmin 会串人。
+            // 仅当缓存完整且职阶一致时才采信；缓存为空或换人后由战斗首回合识别重建。
+            var hint_score: f64 = 2.0;
             const chunks = self.servantChunks(hint_id, "portrait", 63);
             for (chunks) |*tmpl| {
                 if (tmpl.width > @as(u32, @intCast(region.w)) or
                     tmpl.height > @as(u32, @intCast(region.h))) continue;
                 const s = self.ctx.matchScoreTemplate(tmpl, region);
-                if (s < best) {
-                    best = s;
-                    best_id = hint_id;
-                    if (best < 0.045) break;
-                }
+                if (s < hint_score) hint_score = s;
             }
-            if (best < 0.045) {
-                self.ctx.logf("debug", "从者身份(缓存命中) slot={d} cls={d} id={d} score={d:.3}", .{ pos, cls, best_id, best });
-                return best_id;
-            }
+            self.ctx.logf("debug", "从者身份(编队缓存) slot={d} cls={d} id={d} score={d:.3}", .{ pos, cls, hint_id, hint_score });
+            return hint_id;
         }
         var cand_buf: [600]i32 = undefined;
         const n = tables.classServantIds(rows, cls, &cand_buf);

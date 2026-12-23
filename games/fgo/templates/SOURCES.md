@@ -57,5 +57,21 @@
   用于编队界面从者槽位（NarrowFigures，配合 `games/fgo/tables/servantlist.tsv` 的 `images` stem 做库存候选收窄）与概念礼装槽位（EquipFaces/team，配合 `games/fgo/tables/equiplist.tsv`）识别/导入与写入后复核；打包分发需保留 AGPL-3.0 声明。
 
 
+- `formation/restriction_limit_title.png`:
+  2026-12-23 从 MuMu 国服实机队伍确认页弹窗截图（`debug/mcp/observations/formation_limit_popup.png`）裁剪「编制限制」标题（`yellow` 字芯 mask，蓝底半透明）；正样本 0.000，助战/战斗/自动编成确认/关卡确认负样本 ≥0.133，阈值 0.05。
+- `story/next_badge.png`:
+  2026-12-23 从 MuMu 国服实机地图截图（`debug/mcp/observations/fuyuki_map_now.png`）重裁「下一个」黄色字芯（`yellow` mask，`none` 整块裁剪会因冬木暗红地图/白蓝卡片背景变化而漂移）；正样本 ≤0.004（冬木地图/Ordeal Call 关卡卡/章节卡/终端），普通负样本 ≥0.068，战斗结果黄字「牵绊等级提升」误命中 0.0155，阈值收紧到 0.01。
+- `story/next_badge_alt.png`:
+  2026-12-23 从 MuMu 国服冬木地图实机截图（`debug/mcp/observations/map_after_timeout.png`）自采裁剪 `(566,340,88,36)` 的「下一个」白黄字芯（`yellow-soft` mask，多种外观第二模板）；正样本 0.000，地图卡片/终端/助战/战斗/结果页负样本 ≥0.039，阈值 0.01。
+- `story/next_badge_gold.png`:
+  2026-12-23 从 MuMu 国服冬木地图战斗返回后实机截图（`debug/mcp/observations/map_now_after_stop.png`）自采裁剪 `(484,336,84,44)` 的金色「下一个」+ 下箭头字芯（`yellow-soft` mask，节点版式第三外观）；浮动动画下正样本 0.010~0.071，地图中段负样本 ≥0.212，阈值 0.12。
+- `story/start_quest_btn.png`:
+  从本项目 2026-12-23 MuMu 国服实机截图（`debug/mcp/observations/map_start_dialog.png`）自采裁剪「任务开始」按钮整块稳定白底（`none`，无 mask），用于识别地图关卡确认弹窗（如「南极 / 该任务没有战斗 / 是否开始任务？」）；正样本 0.000，取消按钮/地图页/助战/终端负样本 ≥0.165。无第三方来源；游戏 UI 版权归 TYPE-MOON / Delight Works，仅作个人自动化工具使用。
+- `story/mash_defeat_warning.png`:
+  2026-12-23 从 MuMu 国服 2-7 战前警告弹窗实机截图（`debug/mcp/observations/mash_warning_pos.jpg` / `runs/1/last.jpg`）自采裁剪 `(425,330,430,100)` 的「玛修一旦被击败，将被视为败北。」白字字芯（`white` mask，蓝底半透明/地图透出不稳定），与 `battle/开始` 按钮双证据识别后再点「开始」；正样本 0.000，地图/冬木地图/战斗/助战等负样本 ≥0.0147，阈值 0.05。无第三方来源；游戏 UI 版权归 TYPE-MOON / Delight Works，仅作个人自动化工具使用。
 - `inventory/sort_*.png`（`sort_btn_{level,bond,np}`、`sort_opt_{level,bond,np}`、`sort_dialog_title`、`sort_cancel`、`sort_decide`，共 9 张）:
   从本项目 2026-12-20 MuMu 国服实机截图（`debug/mcp/observations/bag_list_*.jpg`、`bag_sort_dialog_*.jpg`）自采裁剪/字芯 mask，无第三方来源；游戏 UI 版权归 TYPE-MOON / Delight Works，仅作个人自动化工具使用。
+- `revive/`（`command_spell_btn.png`、`leyline_btn.png`、`quartz_btn.png`、`leyline_confirm.png`、`decide.png`，共 5 张）:
+  - `command_spell_btn.png` / `leyline_btn.png` / `quartz_btn.png`：2026-12-23 从 MuMu 国服实机亮态续关页截图（`debug/mcp/observations/revive_bright_offer.png`）自采裁剪「使用令咒」/「使用灵脉石」/「使用圣晶石」按钮内部稳定白底整块（`none`，无 mask）；正样本 0.000，同类页面/地图/助战/战斗结果负样本 ≥0.113，阈值 0.06；`quartz_btn.png` 仅作诊断，绝不点击。无第三方来源。
+  - `leyline_confirm.png` / `decide.png`：来自 **MaaFgo**（AGPL-3.0）测试夹具 `tests/fixtures/main_story/cn_spirit_confirmation_retreat_negative.png` 裁剪（`leyline_confirm` 整块稳定弹窗背景直接裁剪 `none`；`decide` 整块稳定按钮背景直接裁剪 `none`），用于灵脉石二次确认标题与「决定」按钮；`leyline_confirm` 正样本 0.000/负样本 1.000，`decide` 正样本 0.000/同款按钮负样本 0.005，实机亮态确认框复测 0.0043 / 0.0005。打包分发需保留 MaaFgo AGPL-3.0 来源声明。
+  仅用于国服续关页识别与安全续关；日服或其他服务器布局未验证，缺失/不匹配时 fail-closed。

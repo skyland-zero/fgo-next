@@ -10,6 +10,7 @@ return {
     data = {
         "formations.json",
         "servant_inventory.json",
+        "servant_details.json",
         "servant_inventory_equips.json",
     },
     templates = {

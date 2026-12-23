@@ -216,12 +216,15 @@ const master_skill_open_template = "battle/master_skill_open";
 /// 菜单展开态模板阈值（SQDIFF max；MaaFgo CCOEFF 0.8+ 的保守换算）。
 pub const master_menu_threshold: f64 = 0.15;
 
-/// 御主技能菜单是否展开（展开态高亮蓝框按钮匹配）。
+/// 御主技能菜单是否展开（展开态高亮蓝框按钮匹配 + 展开面板三枚技能图标边框特征）。
 ///
 /// 依据：MaaFgo `assets/resource/cn/image/御主技能开启.png`（逐字节复制为
 /// `battle/master_skill_open.png`）为展开态高亮按钮；纯绿背景按 green_mask 语义匹配。
-/// 实测展开≈0.005、战斗收起≈0.235、非战斗≈0.64，阈值 0.15 可区分。
-/// 模板不可用/无帧/无 OpenCV -> null（未知）；能匹配 -> true；匹配不到 -> false。
+/// 实机展开时按钮蓝框有呼吸动画，单模板分数会在 0.005~0.17 间波动，收起态约 0.19~0.28，
+/// 阈值 0.15 会误判呼吸帧；因此叠加布局特征：展开面板三枚技能图标顶部/底部白色边框
+/// 位于固定行（实测展开 0.72~0.83，收起/其他界面各槽 ≤0.32 且上下不同时成立；
+/// 必须三枚槽位同时命中，避免技能选目标/战斗特效帧偶发 1~2 槽误命中）。
+/// 无帧 -> null（未知）；展开特征或模板命中 -> true；均未命中 -> false。
 pub fn masterMenuScore(ctx: *context.Context) ?f64 {
     if (ctx.frame() == null) return null;
     if (ctx.ocvReady() == null) return null;
@@ -238,12 +241,63 @@ pub fn masterMenuScore(ctx: *context.Context) ?f64 {
     return score;
 }
 
+/// 三枚御主技能图标外侧白色/浅灰边框的 x 跨度（1280x720；左右端点均为闭区间）。
+const master_skill_icon_top_y = struct { y0: i32 = 277, y1: i32 = 279 }{};
+const master_skill_icon_bottom_y = struct { y0: i32 = 345, y1: i32 = 346 }{};
+const master_skill_icon_spans = [_][2]i32{
+    .{ 873, 940 },
+    .{ 962, 1028 },
+    .{ 1051, 1117 },
+};
+
+fn lightNeutralFraction(img: *const vision.RgbaImage, x0: i32, x1: i32, y0: i32, y1: i32) f64 {
+    var total: usize = 0;
+    var hit: usize = 0;
+    var y: i32 = y0;
+    while (y <= y1) : (y += 1) {
+        if (y < 0 or y >= @as(i32, @intCast(img.height))) continue;
+        var x: i32 = x0;
+        while (x <= x1) : (x += 1) {
+            if (x < 0 or x >= @as(i32, @intCast(img.width))) continue;
+            const i: usize = (@as(usize, @intCast(y)) * img.width + @as(usize, @intCast(x))) * 4;
+            const r: i32 = img.pix[i];
+            const g: i32 = img.pix[i + 1];
+            const b: i32 = img.pix[i + 2];
+            const mn = @min(r, @min(g, b));
+            const mx = @max(r, @max(g, b));
+            if (mn >= 130 and (mx - mn) <= 80) hit += 1;
+            total += 1;
+        }
+    }
+    if (total == 0) return 0;
+    return @as(f64, @floatFromInt(hit)) / @as(f64, @floatFromInt(total));
+}
+
+fn masterSkillIconFramesPresent(img: *const vision.RgbaImage) usize {
+    var count: usize = 0;
+    for (master_skill_icon_spans) |span| {
+        const top = lightNeutralFraction(img, span[0], span[1], master_skill_icon_top_y.y0, master_skill_icon_top_y.y1);
+        const bottom = lightNeutralFraction(img, span[0], span[1], master_skill_icon_bottom_y.y0, master_skill_icon_bottom_y.y1);
+        if (top >= 0.55 and bottom >= 0.50) count += 1;
+    }
+    return count;
+}
+
 pub fn detectMasterMenuOpen(ctx: *context.Context) ?bool {
-    const score = masterMenuScore(ctx) orelse return null;
-    const open = score < master_menu_threshold;
-    ctx.logf("debug", "御主技能菜单探测：score={d:.4} threshold={d:.2} open={}", .{
-        score, master_menu_threshold, open,
-    });
+    const img = ctx.frame() orelse return null;
+    const score_opt = masterMenuScore(ctx);
+    if (score_opt == null and ctx.ocvReady() == null and ctx.deps.templates == null) return null;
+    const frames = masterSkillIconFramesPresent(img);
+    const open = frames >= 3 or (score_opt != null and score_opt.? < master_menu_threshold);
+    if (score_opt) |score| {
+        ctx.logf("debug", "御主技能菜单探测：score={d:.4} frames={d} threshold={d:.2} open={}", .{
+            score, frames, master_menu_threshold, open,
+        });
+    } else {
+        ctx.logf("debug", "御主技能菜单探测：score=n/a frames={d} threshold={d:.2} open={}", .{
+            frames, master_menu_threshold, open,
+        });
+    }
     return open;
 }
 
@@ -424,7 +478,8 @@ const switch_max_pages: usize = 10;
 const switch_icon_max_sqdiff: f64 = 0.14;
 
 /// 判断当前是否在编队确认页（通过「变更配置」按钮锚点）。
-fn onConfirmPage(ctx: *context.Context) bool {
+/// 判断当前是否在队伍确认页（供御主礼装切换与编队缓存前置校验复用）。
+pub fn onConfirmPage(ctx: *context.Context) bool {
     return ctx.match("bond_fill/config_change", confirm_btn_roi, 0.08).found;
 }
 

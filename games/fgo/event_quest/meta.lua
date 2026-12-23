@@ -7,7 +7,7 @@ return {
     group = "战斗相关",
     phase = "Lua",
     hint = "活动入口/任务页/选关适配与 event_quest/ 模板按当期活动校准；活动商店默认关闭且 shop_dry_run=true，不盲换货币。",
-    data = { "formations.json", "servant_inventory.json", "servant_inventory_equips.json" },
+    data = { "formations.json", "servant_inventory.json", "servant_details.json", "servant_inventory_equips.json" },
     templates = {
         "event_quest/",
         "support/",

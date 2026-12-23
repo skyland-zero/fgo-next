@@ -72,6 +72,8 @@ end
 local function build_grand_patch(tempo, turn, state, cfg)
     -- 嘲讽护卫型 Boss：固定 AOE 光炮越嘲讽一波带走。
     if cfg.aoeBurst then
+        -- 嘲讽护卫型 Boss（含终章_序/冠位解放战术）：主 DPS 借好友助战光炮，
+        -- 保护助战位并禁止通用换人换下充能拐。
         return {
             target_mode = cfg.targetMode,
             force_safe = true,
@@ -82,7 +84,9 @@ local function build_grand_patch(tempo, turn, state, cfg)
             focus_danger_np = true,
             prefer_arts_charge = cfg.rechargeOnT2,
             avoid_aoe_when_adds = false,
-            protect_support = false,
+            protect_support = true,
+            support_main_dps = true,
+            disable_order_change = true,
             hold_np_turns = 0,
         }
     end
@@ -106,6 +110,7 @@ local function build_grand_patch(tempo, turn, state, cfg)
             focus_danger_np = false,
             prefer_arts_charge = false,
             protect_support = false,
+            support_main_dps = true,
             hold_np_turns = hold,
         }
     end
@@ -120,6 +125,7 @@ local function build_grand_patch(tempo, turn, state, cfg)
             focus_danger_np = true,
             prefer_arts_charge = cfg.rechargeOnT2,
             protect_support = protect,
+            support_main_dps = true,
             hold_np_turns = 0,
         }
     end
@@ -135,6 +141,7 @@ local function build_grand_patch(tempo, turn, state, cfg)
             focus_danger_np = true,
             prefer_arts_charge = false,
             protect_support = protect,
+            support_main_dps = true,
             hold_np_turns = 0,
         }
     end
@@ -148,6 +155,7 @@ local function build_grand_patch(tempo, turn, state, cfg)
         focus_danger_np = true,
         prefer_arts_charge = cfg.rechargeOnT2,
         protect_support = protect,
+        support_main_dps = true,
         hold_np_turns = 0,
     }
 end
