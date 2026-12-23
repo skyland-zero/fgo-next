@@ -42,6 +42,22 @@ fn writeOutput(io: std.Io, content: []const u8) !void {
     try file.writeStreamingAll(io, content);
 }
 
+/// Windows checkout 可能把文本文件转成 CRLF；--check 时忽略 CRLF 差异，避免 CI 误报过期。
+fn eqlIgnoringCrlf(existing: []const u8, expected: []const u8) bool {
+    var i: usize = 0;
+    var j: usize = 0;
+    while (i < existing.len) {
+        if (existing[i] == '\r' and i + 1 < existing.len and existing[i + 1] == '\n') {
+            i += 1;
+            continue;
+        }
+        if (j >= expected.len or existing[i] != expected[j]) return false;
+        i += 1;
+        j += 1;
+    }
+    return j == expected.len;
+}
+
 pub fn main(init: std.process.Init) !void {
     var arena_state = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arena_state.deinit();
@@ -218,7 +234,7 @@ pub fn main(init: std.process.Init) !void {
             std.debug.print("[sync_ui_tasks] 读取 {s} 失败: {s}\n", .{ out_path, @errorName(err) });
             std.process.exit(1);
         };
-        if (!std.mem.eql(u8, existing, content)) {
+        if (!eqlIgnoringCrlf(existing, content)) {
             std.debug.print("[sync_ui_tasks] {s} 已过期，运行 zig build sync-ui-tasks 更新\n", .{out_path});
             std.process.exit(1);
         }
