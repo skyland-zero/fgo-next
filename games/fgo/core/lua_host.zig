@@ -38,6 +38,47 @@ pub const code = struct {
     pub const io_failed: i32 = -4;
     /// RPC 结果超出宿主缓冲区。
     pub const result_too_large: i32 = -5;
+    /// 输出缓冲不足（与 framework/flow/lua_bridge.c FLOW_LUA_CALL_TOO_SMALL 对齐）。
+    pub const call_too_small: i32 = -10;
+    /// 文件/资源不存在（区别于存在的空文件）。
+    pub const not_found: i32 = -11;
+    pub const template_not_allowed: i32 = -20;
+    pub const template_store_unavailable: i32 = -21;
+    pub const template_unavailable: i32 = -22;
+    pub const missing_template_threshold: i32 = -23;
+    pub const invalid_template_meta: i32 = -24;
+    pub const invalid_template_name: i32 = -25;
+    pub const ocr_not_allowed: i32 = -26;
+    pub const ocr_failed: i32 = -27;
+    pub const invalid_snapshot: i32 = -28;
+    pub const invalid_color_threshold: i32 = -29;
+    pub const out_of_memory: i32 = -30;
+    pub const native_task_not_allowed: i32 = -31;
+    pub const native_runner_unavailable: i32 = -32;
+    pub const native_task_failed: i32 = -33;
+    pub const data_not_allowed: i32 = -34;
+    pub const data_read_failed: i32 = -35;
+    pub const data_write_failed: i32 = -36;
+};
+
+/// 零拷贝模板匹配结果（与 buildBootstrap 中的 ffi.cdef 严格一致）。
+const MatchOut = extern struct {
+    found: i32 = 0,
+    x: i32 = 0,
+    y: i32 = 0,
+    w: i32 = 0,
+    h: i32 = 0,
+    _pad: i32 = 0,
+    score: f64 = 0,
+    tok: f64 = 0,
+};
+
+/// 零拷贝技能确认弹窗结果（与 buildBootstrap 中的 ffi.cdef 严格一致）。
+const SkillDialogOut = extern struct {
+    state: i32 = 0, // 0=none, 1=confirm, 2=already_used
+    cannot_act: i32 = 0,
+    confirm_tok: f64 = 0,
+    close_tok: f64 = 0,
 };
 
 const Rect = vision.Rect;
@@ -89,16 +130,33 @@ pub const Host = struct {
     order_change_slots: u8 = 0,
     /// 宿主 RPC `__result` 通道发布的结果 JSON（只读查询类入口使用）。
     result_buf: ?[]u8 = null,
+    /// 复用的 RPC scratch arena（每次调用 `.retain_capacity` 重置，避免逐调用 init/deinit）。
+    rpc_arena: std.heap.ArenaAllocator = undefined,
+    /// 当 `hostCall` 输出超出 `out_cap` 返回 `-10` 时缓存结果，防止扩容重试重复执行副作用操作。
+    pending_out: std.ArrayList(u8) = .empty,
+    pending_op: std.ArrayList(u8) = .empty,
+    pending_args_len: usize = 0,
+    pending_args_hash: u64 = 0,
+    pending_valid: bool = false,
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io, ctx: *context.Context, caps: MetaCaps) !*Host {
         const self = try allocator.create(Host);
-        self.* = .{ .allocator = allocator, .io = io, .ctx = ctx, .caps = .{
-            .data = &.{},
-            .templates = &.{},
-            .native_tasks = &.{},
-            .ocr = caps.ocr,
-        } };
-        errdefer allocator.destroy(self);
+        self.* = .{
+            .allocator = allocator,
+            .io = io,
+            .ctx = ctx,
+            .caps = .{
+                .data = &.{},
+                .templates = &.{},
+                .native_tasks = &.{},
+                .ocr = caps.ocr,
+            },
+            .rpc_arena = std.heap.ArenaAllocator.init(allocator),
+        };
+        errdefer {
+            self.rpc_arena.deinit();
+            allocator.destroy(self);
+        }
         self.boot = try buildBootstrap(allocator);
         self.owns_boot = true;
         self.ocr_allowed = caps.ocr;
@@ -131,6 +189,9 @@ pub const Host = struct {
         if (self.detect) |*d| d.deinit();
         if (self.result_buf) |buf| self.allocator.free(buf);
         self.result_buf = null;
+        self.pending_out.deinit(self.allocator);
+        self.pending_op.deinit(self.allocator);
+        self.rpc_arena.deinit();
         if (self.owns_boot and self.boot.len > 0) self.allocator.free(self.boot);
         freeList(self.allocator, &self.data_files);
         freeList(self.allocator, &self.template_prefixes);
@@ -497,7 +558,7 @@ fn actTapAttack(ptr: ?*anyopaque) callconv(.c) i32 {
 // Svc helpers
 // --------------------------------------------------------------------------
 
-fn svcCancelled(ptr: ?*anyopaque) callconv(.c) i32 {
+pub fn svcCancelled(ptr: ?*anyopaque) callconv(.c) i32 {
     const h = hostOf(ptr) orelse return 1;
     return if (h.ctx.isCancelled()) 1 else 0;
 }
@@ -510,6 +571,11 @@ fn svcSleep(ptr: ?*anyopaque, ms: i32) callconv(.c) i32 {
 fn svcNowMs(ptr: ?*anyopaque) callconv(.c) f64 {
     const h = hostOf(ptr) orelse return 0;
     return @floatFromInt(h.ctx.monoMs());
+}
+fn svcUnixMs(ptr: ?*anyopaque) callconv(.c) f64 {
+    const h = hostOf(ptr) orelse return 0;
+    const ns = std.Io.Timestamp.now(h.io, .real).toNanoseconds();
+    return @floatFromInt(@divTrunc(ns, 1_000_000));
 }
 
 // --------------------------------------------------------------------------
@@ -532,20 +598,31 @@ fn jsonErr(out: *std.ArrayList(u8), alloc: std.mem.Allocator, msg: []const u8) v
 
 fn jsonEscapeString(alloc: std.mem.Allocator, out: *std.ArrayList(u8), val: []const u8) !void {
     try out.append(alloc, '"');
-    for (val) |c| {
-        switch (c) {
-            '"' => try out.appendSlice(alloc, "\\\""),
-            '\\' => try out.appendSlice(alloc, "\\\\"),
-            '\n' => try out.appendSlice(alloc, "\\n"),
-            '\r' => try out.appendSlice(alloc, "\\r"),
-            '\t' => try out.appendSlice(alloc, "\\t"),
-            else => {
-                if (c < 32) {
-                    try out.append(alloc, ' ');
-                } else try out.append(alloc, c);
-            },
+    var chunk_start: usize = 0;
+    for (val, 0..) |c, i| {
+        const esc: ?[]const u8 = switch (c) {
+            '"' => "\\\"",
+            '\\' => "\\\\",
+            '\x08' => "\\b",
+            '\x0c' => "\\f",
+            '\n' => "\\n",
+            '\r' => "\\r",
+            '\t' => "\\t",
+            else => null,
+        };
+        if (esc) |e| {
+            if (i > chunk_start) try out.appendSlice(alloc, val[chunk_start..i]);
+            try out.appendSlice(alloc, e);
+            chunk_start = i + 1;
+        } else if (c < 32) {
+            if (i > chunk_start) try out.appendSlice(alloc, val[chunk_start..i]);
+            var ubuf: [6]u8 = undefined;
+            const us = std.fmt.bufPrint(&ubuf, "\\u{x:0>4}", .{c}) catch unreachable;
+            try out.appendSlice(alloc, us);
+            chunk_start = i + 1;
         }
     }
+    if (val.len > chunk_start) try out.appendSlice(alloc, val[chunk_start..]);
     try out.append(alloc, '"');
 }
 
@@ -1763,10 +1840,15 @@ fn parseLocalRoi(alloc: std.mem.Allocator, obj: std.json.ObjectMap, key: []const
 }
 
 fn rpcHandle(h: *Host, op: []const u8, args_raw: []const u8, out: *std.ArrayList(u8), arena: std.mem.Allocator) !void {
-    if (args_raw.len == 0) return error.MissingArgs;
-    const parsed = std.json.parseFromSlice(std.json.Value, arena, args_raw, .{}) catch return error.BadJson;
-    if (parsed.value != .object) return error.BadJson;
-    const obj = parsed.value.object;
+    const empty_args = args_raw.len == 0 or std.mem.eql(u8, args_raw, "{}");
+    const empty_obj: std.json.ObjectMap = .empty;
+    const obj: std.json.ObjectMap = if (empty_args)
+        empty_obj
+    else blk: {
+        const parsed = std.json.parseFromSliceLeaky(std.json.Value, arena, args_raw, .{}) catch return error.BadJson;
+        if (parsed != .object) return error.BadJson;
+        break :blk parsed.object;
+    };
 
     if (std.mem.eql(u8, op, "__result")) {
         if (h.result_buf) |old| h.allocator.free(old);
@@ -2339,47 +2421,739 @@ fn rpcHandle(h: *Host, op: []const u8, args_raw: []const u8, out: *std.ArrayList
     return error.UnknownOp;
 }
 
-fn hostRpc(ptr: ?*anyopaque, op_ptr: [*]const u8, op_len: usize, args_ptr: [*]const u8, args_len: usize, out_ptr: [*]u8, out_cap: usize, out_len: *usize) callconv(.c) i32 {
+fn hostCallCachePut(h: *Host, op: []const u8, args: []const u8, data: []const u8) void {
+    h.pending_valid = false;
+    h.pending_op.clearRetainingCapacity();
+    h.pending_out.clearRetainingCapacity();
+    h.pending_op.appendSlice(h.allocator, op) catch return;
+    h.pending_out.appendSlice(h.allocator, data) catch return;
+    h.pending_args_len = args.len;
+    h.pending_args_hash = std.hash.Wyhash.hash(0, args);
+    h.pending_valid = true;
+}
+
+fn flushHostOut(h: *Host, op: []const u8, args: []const u8, data: []const u8, out_ptr: [*]u8, out_cap: usize, out_len: *usize) i32 {
+    if (data.len <= out_cap) {
+        if (data.len > 0) @memcpy(out_ptr[0..data.len], data);
+        out_len.* = data.len;
+        return code.ok;
+    }
+    hostCallCachePut(h, op, args, data);
+    out_len.* = data.len;
+    return code.call_too_small;
+}
+
+fn readAnyFileLimited(io: std.Io, alloc: std.mem.Allocator, path: []const u8, limit: usize) !?[]u8 {
+    if (std.Io.Dir.path.isAbsolute(path)) {
+        const dir_path = std.Io.Dir.path.dirname(path) orelse "/";
+        var dir = std.Io.Dir.openDirAbsolute(io, dir_path, .{}) catch |err| switch (err) {
+            error.FileNotFound => return null,
+            else => return err,
+        };
+        defer dir.close(io);
+        const base = std.Io.Dir.path.basename(path);
+        return dir.readFileAlloc(io, base, alloc, .limited(limit)) catch |err| switch (err) {
+            error.FileNotFound => return null,
+            else => return err,
+        };
+    }
+    return std.Io.Dir.cwd().readFileAlloc(io, path, alloc, .limited(limit)) catch |err| switch (err) {
+        error.FileNotFound => return null,
+        else => return err,
+    };
+}
+
+/// 统一动态缓冲宿主回调（兼容 framework/flow ABI v3 的 `-10` 自动扩容重试）。
+/// 优先处理零 JSON 转义的裸字节通道：
+///   `data_read:<name>` / `data_write:<name>` / `plan_read:<path>` /
+///   `native_run:<id>` / `native_call:<id>` / `log:<level>` / `tech_log:<level>` / `__result`。
+/// 其余 op 回落到 `rpcHandle`（保留完整 JSON RPC 兼容）。
+pub fn hostCall(ptr: ?*anyopaque, op_ptr: [*]const u8, op_len: usize, args_ptr: [*]const u8, args_len: usize, out_ptr: [*]u8, out_cap: usize, out_len: *usize) callconv(.c) i32 {
     const h = hostOf(ptr) orelse return code.bad_state;
-    var arena_state = std.heap.ArenaAllocator.init(h.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var out: std.ArrayList(u8) = .empty;
     const op = op_ptr[0..op_len];
     const args = args_ptr[0..args_len];
+    const args_hash = std.hash.Wyhash.hash(0, args);
+    if (h.pending_valid and
+        h.pending_args_len == args.len and
+        h.pending_args_hash == args_hash and
+        std.mem.eql(u8, h.pending_op.items, op))
+    {
+        if (h.pending_out.items.len > out_cap) {
+            out_len.* = h.pending_out.items.len;
+            return code.call_too_small;
+        }
+        const n = h.pending_out.items.len;
+        if (n > 0) @memcpy(out_ptr[0..n], h.pending_out.items);
+        out_len.* = n;
+        h.pending_valid = false;
+        return code.ok;
+    }
+    h.pending_valid = false;
+    out_len.* = 0;
+
+    if (std.mem.startsWith(u8, op, "log:")) {
+        h.ctx.log(op["log:".len..], args);
+        return code.ok;
+    }
+    if (std.mem.startsWith(u8, op, "tech_log:")) {
+        h.ctx.techLog(op["tech_log:".len..], args);
+        return code.ok;
+    }
+    if (std.mem.eql(u8, op, "__result")) {
+        if (h.result_buf) |old| h.allocator.free(old);
+        h.result_buf = h.allocator.dupe(u8, args) catch return code.out_of_memory;
+        return flushHostOut(h, op, args, "{\"ok\":true}", out_ptr, out_cap, out_len);
+    }
+    if (std.mem.startsWith(u8, op, "data_read:")) {
+        const name = op["data_read:".len..];
+        const bytes = h.readDataFile(name) catch |e| switch (e) {
+            error.DataNotAllowed => return code.data_not_allowed,
+            else => return code.data_read_failed,
+        };
+        if (bytes) |data| {
+            defer h.allocator.free(data);
+            return flushHostOut(h, op, args, data, out_ptr, out_cap, out_len);
+        }
+        return code.not_found;
+    }
+    if (std.mem.startsWith(u8, op, "data_write:")) {
+        const name = op["data_write:".len..];
+        h.writeDataFile(name, args) catch |e| switch (e) {
+            error.DataNotAllowed => return code.data_not_allowed,
+            else => return code.data_write_failed,
+        };
+        return code.ok;
+    }
+    if (std.mem.startsWith(u8, op, "plan_read:")) {
+        const path = op["plan_read:".len..];
+        if (path.len == 0 or path.len > 1024) return code.bad_arg;
+        const data = readAnyFileLimited(h.ctx.deps.io, h.allocator, path, 2 * 1024 * 1024) catch |err| {
+            h.ctx.logf("warn", "plan 文件读取失败: {s} ({s})", .{ path, @errorName(err) });
+            return code.not_found;
+        };
+        if (data) |bytes| {
+            defer h.allocator.free(bytes);
+            return flushHostOut(h, op, args, bytes, out_ptr, out_cap, out_len);
+        }
+        h.ctx.logf("warn", "plan 文件读取失败: {s}", .{path});
+        return code.not_found;
+    }
+    if (std.mem.startsWith(u8, op, "native_run:")) {
+        const task_id = op["native_run:".len..];
+        if (!h.nativeAllowed(task_id)) return code.native_task_not_allowed;
+        const run_fn = h.ctx.deps.native_run_fn orelse return code.native_runner_unavailable;
+        const run_ptr = h.ctx.deps.native_run_ptr orelse return code.native_runner_unavailable;
+        const arg_text = if (args.len > 0) args else "{}";
+        if (!run_fn(run_ptr, h.ctx, task_id, arg_text)) return code.native_task_failed;
+        return code.ok;
+    }
+    if (std.mem.startsWith(u8, op, "native_call:")) {
+        const task_id = op["native_call:".len..];
+        if (!h.nativeAllowed(task_id)) return code.native_task_not_allowed;
+        const query_fn = h.ctx.deps.native_query_fn orelse return code.native_runner_unavailable;
+        const query_ptr = h.ctx.deps.native_query_ptr orelse return code.native_runner_unavailable;
+        _ = h.rpc_arena.reset(.retain_capacity);
+        var nb: std.ArrayList(u8) = .empty;
+        const prev_fn = h.ctx.deps.native_hit_fn;
+        const prev_ptr = h.ctx.deps.native_hit_ptr;
+        h.ctx.deps.native_hit_fn = luaNativeHitAdapter;
+        h.ctx.deps.native_hit_ptr = h;
+        defer {
+            h.ctx.deps.native_hit_fn = prev_fn;
+            h.ctx.deps.native_hit_ptr = prev_ptr;
+        }
+        const arg_text = if (args.len > 0) args else "{}";
+        if (!query_fn(query_ptr, h.ctx, task_id, arg_text, &nb)) {
+            nb.deinit(h.ctx.deps.allocator);
+            return code.native_task_failed;
+        }
+        defer nb.deinit(h.ctx.deps.allocator);
+        return flushHostOut(h, op, args, nb.items, out_ptr, out_cap, out_len);
+    }
+
+    _ = h.rpc_arena.reset(.retain_capacity);
+    const arena = h.rpc_arena.allocator();
+    var out: std.ArrayList(u8) = .empty;
     rpcHandle(h, op, args, &out, arena) catch |e| {
         switch (e) {
-            error.MissingArgs, error.BadJson, error.MissingField, error.BadType, error.BadRoi => {
-                jsonErr(&out, arena, @errorName(e));
-            },
-            error.UnknownOp => {
-                jsonErr(&out, arena, "unknown op");
-            },
-            else => {
-                jsonErr(&out, arena, @errorName(e));
-            },
+            error.UnknownOp => jsonErr(&out, arena, "unknown op"),
+            else => jsonErr(&out, arena, @errorName(e)),
         }
     };
-    out_len.* = out.items.len;
-    if (out.items.len > out_cap) return code.result_too_large;
-    @memcpy(out_ptr[0..out.items.len], out.items);
+    return flushHostOut(h, op, args, out.items, out_ptr, out_cap, out_len);
+}
+
+// --------------------------------------------------------------------------
+// 零 JSON 直连 FFI 绑定（模板/像素/OCR/手势/战斗高频查询与动作）
+// --------------------------------------------------------------------------
+
+fn validateLocalRoi(x: i32, y: i32, w: i32, h: i32) ?Rect {
+    if (x < 0 or y < 0 or w <= 0 or h <= 0 or x > 1280 or y > 720) return null;
+    if (x == 0 and y == 0 and w >= 1280 and h >= 720) return null;
+    return .{ .x = x, .y = y, .w = w, .h = h };
+}
+
+fn logLevelName(level: i32) []const u8 {
+    return switch (level) {
+        1 => "warn",
+        2, 3 => "error",
+        4 => "debug",
+        5 => "trace",
+        6 => "perf",
+        else => "info",
+    };
+}
+
+fn hLogRaw(ptr: ?*anyopaque, level: i32, msg_ptr: [*]const u8, msg_len: usize) callconv(.c) void {
+    const h = hostOf(ptr) orelse return;
+    h.ctx.log(logLevelName(level), msg_ptr[0..msg_len]);
+}
+
+fn hTechLogRaw(ptr: ?*anyopaque, level: i32, msg_ptr: [*]const u8, msg_len: usize) callconv(.c) void {
+    const h = hostOf(ptr) orelse return;
+    h.ctx.techLog(logLevelName(level), msg_ptr[0..msg_len]);
+}
+
+fn hRefresh(ptr: ?*anyopaque) callconv(.c) f64 {
+    const h = hostOf(ptr) orelse return @floatFromInt(code.bad_state);
+    _ = h.ctx.refresh() catch return @floatFromInt(code.io_failed);
+    return @floatFromInt(h.ctx.frameGeneration());
+}
+
+fn hFrameGen(ptr: ?*anyopaque) callconv(.c) f64 {
+    const h = hostOf(ptr) orelse return 0;
+    return @floatFromInt(h.ctx.frameGeneration());
+}
+
+fn hFrameMotionCells(ptr: ?*anyopaque) callconv(.c) i32 {
+    const h = hostOf(ptr) orelse return 0;
+    return @intCast(h.ctx.frameMotionCells());
+}
+
+fn hTemplateAvailable(ptr: ?*anyopaque, name_ptr: [*]const u8, name_len: usize) callconv(.c) i32 {
+    const h = hostOf(ptr) orelse return 0;
+    const name = name_ptr[0..name_len];
+    if (!h.templateAllowed(name)) return 0;
+    const st = h.ctx.deps.templates orelse return 0;
+    if (st.load(name)) |_| return 1 else |_| return 0;
+}
+
+fn hMatchTo(ptr: ?*anyopaque, name_ptr: [*]const u8, name_len: usize, x: i32, y: i32, w: i32, hh: i32, th_in: f64, out: *MatchOut) callconv(.c) i32 {
+    out.* = .{};
+    const h = hostOf(ptr) orelse return code.bad_state;
+    const name = name_ptr[0..name_len];
+    if (name.len == 0 or name.len > 127) return code.invalid_template_name;
+    if (!h.templateAllowed(name)) return code.template_not_allowed;
+    const roi = validateLocalRoi(x, y, w, hh) orelse return code.bad_arg;
+    const store = h.ctx.deps.templates orelse return code.template_store_unavailable;
+    const th = h.resolveThreshold(name, th_in) catch |e| switch (e) {
+        error.MissingTemplateThreshold => return code.missing_template_threshold,
+        error.InvalidTemplateMeta => return code.invalid_template_meta,
+        error.TemplateStoreUnavailable => return code.template_store_unavailable,
+        else => return code.out_of_memory,
+    };
+    const tmpl = store.load(name) catch return code.template_unavailable;
+    const info = h.ctx.matchInfo(name, roi, th);
+    if (!info.hit.found) return code.ok;
+    const tok = h.registerHit(rectFromPoint(info.hit.x, info.hit.y));
+    out.* = .{
+        .found = 1,
+        .x = info.hit.x,
+        .y = info.hit.y,
+        .w = @intCast(tmpl.width),
+        .h = @intCast(tmpl.height),
+        .score = info.score,
+        .tok = tok,
+    };
+    return code.ok;
+}
+
+fn hAvgColor(ptr: ?*anyopaque, x: i32, y: i32, w: i32, hh: i32, out_rgb: *[3]f64) callconv(.c) i32 {
+    const h = hostOf(ptr) orelse return code.bad_state;
+    const roi = validateLocalRoi(x, y, w, hh) orelse return code.bad_arg;
+    const c = h.avgColorRoi(roi) catch return code.bad_state;
+    out_rgb.* = .{ c.r, c.g, c.b };
+    return code.ok;
+}
+
+fn hImageStats(ptr: ?*anyopaque, x: i32, y: i32, w: i32, hh: i32, out_st: *[6]f64) callconv(.c) i32 {
+    const h = hostOf(ptr) orelse return code.bad_state;
+    const roi = validateLocalRoi(x, y, w, hh) orelse return code.bad_arg;
+    const st = h.ctx.imageStats(roi) orelse return code.bad_state;
+    out_st.* = .{ st.mean_luma, st.median_luma, st.mean_sat, st.median_sat, st.mean_val, st.median_val };
+    return code.ok;
+}
+
+fn hCountPixels(ptr: ?*anyopaque, x: i32, y: i32, w: i32, hh: i32, mr: i32, mg: i32, mb: i32, out_n: *f64) callconv(.c) i32 {
+    const h = hostOf(ptr) orelse return code.bad_state;
+    const roi = validateLocalRoi(x, y, w, hh) orelse return code.bad_arg;
+    const n = h.countPixelsRoi(roi, mr, mg, mb) catch |e| switch (e) {
+        error.InvalidColorThreshold => return code.invalid_color_threshold,
+        else => return code.bad_state,
+    };
+    out_n.* = @floatFromInt(n);
+    return code.ok;
+}
+
+fn hImageFingerprint(ptr: ?*anyopaque, x: i32, y: i32, w: i32, hh: i32, out_buf: [*]u8, out_cap: usize, out_len: *usize) callconv(.c) i32 {
+    const h = hostOf(ptr) orelse return code.bad_state;
+    const roi = validateLocalRoi(x, y, w, hh) orelse return code.bad_arg;
+    const fp = h.ctx.imageFingerprint(roi) orelse return code.bad_state;
+    const s = std.fmt.bufPrint(out_buf[0..out_cap], "{d}", .{fp}) catch return code.call_too_small;
+    out_len.* = s.len;
+    return code.ok;
+}
+
+fn hSnapshot(ptr: ?*anyopaque, x: i32, y: i32, w: i32, hh: i32, out_id: *f64) callconv(.c) i32 {
+    const h = hostOf(ptr) orelse return code.bad_state;
+    const roi = validateLocalRoi(x, y, w, hh) orelse return code.bad_arg;
+    const id = h.snapshotRoi(roi) catch |e| switch (e) {
+        error.InvalidRoi => return code.bad_arg,
+        else => return code.bad_state,
+    };
+    out_id.* = @floatFromInt(id);
+    return code.ok;
+}
+
+fn hDiffRatio(ptr: ?*anyopaque, id_f: f64, x: i32, y: i32, w: i32, hh: i32, out_ratio: *f64) callconv(.c) i32 {
+    const h = hostOf(ptr) orelse return code.bad_state;
+    if (!(id_f >= 0) or !std.math.isFinite(id_f)) return code.bad_arg;
+    const roi = validateLocalRoi(x, y, w, hh) orelse return code.bad_arg;
+    const ratio = h.diffRatioRoi(@intFromFloat(id_f), roi) catch |e| switch (e) {
+        error.InvalidSnapshot => return code.invalid_snapshot,
+        error.InvalidRoi => return code.bad_arg,
+        else => return code.bad_state,
+    };
+    out_ratio.* = ratio;
+    return code.ok;
+}
+
+fn hTapRoi(ptr: ?*anyopaque, tok_f: f64, x: i32, y: i32, w: i32, hh: i32) callconv(.c) i32 {
+    const h = hostOf(ptr) orelse return code.no_evidence;
+    if (!(tok_f > 0) or tok_f > 9007199254740992.0 or @floor(tok_f) != tok_f) return code.no_evidence;
+    const roi = validateLocalRoi(x, y, w, hh) orelse return code.bad_arg;
+    const tok: u64 = @intFromFloat(tok_f);
+    const ev = h.findEvidence(tok) orelse return code.no_evidence;
+    const cur_gen = h.ctx.frameGeneration();
+    if (ev.frame_gen != cur_gen or ev.frame_gen == 0 or h.ctx.frame() == null) {
+        ev.valid = false;
+        return code.no_evidence;
+    }
+    ev.valid = false;
+    return h.tapRect(roi);
+}
+
+fn validNormPt(x: f64, y: f64) bool {
+    return std.math.isFinite(x) and std.math.isFinite(y) and x >= 0 and x <= 1 and y >= 0 and y <= 1;
+}
+
+fn hSwipe(ptr: ?*anyopaque, x1: f64, y1: f64, x2: f64, y2: f64, ms: i32, hold: i32) callconv(.c) i32 {
+    const h = hostOf(ptr) orelse return code.bad_state;
+    if (!validNormPt(x1, y1) or !validNormPt(x2, y2) or ms < 1 or ms > 60000 or hold < 0 or hold > 60000) return code.bad_arg;
+    if (hold > 0) {
+        h.ctx.swipeHold(x1, y1, x2, y2, @intCast(ms), @intCast(hold)) catch return code.io_failed;
+    } else {
+        h.ctx.swipe(x1, y1, x2, y2, @intCast(ms)) catch return code.io_failed;
+    }
+    return code.ok;
+}
+
+fn hDragHold(ptr: ?*anyopaque, x1: f64, y1: f64, x2: f64, y2: f64, hold: i32, ms: i32) callconv(.c) i32 {
+    const h = hostOf(ptr) orelse return code.bad_state;
+    if (!validNormPt(x1, y1) or !validNormPt(x2, y2) or ms < 1 or ms > 60000 or hold < 0 or hold > 60000) return code.bad_arg;
+    h.ctx.dragHold(x1, y1, x2, y2, @intCast(hold), @intCast(ms)) catch return code.io_failed;
+    return code.ok;
+}
+
+fn hTouchDown(ptr: ?*anyopaque, x: f64, y: f64) callconv(.c) i32 {
+    const h = hostOf(ptr) orelse return code.bad_state;
+    if (!validNormPt(x, y)) return code.bad_arg;
+    h.ctx.touchDown(x, y) catch return code.io_failed;
+    return code.ok;
+}
+
+fn hTouchMove(ptr: ?*anyopaque, x: f64, y: f64) callconv(.c) i32 {
+    const h = hostOf(ptr) orelse return code.bad_state;
+    if (!validNormPt(x, y)) return code.bad_arg;
+    h.ctx.touchMove(x, y) catch return code.io_failed;
+    return code.ok;
+}
+
+fn hTouchUp(ptr: ?*anyopaque) callconv(.c) i32 {
+    const h = hostOf(ptr) orelse return code.bad_state;
+    h.ctx.touchUp() catch return code.io_failed;
+    return code.ok;
+}
+
+fn hOcrInt(ptr: ?*anyopaque, x: i32, y: i32, w: i32, hh: i32, out_val: *f64) callconv(.c) i32 {
+    const h = hostOf(ptr) orelse return code.bad_state;
+    if (!h.ocr_allowed) return code.ocr_not_allowed;
+    const roi = validateLocalRoi(x, y, w, hh) orelse return code.bad_arg;
+    const n = h.ctx.ocrInt(roi) catch return code.ocr_failed;
+    out_val.* = @floatFromInt(n);
+    return code.ok;
+}
+
+fn hOcrTextTo(ptr: ?*anyopaque, x: i32, y: i32, w: i32, hh: i32, out_buf: [*]u8, out_cap: usize, out_len: *usize) callconv(.c) i32 {
+    const h = hostOf(ptr) orelse return code.bad_state;
+    if (!h.ocr_allowed) return code.ocr_not_allowed;
+    const roi = validateLocalRoi(x, y, w, hh) orelse return code.bad_arg;
+    const txt = h.ctx.ocrText(roi) catch return code.ocr_failed;
+    defer h.ctx.deps.allocator.free(txt);
+    out_len.* = txt.len;
+    if (txt.len > out_cap) return code.call_too_small;
+    if (txt.len > 0) @memcpy(out_buf[0..txt.len], txt);
+    return code.ok;
+}
+
+fn hBattleFlag(ptr: ?*anyopaque, id: i32) callconv(.c) i32 {
+    const h = hostOf(ptr) orelse return 0;
+    const d = h.detectPtr();
+    const val = switch (id) {
+        0 => h.ctx.frame() != null,
+        1 => d.isTurnBegin(),
+        2 => d.isBattleFinished(),
+        3 => d.isBattleResult(),
+        4 => d.isBattleDefeated(),
+        5 => d.areCommandCardsVisible(),
+        6 => d.isSpecialDropSuspended(),
+        7 => d.isSpecialDropRainbowBox(),
+        8 => d.isChooseFriend(),
+        9 => d.isSkillCastFailed(),
+        10 => d.isSkillNone(),
+        11 => d.isBattleContinue(),
+        12 => d.isMainInterface(),
+        13 => d.isApEmpty(),
+        14 => d.isBattleFormation(),
+        15 => d.isNetworkError(),
+        16 => d.isAddFriend(),
+        17 => d.isNoFriend(),
+        18 => d.isTerminal(),
+        19 => d.isBattleSpeed2x(),
+        20 => d.hasSkillSelectionOverlay(),
+        21 => mystic_code_mod.isSkillOptionMenuOpen(h.ctx),
+        22 => il_mod.hasStoryContinueMark(h.ctx),
+        23 => il_mod.hasDialogueBoxText(h.ctx),
+        24 => il_mod.hasTapHintBottom(h.ctx),
+        25 => il_mod.hasTapHint(h.ctx),
+        26 => il_mod.isSkipDisabled(h.ctx),
+        27 => il_mod.isInterludeList(h.ctx),
+        28 => il_mod.isOnMap(h.ctx, d),
+        29 => il_mod.isGatePage(h.ctx),
+        else => false,
+    };
+    return if (val) 1 else 0;
+}
+
+fn hBattleFind(ptr: ?*anyopaque, id: i32) callconv(.c) f64 {
+    const h = hostOf(ptr) orelse return 0;
+    const d = h.detectPtr();
+    return switch (id) {
+        0 => matchRegisterPoint(h, il_mod.findBack(h.ctx)),
+        1 => if (il_mod.findConfirmYes(h.ctx)) |hit| matchRegisterPoint(h, hit) else 0,
+        2 => if (il_mod.findSkip(h.ctx)) |hit| matchRegisterPoint(h, hit) else 0,
+        3 => if (il_mod.findStoryChoiceRect(h.ctx)) |rect| h.registerHit(rect) else 0,
+        4 => if (il_mod.findTutorialAdvance(h.ctx)) |hit| matchRegisterPoint(h, hit) else 0,
+        5 => findOp(h, d.findSkillModalClose()),
+        6 => findOp(h, d.findBattleMenuClose()),
+        7 => findOp(h, d.findEnemyStatusClose()),
+        8 => findOp(h, d.findBattleMenuBtn()),
+        9 => findOp(h, d.findBattleSpeed1x()),
+        10 => findOp(h, d.findTopRightCross()),
+        11 => findOp(h, d.findScreenAdvanceHint()),
+        12 => if (il_mod.hasTapHint(h.ctx)) h.registerHit(il_mod.tap_hint) else 0,
+        13 => if (il_mod.hasTapHintBottom(h.ctx)) h.registerHit(il_mod.tap_hint) else 0,
+        14 => findOp(h, d.find("attack", keys.attackRect(), 0.05)),
+        else => 0,
+    };
+}
+
+fn hBattleAct(ptr: ?*anyopaque, id: i32, a: i32, b: i32) callconv(.c) i32 {
+    const h = hostOf(ptr) orelse return code.bad_state;
+    // id: 0=tap_back,1=tap_esc,2=tap_cancel,3=tap_attack_rect,4=tap_story_dialogue,
+    // 5=tap_servant_skill(pos,skill),6=tap_master_skill(idx),7=tap_order_skill,
+    // 8=tap_order_slot(slot),9=tap_order_confirm,10=tap_skill_target(col),11=tap_enemy(pos),12=tap_np(slot)
+    if (id != 7 and id != 8 and id != 9) {
+        h.order_change_pending = false;
+        h.order_change_slots = 0;
+    }
+    return switch (id) {
+        0 => blk: {
+            if (!frameReady(h)) break :blk code.no_evidence;
+            if (!battleUiCue(h)) break :blk code.bad_state;
+            break :blk h.tapRect(keys.backRect());
+        },
+        1 => blk: {
+            if (!frameReady(h)) break :blk code.no_evidence;
+            if (!h.detectPtr().isSpecialDropSuspended()) break :blk code.bad_state;
+            break :blk h.tapRect(keys.escRect());
+        },
+        2 => blk: {
+            if (!frameReady(h)) break :blk code.no_evidence;
+            if (!h.detectPtr().isSkillCastFailed()) break :blk code.bad_state;
+            break :blk h.tapRect(keys.cancelRect());
+        },
+        3 => blk: {
+            if (!frameReady(h)) break :blk code.no_evidence;
+            if (!h.detectPtr().isTurnBegin()) break :blk code.bad_state;
+            break :blk h.tapRect(keys.attackRect());
+        },
+        4 => blk: {
+            if (!frameReady(h)) break :blk code.no_evidence;
+            if (!(il_mod.hasStoryContinueMark(h.ctx) or il_mod.hasDialogueBoxText(h.ctx))) break :blk code.bad_state;
+            break :blk h.tapRect(il_mod.story_dialogue_box);
+        },
+        5 => blk: {
+            if (a < 0 or a > 2 or b < 0 or b > 2) break :blk code.bad_arg;
+            if (!frameReady(h)) break :blk code.no_evidence;
+            if (!h.detectPtr().isTurnBegin()) break :blk code.bad_state;
+            break :blk h.tapRect(keys.servantSkillRect(@intCast(a), @intCast(b)));
+        },
+        6 => blk: {
+            if (a < 0 or a > 3) break :blk code.bad_arg;
+            if (!frameReady(h)) break :blk code.no_evidence;
+            const mo = mystic_code_mod.detectMasterMenuOpen(h.ctx);
+            if (a == 0) {
+                if (!(h.detectPtr().isTurnBegin() or mo == true)) break :blk code.bad_state;
+            } else {
+                if (mo == false) break :blk code.bad_state;
+                if (mo == null and !battleUiCue(h)) break :blk code.bad_state;
+            }
+            break :blk h.tapRect(keys.masterSkillRect(@intCast(a)));
+        },
+        7 => blk: {
+            if (!frameReady(h)) break :blk code.no_evidence;
+            const mo = mystic_code_mod.detectMasterMenuOpen(h.ctx);
+            if (mo == false) break :blk code.bad_state;
+            if (mo == null and !battleUiCue(h)) break :blk code.bad_state;
+            h.order_change_pending = true;
+            h.order_change_slots = 0;
+            break :blk h.tapRect(keys.masterSkillRect(3));
+        },
+        8 => blk: {
+            if (a < 0 or a > 5) break :blk code.bad_arg;
+            if (!h.order_change_pending or h.order_change_slots >= 2) break :blk code.bad_state;
+            if (!frameReady(h)) break :blk code.no_evidence;
+            const rc = h.tapRect(keys.orderSlotRect(@intCast(a)));
+            if (rc == code.ok) h.order_change_slots += 1;
+            break :blk rc;
+        },
+        9 => blk: {
+            if (!h.order_change_pending or h.order_change_slots != 2) break :blk code.bad_state;
+            if (!frameReady(h)) break :blk code.no_evidence;
+            h.order_change_pending = false;
+            h.order_change_slots = 0;
+            break :blk h.tapRect(keys.orderConfirmRect());
+        },
+        10 => blk: {
+            if (a < 0 or a > 15) break :blk code.bad_arg;
+            if (!frameReady(h)) break :blk code.no_evidence;
+            const d = h.detectPtr();
+            if (!d.hasSkillSelectionOverlay()) break :blk code.bad_state;
+            var centers: [16]i32 = undefined;
+            const n = d.getSkillTargetColumns(&centers);
+            if (n == 0) break :blk code.bad_state;
+            const idx: usize = @min(@as(usize, @intCast(a)), n - 1);
+            const band = keys.skillTargetBandRect();
+            const cx = centers[idx];
+            const cy = band.y + @divTrunc(band.h, 2);
+            const p = vision.toNormalized(cx, cy);
+            h.ctx.tap(p.x, p.y) catch break :blk code.io_failed;
+            break :blk code.ok;
+        },
+        11 => blk: {
+            const grid = h.detectPtr().enemy_grid;
+            if (grid == 2) {
+                if (a < 0 or a > 5) break :blk code.bad_arg;
+            } else {
+                if (a < 0 or a > 2) break :blk code.bad_arg;
+            }
+            if (!frameReady(h)) break :blk code.no_evidence;
+            const d = h.detectPtr();
+            if (d.isEnemyTargeted(@intCast(a))) break :blk code.bad_state;
+            if (!battleUiCue(h)) break :blk code.bad_state;
+            const rect = if (grid == 2) keys.enemyClickRectGrid2(@intCast(a)) else keys.enemyClickRectGrid0(@intCast(a));
+            break :blk h.tapRect(rect);
+        },
+        12 => blk: {
+            if (a < 0 or a > 2) break :blk code.bad_arg;
+            if (!frameReady(h)) break :blk code.no_evidence;
+            const d = h.detectPtr();
+            if (!d.areCommandCardsVisible()) break :blk code.bad_state;
+            const at_cards = d.isHouguReadyAtCards();
+            if (!at_cards[@intCast(a)]) {
+                const raw = d.isHouguReady();
+                if (!raw[@intCast(a)]) break :blk code.bad_state;
+            }
+            break :blk h.tapRect(keys.npRect(@intCast(a)));
+        },
+        else => code.bad_arg,
+    };
+}
+
+fn hBattleInts(ptr: ?*anyopaque, kind: i32, out_ptr: [*]i32, cap: i32) callconv(.c) i32 {
+    const h = hostOf(ptr) orelse return -1;
+    if (cap <= 0) return -1;
+    const d = h.detectPtr();
+    const ucap: usize = @intCast(cap);
+    switch (kind) {
+        0 => return -1,
+        1 => {
+            const v = d.getCardColor();
+            const n = @min(v.len, ucap);
+            for (0..n) |i| out_ptr[i] = v[i];
+            return @intCast(n);
+        },
+        2 => {
+            const v = d.getCardCriticalRate();
+            const n = @min(v.len, ucap);
+            for (0..n) |i| out_ptr[i] = v[i];
+            return @intCast(n);
+        },
+        3 => {
+            const v = d.getCardResist();
+            const n = @min(v.len, ucap);
+            for (0..n) |i| out_ptr[i] = v[i];
+            return @intCast(n);
+        },
+        4 => {
+            const v = d.isCardSealed();
+            const n = @min(v.len, ucap);
+            for (0..n) |i| out_ptr[i] = if (v[i]) 1 else 0;
+            return @intCast(n);
+        },
+        5 => {
+            const v = d.getCardGroup();
+            const n = @min(v.len, ucap);
+            for (0..n) |i| out_ptr[i] = v[i];
+            return @intCast(n);
+        },
+        6 => {
+            const v = d.isHouguReady();
+            const n = @min(v.len, ucap);
+            for (0..n) |i| out_ptr[i] = if (v[i]) 1 else 0;
+            return @intCast(n);
+        },
+        7 => {
+            const v = d.isHouguReadyAtCards();
+            const n = @min(v.len, ucap);
+            for (0..n) |i| out_ptr[i] = if (v[i]) 1 else 0;
+            return @intCast(n);
+        },
+        8 => {
+            var centers: [16]i32 = undefined;
+            const n = @min(d.getSkillTargetColumns(&centers), ucap);
+            for (0..n) |i| out_ptr[i] = centers[i];
+            return @intCast(n);
+        },
+        else => return -1,
+    }
+}
+
+fn hEnemyHpAll(ptr: ?*anyopaque, out6: *[6]f64) callconv(.c) i32 {
+    const h = hostOf(ptr) orelse return code.bad_state;
+    const v = h.detectPtr().getEnemyHpAll();
+    for (0..6) |i| out6[i] = @floatFromInt(v[i]);
+    return code.ok;
+}
+
+fn hEnemyNp(ptr: ?*anyopaque, pos: i32, out2: *[2]i32) callconv(.c) i32 {
+    const h = hostOf(ptr) orelse return code.bad_state;
+    if (pos < 0 or pos > 5) return code.bad_arg;
+    const v = h.detectPtr().getEnemyNp(@intCast(pos));
+    out2.* = .{ v[0], v[1] };
+    return code.ok;
+}
+
+fn hCardServantSlot(ptr: ?*anyopaque, h0: i32, h1: i32, h2: i32, out5: *[5]i32) callconv(.c) i32 {
+    const h = hostOf(ptr) orelse return code.bad_state;
+    const v = h.detectPtr().getCardServantSlot(.{ h0, h1, h2 });
+    for (v, 0..) |x, i| out5[i] = x;
+    return code.ok;
+}
+
+fn hBattleScalar(ptr: ?*anyopaque, kind: i32, a: i32, b: i32) callconv(.c) i32 {
+    const h = hostOf(ptr) orelse return -1;
+    const d = h.detectPtr();
+    return switch (kind) {
+        0 => d.setupEnemyGrid(),
+        1 => if (h.detect != null) h.detect.?.enemy_grid else 0,
+        2 => @intCast(std.math.clamp(d.getAp(), std.math.minInt(i32), std.math.maxInt(i32))),
+        3 => d.getTeamIndex() orelse -1,
+        4 => if (a >= 0 and a <= 5) d.getEnemyClass(@intCast(a)) orelse -1 else -1,
+        5 => if (a >= 0 and a <= 5) (if (d.isEnemyTargeted(@intCast(a))) 1 else 0) else 0,
+        6 => if (a >= 0 and a <= 2) @intCast(std.math.clamp(d.getFieldServantNp(@intCast(a)), std.math.minInt(i32), std.math.maxInt(i32))) else 0,
+        7 => if (a >= 0 and a <= 2) d.getFieldServantClassRank(@intCast(a)) orelse -1 else -1,
+        8 => if (a >= 0 and a <= 2 and b >= -1 and b <= 255)
+            (if (b < 0) 0 else d.getFieldServantIdWithClass(@intCast(a), @intCast(b), tables_mod.getServantData()))
+        else
+            0,
+        9 => if (a >= 0 and a <= 2) (if (d.isServantFriend(@intCast(a))) 1 else 0) else 0,
+        10 => blk: {
+            if (a < 0 or a > 2) break :blk 0;
+            const friend_now = if (b < 0) d.isServantFriend(@intCast(a)) else (b != 0);
+            break :blk if (d.isServantDead(@intCast(a), friend_now)) 1 else 0;
+        },
+        11 => if (a >= 0 and a <= 2 and b >= 0 and b <= 2) (if (d.isSkillReady(@intCast(a), @intCast(b))) 1 else 0) else 0,
+        12 => blk: {
+            if (a < 0 or a > 2) break :blk code.bad_arg;
+            d.updateServantWatch(@intCast(a), b != 0);
+            break :blk 0;
+        },
+        13 => blk: {
+            const open = mystic_code_mod.detectMasterMenuOpen(h.ctx) orelse break :blk -1;
+            break :blk if (open) 1 else 0;
+        },
+        14 => blk: {
+            if (a < 0 or a > 2) break :blk -1;
+            const cd = mystic_code_mod.isMasterSkillOnCooldown(h.ctx, @intCast(a)) orelse break :blk -1;
+            break :blk if (cd) 1 else 0;
+        },
+        15 => d.getSkillTargetCount(),
+        16 => if (a >= 0) (if (support_mod.isMetaSupportId(@intCast(a), tables_mod.getServantData(), tables_mod.getServantMeta())) 1 else 0) else 0,
+        else => -1,
+    };
+}
+
+fn hSetupServantDead(ptr: ?*anyopaque, f0: i32, f1: i32, f2: i32) callconv(.c) i32 {
+    const h = hostOf(ptr) orelse return code.bad_state;
+    h.detectPtr().setupServantDead(.{ f0 != 0, f1 != 0, f2 != 0 });
+    return code.ok;
+}
+
+fn hIsBattleToggleOn(ptr: ?*anyopaque, x: i32, y: i32, w: i32, hh: i32) callconv(.c) i32 {
+    const h = hostOf(ptr) orelse return 0;
+    const roi = validateLocalRoi(x, y, w, hh) orelse return 0;
+    return if (h.detectPtr().isBattleToggleOn(roi)) 1 else 0;
+}
+
+fn hCheckSkillConfirmDialog(ptr: ?*anyopaque, out: *SkillDialogOut) callconv(.c) i32 {
+    out.* = .{};
+    const h = hostOf(ptr) orelse return code.bad_state;
+    const dlg = h.detectPtr().checkSkillConfirmDialog();
+    out.* = .{
+        .state = switch (dlg.state) {
+            .none => 0,
+            .confirm => 1,
+            .already_used => 2,
+        },
+        .cannot_act = if (dlg.cannot_act) 1 else 0,
+        .confirm_tok = if (dlg.confirm_pt) |p| h.registerHit(rectFromPoint(p.x, p.y)) else 0,
+        .close_tok = if (dlg.close_pt) |p| h.registerHit(rectFromPoint(p.x, p.y)) else 0,
+    };
     return code.ok;
 }
 
 fn bindRpc(alloc: std.mem.Allocator, out: *std.ArrayList(u8)) !void {
-    try appendFmt(alloc, out,
+    try out.appendSlice(alloc,
         "do\n" ++
-            "  local rpc_fn = ffi.cast('int32_t (*)(void *, const char *, size_t, const char *, size_t, char *, size_t, size_t *)', 0x{x})\n" ++
-            "  local rpc_out = ffi.new('char[131072]')\n" ++
-            "  local rpc_len = ffi.new('size_t[1]')\n" ++
             "  function rawH.rpc(op, args)\n" ++
-            "    args = args or '{{}}'\n" ++
-            "    local rc = rpc_fn(HOST, op, #op, args, #args, rpc_out, 131072, rpc_len)\n" ++
-            "    if rc ~= 0 then return nil, rc end\n" ++
-            "    return ffi.string(rpc_out, rpc_len[0])\n" ++
+            "    local raw, rc = host_tbl.call(op, args or '{}')\n" ++
+            "    if raw == nil then return nil, rc end\n" ++
+            "    return raw\n" ++
             "  end\n" ++
             "end\n",
-        .{@intFromPtr(&hostRpc)});
+    );
 }
 
 // --------------------------------------------------------------------------
@@ -2387,7 +3161,7 @@ fn bindRpc(alloc: std.mem.Allocator, out: *std.ArrayList(u8)) !void {
 // --------------------------------------------------------------------------
 
 fn appendFmt(alloc: std.mem.Allocator, out: *std.ArrayList(u8), comptime fmt: []const u8, args: anytype) !void {
-    var buf: [512]u8 = undefined;
+    var buf: [4096]u8 = undefined;
     const s = try std.fmt.bufPrint(&buf, fmt, args);
     try out.appendSlice(alloc, s);
 }
@@ -2443,6 +3217,205 @@ fn buildBootstrap(allocator: std.mem.Allocator) ![]u8 {
     try bind0(allocator, &out, "rawSvc", "cancelled", "", @intFromPtr(&svcCancelled), "int32_t");
     try bind1(allocator, &out, "rawSvc", "sleep", "", "int32_t", @intFromPtr(&svcSleep), "int32_t", "ms", "ms");
     try bind0(allocator, &out, "rawSvc", "now_ms", "", @intFromPtr(&svcNowMs), "double");
+    try bind0(allocator, &out, "rawSvc", "unix_ms", "", @intFromPtr(&svcUnixMs), "double");
+
+    // 零 JSON FFI 结构体与直连热路径（沙箱建立前绑定并回收 ffi 全局）。
+    try out.appendSlice(allocator,
+        "ffi.cdef[[\n" ++
+            "  typedef struct { int32_t found, x, y, w, h, _pad; double score, tok; } NeoFgoMatchOut;\n" ++
+            "  typedef struct { int32_t state, cannot_act; double confirm_tok, close_tok; } NeoFgoSkillDialogOut;\n" ++
+            "]]\n",
+    );
+    try bind0(allocator, &out, "rawH", "refresh", "", @intFromPtr(&hRefresh), "double");
+    try bind0(allocator, &out, "rawH", "frame_gen", "", @intFromPtr(&hFrameGen), "double");
+    try bind0(allocator, &out, "rawH", "frame_motion_cells", "", @intFromPtr(&hFrameMotionCells), "int32_t");
+    try appendFmt(allocator, &out,
+        "do\n" ++
+            "  local f_log = ffi.cast('void (*)(void *, int32_t, const char *, size_t)', 0x{x})\n" ++
+            "  local f_tlog = ffi.cast('void (*)(void *, int32_t, const char *, size_t)', 0x{x})\n" ++
+            "  local f_tavail = ffi.cast('int32_t (*)(void *, const char *, size_t)', 0x{x})\n" ++
+            "  local f_match = ffi.cast('int32_t (*)(void *, const char *, size_t, int32_t, int32_t, int32_t, int32_t, double, NeoFgoMatchOut *)', 0x{x})\n" ++
+            "  local m_out = ffi.new('NeoFgoMatchOut[1]')\n" ++
+            "  function rawH.log(lv, msg) msg = tostring(msg); f_log(HOST, lv, msg, #msg) end\n" ++
+            "  function rawH.tech_log(lv, msg) msg = tostring(msg); f_tlog(HOST, lv, msg, #msg) end\n" ++
+            "  function rawH.template_available(name) return f_tavail(HOST, name, #name) ~= 0 end\n" ++
+            "  function rawH.match(name, th, x, y, w, h)\n" ++
+            "    local rc = f_match(HOST, name, #name, x, y, w, h, th or 0, m_out)\n" ++
+            "    if rc ~= 0 then return nil, rc end\n" ++
+            "    local o = m_out[0]\n" ++
+            "    if o.found == 0 then return false, 0 end\n" ++
+            "    return true, o.x, o.y, o.w, o.h, o.score, o.tok\n" ++
+            "  end\n" ++
+            "end\n",
+        .{
+            @intFromPtr(&hLogRaw),
+            @intFromPtr(&hTechLogRaw),
+            @intFromPtr(&hTemplateAvailable),
+            @intFromPtr(&hMatchTo),
+        },
+    );
+    try appendFmt(allocator, &out,
+        "do\n" ++
+            "  local f_avg = ffi.cast('int32_t (*)(void *, int32_t, int32_t, int32_t, int32_t, double *)', 0x{x})\n" ++
+            "  local f_st = ffi.cast('int32_t (*)(void *, int32_t, int32_t, int32_t, int32_t, double *)', 0x{x})\n" ++
+            "  local f_cnt = ffi.cast('int32_t (*)(void *, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, double *)', 0x{x})\n" ++
+            "  local f_fp = ffi.cast('int32_t (*)(void *, int32_t, int32_t, int32_t, int32_t, uint8_t *, size_t, size_t *)', 0x{x})\n" ++
+            "  local f_snap = ffi.cast('int32_t (*)(void *, int32_t, int32_t, int32_t, int32_t, double *)', 0x{x})\n" ++
+            "  local f_diff = ffi.cast('int32_t (*)(void *, double, int32_t, int32_t, int32_t, int32_t, double *)', 0x{x})\n" ++
+            "  local rgb = ffi.new('double[3]')\n" ++
+            "  local st = ffi.new('double[6]')\n" ++
+            "  local dv = ffi.new('double[1]')\n" ++
+            "  local sbuf = ffi.new('uint8_t[64]')\n" ++
+            "  local slen = ffi.new('size_t[1]')\n" ++
+            "  function rawH.avg_color(x, y, w, h)\n" ++
+            "    local rc = f_avg(HOST, x, y, w, h, rgb)\n" ++
+            "    if rc ~= 0 then return nil, rc end\n" ++
+            "    return rgb[0], rgb[1], rgb[2]\n" ++
+            "  end\n" ++
+            "  function rawH.image_stats(x, y, w, h)\n" ++
+            "    local rc = f_st(HOST, x, y, w, h, st)\n" ++
+            "    if rc ~= 0 then return nil, rc end\n" ++
+            "    return st[0], st[1], st[2], st[3], st[4], st[5]\n" ++
+            "  end\n" ++
+            "  function rawH.count_pixels(x, y, w, h, mr, mg, mb)\n" ++
+            "    local rc = f_cnt(HOST, x, y, w, h, mr, mg, mb, dv)\n" ++
+            "    if rc ~= 0 then return nil, rc end\n" ++
+            "    return dv[0]\n" ++
+            "  end\n" ++
+            "  function rawH.image_fingerprint(x, y, w, h)\n" ++
+            "    local rc = f_fp(HOST, x, y, w, h, sbuf, 64, slen)\n" ++
+            "    if rc ~= 0 then return nil, rc end\n" ++
+            "    return ffi.string(sbuf, slen[0])\n" ++
+            "  end\n" ++
+            "  function rawH.snapshot(x, y, w, h)\n" ++
+            "    local rc = f_snap(HOST, x, y, w, h, dv)\n" ++
+            "    if rc ~= 0 then return nil, rc end\n" ++
+            "    return dv[0]\n" ++
+            "  end\n" ++
+            "  function rawH.diff_ratio(id, x, y, w, h)\n" ++
+            "    local rc = f_diff(HOST, id, x, y, w, h, dv)\n" ++
+            "    if rc ~= 0 then return nil, rc end\n" ++
+            "    return dv[0]\n" ++
+            "  end\n" ++
+            "end\n",
+        .{
+            @intFromPtr(&hAvgColor),
+            @intFromPtr(&hImageStats),
+            @intFromPtr(&hCountPixels),
+            @intFromPtr(&hImageFingerprint),
+            @intFromPtr(&hSnapshot),
+            @intFromPtr(&hDiffRatio),
+        },
+    );
+    try appendFmt(allocator, &out,
+        "do\n" ++
+            "  local f_troi = ffi.cast('int32_t (*)(void *, double, int32_t, int32_t, int32_t, int32_t)', 0x{x})\n" ++
+            "  local f_sw = ffi.cast('int32_t (*)(void *, double, double, double, double, int32_t, int32_t)', 0x{x})\n" ++
+            "  local f_dh = ffi.cast('int32_t (*)(void *, double, double, double, double, int32_t, int32_t)', 0x{x})\n" ++
+            "  local f_td = ffi.cast('int32_t (*)(void *, double, double)', 0x{x})\n" ++
+            "  local f_tm = ffi.cast('int32_t (*)(void *, double, double)', 0x{x})\n" ++
+            "  local f_tu = ffi.cast('int32_t (*)(void *)', 0x{x})\n" ++
+            "  local f_oi = ffi.cast('int32_t (*)(void *, int32_t, int32_t, int32_t, int32_t, double *)', 0x{x})\n" ++
+            "  local f_ot = ffi.cast('int32_t (*)(void *, int32_t, int32_t, int32_t, int32_t, uint8_t *, size_t, size_t *)', 0x{x})\n" ++
+            "  local dv = ffi.new('double[1]')\n" ++
+            "  local obuf = ffi.new('uint8_t[4096]')\n" ++
+            "  local olen = ffi.new('size_t[1]')\n" ++
+            "  function rawH.tap_roi(tok, x, y, w, h) return f_troi(HOST, tok, x, y, w, h) end\n" ++
+            "  function rawH.swipe(x1, y1, x2, y2, ms, hold) return f_sw(HOST, x1, y1, x2, y2, ms, hold or 0) end\n" ++
+            "  function rawH.drag_hold(x1, y1, x2, y2, hold, ms) return f_dh(HOST, x1, y1, x2, y2, hold, ms) end\n" ++
+            "  function rawH.touch_down(x, y) return f_td(HOST, x, y) end\n" ++
+            "  function rawH.touch_move(x, y) return f_tm(HOST, x, y) end\n" ++
+            "  function rawH.touch_up() return f_tu(HOST) end\n" ++
+            "  function rawH.ocr_int(x, y, w, h)\n" ++
+            "    local rc = f_oi(HOST, x, y, w, h, dv)\n" ++
+            "    if rc ~= 0 then return nil, rc end\n" ++
+            "    return dv[0]\n" ++
+            "  end\n" ++
+            "  function rawH.ocr_text(x, y, w, h)\n" ++
+            "    local rc = f_ot(HOST, x, y, w, h, obuf, 4096, olen)\n" ++
+            "    if rc ~= 0 then return nil, rc end\n" ++
+            "    return ffi.string(obuf, olen[0])\n" ++
+            "  end\n" ++
+            "end\n",
+        .{
+            @intFromPtr(&hTapRoi),
+            @intFromPtr(&hSwipe),
+            @intFromPtr(&hDragHold),
+            @intFromPtr(&hTouchDown),
+            @intFromPtr(&hTouchMove),
+            @intFromPtr(&hTouchUp),
+            @intFromPtr(&hOcrInt),
+            @intFromPtr(&hOcrTextTo),
+        },
+    );
+    try appendFmt(allocator, &out,
+        "do\n" ++
+            "  local f_flag = ffi.cast('int32_t (*)(void *, int32_t)', 0x{x})\n" ++
+            "  local f_find = ffi.cast('double (*)(void *, int32_t)', 0x{x})\n" ++
+            "  local f_act = ffi.cast('int32_t (*)(void *, int32_t, int32_t, int32_t)', 0x{x})\n" ++
+            "  local f_ints = ffi.cast('int32_t (*)(void *, int32_t, int32_t *, int32_t)', 0x{x})\n" ++
+            "  local f_ehp = ffi.cast('int32_t (*)(void *, double *)', 0x{x})\n" ++
+            "  local f_enp = ffi.cast('int32_t (*)(void *, int32_t, int32_t *)', 0x{x})\n" ++
+            "  local f_cslot = ffi.cast('int32_t (*)(void *, int32_t, int32_t, int32_t, int32_t *)', 0x{x})\n" ++
+            "  local f_scal = ffi.cast('int32_t (*)(void *, int32_t, int32_t, int32_t)', 0x{x})\n" ++
+            "  local f_sdead = ffi.cast('int32_t (*)(void *, int32_t, int32_t, int32_t)', 0x{x})\n" ++
+            "  local f_tog = ffi.cast('int32_t (*)(void *, int32_t, int32_t, int32_t, int32_t)', 0x{x})\n" ++
+            "  local f_dlg = ffi.cast('int32_t (*)(void *, NeoFgoSkillDialogOut *)', 0x{x})\n" ++
+            "  local ibuf = ffi.new('int32_t[16]')\n" ++
+            "  local dbuf = ffi.new('double[6]')\n" ++
+            "  local dlg = ffi.new('NeoFgoSkillDialogOut[1]')\n" ++
+            "  function rawH.battle_flag(id) return f_flag(HOST, id) ~= 0 end\n" ++
+            "  function rawH.battle_find(id) return f_find(HOST, id) end\n" ++
+            "  function rawH.battle_act(id, a, b) return f_act(HOST, id, a or 0, b or 0) end\n" ++
+            "  function rawH.enemy_hp_all()\n" ++
+            "    if f_ehp(HOST, dbuf) ~= 0 then return {{}} end\n" ++
+            "    return {{ dbuf[0], dbuf[1], dbuf[2], dbuf[3], dbuf[4], dbuf[5] }}\n" ++
+            "  end\n" ++
+            "  function rawH.battle_ints(kind)\n" ++
+            "    local n = f_ints(HOST, kind, ibuf, 16)\n" ++
+            "    if n <= 0 then return {{}} end\n" ++
+            "    local t = {{}}\n" ++
+            "    for i = 1, n do t[i] = ibuf[i - 1] end\n" ++
+            "    return t\n" ++
+            "  end\n" ++
+            "  function rawH.battle_bools(kind)\n" ++
+            "    local n = f_ints(HOST, kind, ibuf, 16)\n" ++
+            "    if n <= 0 then return {{}} end\n" ++
+            "    local t = {{}}\n" ++
+            "    for i = 1, n do t[i] = ibuf[i - 1] ~= 0 end\n" ++
+            "    return t\n" ++
+            "  end\n" ++
+            "  function rawH.enemy_np(pos)\n" ++
+            "    if f_enp(HOST, pos, ibuf) ~= 0 then return 0, 0 end\n" ++
+            "    return ibuf[0], ibuf[1]\n" ++
+            "  end\n" ++
+            "  function rawH.card_servant_slot(h0, h1, h2)\n" ++
+            "    if f_cslot(HOST, h0 or -1, h1 or -1, h2 or -1, ibuf) ~= 0 then return {{}} end\n" ++
+            "    return {{ ibuf[0], ibuf[1], ibuf[2], ibuf[3], ibuf[4] }}\n" ++
+            "  end\n" ++
+            "  function rawH.battle_scalar(kind, a, b) return f_scal(HOST, kind, a or 0, b or 0) end\n" ++
+            "  function rawH.setup_servant_dead(f0, f1, f2) return f_sdead(HOST, f0 and 1 or 0, f1 and 1 or 0, f2 and 1 or 0) end\n" ++
+            "  function rawH.is_battle_toggle_on(x, y, w, h) return f_tog(HOST, x, y, w, h) ~= 0 end\n" ++
+            "  function rawH.check_skill_confirm_dialog()\n" ++
+            "    if f_dlg(HOST, dlg) ~= 0 then return 0, false, 0, 0 end\n" ++
+            "    local o = dlg[0]\n" ++
+            "    return o.state, o.cannot_act ~= 0, o.confirm_tok, o.close_tok\n" ++
+            "  end\n" ++
+            "end\n",
+        .{
+            @intFromPtr(&hBattleFlag),
+            @intFromPtr(&hBattleFind),
+            @intFromPtr(&hBattleAct),
+            @intFromPtr(&hBattleInts),
+            @intFromPtr(&hEnemyHpAll),
+            @intFromPtr(&hEnemyNp),
+            @intFromPtr(&hCardServantSlot),
+            @intFromPtr(&hBattleScalar),
+            @intFromPtr(&hSetupServantDead),
+            @intFromPtr(&hIsBattleToggleOn),
+            @intFromPtr(&hCheckSkillConfirmDialog),
+        },
+    );
     try bindRpc(allocator, &out);
 
     try appendFmt(allocator, &out,

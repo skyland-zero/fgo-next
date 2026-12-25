@@ -4,8 +4,11 @@
 //! 返回 null，由调用方 fail-closed。
 //!
 //! 协议要点：
-//! - 数据面走共享内存 lane（`LanesView` 由宿主分配/填写），Lua 侧通过预绑定
-//!   cdata 指针 `S_I/S_F/S_B/A_I/A_F/A_N` 直接读写，零 JSON、零逐字段建表。
+//! - 数据面走共享内存 lane（`LanesView` 由宿主分配/填写，lightuserdata 传指针），
+//!   Lua 侧通过预绑定 cdata 指针 `S_I/S_F/S_B/A_I/A_F/A_N/Q_I/Q_F/Q_B` 直接读写，
+//!   零 JSON、零逐字段建表；动态宿主调用走可扩容 `call_buf`（`-10` 重试）。
+//! - 内置 C 原生 JSON 编解码：`host.json_encode` / `host.json_decode` /
+//!   `host.json_decode_typed` 与 `json_null` / `json_array_mt` / `json_object_mt`。
 //! - 热路径热重载：`vm_reload` 编译并执行新模块，成功后原子替换模块引用与入口
 //!   缓存；编译/运行失败保留旧模块。`STATE` 全局表跨重载保留。
 //! - 超时/取消：LuaJIT 打开 `LUAJIT_ENABLE_CHECKHOOK`，由独立看门狗线程在超时或
@@ -27,7 +30,7 @@ extern "kernel32" fn GetProcAddress(hModule: HANDLE, lpProcName: [*:0]const u8) 
 extern "kernel32" fn GetModuleFileNameW(hModule: ?HANDLE, lpFilename: [*]u16, nSize: u32) u32;
 
 const LOAD_WITH_ALTERED_SEARCH_PATH: u32 = 0x0000_0008;
-pub const expected_abi_version: u32 = 2;
+pub const expected_abi_version: u32 = 3;
 
 pub const FlowVm = opaque {};
 
@@ -39,6 +42,8 @@ pub const status = struct {
     pub const cancelled: c_int = -3;
     pub const invalid: c_int = -4;
     pub const oom: c_int = -5;
+    /// `host.call_fn` 输出缓冲不足；桥接层会自动扩容 `call_buf` 后重试。
+    pub const call_too_small: c_int = -10;
 };
 
 /// 中断原因（`flow_lua_vm_interrupted` 返回值）。

@@ -114,7 +114,11 @@ fn openSession(ctx: *context.Context, lua_root: []const u8, what: []const u8) ?S
         return null;
     };
 
-    var lib_host = lua_vm.Host{ .@"opaque" = @ptrCast(host) };
+    var lib_host = lua_vm.Host{
+        .@"opaque" = @ptrCast(host),
+        .cancelled_fn = lua_host.svcCancelled,
+        .call_fn = lua_host.hostCall,
+    };
     const limits = lua_vm.Limits{
         .memory_bytes = runtime.memory_bytes,
         .run_timeout_ms = runtime.call_timeout_ms,

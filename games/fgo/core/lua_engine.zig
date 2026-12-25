@@ -220,7 +220,11 @@ pub fn runTask(ctx: *context.Context, lua_root: []const u8, task_id: []const u8,
     };
     defer host.deinit();
 
-    var lib_host = lua_vm.Host{ .@"opaque" = @ptrCast(host) };
+    var lib_host = lua_vm.Host{
+        .@"opaque" = @ptrCast(host),
+        .cancelled_fn = lua_host.svcCancelled,
+        .call_fn = lua_host.hostCall,
+    };
 
     const limits = lua_vm.Limits{
         .memory_bytes = runtime.memory_bytes,
@@ -299,33 +303,39 @@ pub fn runTask(ctx: *context.Context, lua_root: []const u8, task_id: []const u8,
     }
 
     var steps: u64 = 0;
+    const reload_interval_ms: i64 = 500;
+    var last_reload_check_ms: i64 = @intCast(@divTrunc(std.Io.Timestamp.now(io, .awake).toNanoseconds(), std.time.ns_per_ms));
     while (true) {
         if (ctx.isCancelled()) {
             ctx.logf("info", "Lua 任务已取消: {s}", .{task_id});
             return .cancelled;
         }
-        // 仅在 step 边界（不处于脚本调用时）检查 dist 产物变化并热重载。
-        if (statSig(io, chunk_path)) |sig| {
-            if (seen_sig) |prev| {
-                if (!Sig.same(prev, sig)) {
-                    seen_sig = sig;
-                    if (readFileAny(io, allocator, chunk_path, runtime.max_chunk_bytes)) |new_src| {
-                        defer allocator.free(new_src);
-                        const rrc = vm.reload(new_src, chunk_name);
-                        if (rrc == lua_vm.Status.ok) {
-                            ctx.logf("info", "Lua 任务热重载成功: {s}", .{task_id});
-                        } else if (rrc == lua_vm.Status.cancelled or ctx.isCancelled()) {
-                            ctx.logf("info", "Lua 任务已取消: {s}", .{task_id});
-                            return .cancelled;
-                        } else {
-                            ctx.logf("error", "Lua 任务热重载失败（保留旧版本）: {s}: {s}", .{ task_id, vm.lastError() });
+        // 仅在 step 边界节流（500ms）检查 dist 产物变化并热重载，避免高频短 step 每轮 stat。
+        const now_ms: i64 = @intCast(@divTrunc(std.Io.Timestamp.now(io, .awake).toNanoseconds(), std.time.ns_per_ms));
+        if (now_ms - last_reload_check_ms >= reload_interval_ms) {
+            last_reload_check_ms = now_ms;
+            if (statSig(io, chunk_path)) |sig| {
+                if (seen_sig) |prev| {
+                    if (!Sig.same(prev, sig)) {
+                        seen_sig = sig;
+                        if (readFileAny(io, allocator, chunk_path, runtime.max_chunk_bytes)) |new_src| {
+                            defer allocator.free(new_src);
+                            const rrc = vm.reload(new_src, chunk_name);
+                            if (rrc == lua_vm.Status.ok) {
+                                ctx.logf("info", "Lua 任务热重载成功: {s}", .{task_id});
+                            } else if (rrc == lua_vm.Status.cancelled or ctx.isCancelled()) {
+                                ctx.logf("info", "Lua 任务已取消: {s}", .{task_id});
+                                return .cancelled;
+                            } else {
+                                ctx.logf("error", "Lua 任务热重载失败（保留旧版本）: {s}: {s}", .{ task_id, vm.lastError() });
+                            }
+                        } else |err| {
+                            ctx.logf("warn", "Lua 任务热重载读取失败（保留旧版本）: {s}: {s}", .{ chunk_path, @errorName(err) });
                         }
-                    } else |err| {
-                        ctx.logf("warn", "Lua 任务热重载读取失败（保留旧版本）: {s}: {s}", .{ chunk_path, @errorName(err) });
                     }
+                } else {
+                    seen_sig = sig;
                 }
-            } else {
-                seen_sig = sig;
             }
         }
         out_ret = 0;

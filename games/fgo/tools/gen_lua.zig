@@ -319,6 +319,42 @@ fn genApiDoc(self: *Gen) !void {
         \\function Svc.sleep(ms) end
         \\---@return number 单调毫秒
         \\function Svc.now_ms() end
+        \\---@return number Unix 墙钟毫秒
+        \\function Svc.unix_ms() end
+        \\---@return number 帧代际（<0 失败）
+        \\function H.refresh() end
+        \\---@return number
+        \\function H.frame_gen() end
+        \\---@return integer
+        \\function H.frame_motion_cells() end
+        \\---@param level integer
+        \\---@param msg string
+        \\function H.log(level, msg) end
+        \\---@param level integer
+        \\---@param msg string
+        \\function H.tech_log(level, msg) end
+        \\---@param name string
+        \\---@return boolean
+        \\function H.template_available(name) end
+        \\---@param name string
+        \\---@param th number
+        \\---@param x integer
+        \\---@param y integer
+        \\---@param w integer
+        \\---@param h integer
+        \\---@return boolean|nil found
+        \\---@return integer x_or_rc
+        \\---@return integer|nil y
+        \\---@return integer|nil w
+        \\---@return integer|nil h
+        \\---@return number|nil score
+        \\---@return number|nil tok
+        \\function H.match(name, th, x, y, w, h) end
+        \\---@param op string
+        \\---@param args string|nil
+        \\---@return string|nil raw
+        \\---@return integer|nil rc
+        \\function H.rpc(op, args) end
         \\
     ;
     try self.writeOut("api.d.lua", doc);
