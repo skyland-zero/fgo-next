@@ -12,6 +12,7 @@ for i = 1, #rules do
         rules[i].onBattleStart = h.onBattleStart
         rules[i].onWaveStart = h.onWaveStart
         rules[i].onTurn = h.onTurn
+        rules[i].tactical_rules = h.tactical_rules
     end
 end
 

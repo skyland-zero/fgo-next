@@ -232,8 +232,8 @@ return {
             key = "formation_id",
             label = "指定/回退编队",
             type = "text",
-            default = "1",
-            help = "编队槽位号 1-9：指定编队直接使用；智能编队时作为回退指定编队。",
+            default = "",
+            help = "编队槽位号 1-9：仅在「直接指定编队」模式下使用；智能编队统一使用队伍 10。",
             section = "编队设置",
         },
         {

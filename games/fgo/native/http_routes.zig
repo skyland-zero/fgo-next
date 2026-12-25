@@ -19,6 +19,204 @@ pub const catalog_mystic_codes_route = "/api/catalog/mystic_codes";
 pub const catalog_nav_wars_route = "/api/catalog/nav/wars";
 pub const catalog_nav_quests_route = "/api/catalog/nav/quests";
 pub const catalog_image_route = "/api/catalog/image";
+pub const farm_profiles_route = "/api/farm-profiles";
+pub const farm_profiles_reset_route = "/api/farm-profiles/reset";
+pub const farm_profiles_prune_route = "/api/farm-profiles/prune";
+
+const farm_profiles_file = "farm_profiles.json";
+const empty_farm_profiles_json = "{\"version\":1,\"updated_at\":0,\"profiles\":{}}\n";
+
+fn readFarmProfilesRaw(alloc: std.mem.Allocator, io: std.Io) ![]u8 {
+    const path = try fgo.app_paths.dataPathAlloc(io, alloc, farm_profiles_file);
+    defer alloc.free(path);
+    return std.Io.Dir.cwd().readFileAlloc(io, path, alloc, .limited(2 * 1024 * 1024)) catch |err| switch (err) {
+        error.FileNotFound => return alloc.dupe(u8, empty_farm_profiles_json),
+        else => return err,
+    };
+}
+
+fn writeFarmProfilesRaw(alloc: std.mem.Allocator, io: std.Io, data: []const u8) !void {
+    const path = try fgo.app_paths.dataPathAlloc(io, alloc, farm_profiles_file);
+    defer alloc.free(path);
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = data });
+}
+
+fn handleGetFarmProfiles(ctx: *http_ext.RouteContext, req: *const http_ext.Request, res: *http_ext.ResponseWriter) void {
+    _ = req;
+    const raw = readFarmProfilesRaw(ctx.alloc, ctx.io) catch {
+        res.fail(ctx.alloc, .internal_server_error, "周回档案读取失败");
+        return;
+    };
+    defer ctx.alloc.free(raw);
+    const trimmed = std.mem.trim(u8, raw, " \t\r\n");
+    res.json(.ok, if (trimmed.len > 0 and trimmed[0] == '{') trimmed else empty_farm_profiles_json);
+}
+
+fn handleResetFarmProfiles(ctx: *http_ext.RouteContext, req: *const http_ext.Request, res: *http_ext.ResponseWriter) void {
+    const body = req.readBody(ctx.alloc) catch {
+        res.fail(ctx.alloc, .bad_request, "请求体读取失败");
+        return;
+    };
+    defer ctx.alloc.free(body);
+    var lineup_key: []const u8 = "";
+    var parsed_req: ?std.json.Parsed(std.json.Value) = null;
+    defer if (parsed_req) |*p| p.deinit();
+    if (std.mem.trim(u8, body, " \t\r\n").len > 0) {
+        parsed_req = std.json.parseFromSlice(std.json.Value, ctx.alloc, body, .{}) catch {
+            res.fail(ctx.alloc, .bad_request, "请求体不是有效 JSON");
+            return;
+        };
+        if (parsed_req.?.value == .object) {
+            if (parsed_req.?.value.object.get("lineup_key")) |kv| {
+                if (kv == .string) lineup_key = std.mem.trim(u8, kv.string, " \t\r\n");
+            }
+        }
+    }
+    if (lineup_key.len == 0) {
+        writeFarmProfilesRaw(ctx.alloc, ctx.io, empty_farm_profiles_json) catch {
+            res.fail(ctx.alloc, .internal_server_error, "重置周回档案失败");
+            return;
+        };
+        res.json(.ok, "{\"ok\":true}\n");
+        return;
+    }
+    const raw = readFarmProfilesRaw(ctx.alloc, ctx.io) catch {
+        res.fail(ctx.alloc, .internal_server_error, "周回档案读取失败");
+        return;
+    };
+    defer ctx.alloc.free(raw);
+    var parsed = std.json.parseFromSlice(std.json.Value, ctx.alloc, raw, .{}) catch {
+        writeFarmProfilesRaw(ctx.alloc, ctx.io, empty_farm_profiles_json) catch {
+            res.fail(ctx.alloc, .internal_server_error, "重置周回档案失败");
+            return;
+        };
+        res.json(.ok, "{\"ok\":true}\n");
+        return;
+    };
+    defer parsed.deinit();
+    if (parsed.value == .object) {
+        if (parsed.value.object.getPtr("profiles")) |pv| {
+            if (pv.* == .object) {
+                _ = pv.object.orderedRemove(lineup_key);
+            }
+        }
+    }
+    const out = std.json.Stringify.valueAlloc(ctx.alloc, parsed.value, .{}) catch {
+        res.fail(ctx.alloc, .internal_server_error, "序列化周回档案失败");
+        return;
+    };
+    defer ctx.alloc.free(out);
+    writeFarmProfilesRaw(ctx.alloc, ctx.io, out) catch {
+        res.fail(ctx.alloc, .internal_server_error, "保存周回档案失败");
+        return;
+    };
+    res.json(.ok, "{\"ok\":true}\n");
+}
+
+fn handlePruneFarmProfiles(ctx: *http_ext.RouteContext, req: *const http_ext.Request, res: *http_ext.ResponseWriter) void {
+    const body = req.readBody(ctx.alloc) catch {
+        res.fail(ctx.alloc, .bad_request, "请求体读取失败");
+        return;
+    };
+    defer ctx.alloc.free(body);
+    var arena = std.heap.ArenaAllocator.init(ctx.alloc);
+    defer arena.deinit();
+    const aa = arena.allocator();
+    const req_parsed = std.json.parseFromSlice(std.json.Value, aa, body, .{}) catch {
+        res.fail(ctx.alloc, .bad_request, "请求体不是有效 JSON");
+        return;
+    };
+    if (req_parsed.value != .object) {
+        res.fail(ctx.alloc, .bad_request, "请求体必须是 JSON 对象");
+        return;
+    }
+    const robj = req_parsed.value.object;
+    const lk_val = robj.get("lineup_key") orelse {
+        res.fail(ctx.alloc, .bad_request, "缺少 lineup_key");
+        return;
+    };
+    if (lk_val != .string or lk_val.string.len == 0) {
+        res.fail(ctx.alloc, .bad_request, "lineup_key 无效");
+        return;
+    }
+    const lineup_key = lk_val.string;
+    const raw = readFarmProfilesRaw(aa, ctx.io) catch {
+        res.fail(ctx.alloc, .internal_server_error, "周回档案读取失败");
+        return;
+    };
+    var store_parsed = std.json.parseFromSlice(std.json.Value, aa, raw, .{}) catch {
+        res.fail(ctx.alloc, .internal_server_error, "周回档案解析失败");
+        return;
+    };
+    if (store_parsed.value != .object) {
+        res.fail(ctx.alloc, .internal_server_error, "周回档案结构非法");
+        return;
+    }
+    const profiles_ptr = store_parsed.value.object.getPtr("profiles") orelse {
+        res.fail(ctx.alloc, .internal_server_error, "周回档案缺少 profiles");
+        return;
+    };
+    if (profiles_ptr.* != .object) {
+        res.fail(ctx.alloc, .internal_server_error, "周回档案 profiles 非对象");
+        return;
+    }
+    const entry_ptr = profiles_ptr.object.getPtr(lineup_key) orelse {
+        res.fail(ctx.alloc, .not_found, "未找到对应编队指纹档案");
+        return;
+    };
+    if (entry_ptr.* != .object) {
+        res.fail(ctx.alloc, .internal_server_error, "档案条目非对象");
+        return;
+    }
+    var blacklist = std.StringHashMap(void).init(aa);
+    if (entry_ptr.object.get("prune_blacklist")) |blv| {
+        if (blv == .array) {
+            for (blv.array.items) |it| {
+                if (it == .string) blacklist.put(it.string, {}) catch {};
+            }
+        }
+    }
+    var merged = std.json.Array.init(aa);
+    var seen = std.StringHashMap(void).init(aa);
+    if (entry_ptr.object.get("pruned_skills")) |pv| {
+        if (pv == .array) {
+            for (pv.array.items) |it| {
+                if (it != .string or blacklist.contains(it.string) or seen.contains(it.string)) continue;
+                seen.put(it.string, {}) catch {};
+                merged.append(.{ .string = it.string }) catch {};
+            }
+        }
+    }
+    var added: usize = 0;
+    if (robj.get("prunable_skills")) |inc| {
+        if (inc == .array) {
+            for (inc.array.items) |it| {
+                if (it != .string or it.string.len == 0 or blacklist.contains(it.string) or seen.contains(it.string)) continue;
+                seen.put(it.string, {}) catch {};
+                merged.append(.{ .string = it.string }) catch {};
+                added += 1;
+            }
+        }
+    }
+    entry_ptr.object.put(aa, "pruned_skills", .{ .array = merged }) catch {};
+    entry_ptr.object.put(aa, "prune_source", .{ .string = "laplace_check" }) catch {};
+    if (robj.get("estimated_saved_ms")) |sv| {
+        if (sv == .integer and sv.integer >= 0) {
+            entry_ptr.object.put(aa, "prune_saved_ms", .{ .integer = sv.integer }) catch {};
+        }
+    }
+    const out = std.json.Stringify.valueAlloc(aa, store_parsed.value, .{}) catch {
+        res.fail(ctx.alloc, .internal_server_error, "序列化周回档案失败");
+        return;
+    };
+    writeFarmProfilesRaw(aa, ctx.io, out) catch {
+        res.fail(ctx.alloc, .internal_server_error, "保存周回档案失败");
+        return;
+    };
+    const resp = std.fmt.allocPrint(ctx.alloc, "{{\"ok\":true,\"added\":{d}}}\n", .{added}) catch "{\"ok\":true}\n";
+    defer if (!std.mem.eql(u8, resp, "{\"ok\":true}\n")) ctx.alloc.free(resp);
+    res.json(.ok, resp);
+}
 
 fn handleGetFormations(ctx: *http_ext.RouteContext, req: *const http_ext.Request, res: *http_ext.ResponseWriter) void {
     _ = req;
@@ -330,6 +528,9 @@ pub const routes = [_]http_ext.Route{
     .{ .method = .GET, .path = catalog_nav_wars_route, .handler = handleCatalogNavWars },
     .{ .method = .GET, .path = catalog_nav_quests_route, .handler = handleCatalogNavQuests },
     .{ .method = .GET, .path = catalog_image_route, .handler = handleCatalogImage },
+    .{ .method = .GET, .path = farm_profiles_route, .handler = handleGetFarmProfiles },
+    .{ .method = .POST, .path = farm_profiles_reset_route, .handler = handleResetFarmProfiles },
+    .{ .method = .POST, .path = farm_profiles_prune_route, .handler = handlePruneFarmProfiles },
 };
 
 pub const extension = http_ext.Extension{ .routes = &routes };

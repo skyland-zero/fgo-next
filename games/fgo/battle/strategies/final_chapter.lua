@@ -72,8 +72,16 @@ M["final_chapter:2_2_xd"] = {
             protect_support = true,
             disable_order_change = true,
             support_main_dps = true,
+            enemy_bars_total = 3,
         })
     end,
+    tactical_rules = {
+        {
+            name = "xd_np_defense",
+            when = { enemy_np_full = true },
+            skill_priorities = { anti_purge = 1, invincible = 2, survive = 3, taunt = 5, enemy_charge_down = 4 },
+        },
+    },
 }
 
 -- 2-3 X-C：固定 NPC 库·丘林 + Assassin 敌群；无好友助战槽，主 DPS 为自持术阶光炮。
@@ -112,6 +120,7 @@ M["final_chapter:2_4_xa"] = {
             protect_support = true,
             disable_order_change = true,
             support_main_dps = true,
+            enemy_bars_total = 3,
         })
     end,
     onTurn = function(state)
@@ -136,8 +145,23 @@ M["final_chapter:2_5_xb"] = {
             protect_support = true,
             disable_order_change = true,
             support_main_dps = true,
+            enemy_bars_total = 2,
         })
     end,
+    tactical_rules = {
+        {
+            name = "xb_even_turn_shield",
+            when = { turn_mod = { 2, 0 } },
+            patch = { hold_np_turns = 255, prefer_arts_charge = true, sync_buff_with_np = true, force_safe = true },
+            hold_tags = { "short_1t" },
+        },
+        {
+            name = "xb_odd_turn_burst",
+            when = { turn_mod = { 2, 1 } },
+            patch = { hold_np_turns = 0, prefer_arts_charge = false, sync_buff_with_np = true, force_safe = true },
+            skill_priorities = { anti_purge = 1, invincible = 2, survive = 4 },
+        },
+    },
     onTurn = function(state)
         local turn = (type(state) == "table" and tonumber(state.turn)) or 0
         if turn > 0 and turn % 2 == 0 then
@@ -171,6 +195,7 @@ M["final_chapter:2_6_xg"] = {
             disable_order_change = true,
             stagger_aoe_np = true,
             support_main_dps = true,
+            enemy_bars_total = 2,
         })
     end,
 }
@@ -191,8 +216,21 @@ M["final_chapter:2_7_abyss_saber"] = {
             support_main_dps = true,
             max_skills_per_turn = 2,
             hold_np_turns = 0,
+            enemy_bars_total = 1,
         })
     end,
+    tactical_rules = {
+        {
+            name = "2_7_danger_defense",
+            when = { enemy_np_full = true },
+            skill_priorities = { anti_purge = 1, invincible = 2, survive = 3, taunt = 4 },
+        },
+        {
+            name = "2_7_mash_low_hp",
+            when = { party_low_hp = 5500 },
+            skill_priorities = { heal = 2, survive = 3, invincible = 1 },
+        },
+    },
 }
 
 -- 2-8 同名「变动坐标点0号」备用入口（正常由 2-7 variant 命中言峰绮礼）。
@@ -215,10 +253,38 @@ M["final_chapter:2_8_abyss_kirei"] = {
             support_main_dps = true,
             max_skills_per_turn = 0,
             hold_np_turns = 0,
+            enemy_bars_total = 3,
             focus_immortal_for_guts = true,
             detect_immortal_boss = true,
+            buff_remove_on_boss = true,
+            prefer_stripper = true,
+            no_easy_kill_skip = true,
         })
     end,
+    tactical_rules = {
+        {
+            name = "2_8_mud_rain_cleanse",
+            when = { turn_mod = { 3, 0 } },
+            skill_priorities = { cleanse = 4, heal = 5, anti_purge = 2, survive = 3 },
+        },
+        {
+            name = "2_8_break_strip_guts",
+            when = { just_broke = true },
+            patch = { buff_remove_on_boss = true, prefer_stripper = true },
+            skill_priorities = { guts_remove = 1, enemy_buff_remove = 2, cleanse = 6 },
+        },
+        {
+            name = "2_8_suspected_guts_strip",
+            when = { suspected_guts = true },
+            patch = { buff_remove_on_boss = true, prefer_stripper = true },
+            skill_priorities = { guts_remove = 1, enemy_buff_remove = 2, hits_up = 4 },
+        },
+        {
+            name = "2_8_np_defense",
+            when = { enemy_np_full = true },
+            skill_priorities = { anti_purge = 1, invincible = 2, survive = 3 },
+        },
+    },
 }
 
 -- 5-2 主系统：禁助战；玛修+所罗门必须首发、最多 4 骑。
@@ -242,21 +308,35 @@ M["final_chapter:5_2_mainsystem"] = {
             disable_order_change = true,
             focus_immortal_for_guts = true,
             detect_immortal_boss = true,
+            no_easy_kill_skip = true,
+            enemy_bars_total = 2,
             avoid_aoe_when_adds = false,
             max_skills_per_turn = 0,
             hold_np_turns = 0,
         })
     end,
+    tactical_rules = {
+        {
+            name = "5_2_bar2_invincible_pierce",
+            when = { bar_min = 2 },
+            skill_priorities = { pierce_invincible = 2, anti_purge = 1, np_charge = 5 },
+        },
+        {
+            name = "5_2_np_defense",
+            when = { enemy_np_full = true },
+            skill_priorities = { anti_purge = 1, invincible = 2, survive = 3 },
+        },
+    },
 }
 
--- 5-3 马里斯：禁玛修/禁助战、可 1 骑冠位、COST 无上限；第 8 回合前必须击杀（否则强制结束）。
--- 无替补（仅 3 骑）时第 3 回合起触发反应力场：全队特殊威力/耐性/最大 HP 提升+技能 CD-10；
--- 因此全程 force_safe=false 用 fast 档速攻，第 6 回合后切全爆发；不依赖任何续关资源。
+-- 5-3 马里斯：禁玛修/禁助战、可 1 骑冠位、COST 无上限。
+-- 已多源确认胜负条件：Boss 死亡时或第 8 回合以后行动开始前触发《虚空存之以神》剧情演出并直接胜利通关（不是失败）。
+-- 默认通用策略：stall_survive + force_safe=true 稳健存活 8 回合，严禁消耗续关资源（no_revive=true）。
 M["final_chapter:5_3_maris"] = {
     onBattleStart = function(_)
         return {
-            target_mode = "rush_break",
-            force_safe = false,
+            target_mode = "stall_survive",
+            force_safe = true,
             prefer_arts_charge = true,
             no_wave_hold = true,
             allow_support_np = true,
@@ -269,26 +349,34 @@ M["final_chapter:5_3_maris"] = {
             disable_order_change = true,
             focus_immortal_for_guts = false,
             detect_immortal_boss = false,
+            no_easy_kill_skip = true,
+            no_revive = true,
+            enemy_bars_total = 1,
             avoid_aoe_when_adds = false,
             max_skills_per_turn = 0,
             hold_np_turns = 0,
         }
     end,
-    onTurn = function(state)
-        local turn = (type(state) == "table" and tonumber(state.turn)) or 0
-        if turn >= 6 then
-            -- 临近 8 回合处决线：放弃蓄 NP 的 Arts 偏好，立即全爆发。
-            return {
-                force_safe = false,
-                prefer_arts_charge = false,
-                sync_buff_with_np = true,
-                hold_np_turns = 0,
-                avoid_buff_skills = false,
-            }
-        end
+    tactical_rules = {
+        {
+            name = "5_3_np_survive",
+            when = { enemy_np_imminent = true },
+            skill_priorities = { anti_purge = 1, invincible = 2, guts = 3, survive = 4, heal = 6, np_charge = 7 },
+        },
+        {
+            name = "5_3_low_hp_heal",
+            when = { party_low_hp = 8000 },
+            skill_priorities = { heal = 2, anti_purge = 1, invincible = 3, guts = 4 },
+        },
+    },
+    onTurn = function(_)
         return {
-            force_safe = false,
+            target_mode = "stall_survive",
+            force_safe = true,
             prefer_arts_charge = true,
+            allow_support_np = true,
+            no_revive = true,
+            no_easy_kill_skip = true,
             hold_np_turns = 0,
         }
     end,
@@ -297,9 +385,8 @@ M["final_chapter:5_3_maris"] = {
 -- 7-2 马里斯 7 形态：禁助战、6 骑冠位、COST 无上限；7 阶段（前 4 每阶段 2,000,000，
 -- 第 5~7 阶段双槽 1,000,000+2,000,000），每阶段切换职阶相性/宝具/场地效果。
 -- 每回合充能+2、固定高额伤害减免、Buster 完全对肃正贯通；
--- 万象解析 EX 会复制我方本回合最后使用的增伤技能：
--- 使用 boss_copies_last_buff 把充能/防御等安全技能留到最后，增伤技能先放；
--- 特殊 Order Change CD1 与替补回复交由实战/攻略说明，允许一次通用换人补位。
+-- 万象解析 EX 会复制我方本回合最后使用的可复制增益技能：
+-- 使用 boss_copies_last_buff（无安全收尾技能时跳过可复制技能，有安全技能时安全技能留最后）。
 M["final_chapter:7_2_maris_seven"] = {
     onBattleStart = function(_)
         return with(base_patch(), {
@@ -318,14 +405,26 @@ M["final_chapter:7_2_maris_seven"] = {
             boss_copies_last_buff = true,
             focus_immortal_for_guts = true,
             detect_immortal_boss = true,
+            no_easy_kill_skip = true,
+            boss_charge_per_turn = 2,
+            enemy_bars_total = 10,
             avoid_aoe_when_adds = false,
             max_skills_per_turn = 0,
             hold_np_turns = 0,
         })
     end,
+    tactical_rules = {
+        {
+            name = "7_2_np_imminent_guard",
+            when = { enemy_np_imminent = true },
+            skill_priorities = { anti_purge = 1, invincible = 2, survive = 3, cleanse = 6, heal = 5 },
+        },
+    },
     onTurn = function(_)
         return {
             boss_copies_last_buff = true,
+            boss_charge_per_turn = 2,
+            no_easy_kill_skip = true,
             hold_np_turns = 0,
         }
     end,

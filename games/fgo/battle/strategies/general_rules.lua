@@ -2,22 +2,47 @@
 -- 仅静态规则数据，hook 见对应装配模块。
 
 -- 终章上下文门控：避免「未确认坐标X-A~G」等与冬木自由关卡同名时误套终章高难规则。
-local function has_final_chapter_context(info)
-  local title = ""
-  if type(info) == "table" then
-    if type(info.title) == "string" then title = info.title
-    elseif type(info.primary) == "string" then title = info.primary
-    elseif type(info.secondary) == "string" then title = info.secondary end
-  end
-  if title == "" then return false end
-  local needles = {
-    "终章", "起源特异点", "原初特异点", "第2节", "第5节", "第7节",
-    "空洞天球", "阿尼玛", "人理诈称", "马里斯", "迦勒底亚斯", "主系统", "变动坐标点", "逆光",
-  }
+local function info_joined(info)
+  if type(info) ~= "table" then return "" end
+  local parts = {}
+  if type(info.title) == "string" and info.title ~= "" then parts[#parts + 1] = info.title end
+  if type(info.primary) == "string" and info.primary ~= "" then parts[#parts + 1] = info.primary end
+  if type(info.secondary) == "string" and info.secondary ~= "" then parts[#parts + 1] = info.secondary end
+  return table.concat(parts, "\n")
+end
+
+local function has_any_text(info, needles)
+  local hay = info_joined(info)
+  if hay == "" then return false end
   for _, n in ipairs(needles) do
-    if string.find(title, n, 1, true) ~= nil then return true end
+    if string.find(hay, n, 1, true) ~= nil then return true end
   end
   return false
+end
+
+local function has_final_chapter_context(info)
+  return has_any_text(info, {
+    "终章", "起源特异点", "原初特异点", "第2节", "第5节", "第7节",
+    "空洞天球", "阿尼玛", "人理诈称", "马里斯", "迦勒底亚斯", "主系统", "变动坐标点", "逆光",
+  })
+end
+
+local function is_ch5_mainsystem(info)
+  return has_final_chapter_context(info)
+    and has_any_text(info, { "主系统", "迦勒底亚斯内部外围", "阿尼玛·阿尼姆斯菲亚", "阿尼玛", "2/5" })
+    and not has_any_text(info, { "马里斯", "第7节", "逆光", "人理诈称", "3/5", "2/4" })
+end
+
+local function is_ch5_maris(info)
+  return has_final_chapter_context(info)
+    and has_any_text(info, { "第5节", "空洞天球", "阿尼玛", "3/5", "5/5", "马里斯" })
+    and not has_any_text(info, { "第7节", "逆光", "人理诈称", "2/4", "主系统", "2/5" })
+end
+
+local function is_ch7_maris(info)
+  return has_final_chapter_context(info)
+    and has_any_text(info, { "第7节", "逆光", "人理诈称", "2/4" })
+    and not has_any_text(info, { "第5节", "空洞天球", "3/5", "5/5", "主系统", "2/5" })
 end
 
 return {
@@ -699,6 +724,7 @@ return {
     ["protect_support"] = true,
     ["support_main_dps"] = true,
     ["disable_order_change"] = true,
+    ["enemy_bars_total"] = 3,
     ["status"] = "partial",
     ["source"] = "Mooncell 终章/关卡配置",
     ["notes"] = "Rider 狂猎〔影从者〕3 血条(301,757/446,436/558,045)，最大行动数 3，猪化无效。开局发动狂风暴雨之铠：被伤害减免 30000(5次·3T)+50000(3次·3T)+100000(1次·3T)，且攻击时解除我方最新 1 个攻击强化(3T)；break1 暴风壁障：防御+50%(3T)+攻击时自身防御+30%(2次·2T,cd2)；break2 反击的暴风雨：固定防御+70%(5T)+暴击率/暴击威力+30%(3T)；第 2/3 血条 HP<50% 后非宝具回合首次行动重放狂风暴雨之铠。编队条件：1 号位必须玛修或好友助战，因此固定 1 号位玛修。策略：借满配杀阶单体主 DPS（河上彦斋/迦摩/光之高扬斯卡娅/卡米拉/冈田以藏，support_servant_ids 有序降级）用多段宝具/普攻先磨掉次数减伤层，再集中爆发；sync_buff_with_np 把增益集中在宝具回合防止被攻击解除；C呆提供充能与防御、玛修 1 号位承伤；protect_support/support_main_dps 锁助战主 DPS，禁用通用换人。",
@@ -746,6 +772,7 @@ return {
     ["support_main_dps"] = true,
     ["disable_order_change"] = true,
     ["stagger_aoe_np"] = true,
+    ["enemy_bars_total"] = 3,
     ["status"] = "partial",
     ["source"] = "Mooncell 终章/关卡配置",
     ["notes"] = "Lancer 大流士三世 3 血条(347,851/402,558/454,168)+30 只骸骨之王不死队循环补位（场上最多 6 敌，死亡立刻补充）：剑不死队在场给自身外全体被伤害减免 500+特殊耐性 10%；枪不死队给攻击/防御+10%；弓不死队给暴击率+15%/暴击威力+20%；大流士开局给己方全体(含替补)充能+1+每回合回血 15000。break1 不灭之军势：全体无敌(2次·3T)+充能+1+回血；break2 死之军势：全体攻击+20%(3T)/无视防御(3T)/充能+1+对王特攻 50%；第三血条中所有不死队死亡后的行动开始前发动勇猛之王：自身弱解+HP回复 100%+充能+5；大流士死亡即死全部不死队。策略：借狂/仇阶 AOE 光炮主 DPS（伊吹童子/摩根/太空伊什塔尔/弗兰肯斯坦等）越小怪直接压 Boss；stagger_aoe_np=true 每回合最多排 1 个攻击光炮，既连续清场又避免过快耗尽 30 只不死队触发回满血；break1 全员无敌(2次)用多段普攻/连续宝具消耗；disable_order_change/protect_support/support_main_dps 保持助战主 DPS 与拐。",
@@ -768,6 +795,7 @@ return {
     ["support_main_dps"] = true,
     ["disable_order_change"] = true,
     ["hold_np_turns"] = 0,
+    ["enemy_bars_total"] = 2,
     ["status"] = "partial",
     ["source"] = "Mooncell 终章/关卡配置",
     ["notes"] = "Archer 卫宫〔Alter〕影从者 2 血条(451,430/606,206)，猪化无效。宝具附带自身无敌贯通(1次·1T)+敌单体无视毅力+NP 概率减少 20%；被施加无法行动时发动恢复安瓿解控并降攻 15%(5T)，被宝具封印同样解封并降攻。奇数回合开始「装弹就绪」充能减少耐性+500%(1T)，若自身有 5 个弱化则行动前弱解+特攻 50%(3次)，且每次行动都满充能放宝具（目标优先：HP 最低→无防御强化→无对肃正防御）；偶数回合开始「防御性装弹」：投影魔术(盾)特殊耐性+60%(1T)+行动次数减至 0+充能-3，选卡后「防弹加工 A」防御+50%(3次·5T)+被伤害减免 500(3次)；break1 连续 3 次嗤笑铁心 A 攻击+40%(3次·5T)。执行策略：onTurn 奇偶分支——奇数回合 hold_np_turns=0 集中宝具爆发；偶数回合 hold_np_turns=255 强制留 NP，并靠 3 张普卡消耗投影魔术护盾的 3 次防御/减伤层，同时用充能/防御技能准备下一奇数回合（skills 的 hold 保护会跳过 1T 增伤，不浪费 buff）；C呆宝具/对肃正防御可挡奇数回合无敌贯通宝具；借枪阶单体主 DPS（因陀罗/斯卡哈/妖精骑士兰斯洛特/埃列什基伽勒/李书文）克制弓阶，禁用通用换人。",
@@ -791,6 +819,7 @@ return {
     ["support_main_dps"] = true,
     ["disable_order_change"] = true,
     ["stagger_aoe_np"] = true,
+    ["enemy_bars_total"] = 2,
     ["status"] = "auto",
     ["source"] = "Mooncell 终章/关卡配置 + Wicurio + AppMedia + 2026-12-23 实机",
     ["notes"] = "Berserker 梅菲斯托费勒斯 2 血条(249,665/683,865)+每回合开始召唤 5 只种子(2x31级/2x32级/1x33级，场上最多 6 敌)。种子带目标集中(单体攻击被迫打种子)与即死时自爆：按死亡时剩余 HP 对敌我全体造成 2700~3300(满血/≥99.99%) / 1350~1650(≥75%) / 675~825(≥50%) / 337~412(≥25%) / 168~206(其他) 伤害，可被回避/无敌/对肃正防御无效化；Boss 每回合第 3 次行动或持有无法行动状态时用恶魔的契约杀掉全部种子。break1 后种子最大 HP+30%、种子受击时攻击者 NP 获得量下降 10%(3T) 并给我方全体混乱(3T·30% 技能封印)。执行策略：借满配 U-奥尔加玛丽(4000100) 或狂/仇/术阶 AOE 主 DPS，AOE 宝具优先清种子并压 Boss；stagger_aoe_np 每回合仅排 1 个光炮保证连续回合不断档；满 NP 时通用保护跳过会清空 NP 的 3 技能；disable_order_change 禁止换人换下充能拐；C呆宝具/对肃正防御挡自爆；protect_support/support_main_dps 保护助战主 DPS（2026-12-23 实机 5 回合通关验证）。",
@@ -815,9 +844,11 @@ return {
     ["disable_order_change"] = true,
     ["max_skills_per_turn"] = 2,
     ["hold_np_turns"] = 0,
+    ["enemy_bars_total"] = 1,
     ["variants"] = {
       {
         ["name"] = "终章第2节 8/8 变动坐标点0号：言峰绮礼（同名节点 2-8 变体，max_enemy_hp<=600000）",
+        ["guide_id"] = "final_chapter:2_8_abyss_kirei",
         ["max_enemy_hp"] = 600000,
         ["target_mode"] = "focus_boss_first",
         ["force_safe"] = true,
@@ -833,8 +864,12 @@ return {
         ["disable_order_change"] = true,
         ["max_skills_per_turn"] = 0,
         ["hold_np_turns"] = 0,
+        ["enemy_bars_total"] = 3,
         ["focus_immortal_for_guts"] = true,
         ["detect_immortal_boss"] = true,
+        ["buff_remove_on_boss"] = true,
+        ["prefer_stripper"] = true,
+        ["no_easy_kill_skip"] = true,
       },
     },
     ["status"] = "partial",
@@ -861,8 +896,12 @@ return {
     ["disable_order_change"] = true,
     ["max_skills_per_turn"] = 0,
     ["hold_np_turns"] = 0,
+    ["enemy_bars_total"] = 3,
     ["focus_immortal_for_guts"] = true,
     ["detect_immortal_boss"] = true,
+    ["buff_remove_on_boss"] = true,
+    ["prefer_stripper"] = true,
+    ["no_easy_kill_skip"] = true,
     ["status"] = "partial",
     ["source"] = "Mooncell 终章/关卡配置",
     ["notes"] = "AlterEgo 言峰绮礼(格里戈里·拉斯普京) 3 血条(197,498/303,300/416,156)，猪化无效；同名节点 2-8 由 2-7 规则 variant(max_enemy_hp<=600000) 自动命中。第 1 回合及 3 的倍数回合发动场地「黑泥之雨」：我方全体受 450~550 伤害+诅咒 300(5T)。开局星神祝祭：暴击威力+30%(5T)/Arts+20%(3T)、固定攻击随 HP 降低上升(10%+40%×(1-HP/Max))、即死成功率随 HP 降低下降、精神异常耐性+500%、受到毅力解除/强化解除时自身毅力成功率降低 20%(10T·每回合+3.5%)、毅力发动时充能-1+随机色卡性能+20%(3T)；不死之巴卢 EX：break 时 1HP 毅力(1次·3T)+70% 概率发动毅力(1HP·3T)+毅力发动时宝威+20%(5T)(3T)+目标集中(3T)；第 1/2/3 血条回合开始若缺少概率毅力会重新赋予。break1 黑蛇现照：解除概率毅力与成功率下降状态、对善特攻+30%、诅咒伤害 100% 转回复、受击时自身诅咒 2000(3T)且给攻击者诅咒 250(3T)；break2 绝拳：解除概率毅力与成功率下降状态、必中、普攻叠攻击+10%/防御-5%(3T)，并赋予毅力(50000·1次·3T / 30000·1次·5T / 90%概率 20000·3T)+毅力发动时己方宝威+20%+受击暴击威力+10%(5T)+目标集中(3T)。执行策略：借狂/Pretender 克制主 DPS（水伊吹/狂阶阿尔托莉雅·卡斯特/所罗门 Pretender/但丁/奥伯龙），多段宝具/连续攻击消耗 1HP 与高额毅力；C呆/有珠提供弱化解除与防御，光高扬/梣增伤充能；force_safe 应对每 3 回合黑泥诅咒，sync_buff_with_np 集中爆发，focus_immortal_for_guts/detect_immortal_boss 处理毅力阶段，禁用通用换人。",
@@ -870,8 +909,8 @@ return {
   {
     ["id"] = "final_chapter:5_2_mainsystem",
     ["category"] = "general",
-    ["match"] = function(info) return has_final_chapter_context(info) end,
-    ["keys"] = {"主系统", "迦勒底亚斯内部外围", "空洞天球理论", "阿尼玛·阿尼姆斯菲亚", "阿尼玛"},
+    ["match"] = function(info) return is_ch5_mainsystem(info) end,
+    ["keys"] = {"主系统", "迦勒底亚斯内部外围", "阿尼玛·阿尼姆斯菲亚", "阿尼玛"},
     ["name"] = "终章第5节 2/5 主系统：玛修+所罗门固定，自持主DPS（禁助战例外）",
     ["target_mode"] = "focus_boss_first",
     ["force_safe"] = true,
@@ -887,6 +926,8 @@ return {
     ["disable_order_change"] = true,
     ["focus_immortal_for_guts"] = true,
     ["detect_immortal_boss"] = true,
+    ["no_easy_kill_skip"] = true,
+    ["enemy_bars_total"] = 2,
     ["avoid_aoe_when_adds"] = false,
     ["max_skills_per_turn"] = 0,
     ["hold_np_turns"] = 0,
@@ -894,37 +935,11 @@ return {
     ["source"] = "Mooncell 终章/关卡配置",
     ["notes"] = "禁助战例外；编队条件：玛修、所罗门必须首发，最多 4 骑，可编入 1 骑冠位，不可编入助战从者。所罗门固定技能人理补正式：自身全卡/宝威/暴伤/NP 获得+30%+每回合 20 星，并给我方全体(含替补)全卡性能+20%/宝威+20%/暴伤+20%/NP 获得+20%。主系统(Beast VII) 2 血条 1,200,000/1,000,000；第 2N+1 回合开始若仍在第一血条，Storm Border 灵子鱼雷对 Boss 造成 27000~33000 伤害。每回合开始按优先级发动记忆召回（不同效果 cd 分别计算）：①任意我方 NP≥10%：我方全体 NP 减少 300%/NP 获得-30%(2T)/暴击威力-50%(2T)，并给 Boss 对宝具特殊耐性-100%(2T)，cd3；②我方暴击星≥10：暴击星减少 99+我方暴击星掉落率-50%(2T)/宝具威力-50%(2T)，并给 Boss 对暴击特殊耐性-100%(2T)，cd3；③第二血条且 Boss 有弱化：弱解+充能+1+Boss 特殊耐性-50%(1T)，无 cd。break1 发动无敌启动：自身无敌(30次·10T，强制付与)+强化解除耐性+80%(10T)。执行策略：固定玛修+所罗门，自持主 DPS 用 U-奥尔加玛丽(4000100)/C.I.E.L(2300900)/水伊吹(704300)，C呆/光高扬辅助；support_main_dps=false 与 disable_order_change=true 防止通用逻辑换下固定位；prefer_arts_charge=true 应对被吸 NP 后回充；记忆召回吞 NP/清星虽然打断节奏，但同时给 Boss 对宝具/暴击耐性-100% 的 2 回合窗口，尽量在窗口内充能并打多段宝具/暴击，break1 后用多段攻击磨掉 30 次无敌+无敌贯通/对肃正对策；protect_shielder 保玛修，focus_immortal_for_guts/detect_immortal_boss 维持对 Boss 输出；编队受 4 骑上限限制，当前攻略档位保留 formation_skip 由游戏内固定位/人工复核后开战。",
   },
-  {
-    ["id"] = "final_chapter:5_3_maris",
-    ["category"] = "general",
-    ["match"] = function(info) return has_final_chapter_context(info) end,
-    ["keys"] = {"马里斯·迦勒底亚斯", "马里斯", "第5节", "5/5"},
-    ["name"] = "终章第5节 3/5 马里斯：禁助战，自持高练度8回合内爆破",
-    ["target_mode"] = "rush_break",
-    ["force_safe"] = false,
-    ["prefer_arts_charge"] = true,
-    ["no_wave_hold"] = true,
-    ["allow_support_np"] = true,
-    ["sync_buff_with_np"] = true,
-    ["prefer_same_color_chain"] = true,
-    ["focus_danger_np"] = true,
-    ["protect_support"] = false,
-    ["protect_shielder"] = false,
-    ["support_main_dps"] = false,
-    ["disable_order_change"] = true,
-    ["focus_immortal_for_guts"] = false,
-    ["detect_immortal_boss"] = false,
-    ["avoid_aoe_when_adds"] = false,
-    ["max_skills_per_turn"] = 0,
-    ["hold_np_turns"] = 0,
-    ["status"] = "partial",
-    ["source"] = "Mooncell 终章/关卡配置",
-    ["notes"] = "禁玛修/禁助战例外；编队条件：可编入 1 骑冠位从者，不可编入玛修，不可编入助战从者，编成 COST 无上限（以游戏内编成限制提示为准）。Boss 1,000,000 HP；开局「机能解封」自身特殊威力+300%/特殊耐性+50%/最大 HP+900%，「力量均衡化」我方全体(含替补)特殊威力+90%/特殊耐性+25%/最大 HP+150%。第 3 回合以后若我方没有替补成员，回合开始发动「反应力场」(仅 1 次)：我方全体特殊威力+50%/特殊耐性+25%/最大 HP+150%/技能 CD 减少 10——因此推荐只带 3 骑（无替补）触发反应力场并享受每回合技能连发。Boss 死亡时或第 8 回合以后行动开始前发动「虚空存之以神」：自身弱解+充能满+我方全体所有效果不生效+自身无敌贯通(3T)/宝威+300%(3T)，随后对我方全体强化解除&弱化解除&无视毅力攻击并强制结束战斗（失败）。执行策略：全程 force_safe=false 用 fast 档速攻，prefer_arts_charge=true 冲 NP，第 6 回合后 onTurn 切 prefer_arts_charge=false 全爆发；自持主 DPS 用 U-奥尔加玛丽(4000100)/C.I.E.L(2300900)/水伊吹(704300)/C呆(504500)/光高扬(604200) 在 8 回合内击杀；sync_buff_with_np 把增益对齐宝具，禁止换人/不使用任何续关资源；若持有低配账号按通用降级档选克洛伊/清少纳言/壹与等 4★ 输出+低星拐，仍然以 3 骑反应力场为核心。",
-  },
+  -- 7-2 必须排在 5-3 前面，并由 is_ch7_maris / is_ch5_maris 精确区分「第7节 逆光」与「第5节 空洞天球理论」。
   {
     ["id"] = "final_chapter:7_2_maris_seven",
     ["category"] = "general",
-    ["match"] = function(info) return has_final_chapter_context(info) end,
+    ["match"] = function(info) return is_ch7_maris(info) end,
     ["keys"] = {"第7节", "逆光", "人理诈称天球", "人理诈称", "马里斯·迦勒底亚斯", "马里斯"},
     ["name"] = "终章第7节 2/4 马里斯 7 形态：禁助战，自持6骑冠位持久战",
     ["target_mode"] = "rush_break",
@@ -942,11 +957,44 @@ return {
     ["boss_copies_last_buff"] = true,
     ["focus_immortal_for_guts"] = true,
     ["detect_immortal_boss"] = true,
+    ["no_easy_kill_skip"] = true,
+    ["boss_charge_per_turn"] = 2,
+    ["enemy_bars_total"] = 10,
     ["avoid_aoe_when_adds"] = false,
     ["max_skills_per_turn"] = 0,
     ["hold_np_turns"] = 0,
     ["status"] = "partial",
     ["source"] = "Mooncell 终章/关卡配置",
-    ["notes"] = "禁助战例外；编队条件：可编入 6 骑冠位从者，不可编入助战从者，编成 COST 无上限。战斗有特殊指令「Order Change」CD1 回合，可与替补交换；本战斗中每回合结束时替补位从者回复 15%HP 与 10%NP（被击破时无法回复）。Boss 7 个翼状 HP 阶段：1~4 各 2,000,000；5~7 各双槽 1,000,000+2,000,000（总计约 1700 万）；固定状态：被伤害减免 2500/被暴击伤害减免 7500/被宝具伤害减免 27500/无法行动无效/宝具封印无效/充能每回合+2（受宝具攻击时 50% 概率无效化一回合）/攻击时减少目标防御强化次数 2 次/Buster 攻击为完全版对肃正防御贯通（无视回避/无敌/对肃正防御）。玩家方第一次使用技能后 Boss 发言；指令卡选择后若本回合玩家最后使用的技能含攻击力提升/特攻提升/伤害附加/宝威提升/暴击威力提升/Hits 数提升/特殊威力提升之一，发动「万象解析 EX」复制该状态给自身（限定指令卡颜色的暴击威力提升不可复制）。Boss 未技能封印时普攻每次在 Arts(权重60)/Buster(30)/特殊技能(30，随机 5 次 2500 伤害，可被回避/无敌/对肃正防御挡)中选择且不连续重复；被技能封印时权重转给 Quick/Arts/Buster。各阶段相性与机制：①俄罗斯：Boss 对 MoonCancer 优势(攻2倍/受击0.5倍)、对 Berserker·Avenger 劣势(攻0.5倍/受击3倍)；break 毅力 30%HP(3次)+普攻降攻 5%×3；场地每回合结束按攻升/攻降状态数增减双方最大 HP 5%/个(上限50%·1T)；首回合首次行动前满充能宝具(不可反击)+自身眩晕 1T；首次宝具后 NPC 帕茨西入场给我方御主技能效果强化 50%/最大 HP+50%，卡多克+阿纳斯塔西娅 EX 300000 伤害并解除 break 毅力+攻降 10%×3。②北欧：对 Archer·Berserker·Pretender 优势、对 Saber·AlterEgo 劣势；进入即满充能立刻宝具(无法反击)+眩晕 1T，宝具附带灼伤1000(5T)+技能封印(1T)，首次宝具后无敌，NPC 奥菲莉娅解除无敌+充能-3；场地每回合结束我方宝威-30%(1次)+NP+30%。③中国：对 Caster·Avenger 优势、对 Assassin·Ruler 劣势；宝具对单体强化解除+无法 Order Change(3T，优先1号位)，场地每回合结束最前我方单体吸收其余我方 100%NP(1次)，非最前我方无法抽卡(1次)+宝具封印(1T)；首次宝具后 NPC 虞美人+项羽 EX 400000 伤害+诅咒 10000(5T)。④印度：对 Saber·Ruler 优势、对 Lancer·MoonCancer 劣势；宝具全体+Buster 性能下降 30%(3T)；场地每回合结束无视耐性即死 HP 不满 100% 的我方全体，并给持有弱化的我方防御-30%(3T)；首次宝具后 NPC 爱夏+阿贾伊弱解+HP 回复 500%+毅力 3000(1次)，阿周那〔Alter〕EX 400000+Buster 耐性-50%(5T)，佩佩隆奇诺使场地即死无效+我方暴击耐性+50%。⑤大西洋/希腊：对 Lancer·Assassin 优势、对 Archer·Rider 劣势；宝具全体+放电(1T 后 20% 概率眩晕己方全体 1T)+NP 获得-30%(3T)；场地每回合结束双方防御+20%(2T)；首次宝具后 NPC 马卡里俄斯+阿黛勒我方攻击+50%/防御+30%；第一血槽击破后 Boss 防御+40%(5T)+机械特性，NPC 基尔什塔利亚我方全体 NP+100%/无视防御(1T)/宝威+30%(1T)×3+技能 CD-3。⑥不列颠：对 Rider·Foreigner 优势、对 Caster·Pretender 劣势；宝具全体+精神异常耐性-50%(5T)；场地每回合结束给我方诅咒 500(3T)×4（视为精神异常），持有 5+ 精神异常回合结束睡眠 1T；首次宝具后 Boss 充能满+充能减少耐性+500%，NPC 恩基/罗布/瓦格使诅咒无效+解诅咒，随后 Boss 无敌贯通(1T)×12+宝具；宝具前 NPC 阿尔托莉雅·卡斯特我方攻击+50%(3T)/解弱化/精神异常无效(1T)/对肃正防御(1T)；第一血槽击破后我方 NP-10%/回合(5T)+技能封印 3T，NPC 奥伯龙给 100 星+（存在冷却中的御主技能时御主技能 CD-20）。⑦南美：对 AlterEgo 优势、对 Foreigner·Beast 劣势；宝具全体+强化无效(3次·3T)+被 NP 增加效果量下降 100%(3T)；场地每回合结束奇数次我方全体 HP-5000（可被回避/无敌/对肃正防御挡），偶数次 HP 回复 3000；首次宝具后 Boss 攻击附加毒/诅咒/灼伤 300(5T)，且每回合结束对最后一个造成伤害的七骑士从者赋予相性不利(攻0.5倍/受击3倍)；随后对肃正防御×7，NPC 特佩乌解除并给我方弱化无效(2次)；第一血槽击破后 Boss 获得回合结束解 3 个弱化+每解 1 个攻击+10%(3T)，并场地 NP 锁定为 99%，下一回合 NPC 库库尔坎解除锁 NP+我方全体 NP+1%。执行策略：boss_copies_last_buff=true 时 skills.lua 会把增伤技能先放、把充能/防御/治疗等安全技能留作本回合最后一个，御主增伤技能也会跳过，避免 Boss 复制；force_safe+prefer_arts_charge=true 打持久战，focus_immortal_for_guts/detect_immortal_boss 处理 break 毅力与无敌阶段；允许一次通用 Order Change（技能用完后换入后排高练度/克制职阶并利用替补每回合 15%HP/10%NP 回复；特殊指令 Order Change CD1 需按实机手操/后续适配）；每阶段按弱点职阶输出并吃 NPC 给的全队 NP/宝具/暴击增益。",
+    ["notes"] = "禁助战例外；6 骑冠位，COST 无上限。7 阶段前 4 各 2,000,000、5~7 双槽 1,000,000+2,000,000。固定每回合充能+2、Buster 完全对肃正贯通、万象解析 EX 复制本回合最后使用的可复制增益；无安全收尾技能时跳过可复制技能，有安全技能时安全技能留最后。",
+  },
+  {
+    ["id"] = "final_chapter:5_3_maris",
+    ["category"] = "general",
+    ["match"] = function(info) return is_ch5_maris(info) end,
+    ["keys"] = {"第5节 3/5", "马里斯·迦勒底亚斯", "马里斯", "空洞天球理论"},
+    ["name"] = "终章第5节 3/5 马里斯：禁玛修/助战，稳健存活8回合触发通关（默认通用）",
+    ["target_mode"] = "stall_survive",
+    ["force_safe"] = true,
+    ["prefer_arts_charge"] = true,
+    ["no_wave_hold"] = true,
+    ["allow_support_np"] = true,
+    ["sync_buff_with_np"] = true,
+    ["prefer_same_color_chain"] = true,
+    ["focus_danger_np"] = true,
+    ["protect_support"] = false,
+    ["protect_shielder"] = false,
+    ["support_main_dps"] = false,
+    ["disable_order_change"] = true,
+    ["focus_immortal_for_guts"] = false,
+    ["detect_immortal_boss"] = false,
+    ["no_easy_kill_skip"] = true,
+    ["no_revive"] = true,
+    ["enemy_bars_total"] = 1,
+    ["avoid_aoe_when_adds"] = false,
+    ["max_skills_per_turn"] = 0,
+    ["hold_np_turns"] = 0,
+    ["status"] = "partial",
+    ["source"] = "Mooncell / GameWith / AppMedia / Wicurio / KamiGame / NGA 终章 5-3 机制确认",
+    ["notes"] = "禁玛修/禁助战例外；1 骑冠位，COST 无上限。Boss 10,000,000 HP（表显 1,000,000 经机能解封最大 HP+900%）。第 3 回合以后无替补触发「反应力场」CD-10。胜负条件已多源确认：Boss 死亡时或第 8 回合以后行动开始前触发《虚空存之以神》剧情演出并直接胜利通关（不是失败）。默认通用策略为 stall_survive + force_safe=true 存活 8 回合，no_revive=true 严禁消耗令咒/灵脉石/圣晶石。",
   },
 }

@@ -101,7 +101,8 @@ end
 
 local function parse_stock(text)
     if type(text) ~= "string" then return nil, "灵脉石库存读不清" end
-    local s = text:gsub("%s+", "")
+    -- OCR 有时返回全角空格（U+3000）或不间断空格（U+00A0），需一并剔除再校验纯数字。
+    local s = text:gsub("\227\128\128", ""):gsub("\194\160", ""):gsub("%s+", "")
     if s == "" or not s:match("^%d+$") then
         return nil, "灵脉石库存读不清（OCR=" .. tostring(text) .. "）"
     end

@@ -15,6 +15,7 @@ local settlement_report = require("shared.settlement_report")
 local map_nav = require("shared.map_nav")
 local quest_prep = require("shared.quest_prep")
 local quest_list_select = require("shared.quest_list_select")
+local farm_optimizer = require("shared.farm_optimizer")
 local screen = require("shared.screen")
 local settle = require("shared.settle")
 
@@ -101,6 +102,11 @@ local function run_farm(raw_options)
     end
     local drop_rules = drop_rule_parsed.rules
     local drop_tracking_enabled = record_stats or #drop_rules > 0
+    local auto_optimize = opts_mod.as_bool(options.auto_optimize, true)
+    local explicit_plan_or_preset = (plan ~= "") or (preset ~= "")
+    local opt_store = auto_optimize and farm_optimizer.load_store() or nil
+    local active_lineup_key = ""
+    local plan_hash = (plan ~= "") and farm_optimizer.hash_text(plan) or ((preset ~= "") and farm_optimizer.hash_text(preset) or "")
 
     if teapot_mode ~= "skip" then
         -- 开战前预检茶壶模板，避免走到编队确认页（可能已扣 AP）才失败。
@@ -259,6 +265,15 @@ local function run_farm(raw_options)
     while Svc.cancelled() == 0 and (times == 0 or done < times) do
         if not ensure_quest_ready() then break end
         if Svc.cancelled() ~= 0 then break end
+        local opt_patch = {}
+        local active_profile = (opt_store and active_lineup_key ~= "") and opt_store.profiles[active_lineup_key] or nil
+        if active_profile then
+            opt_patch = farm_optimizer.build_battle_args_patch(active_profile, {
+                explicit_plan_or_preset = explicit_plan_or_preset,
+            })
+        end
+        local used_auto_plan = opt_patch.plan_data ~= nil
+        local active_pruned_skills = opt_patch.pruned_skills or {}
         local br = quest_prep.run_quest_battle({
             quest_title = quest_title,
             strategy = strategy,
@@ -276,9 +291,51 @@ local function run_farm(raw_options)
             formation_fallback_auto = formation_fallback_auto,
             formation_fallback_builtin = formation_fallback_builtin,
             before_battle_start = before_battle_start,
+            collect_telemetry = auto_optimize,
+            timing = opt_patch.timing,
+            skip_mc_probe = opt_patch.skip_mc_probe,
+            pruned_skills = opt_patch.pruned_skills,
+            plan_data = opt_patch.plan_data,
         })
         if type(br) ~= "table" then
             fail("flow:farm 战斗结果非法")
+        end
+        if opt_store and type(br.telemetry) == "table" then
+            local tel = br.telemetry
+            local new_key = farm_optimizer.build_lineup_key({
+                quest_key = quest_title,
+                servants = tel.servants or {},
+                equips = tel.equips or {},
+                support_collection_no = br.support_collection_no or 0,
+                mystic_code_id = tel.mystic_code_id or 0,
+                strategy = strategy,
+                plan_hash = plan_hash,
+                enemy_sig = tel.enemy_sig or "",
+            })
+            if active_lineup_key ~= "" and new_key ~= active_lineup_key then
+                host.log("info", "flow:farm 检测到编队/关卡变化，切换到新调速桶 " .. new_key)
+            end
+            active_lineup_key = new_key
+            local now_ms = host.now_ms() or 0
+            local upd = farm_optimizer.record_battle(opt_store, new_key, tel, {
+                quest_title = quest_title,
+                strategy = strategy,
+                battle_profile = battle_profile,
+                support_servant_id = br.support_collection_no or 0,
+                used_auto_plan = used_auto_plan,
+                active_pruned_skills = active_pruned_skills,
+                explicit_plan_or_preset = explicit_plan_or_preset,
+                now_ms = now_ms,
+            })
+            local sok, serr = farm_optimizer.save_store(opt_store)
+            if not sok then
+                host.log("warn", "flow:farm 保存 farm_profiles.json 失败: " .. tostring(serr))
+            end
+            local p = upd.profile
+            local act_desc = #upd.actions > 0 and (" [" .. table.concat(upd.actions, ",") .. "]") or ""
+            host.log("info", string.format(
+                "flow:farm 调速桶=%s 场次=%d 均=%dms P95等卡=%dms 连稳=%d%s",
+                new_key, p.battles, p.avg_elapsed_ms, p.p95_wait_cards_ms, p.clean_streak, act_desc))
         end
         apples_left = br.apples_left
         if br.outcome == "ap_empty" then

@@ -6,6 +6,8 @@ local bh = require("shared.battle_host")
 local cards = require("battle.cards")
 local planner = require("battle.planner")
 local belief_mod = require("battle.belief")
+local tactical = require("battle.tactical")
+local timing_mod = require("battle.timing")
 local json = require("shared.json")
 
 local servantdata = require("gen.tables.servantdata")
@@ -15,29 +17,36 @@ local mysticcode_tbl = require("gen.tables.mysticcode")
 
 local M = {}
 
--- 技能 tags 位（与 battlemeta SkillBits 对齐）。
-local SB = {
-    atk_up = 1,
-    card_up = 2,
-    np_dmg = 4,
-    crit_up = 8,
-    np_charge = 16,
-    np_gain = 32,
-    star = 64,
-    survive = 128,
-    heal = 256,
-    control = 512,
-    team_ally = 1024,
-    short_1t = 2048,
-    pierce_invincible = 4096,
-    ignore_defence = 8192,
-    cleanse = 16384,
-    enemy_charge_down = 32768,
-    debuff = 65536,
-    sure_hit = 131072,
-    enemy_buff_remove = 262144,
-}
-local SB_OFFENSE = SB.atk_up + SB.card_up + SB.np_dmg + SB.crit_up -- 15
+local active_timing = nil
+local active_telemetry = nil
+
+function M.set_runtime_timing(t)
+    active_timing = type(t) == "table" and t or nil
+end
+
+function M.set_runtime_telemetry(t)
+    active_telemetry = type(t) == "table" and t or nil
+end
+
+function M.tm(profile, key)
+    if active_timing and active_timing[key] ~= nil then
+        return active_timing[key]
+    end
+    return timing_mod.defaults_for(profile)[key]
+end
+
+local function inc_tel(field, delta)
+    if not active_telemetry then return end
+    active_telemetry[field] = (tonumber(active_telemetry[field]) or 0) + (delta or 1)
+end
+
+function M.record_telemetry_event(field, delta)
+    inc_tel(field, delta)
+end
+
+-- 技能 tags 位（与 battlemeta SkillBits 0..26 对齐，复用 tactical.SB 单一来源）。
+local SB = tactical.SB
+local SB_OFFENSE = tactical.SB_OFFENSE -- 15
 local SB_NON_DEFENSE = SB_OFFENSE + SB.np_charge + SB.np_gain + SB.star
 
 local META_ARES = {
@@ -264,8 +273,8 @@ end
 
 --- 只点击实际选中的牌/宝具（最多 3 张），seq 为 '1'..'5' / '6'..'8' 字符串。
 function M.tap_selected_only(seq, profile)
-    local pick_delay = profile == "fast" and 85 or 180
-    local tail_delay = profile == "fast" and 30 or 90
+    local pick_delay = M.tm(profile, "card_pick_delay_ms")
+    local tail_delay = M.tm(profile, "card_tail_delay_ms")
     for i = 1, #seq do
         local c = string.sub(seq, i, i)
         local b = string.byte(c)
@@ -283,7 +292,7 @@ function M.tap_selected_only(seq, profile)
 end
 
 function M.accelerate_skill_anim(profile)
-    local gap = profile == "fast" and 30 or 60
+    local gap = M.tm(profile, "skill_anim_gap_ms")
     bh.tap_back()
     sleep(gap)
     bh.tap_back()
@@ -302,6 +311,7 @@ function M.handle_skill_modal_or_failure(profile, pos, skill, cd_row)
         if dlg.close_tok then
             bh.tap_detected(dlg.close_tok)
             sleep(120)
+            refresh_or_log()
         end
         if cd_row then
             if dlg.cannot_act then
@@ -318,16 +328,20 @@ function M.handle_skill_modal_or_failure(profile, pos, skill, cd_row)
     local modal_tok = bh.find_skill_modal_close()
     if modal_tok ~= 0 then
         tech_logf("warn", "从者%d技能%d不可用(X)，关闭弹窗", pos, skill)
+        inc_tel("unexpected_modal", 1)
         bh.tap_detected(modal_tok)
         sleep(120)
+        refresh_or_log()
         if cd_row then cd_row[skill] = 1 end
         return true
     end
     if bh.is_skill_cast_failed() then
         tech_logf("warn", "从者%d技能%d施放失败", pos, skill)
+        inc_tel("unexpected_modal", 1)
         if cd_row then cd_row[skill] = 1 end
         bh.tap_cancel()
         sleep(120)
+        refresh_or_log()
         return true
     end
     return false
@@ -335,9 +349,9 @@ end
 
 --- 等待攻击按钮回到视野，并处理延迟弹窗（绝不带弹窗退出）。
 function M.wait_turn_begin_fast(profile)
-    local poll = profile == "fast" and 55 or 110
-    local settle = profile == "fast" and 0 or 80
-    sleep(profile == "fast" and 55 or 200)
+    local poll = M.tm(profile, "wait_turn_poll_ms")
+    local settle = profile == "fast" and 0 or 30
+    sleep(M.tm(profile, "wait_turn_init_ms"))
     local ticks = 0
     while ticks < 300 and not cancelled() do
         local ok = refresh_or_log()
@@ -392,21 +406,22 @@ end
 
 --- 点完 Attack 后动态等待指令卡入场。返回 visible, tries。
 function M.wait_command_cards_with_tries(profile)
-    sleep(profile == "fast" and 420 or 950)
-    local poll = profile == "fast" and 55 or 110
+    sleep(M.tm(profile, "wait_cards_init_ms"))
+    local poll = M.tm(profile, "wait_cards_poll_ms")
     local tries = 0
     local visible = false
     local attack_retaps = 0
-    while tries < 24 and not cancelled() do
+    while tries < 30 and not cancelled() do
         refresh_or_log()
         if bh.are_command_cards_visible() then
             visible = true
             break
         end
-        if tries >= 6 and tries % 6 == 0 and attack_retaps < 2 and bh.is_turn_begin() then
+        if tries >= 10 and tries % 10 == 0 and attack_retaps < 2 and bh.is_turn_begin() then
             tech_log("warn", "等待选卡期间仍在回合开始界面，重点攻击")
             M.tap_attack()
             attack_retaps = attack_retaps + 1
+            inc_tel("attack_retaps", 1)
         end
         local skipped = false
         if tries % 4 == 0 then
@@ -414,7 +429,8 @@ function M.wait_command_cards_with_tries(profile)
             if tok ~= 0 then
                 tech_log("warn", "检测到状态弹窗（敌方状态变化/从者状态），关闭后继续等选卡")
                 bh.tap_detected(tok)
-                sleep(120)
+                inc_tel("unexpected_modal", 1)
+                sleep(100)
                 skipped = true
             end
         end
@@ -423,7 +439,7 @@ function M.wait_command_cards_with_tries(profile)
     end
     local tries_out = tries + 1
     if not visible then return false, tries_out end
-    sleep(profile == "fast" and 130 or 220)
+    sleep(M.tm(profile, "wait_cards_settle_ms"))
     refresh_or_log()
     return bh.are_command_cards_visible(), tries_out
 end
@@ -597,12 +613,12 @@ function M.score_and_tap_cards(profile)
     end
     local combo = cards.choose(inputs)
     tech_logf("info", "选卡 %d%d%d", combo[1], combo[2], combo[3])
-    local pick_delay = profile == "fast" and 110 or 180
+    local pick_delay = M.tm(profile, "card_pick_delay_ms")
     for i = 1, #combo do
         bh.tap_card(combo[i])
         if i < #combo then sleep(pick_delay) end
     end
-    sleep(profile == "fast" and 40 or 90)
+    sleep(M.tm(profile, "card_tail_delay_ms"))
 end
 
 --- 选卡停滞兜底补选（只点普通指令卡）。
@@ -749,8 +765,10 @@ function M.install_turn_methods(Turn)
         local max_slots = bh.enemy_grid() == 2 and 6 or 3
         for i = 1, max_slots do
             if st.hp_readable and self.enemy_hp[i] <= 0 then goto continue_e end
-            local en = bh.enemy_np(i)
-            if en[2] > 0 and en[1] == en[2] then
+            local en = (self.enemy_np_cache and self.enemy_np_cache[i]) or bh.enemy_np(i)
+            local cur = tonumber(en[1]) or 0
+            local mx = tonumber(en[2]) or 0
+            if mx > 0 and cur >= mx then
                 st.enemy_np_full = true
                 return
             end
@@ -761,6 +779,8 @@ function M.install_turn_methods(Turn)
     function Turn:bestAdvantageForServant(pos, st)
         local atk_cls = self.servant_class[pos]
         if atk_cls < 0 then return 1.0 end
+        local atk_id = self.servant_id[pos] or 0
+        local phase = self.directive and self.directive.enemy_phase or 0
         local sum_adv = 0.0
         local count = 0
         local max_hp = -1
@@ -770,7 +790,7 @@ function M.install_turn_methods(Turn)
             if st.hp_readable and self.enemy_hp[e] <= 0 then goto continue_adv end
             local ec = self.enemy_class[e]
             if ec < 0 then goto continue_adv end
-            local adv = classify_advantage(atk_cls, ec)
+            local adv = M.class_advantage_for_servant(atk_cls, ec, atk_id, phase)
             sum_adv = sum_adv + adv
             count = count + 1
             if self.enemy_hp[e] > max_hp then
@@ -802,11 +822,13 @@ function M.install_turn_methods(Turn)
         local adv_sum = 0.0
         local count = 0
         local max_slots = bh.enemy_grid() == 2 and 6 or 3
+        local atk_id = self.servant_id[pos] or 0
+        local phase = self.directive and self.directive.enemy_phase or 0
         for e = 1, max_slots do
             if self.enemy_hp[e] <= 0 then goto continue_aoe end
             local ec = self.enemy_class[e]
             if ec >= 0 then
-                adv_sum = adv_sum + classify_advantage(self.servant_class[pos], ec)
+                adv_sum = adv_sum + M.class_advantage_for_servant(self.servant_class[pos], ec, atk_id, phase)
                 count = count + 1
             end
             ::continue_aoe::
@@ -827,7 +849,10 @@ function M.install_turn_methods(Turn)
 
     function Turn:estSingleNpDmg(pos, target_pos, conservative)
         local atk_f = math.max(6000, self:atkOf(pos)) / 10000.0
-        local adv = classify_advantage(self.servant_class[pos], self.enemy_class[target_pos])
+        local adv = M.class_advantage_for_servant(
+            self.servant_class[pos], self.enemy_class[target_pos],
+            self.servant_id[pos] or 0, self.directive and self.directive.enemy_phase or 0
+        )
         local sk_m = M.skill_dmg_scale(self.servant_skill_lv[pos])
         local mult = self:npMultiplierPct(pos)
         if mult > 0 then
@@ -912,9 +937,10 @@ function M.install_turn_methods(Turn)
             local carry_adv = 1.0
             local team_adv = 0.0
             local team_n = 0
+            local phase = self.directive and self.directive.enemy_phase or 0
             for p = 1, 3 do
                 if not self:slotActive(p) or self.servant_class[p] < 0 or ec < 0 then goto continue_p end
-                local adv = classify_advantage(self.servant_class[p], ec)
+                local adv = M.class_advantage_for_servant(self.servant_class[p], ec, self.servant_id[p] or 0, phase)
                 if p == self.main_carry then carry_adv = adv end
                 team_adv = team_adv + adv
                 team_n = team_n + 1
@@ -1234,11 +1260,13 @@ function M.install_turn_methods(Turn)
         local extra_tags = 0
         local bm_pos = self:battleMetaOf(pos)
         if bm_pos and bm_pos.skills[skill] then extra_tags = bm_pos.skills[skill].tags or 0 end
+        local combined_tags = bit.bor(smeta.tags or 0, extra_tags)
+        local tac_prio = tactical.skill_prio_for_tags(self.tactical_plan, combined_tags)
 
-        -- 通用保护：带 survive 的混合技能（无敌/对肃正/目标集中/毅力/防御等）
-        -- 在敌宝具已满或受保护对象血线告急时，优先于充能/增伤施放；
+        -- 通用保护：带 survive/anti_purge/invincible/guts/taunt 的混合技能
+        -- 在敌宝具已满/即将满槽或受保护对象血线告急时，优先于充能/增伤施放；
         -- 避免被 sync_buff_with_np 或单回合技能上限挤掉，导致关键保命技能没交。
-        if has_tag(smeta, SB.survive) and not final_sweep_easy then
+        if bit.band(combined_tags, tactical.SB_DEFENSE) ~= 0 and not final_sweep_easy then
             self:ensureServantHp(st)
             self:ensureEnemyNpFull(st)
             local shielder = nil
@@ -1247,16 +1275,17 @@ function M.install_turn_methods(Turn)
             local shielder_low = shielder ~= nil and (st.hp[shielder] or 999999) < (base_thresh + 6000)
             local enemy_urgent = st.enemy_np_full and (self.profile == "safe" or is_boss_wave or d.force_safe)
             local own_low = self.profile == "safe" and (st.hp[pos] or 999999) < 4500
-            if enemy_urgent or shielder_low or own_low then
+            local tac_def = tac_prio ~= nil and tac_prio <= 10
+            if enemy_urgent or shielder_low or own_low or tac_def then
                 local tgt = pos
                 if smeta.target_kind == 1 then
                     tgt = shielder or self.main_carry
                 end
-                local prio = 8
+                local prio = tac_prio or 8
                 if shielder ~= nil and pos == shielder then
-                    prio = 2
+                    prio = math.min(prio, 2)
                 elseif shielder ~= nil and smeta.target_kind == 1 then
-                    prio = 4
+                    prio = math.min(prio, 4)
                 end
                 return {
                     target_slot = tgt,
@@ -1276,14 +1305,40 @@ function M.install_turn_methods(Turn)
             end
         end
 
+        -- 战术规则显式指定暂留标签（如偶数回合暂留 1T 增伤）
+        if tactical.should_hold_tags(self.tactical_plan, combined_tags) and not self:hasReadyAttackNp(st) then
+            if bit.band(combined_tags, tactical.SB_DEFENSE + SB.heal + SB.cleanse) == 0 then
+                return nil
+            end
+        end
+
+        -- sync_buff_with_np：只暂留 1T 增伤类（含混合充能的短期爆发）；
+        -- 不拦截纯充能技能，避免「没充能放不出宝具 -> 宝具没就绪拦住充能」死锁。
         if d.sync_buff_with_np and not final_sweep_easy and not self:hasReadyAttackNp(st)
-            and has_tag(smeta, SB.short_1t) and (has_tag(smeta, SB_OFFENSE) or has_tag(smeta, SB.np_charge)) then
+            and has_tag(smeta, SB.short_1t) and has_tag(smeta, SB_OFFENSE) then
             return nil
         end
 
-        if d.buff_remove_on_boss and bit.band(extra_tags, SB.enemy_buff_remove) ~= 0 and smeta.target_kind == 2
+        -- 战术规则命中高优功能技（如解弱/控场/减充能/贯通/强化解除/毅力解除）
+        if (d.buff_remove_on_boss or d.prefer_stripper) and bit.band(combined_tags, tactical.SB_STRIP) ~= 0
             and not final_sweep_easy and (st.is_final_wave or is_boss_wave or st.enemy_hp_max >= 30000) then
-            return { target_slot = self.main_carry, prio = 8, untargeted_known = false, is_control = false, enemy_target = self.main_carry }
+            return {
+                target_slot = smeta.target_kind == 1 and self.main_carry or pos,
+                prio = tac_prio or (bit.band(combined_tags, SB.guts_remove) ~= 0 and 5 or 7),
+                untargeted_known = untargeted,
+                is_control = false,
+                enemy_target = smeta.target_kind == 2 and self.main_carry or nil,
+            }
+        end
+
+        if tac_prio ~= nil and not final_sweep_easy and bit.band(combined_tags, SB.cleanse + SB.enemy_charge_down + SB.control + SB.pierce_invincible) ~= 0 then
+            return {
+                target_slot = smeta.target_kind == 1 and self.main_carry or pos,
+                prio = tac_prio,
+                untargeted_known = untargeted,
+                is_control = bit.band(combined_tags, SB.enemy_charge_down + SB.control) ~= 0,
+                enemy_target = nil,
+            }
         end
 
         if d.avoid_buff_skills and has_tag(smeta, SB_OFFENSE) then return nil end
@@ -1308,7 +1363,7 @@ function M.install_turn_methods(Turn)
                 for j = 1, 3 do
                     if not self:slotActive(j) then goto continue_heal end
                     local key_hp = st.hp[j]
-                    if d.protect_support and bh.is_servant_friend(j) then key_hp = key_hp - 6000 end
+                    if d.protect_support and self:isSlotFriend(j) then key_hp = key_hp - 6000 end
                     if d.protect_shielder and self.servant_class[j] == 0 then key_hp = key_hp - 12000 end
                     if key_hp < min_hp then
                         min_hp = key_hp
@@ -1331,7 +1386,7 @@ function M.install_turn_methods(Turn)
                 self:ensureServantHp(st)
                 self:ensureEnemyNpFull(st)
                 local protect_bonus = 0
-                if d.protect_support and bh.is_servant_friend(pos) then protect_bonus = protect_bonus + 4000 end
+                if d.protect_support and self:isSlotFriend(pos) then protect_bonus = protect_bonus + 4000 end
                 if d.protect_shielder and self.servant_class[pos] == 0 then protect_bonus = protect_bonus + 6000 end
                 local base_thresh = d.force_safe and 5800 or (fast and 3000 or 4200)
                 local low_hp = st.hp[pos] < (base_thresh + protect_bonus)
@@ -1466,20 +1521,25 @@ function M.install_turn_methods(Turn)
         end
         local cast_count = 0
         local skill_cap = self.directive.max_skills_per_turn or 0
+        local copy_guard = self.directive.boss_copies_last_buff == true
+        local force_skip_copy = (self.directive.skip_copyable_buff == true)
+            or (self.tactical_plan ~= nil and self.tactical_plan.skip_copyable_buff == true)
         while not cancelled() do
-            if skill_cap > 0 and cast_count >= skill_cap then break end
-            local best_pos, best_skill, best_dec = nil, nil, nil
-            local copy_guard = self.directive.boss_copies_last_buff == true
+            -- max_skills_per_turn 必须使用 belief 统一计数（从者技能 + 御主技能共享上限）。
+            if skill_cap > 0 and belief_mod.casts_on_turn(self.belief, self.total_turn) >= skill_cap then break end
+            local best_pos, best_skill, best_dec, best_copyable = nil, nil, nil, false
             local cands = {}
             local has_safe = false
             for pos = 1, 3 do
                 if self:slotActive(pos) then
                     for skill = 1, 3 do
-                        if self.countdown_s[pos][skill] == 0 and bh.is_skill_ready(pos, skill) then
+                        local prune_key = string.format("%d-%d", pos, skill)
+                        local is_pruned = self.pruned_skills and self.pruned_skills[prune_key] == true
+                        if (not is_pruned) and self.countdown_s[pos][skill] == 0 and bh.is_skill_ready(pos, skill) then
                             local dec = self:decideSkillCastSmart(pos, skill, st)
                             if dec then
                                 local copyable = false
-                                if copy_guard then
+                                if copy_guard or force_skip_copy then
                                     local bm_p = self:battleMetaOf(pos)
                                     local tags_p = 0
                                     if bm_p and bm_p.skills and bm_p.skills[skill] then
@@ -1490,7 +1550,7 @@ function M.install_turn_methods(Turn)
                                             tags_p = meta_p.skills[skill].tags or 0
                                         end
                                     end
-                                    copyable = bit.band(tags_p, SB_OFFENSE) ~= 0
+                                    copyable = tactical.is_copyable_buff(tags_p)
                                 end
                                 cands[#cands + 1] = { pos = pos, skill = skill, dec = dec, copyable = copyable }
                                 if not copyable then has_safe = true end
@@ -1502,8 +1562,12 @@ function M.install_turn_methods(Turn)
             if #cands == 0 then break end
             local best_eff = nil
             for _, c in ipairs(cands) do
-                -- 7-2 万象解析：Boss 会复制本回合我方最后使用的增伤技能；
-                -- 有安全技能（充能/防御/回复等）时把增伤技能先放、安全技能留到最后。
+                -- 7-2 万象解析 EX：Boss 会复制本回合我方最后使用的增伤/特攻/伤附/宝威/暴伤/Hits 技能；
+                -- 1) 若明确要求跳过或当前没有任何安全收尾技能（not has_safe），跳过可复制增益技能，绝不裸送；
+                -- 2) 有安全收尾技能时，先把可复制技能放掉，把安全技能留到本回合最后一个。
+                if (force_skip_copy or (copy_guard and not has_safe)) and c.copyable then
+                    goto continue_cand
+                end
                 local eff = c.dec.prio
                 if copy_guard and has_safe and not c.copyable then eff = eff + 1000 end
                 if best_eff == nil or eff < best_eff then
@@ -1511,15 +1575,21 @@ function M.install_turn_methods(Turn)
                     best_pos = c.pos
                     best_skill = c.skill
                     best_dec = c.dec
+                    best_copyable = c.copyable
                 end
+                ::continue_cand::
             end
             if not best_dec then break end
             bh.log("debug", fmt(
-                "决策trace: 从者%d技能%d target_slot=%d prio=%d enemy_tgt=%s",
-                best_pos, best_skill, best_dec.target_slot, best_dec.prio, tostring(best_dec.enemy_target ~= nil)
+                "决策trace: 从者%d技能%d target_slot=%d prio=%d copyable=%s enemy_tgt=%s",
+                best_pos, best_skill, best_dec.target_slot, best_dec.prio, tostring(best_copyable), tostring(best_dec.enemy_target ~= nil)
             ))
             if self:castServantSkillFast(best_pos, best_skill, best_dec.target_slot, best_dec.untargeted_known) then
                 cast_count = cast_count + 1
+                if self._turn_servant_skills then
+                    self._turn_servant_skills[#self._turn_servant_skills + 1] = string.format("%d-%d", best_pos, best_skill)
+                end
+                self.last_cast_copyable = best_copyable
                 local bm = self:battleMetaOf(best_pos)
                 local offense_buff = false
                 local dur = 0
@@ -1565,6 +1635,7 @@ function M.install_turn_methods(Turn)
         local rc = bh.tap_servant_skill(pos, skill)
         if rc ~= 0 then
             tech_logf("warn", "从者%d技能%d点击被宿主拒绝 rc=%d", pos, skill, rc)
+            if rc == -2 then inc_tel("rc_neg2", 1) end
             self.countdown_s[pos][skill] = 1
             return false
         end
@@ -1843,7 +1914,10 @@ function M.install_turn_methods(Turn)
         self.servant_np_lv[front_slot] = math.max(1, tc.servant_np_lvs[front_slot] or 1)
         self.servant_skill_lv[front_slot] = tc.servant_skill_lvs[front_slot]
         self.countdown_s[front_slot] = { 0, 0, 0 }
-        bh.update_servant_watch(front_slot, bh.is_servant_friend(front_slot))
+        if self.servant_is_friend then
+            self.servant_is_friend[front_slot] = (tc.support_slot == fs0)
+        end
+        bh.update_servant_watch(front_slot, self.servant_is_friend and self.servant_is_friend[front_slot] or bh.is_servant_friend(front_slot))
         self.order_changed = true
         tech_logf("info", "Order Change 完成，前排位%d 预计从者 %d", front_slot, self.servant_id[front_slot])
         return true
@@ -1857,8 +1931,11 @@ function M.install_turn_methods(Turn)
             local ready = { false, false, false }
             for idx = 1, 3 do
                 if self.master_used_turn[idx] ~= self.total_turn then
-                    local cd = bh.master_skill_cooldown(idx)
-                    if cd ~= nil then ready[idx] = not cd end
+                    local tracked_cd = self.master_cd_until_turn and (self.master_cd_until_turn[idx] or 0) > self.total_turn
+                    if not tracked_cd then
+                        local cd = bh.master_skill_cooldown(idx)
+                        if cd ~= nil then ready[idx] = not cd end
+                    end
                 end
             end
             local pick = nil
@@ -1884,7 +1961,11 @@ function M.install_turn_methods(Turn)
             end
             sleep(self.profile == "fast" and 110 or 200)
             refresh_or_log()
-            if M.handle_skill_modal_or_failure(self.profile, 10, pick, nil) then
+            local mc_cd = { 0, 0, 0 }
+            if M.handle_skill_modal_or_failure(self.profile, 10, pick, mc_cd) then
+                if self.master_cd_until_turn and mc_cd[pick] > 0 then
+                    self.master_cd_until_turn[pick] = self.total_turn + 2
+                end
                 bh.tap_master_skill(0)
                 sleep(80)
                 break
@@ -1899,6 +1980,9 @@ function M.install_turn_methods(Turn)
                 end
             end
             self.master_used_turn[pick] = self.total_turn
+            if self.master_cd_until_turn then
+                self.master_cd_until_turn[pick] = self.total_turn + math.max(1, sm.cd or 5)
+            end
             belief_mod.record_cast(self.belief, self.total_turn, 7, 19 + pick, self.target - 1, pick == 3 or pick == 1, sm.turns or 0)
             M.accelerate_skill_anim(self.profile)
             M.wait_turn_begin_fast(self.profile)
@@ -1913,9 +1997,11 @@ function M.install_turn_methods(Turn)
     end
 
     function Turn:dispatchMasterSkills(st, turn_no)
-        _ = turn_no
         local d = self.directive
         if d.disable_master_skills then return 0 end
+        if self.skip_mc_probe or (self.skip_mc_turns and self.skip_mc_turns[turn_no] == true) then
+            return 0
+        end
         if d.limited_mystic_code == "ares" then return self:dispatchAresMasterSkills(st) end
         local mc = self:currentMysticCode()
         if not mc then return 0 end
@@ -1923,9 +2009,15 @@ function M.install_turn_methods(Turn)
         if not self:openMasterMenu() then return 0 end
 
         local ready = { false, false, false }
+        local allow_cd_override = (d.enemy_phase or 0) == 6 -- 7-2 第6阶段奥伯龙 NPC 可触发御主技能 CD-20
         for idx = 1, 3 do
-            local cd = bh.master_skill_cooldown(idx)
-            if cd ~= nil then ready[idx] = not cd end
+            local tracked_cd = self.master_cd_until_turn and (self.master_cd_until_turn[idx] or 0) > self.total_turn
+            if tracked_cd and not allow_cd_override then
+                ready[idx] = false
+            else
+                local cd = bh.master_skill_cooldown(idx)
+                if cd ~= nil then ready[idx] = not cd end
+            end
         end
         local did_any = false
 
@@ -1934,6 +2026,13 @@ function M.install_turn_methods(Turn)
             if cand and self:performOrderChange(cand.front, cand.back) then
                 ready[3] = false
                 did_any = true
+                if self._turn_swap ~= nil then
+                    self._turn_swap = string.format("%d-%d", cand.front, cand.back)
+                end
+                inc_tel("mc_used_count", 1)
+                if active_telemetry and active_telemetry.mc_used_turns then
+                    active_telemetry.mc_used_turns[#active_telemetry.mc_used_turns + 1] = turn_no
+                end
                 local ns = self:captureTurnState()
                 replace_state(st, ns)
                 self:updateTeamPlan(st)
@@ -1966,9 +2065,9 @@ function M.install_turn_methods(Turn)
                         local sm = mc.skills[idx]
                         local tags = sm.tags or 0
                         local skip = d.avoid_buff_skills and bit.band(tags, 15) ~= 0
-                        -- 7-2 万象解析：Boss 会复制本回合我方最后一个技能付与的增伤；
-                        -- 御主技能在从者技能之后发动，因此复制守卫下直接跳过增伤类御主技能。
-                        if d.boss_copies_last_buff and bit.band(tags, 15) ~= 0 then skip = true end
+                        -- 7-2 万象解析：Boss 会复制本回合我方最后一个技能付与的可复制增益；
+                        -- 御主技能在从者技能之后发动，因此复制守卫下直接跳过可复制类御主技能。
+                        if (d.boss_copies_last_buff or d.skip_copyable_buff) and tactical.is_copyable_buff(tags) then skip = true end
                         if not skip then
                             local prio = 999
                             local target = self.main_carry
@@ -2048,11 +2147,19 @@ function M.install_turn_methods(Turn)
         local tap_rc = bh.tap_master_skill(best_idx)
         if tap_rc ~= 0 then
             tech_logf("warn", "御主技能%d点击被宿主拒绝 rc=%d（菜单探测/界面状态不符），保持不点击", best_idx, tap_rc)
+            if tap_rc == -2 then inc_tel("rc_neg2", 1) end
             return 0
         end
         sleep(fast and 110 or 200)
         refresh_or_log()
-        if M.handle_skill_modal_or_failure(self.profile, 9, best_idx, nil) then
+        local mc_cd = { 0, 0, 0 }
+        if M.handle_skill_modal_or_failure(self.profile, 9, best_idx, mc_cd) then
+            if self.master_cd_until_turn and mc_cd[best_idx] > 0 then
+                self.master_cd_until_turn[best_idx] = self.total_turn + 2
+                tech_logf("warn", "御主技能%d实测不可用/冷却中，跳过至第%d回合后再检测", best_idx, self.master_cd_until_turn[best_idx])
+            end
+            bh.tap_master_skill(0)
+            sleep(80)
             return 0
         end
         if sm.target_kind == 1 then
@@ -2073,6 +2180,17 @@ function M.install_turn_methods(Turn)
             end
         end
         self.master_used_turn[best_idx] = self.total_turn
+        if self.master_cd_until_turn then
+            self.master_cd_until_turn[best_idx] = self.total_turn + math.max(1, sm.cd or 10)
+        end
+        if self._turn_master_skills then
+            self._turn_master_skills[#self._turn_master_skills + 1] = tostring(best_idx)
+        end
+        inc_tel("mc_used_count", 1)
+        if active_telemetry and active_telemetry.mc_used_turns then
+            active_telemetry.mc_used_turns[#active_telemetry.mc_used_turns + 1] = turn_no
+        end
+        self.last_cast_copyable = tactical.is_copyable_buff(sm.tags or 0)
         belief_mod.record_cast(self.belief, self.total_turn, 7, 19 + best_idx, best_target - 1, best_offense, best_turns)
         M.accelerate_skill_anim(self.profile)
         M.wait_turn_begin_fast(self.profile)
@@ -2209,5 +2327,18 @@ classify_advantage = function(atk_cls, def_cls)
     return 1.0
 end
 M.class_advantage = classify_advantage
+
+--- 带从者 id 与 7-2 阶段修正的职阶克制倍率（兼容 class_advantage）。
+function M.class_advantage_for_servant(atk_cls, def_cls, atk_id, enemy_phase)
+    if type(enemy_phase) == "number" and enemy_phase >= 1 and enemy_phase <= 7 then
+        local pm = tactical.maris_seven_advantage(enemy_phase, atk_cls)
+        if pm ~= nil then return pm end
+    end
+    if type(atk_id) == "number" and atk_id > 0 then
+        local sm = tactical.special_servant_advantage(atk_id, def_cls)
+        if sm ~= nil then return sm end
+    end
+    return classify_advantage(atk_cls, def_cls)
+end
 
 return M

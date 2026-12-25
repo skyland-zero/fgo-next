@@ -739,6 +739,8 @@ pub const Detect = struct {
             11 => if (def_cls == 9 or def_cls == 7) @as(f64, 2.0) else if (def_cls == 8) @as(f64, 0.5) else 1.0,
             12 => if (def_cls == 7 or def_cls == 12 or def_cls == 13) @as(f64, 2.0) else if (def_cls == 10) @as(f64, 0.5) else 1.0,
             13 => if (def_cls == 1 or def_cls == 2 or def_cls == 3) @as(f64, 1.5) else if (def_cls == 10 or def_cls == 7) @as(f64, 2.0) else if (def_cls == 4 or def_cls == 5 or def_cls == 6 or def_cls == 12) @as(f64, 0.5) else 1.0,
+            // 14 同时归并 Beast（德拉科等）与 UnBeast（U-奥尔加玛丽），具体按从者 id 的细化倍率在 Lua 侧覆盖。
+            14 => if (def_cls == 7) @as(f64, 1.5) else 1.0,
             else => if (def_cls == 7) @as(f64, 1.5) else 1.0,
         };
     }

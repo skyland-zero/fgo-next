@@ -1619,6 +1619,14 @@ export const GENERATED_FLOW_TASKS: MockTaskMeta[] = [
         "type": "text",
         "help": "填写「掉落计数停规则(如 凶骨>=20,龙之牙>=10)」；留空按默认/自动处理。",
         "section": "扩展守卫（骨架）"
+      },
+      {
+        "key": "auto_optimize",
+        "label": "按编队自动调速（P95+AIMD/自动固化剧本）",
+        "type": "bool",
+        "default": "true",
+        "help": "按编队指纹隔离记录每场等卡延迟、御主技能使用与稳态回合序列，持久化到 farm_profiles.json；遇异常立即乘性回退并回滚固化剧本/技能剪枝。",
+        "section": "自动调速"
       }
     ],
     "hint": "Lua 外层连刷待实机验收；起手或战后回到自由关卡列表时默认选可视区最上方完整可见关卡，绝不滑动列表；茶壶/满羁绊停/掉落统计默认关闭，启用需对应模板，缺模板 fail-closed。"
@@ -3606,8 +3614,7 @@ export const GENERATED_FLOW_TASKS: MockTaskMeta[] = [
         "key": "formation_id",
         "label": "指定/回退编队",
         "type": "text",
-        "default": "1",
-        "help": "编队槽位号 1-9：指定编队直接使用；智能编队时作为回退指定编队。",
+        "help": "编队槽位号 1-9：仅在「直接指定编队」模式下使用；智能编队统一使用队伍 10。",
         "section": "编队设置"
       },
       {

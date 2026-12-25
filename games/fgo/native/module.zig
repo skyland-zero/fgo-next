@@ -25,6 +25,7 @@ pub const task_meta = [_]fgo.flow_native_registry.TaskMeta{
     .{ .id = "fgo.support-locate", .title = "助战卡片定位（只读查询）", .description = "单帧只读定位助战列表目标（NPC/模板/从者ID/智能打分最优卡/旗标锚点）；argsJson {template?,servant_id?,force_npc?,reuse_frame?:bool}；返回含 hitId 与 preferred_tabs 的 JSON" },
     .{ .id = "fgo.formation-cache", .title = "缓存编队画像（只读查询）", .description = "在队伍确认页读取己方阵容、NP/技能等级与御主礼装 ID 写入战斗上下文缓存；argsJson {reuse_frame?:bool,formation_slot?:number,expected_mystic_code_id?:number}" },
     .{ .id = "fgo.mystic-code-ensure", .title = "自动切换御主服装", .description = "在队伍确认页核对并自动切换至指定御主服装 ID；argsJson {id:number}" },
+    .{ .id = "fgo.battle-once-telemetry", .title = "单场战斗（含遥测）", .description = "同 fgo.battle-once，但同步返回 JSON {ok,won,outcome,telemetry} 供周回自动调速闭环消费" },
 };
 
 var atlas_cache_mu: std.Io.Mutex = .init;
@@ -161,6 +162,12 @@ pub fn register(host: *fgo.GameHost) void {
         .title = task_meta[14].title,
         .description = task_meta[14].description,
         .query = runMysticCodeEnsureQuery,
+    });
+    host.registerNativeTask(.{
+        .id = task_meta[15].id,
+        .title = task_meta[15].title,
+        .description = task_meta[15].description,
+        .query = runBattleOnceTelemetryQuery,
     });
     tasks.register(host);
 }
@@ -743,4 +750,30 @@ fn runMysticCodeEnsureQuery(ctx: *fgo.context.Context, args_json: []const u8, ou
 fn runBattleOnce(ctx: *fgo.context.Context, args_json: []const u8) bool {
     const root = if (ctx.deps.lua_tasks_dir.len > 0) ctx.deps.lua_tasks_dir else "games/fgo";
     return core.battle_runner.runBattle(ctx, root, args_json) == .won;
+}
+
+fn runBattleOnceTelemetryQuery(ctx: *fgo.context.Context, args_json: []const u8, out: *std.ArrayList(u8)) bool {
+    const alloc = ctx.deps.allocator;
+    const root = if (ctx.deps.lua_tasks_dir.len > 0) ctx.deps.lua_tasks_dir else "games/fgo";
+    const res = core.battle_runner.runBattleWithTelemetry(ctx, root, args_json, alloc);
+    defer if (res.telemetry_json) |tj| alloc.free(tj);
+    const won = res.outcome == .won;
+    const outcome_str = @tagName(res.outcome);
+    if (res.telemetry_json) |tj| {
+        const trimmed = std.mem.trim(u8, tj, " \t\r\n");
+        if (trimmed.len > 0 and trimmed[0] == '{') {
+            return appendFmtJson(
+                ctx,
+                out,
+                "{{\"ok\":true,\"won\":{},\"outcome\":\"{s}\",\"telemetry\":{s}}}",
+                .{ won, outcome_str, trimmed },
+            );
+        }
+    }
+    return appendFmtJson(
+        ctx,
+        out,
+        "{{\"ok\":true,\"won\":{},\"outcome\":\"{s}\",\"telemetry\":null}}",
+        .{ won, outcome_str },
+    );
 }

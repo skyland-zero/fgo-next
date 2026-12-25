@@ -146,13 +146,23 @@ fn openSession(ctx: *context.Context, lua_root: []const u8, what: []const u8) ?S
     return .{ .host = host, .vm = vm };
 }
 
-/// 执行单场战斗。失败/缺失 battle 产物返回 `.fault`（调用方按失败处理）。
-pub fn runBattle(ctx: *context.Context, lua_root: []const u8, opts_json: []const u8) Outcome {
-    var session = openSession(ctx, lua_root, "战斗") orelse return .fault;
+pub const BattleRunResult = struct {
+    outcome: Outcome,
+    telemetry_json: ?[]u8 = null,
+};
+
+/// 执行单场战斗并可选返回 Lua 战斗引擎经 `__result` 发布的遥测 JSON（调用方负责释放 telemetry_json）。
+pub fn runBattleWithTelemetry(
+    ctx: *context.Context,
+    lua_root: []const u8,
+    opts_json: []const u8,
+    allocator: ?std.mem.Allocator,
+) BattleRunResult {
+    var session = openSession(ctx, lua_root, "战斗") orelse return .{ .outcome = .fault };
     defer session.deinit();
     if (!session.bindLanes()) {
         ctx.logf("error", "Lua 战斗 lane 绑定失败: {s}", .{session.vm.lastError()});
-        return .fault;
+        return .{ .outcome = .fault };
     }
     ctx.log("info", "Lua 战斗开始");
 
@@ -161,18 +171,32 @@ pub fn runBattle(ctx: *context.Context, lua_root: []const u8, opts_json: []const
     if (rc != lua_vm.Status.ok) {
         if (rc == lua_vm.Status.cancelled or ctx.isCancelled()) {
             ctx.log("info", "Lua 战斗已取消");
-            return .cancelled;
+            return .{ .outcome = .cancelled };
         }
         logStatus(ctx, "战斗", rc, &session.vm);
-        return .fault;
+        return .{ .outcome = .fault };
     }
     if (ctx.isCancelled()) {
         ctx.log("info", "Lua 战斗已取消");
-        return .cancelled;
+        return .{ .outcome = .cancelled };
     }
     const won = session.out_ret != 0;
     ctx.logf("info", "Lua 战斗结束: won={}", .{won});
-    return if (won) .won else .not_won;
+    var tel_copy: ?[]u8 = null;
+    if (allocator) |alloc| {
+        if (session.host.publishedResult()) |published| {
+            tel_copy = alloc.dupe(u8, published) catch null;
+        }
+    }
+    return .{
+        .outcome = if (won) .won else .not_won,
+        .telemetry_json = tel_copy,
+    };
+}
+
+/// 执行单场战斗。失败/缺失 battle 产物返回 `.fault`（调用方按失败处理）。
+pub fn runBattle(ctx: *context.Context, lua_root: []const u8, opts_json: []const u8) Outcome {
+    return runBattleWithTelemetry(ctx, lua_root, opts_json, null).outcome;
 }
 
 /// 只读策略匹配查询：执行 `strategy_match_publish(query_json)` 并返回其经 `__result` 发布的 JSON。

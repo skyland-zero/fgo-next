@@ -665,3 +665,27 @@ export function applyUpdate(
 ): Promise<UpdateStatus> {
   return postJson<UpdateStatus>(baseUrl, "/api/update/apply", {}, token);
 }
+
+// ---------------------------------------------------------------- 周回自动调速档案
+
+/** 读取编队级自动调速档案（GET /api/farm-profiles）。 */
+export function fetchFarmProfiles(
+  baseUrl: string = DEFAULT_BASE_URL,
+  token?: string,
+): Promise<import("./types").FarmProfilesResponse> {
+  return getJson<import("./types").FarmProfilesResponse>(baseUrl, "/api/farm-profiles", token);
+}
+
+/** 重置指定编队指纹的调速档案（lineup_key 为空则全部清空）。 */
+export function resetFarmProfile(
+  lineupKey: string,
+  baseUrl: string = DEFAULT_BASE_URL,
+  token?: string,
+): Promise<{ ok: boolean }> {
+  return postJson<{ ok: boolean }>(
+    baseUrl,
+    "/api/farm-profiles/reset",
+    { lineup_key: lineupKey },
+    token,
+  );
+}

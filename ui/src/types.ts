@@ -566,3 +566,41 @@ export interface PerfHistory {
   samples: PerfSample[];
   stats: PerfStats;
 }
+
+/** 周回编队级自动调速档案（GET /api/farm-profiles）。 */
+export interface FarmProfileEntry {
+  lineup_key: string;
+  quest_title: string;
+  servants: number[];
+  equips: number[];
+  support_servant_id: number;
+  mystic_code_id: number;
+  strategy: string;
+  battle_profile: string;
+  battles: number;
+  wins: number;
+  avg_elapsed_ms: number;
+  p95_elapsed_ms: number;
+  p95_wait_cards_ms: number;
+  clean_streak: number;
+  backoff_count: number;
+  tighten_count: number;
+  anomaly_count: number;
+  mc_used_total: number;
+  auto_plan_enabled: boolean;
+  auto_plan_turns: number;
+  auto_plan_rollbacks: number;
+  pruned_skills: string[];
+  prune_blacklist: string[];
+  prune_source: string;
+  prune_saved_ms: number;
+  timing: Record<string, number>;
+  last_used_at?: number;
+}
+
+export interface FarmProfilesResponse {
+  version: number;
+  updated_at: number;
+  profiles: Record<string, FarmProfileEntry>;
+}
+

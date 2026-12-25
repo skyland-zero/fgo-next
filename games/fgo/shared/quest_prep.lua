@@ -10,6 +10,7 @@ local formation = require("shared.formation")
 local popup = require("shared.popup")
 local screen = require("shared.screen")
 local settle = require("shared.settle")
+local quest_specs = require("shared.quest_specs")
 
 local M = {}
 
@@ -105,8 +106,16 @@ local function call_native(task_id, args)
     return res, nil
 end
 
-local function battle_result(outcome, apples_left, forced_npc)
-    return { outcome = outcome, apples_left = apples_left, forced_npc = forced_npc }
+local function battle_result(outcome, apples_left, forced_npc, guide_id, no_revive, telemetry, support_collection_no)
+    return {
+        outcome = outcome,
+        apples_left = apples_left,
+        forced_npc = forced_npc,
+        guide_id = guide_id,
+        no_revive = no_revive == true,
+        telemetry = telemetry,
+        support_collection_no = tonumber(support_collection_no) or 0,
+    }
 end
 
 -- ---------------------------------------------------------------- 页面判定
@@ -528,18 +537,55 @@ function M.run_battle_only(opts, forced_npc_override)
         forced_npc = forced_npc_override == true or opts.forced_npc == true,
     }
     if js_truthy(opts.quest_title) then battle_args.quest_title = opts.quest_title end
+    if js_truthy(opts._active_guide_id) then
+        local sp = quest_specs.get(opts._active_guide_id)
+        battle_args.guide_id = (sp and sp.strategy_id) or opts._active_guide_id
+    elseif js_truthy(opts.guide_id) then
+        local sp = quest_specs.get(opts.guide_id)
+        battle_args.guide_id = (sp and sp.strategy_id) or opts.guide_id
+    end
     if js_truthy(opts.config) then battle_args.config = opts.config end
     if js_truthy(opts.plan) then battle_args.plan = opts.plan end
     if js_truthy(opts.preset) then battle_args.preset = opts.preset end
     if js_truthy(opts.skills) then battle_args.skills = opts.skills end
+    if type(opts.timing) == "table" and opts.timing ~= json.null then
+        battle_args.timing = opts.timing
+    end
+    if opts.skip_mc_probe == true then battle_args.skip_mc_probe = true end
+    if type(opts.skip_mc_turns) == "table" and opts.skip_mc_turns ~= json.null then
+        battle_args.skip_mc_turns = opts.skip_mc_turns
+    end
+    if type(opts.pruned_skills) == "table" and opts.pruned_skills ~= json.null then
+        battle_args.pruned_skills = opts.pruned_skills
+    end
+    if type(opts.plan_data) == "table" and opts.plan_data ~= json.null then
+        battle_args.plan_data = opts.plan_data
+    end
 
-    local args_json = json.encode(battle_args)
-    local pok, run_ok, run_err = pcall(host.run_native, "fgo.battle-once", args_json)
-    if not pok or run_ok ~= true then
-        local why = pok and run_err or run_ok
-        host.log("error", "quest_prep: fgo.battle-once 失败: " .. tostring(why))
-        if Svc.cancelled() ~= 0 then return "cancelled" end
-        return "failed"
+    opts._last_telemetry = nil
+    if opts.collect_telemetry == true then
+        local res, cerr = call_native("fgo.battle-once-telemetry", battle_args)
+        if cerr or type(res) ~= "table" then
+            host.log("warn", "quest_prep: fgo.battle-once-telemetry 调用失败: " .. tostring(cerr or "bad_resp"))
+            if Svc.cancelled() ~= 0 then return "cancelled" end
+            return "failed"
+        end
+        if type(res.telemetry) == "table" and res.telemetry ~= json.null then
+            opts._last_telemetry = res.telemetry
+        end
+        if res.won ~= true then
+            if res.outcome == "cancelled" or Svc.cancelled() ~= 0 then return "cancelled" end
+            return "failed"
+        end
+    else
+        local args_json = json.encode(battle_args)
+        local pok, run_ok, run_err = pcall(host.run_native, "fgo.battle-once", args_json)
+        if not pok or run_ok ~= true then
+            local why = pok and run_err or run_ok
+            host.log("error", "quest_prep: fgo.battle-once 失败: " .. tostring(why))
+            if Svc.cancelled() ~= 0 then return "cancelled" end
+            return "failed"
+        end
     end
     if type(opts._active_guide_id) == "string" and opts._active_guide_id ~= "" then
         local okm, merr = pcall(formation.mark_guide_cleared, opts._active_guide_id)
@@ -605,6 +651,7 @@ function M.run_quest_battle(opts)
     local guide_force_npc = false
     local guide_no_support = false
     local guide_formation_skip = false
+    local guide_no_revive = false
     local function apply_guide_support(tier)
         if support_override or js_truthy(opts.support_equip_id) or js_truthy(opts.support_template) then return end
         support_target_ids = {}
@@ -637,6 +684,9 @@ function M.run_quest_battle(opts)
             guide_force_npc = pre.guide.force_npc == true or pre.tier.force_npc == true
             guide_no_support = pre.guide.no_support == true or pre.tier.no_support == true
             guide_formation_skip = pre.guide.formation_skip == true or pre.tier.formation_skip == true
+            guide_no_revive = pre.guide.no_revive == true or pre.tier.no_revive == true
+                or (pre.spec ~= nil and pre.spec.no_revive == true)
+                or quest_specs.is_no_revive(active_guide_id)
             if guide_force_npc then
                 force_npc_enabled = true
                 forced_npc = true
@@ -832,6 +882,9 @@ function M.run_quest_battle(opts)
                         guide_tiers = guide.guide.tiers
                         active_guide_id = guide.guide.id
                         guide_formation_skip = guide.guide.formation_skip == true or guide.tier.formation_skip == true
+                        guide_no_revive = guide.guide.no_revive == true or guide.tier.no_revive == true
+                            or (guide.spec ~= nil and guide.spec.no_revive == true)
+                            or quest_specs.is_no_revive(active_guide_id)
                         local guide_sup = tonumber(guide.tier.support_servant_id) or 0
                         if guide_sup > 0 and effective_support_servant_id <= 0 then
                             host.log("warn", "quest_prep: 攻略档位期望助战 servant_id=" .. tostring(guide_sup)
@@ -910,7 +963,7 @@ function M.run_quest_battle(opts)
 
     opts._active_guide_id = active_guide_id
     local outcome = M.run_battle_only(opts, forced_npc)
-    return battle_result(outcome, apples_left, forced_npc)
+    return battle_result(outcome, apples_left, forced_npc, active_guide_id, guide_no_revive, opts._last_telemetry, selected_support_collection_no)
 end
 
 return M

@@ -133,6 +133,23 @@ function M.match(primary, secondary)
     return parsed, nil
 end
 
+--- 按策略 id 直接匹配并返回 ParsedRule（供 quest_prep 显式传入 guide_id，避免同名节点误配）。
+function M.match_by_id(id)
+    if type(id) ~= "string" or #id == 0 then return nil, nil end
+    for i = 1, #entries do
+        local e = entries[i]
+        local s = e.strategy
+        if type(s) == "table" and s.id == id then
+            local norm = directive.normalize(s, e.category)
+            local parsed, err = directive.validate_rule(norm)
+            if not parsed then return nil, err end
+            parsed.strategy = s
+            return parsed, nil
+        end
+    end
+    return nil, nil
+end
+
 --- 按策略 id 查找原始策略表（首个）。
 function M.find_by_id(id)
     if type(id) ~= "string" or #id == 0 then return nil end

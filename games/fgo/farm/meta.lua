@@ -14,6 +14,7 @@ return {
         "servant_inventory_equips.json",
         "settlement_stats.json",
         "terminal_scrollbar_cache.json",
+        "farm_profiles.json",
     },
     templates = {
         "map/",
@@ -52,6 +53,7 @@ return {
         "fgo.formation-cache",
         "fgo.mystic-code-ensure",
         "fgo.battle-once",
+        "fgo.battle-once-telemetry",
         "fgo.atlas-locate",
         "fgo.nav-query",
     },
@@ -297,6 +299,14 @@ return {
             default = "",
             help = "填写「掉落计数停规则(如 凶骨>=20,龙之牙>=10)」；留空按默认/自动处理。",
             section = "扩展守卫（骨架）",
+        },
+        {
+            key = "auto_optimize",
+            label = "按编队自动调速（P95+AIMD/自动固化剧本）",
+            type = "bool",
+            default = "true",
+            help = "按编队指纹隔离记录每场等卡延迟、御主技能使用与稳态回合序列，持久化到 farm_profiles.json；遇异常立即乘性回退并回滚固化剧本/技能剪枝。",
+            section = "自动调速",
         },
     },
 }

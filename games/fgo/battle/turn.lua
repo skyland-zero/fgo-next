@@ -7,6 +7,7 @@ local planner = require("battle.planner")
 local belief_mod = require("battle.belief")
 local directive_mod = require("battle.directive")
 local strategy_mod = require("battle.strategy")
+local tactical = require("battle.tactical")
 local skills = require("battle.skills")
 
 local M = {}
@@ -240,8 +241,31 @@ function M.new(opts)
     self.limited_adaptive = false
     self.belief = belief_mod.new()
     self.master_used_turn = { -1, -1, -1 }
+    self.master_cd_until_turn = { 0, 0, 0 }
+    self.servant_is_friend = { false, false, false }
+    self.enemy_hp_max_seen = { 0, 0, 0, 0, 0, 0 }
+    self.enemy_bar_index = { 1, 1, 1, 1, 1, 1 }
+    self.enemy_just_broke = { false, false, false, false, false, false }
+    self.enemy_guts_triggered = { false, false, false, false, false, false }
+    self.enemy_np_cache = { { 0, 0 }, { 0, 0 }, { 0, 0 }, { 0, 0 }, { 0, 0 }, { 0, 0 } }
+    self.last_cast_copyable = false
+    self.tactical_plan = nil
     self.order_changed = false
+    self.skip_mc_probe = opts.skip_mc_probe == true
+    self.skip_mc_turns = type(opts.skip_mc_turns) == "table" and opts.skip_mc_turns or {}
+    self.pruned_skills = type(opts.pruned_skills) == "table" and opts.pruned_skills or {}
+    self.telemetry = opts.telemetry or nil
+    self._turn_servant_skills = {}
+    self._turn_master_skills = {}
+    self._turn_swap = ""
+    self._turn_np = 0
+    self._turn_target = 0
+    self._turn_cards = ""
     return self
+end
+
+function Turn:isSlotFriend(pos)
+    return self.servant_is_friend[pos] == true
 end
 
 function Turn:applyStageDirective()
@@ -281,6 +305,8 @@ end
 
 function Turn:applyVariantOverrides(v)
     if v.target_mode ~= nil then self.base_directive.target_mode = v.target_mode end
+    if v.name ~= nil and v.name ~= "" then self.base_directive.guide_name = v.name end
+    if v.guide_id ~= nil and v.guide_id ~= "" then self.base_directive.guide_id = v.guide_id end
     local fields = {
         "force_safe", "prefer_arts_charge", "no_wave_hold", "allow_support_np",
         "detect_immortal_boss", "focus_danger_np", "avoid_aoe_when_adds",
@@ -288,6 +314,8 @@ function Turn:applyVariantOverrides(v)
         "disable_order_change",
         "stagger_aoe_np",
         "boss_copies_last_buff",
+        "no_easy_kill_skip", "skip_copyable_buff", "prefer_stripper", "no_revive",
+        "boss_charge_per_turn", "enemy_bars_total", "enemy_phase",
         "protect_shielder",
         "support_main_dps",
         "max_skills_per_turn", "hold_np_turns", "avoid_buff_skills",
@@ -385,26 +413,78 @@ function Turn:resolveVariant()
 end
 
 function Turn:buildHookState(st)
+    local charge_step = self.directive.boss_charge_per_turn or 1
+    local bars_total = self.directive.enemy_bars_total or 0
+    local enemy_np_full = st.enemy_np_full == true
+    local enemy_np_imminent = false
+    local master_ready = { false, false, false }
+    for i = 1, 3 do
+        master_ready[i] = self.total_turn >= (self.master_cd_until_turn[i] or 0)
+    end
     local state = {
         turn = self.total_turn,
         stage = self.stage,
         stage_turn = self.stage_turn,
         is_final_wave = st.is_final_wave,
+        enemy_phase = self.directive.enemy_phase or 0,
+        casts_this_turn = belief_mod.casts_on_turn(self.belief, self.total_turn),
+        skill_cap = self.directive.max_skills_per_turn or 0,
+        last_cast_copyable = self.last_cast_copyable == true,
+        master_ready = master_ready,
         party = {},
         enemies = {},
     }
     if self.stage_total > 0 then state.stage_total = self.stage_total end
     for i = 1, 3 do
-        local po = { slot = i, alive = self:slotActive(i), np = st.np[i] }
+        local sid = self.servant_id[i] or 0
+        local po = {
+            slot = i,
+            id = sid,
+            cls = self.servant_class[i],
+            alive = self:slotActive(i),
+            np = st.np[i],
+            is_friend = self:isSlotFriend(i),
+            is_main_carry = (i == self.main_carry),
+        }
         if st.hp_scanned then po.hp = st.hp[i] end
         state.party[i] = po
     end
     local max_slots = bh.enemy_grid() == 2 and 6 or 3
     for i = 1, max_slots do
-        local eo = { slot = i, hp = self.enemy_hp[i] or 0, alive = (self.enemy_hp[i] or 0) > 0 }
+        local hp = self.enemy_hp[i] or 0
+        local alive = hp > 0
+        local en = self.enemy_np_cache[i] or { 0, 0 }
+        local np_cur = tonumber(en[1]) or 0
+        local np_max = tonumber(en[2]) or 0
+        local np_full = alive and np_max > 0 and np_cur >= np_max
+        local np_next_full = alive and planner.is_enemy_np_imminent(np_cur, np_max, charge_step)
+        if np_full then enemy_np_full = true end
+        if np_next_full then enemy_np_imminent = true end
+        local bar_idx = self.enemy_bar_index[i] or 1
+        local eo = {
+            slot = i,
+            hp = hp,
+            max_hp = self.enemy_hp_max_seen[i] or hp,
+            bar = bar_idx,
+            bars_total = bars_total,
+            bars_remaining = bars_total > 0 and math.max(1, bars_total - bar_idx + 1) or 0,
+            np_cur = np_cur,
+            np_max = np_max,
+            np_full = np_full,
+            np_next_full = np_next_full,
+            just_broke = self.enemy_just_broke[i] == true,
+            suspected_guts = self.enemy_guts_triggered[i] == true or self.immortal_mask[i] == true,
+            alive = alive,
+        }
         if self.enemy_class[i] >= 0 then eo.cls = self.enemy_class[i] end
         if self.enemy_name[i] ~= "" then eo.name = self.enemy_name[i] end
         state.enemies[i] = eo
+    end
+    state.enemy_np_full = enemy_np_full
+    state.enemy_np_imminent = enemy_np_imminent
+    if enemy_np_full then
+        st.enemy_np_full = true
+        st.enemy_np_scanned = true
     end
     return state
 end
@@ -422,10 +502,13 @@ function Turn:logHookPatch(hook_name, changed)
 end
 
 function Turn:runStrategyHooks(st)
+    self.tactical_plan = nil
     if not self.rule then return end
     local hooks = self.rule.hooks or {}
-    if not hooks.on_wave_start and not hooks.on_turn then return end
-    local src = self.rule.strategy or self.rule.id
+    local raw_strat = self.rule.strategy
+    local tac_rules = type(raw_strat) == "table" and raw_strat.tactical_rules or nil
+    if not hooks.on_wave_start and not hooks.on_turn and type(tac_rules) ~= "table" then return end
+    local src = raw_strat or self.rule.id
     local state = self:buildHookState(st)
     if self.stage_turn == 1 then
         self.wave_patch = nil
@@ -440,6 +523,22 @@ function Turn:runStrategyHooks(st)
                 local changed = directive_mod.apply_patch(self.directive, patch)
                 self:logHookPatch("onWaveStart", changed)
             end
+        end
+    end
+    if type(tac_rules) == "table" and #tac_rules > 0 then
+        local tplan = tactical.eval_rules(tac_rules, state)
+        self.tactical_plan = tplan
+        if next(tplan.directive_patch) ~= nil then
+            local valid, perr = directive_mod.validate_patch(tplan.directive_patch)
+            if valid then
+                local changed = directive_mod.apply_patch(self.directive, valid)
+                self:logHookPatch("tactical", changed)
+            else
+                skills.tech_logf("error", "[TS] 策略 %s tactical_rules patch 非法: %s", self.rule.id or "", tostring(perr))
+            end
+        end
+        if #tplan.matched > 0 then
+            skills.tech_logf("debug", "[TS] 战术规则命中: %s", table.concat(tplan.matched, ","))
         end
     end
     if hooks.on_turn then
@@ -507,7 +606,7 @@ function Turn:updateTeamPlan(st)
             local np_t = self:npTypeOf(i)
             local sid = self.servant_id[i]
             local is_meta_sup = sid ~= 0 and bh.support_is_meta(sid)
-            local is_support_dps = self.directive.support_main_dps and bh.is_servant_friend(i)
+            local is_support_dps = self.directive.support_main_dps and self:isSlotFriend(i)
             local role_fit
             if is_meta_sup then
                 role_fit = 0.45
@@ -715,7 +814,21 @@ function Turn:selectCard()
         end
     end
 
-    local final_easy_kill = is_final and hp_readable and
+    local has_multi_bars = false
+    local bars_total = self.directive.enemy_bars_total or 0
+    if bars_total > 1 then
+        for i = 1, 6 do
+            if (self.enemy_hp[i] or 0) > 0 and (self.enemy_bar_index[i] or 1) < bars_total then
+                has_multi_bars = true
+                break
+            end
+        end
+    end
+    local suppress_easy_kill = self.directive.no_easy_kill_skip
+        or self.directive.focus_immortal_for_guts
+        or self.directive.detect_immortal_boss
+        or has_multi_bars
+    local final_easy_kill = (not suppress_easy_kill) and is_final and hp_readable and
         ((alive == 1 and max_hp <= (fast and 12000 or 5000)) or
             (alive <= 3 and sum_hp <= (fast and 15000 or 6000)))
     local area_sum_thresh = fast and 10000 or 14000
@@ -918,6 +1031,18 @@ function Turn:selectCard()
     local seq = {}
     for i = 1, hougu_len do seq[#seq + 1] = string.char(48 + hougu_picks[i]) end
     for i = 1, need do seq[#seq + 1] = string.char(48 + best_picks[i]) end
+    self._turn_np = hougu_len > 0 and math.max(0, hougu_picks[1] - 5) or 0
+    self._turn_target = (self.target >= 1 and self.target <= 3) and (self.target + 5) or 0
+    local normal_idx = {}
+    for k = 1, need do
+        if hougu_len + k <= 3 and best_picks[k] >= 1 and best_picks[k] <= 5 then
+            normal_idx[#normal_idx + 1] = tostring(best_picks[k])
+        end
+    end
+    self._turn_cards = table.concat(normal_idx, ",")
+    if self.telemetry and self.stage == self.stage_total and hougu_len == 0 and self.total_turn >= 3 then
+        self.telemetry.extra_cards_needed = true
+    end
     skills.tap_selected_only(table.concat(seq), self.profile)
 end
 
@@ -935,6 +1060,11 @@ function Turn:runTurn(turn_no)
     if stage_new >= 0 and stage_new ~= self.stage then
         self.stage_turn = 0
         self.prev_enemy_hp = { 0, 0, 0, 0, 0, 0 }
+        self.enemy_hp_max_seen = { 0, 0, 0, 0, 0, 0 }
+        self.enemy_bar_index = { 1, 1, 1, 1, 1, 1 }
+        self.enemy_just_broke = { false, false, false, false, false, false }
+        self.enemy_guts_triggered = { false, false, false, false, false, false }
+        self.enemy_np_cache = { { 0, 0 }, { 0, 0 }, { 0, 0 }, { 0, 0 }, { 0, 0 }, { 0, 0 } }
         self.immortal_mask = { false, false, false, false, false, false }
         self.immortal_zero_streak = { 0, 0, 0, 0, 0, 0 }
         self.last_target_damage_check = nil
@@ -942,11 +1072,17 @@ function Turn:runTurn(turn_no)
     if stage_new >= 0 then self.stage = stage_new end
     self.stage_turn = 1 + self.stage_turn
     self.total_turn = turn_no
+    self.last_cast_copyable = false
     if turn_no == 1 then belief_mod.reset_stage(self.belief, self.stage) end
     self:applyStageDirective()
     if turn_no == 1 then
         local friend = { false, false, false }
-        for i = 1, 3 do friend[i] = bh.is_servant_friend(i) end
+        local tc = bh.team_get()
+        local sup_slot = (tc and tc.valid and type(tc.support_slot) == "number" and tc.support_slot >= 0) and (tc.support_slot + 1) or -1
+        for i = 1, 3 do
+            friend[i] = (i == sup_slot) or bh.is_servant_friend(i)
+            self.servant_is_friend[i] = friend[i]
+        end
         bh.setup_servant_dead(friend)
         local total = bh.stage_total()
         if total >= 0 then self.stage_total = total end
@@ -954,18 +1090,20 @@ function Turn:runTurn(turn_no)
         self:syncServantStatsFromTeam(friend)
     else
         for i = 1, 3 do
-            local friend_now = bh.is_servant_friend(i)
+            local friend_now = self.servant_is_friend[i]
             if self:slotActive(i) and bh.is_servant_dead(i, friend_now) then
                 sleep(220)
                 skills.refresh_or_log()
-                local friend_chk = bh.is_servant_friend(i)
+                local friend_chk = self.servant_is_friend[i]
                 if bh.is_servant_dead(i, friend_chk) then
                     self:resolveServantSlot(i)
+                    local sub_friend = bh.is_servant_friend(i)
+                    self.servant_is_friend[i] = sub_friend
                     self.countdown_s[i] = { 0, 0, 0 }
                     self.servant_np_lv[i] = 1
                     self.servant_skill_lv[i] = { 0, 0, 0 }
-                    self:syncSubstituteStats(i, friend_chk)
-                    bh.update_servant_watch(i, friend_chk)
+                    self:syncSubstituteStats(i, sub_friend)
+                    bh.update_servant_watch(i, sub_friend)
                 end
             end
         end
@@ -981,11 +1119,43 @@ function Turn:runTurn(turn_no)
         end
     end
     self.enemy_hp = fetch_enemy_hp_all()
+    local enp_n = bh.enemy_grid() == 2 and 6 or 3
+    for i = 1, enp_n do
+        local prev_hp = self.prev_enemy_hp[i] or 0
+        local cur_hp = self.enemy_hp[i] or 0
+        self.enemy_just_broke[i] = false
+        if cur_hp > (self.enemy_hp_max_seen[i] or 0) then
+            self.enemy_hp_max_seen[i] = cur_hp
+        end
+        if self.stage_turn > 1 and prev_hp > 0 and cur_hp > 0 then
+            local max_seen = self.enemy_hp_max_seen[i] or 0
+            local break_floor = math.max(50000, math.floor(max_seen * 0.35))
+            if cur_hp > prev_hp * 1.15 and cur_hp >= break_floor then
+                -- HP 大幅反弹且达到高血量门槛视为 Break 换血条，重置战续标记。
+                self.enemy_bar_index[i] = (self.enemy_bar_index[i] or 1) + 1
+                self.enemy_just_broke[i] = true
+                self.enemy_hp_max_seen[i] = cur_hp
+                self.enemy_guts_triggered[i] = false
+                skills.tech_logf("info", "检测到敌位%d Break 切换血条 -> 第%d管 (HP %d->%d)", i, self.enemy_bar_index[i], prev_hp, cur_hp)
+            elseif cur_hp > prev_hp * 1.15 then
+                -- 小幅回跳（如 11->1701、1->20000）判定为毅力/战续触发，不误增血条计数。
+                self.enemy_guts_triggered[i] = true
+                skills.tech_logf("info", "检测到敌位%d疑似毅力/战续触发 (HP %d->%d)", i, prev_hp, cur_hp)
+            elseif self.last_target_damage_check == i and (cur_hp <= 2500 or (cur_hp >= prev_hp and (self.directive.focus_immortal_for_guts or self.directive.detect_immortal_boss))) then
+                self.enemy_guts_triggered[i] = true
+            elseif cur_hp < prev_hp * 0.9 then
+                self.enemy_guts_triggered[i] = false
+            end
+        elseif cur_hp <= 0 then
+            self.enemy_guts_triggered[i] = false
+        end
+        local en = bh.enemy_np(i)
+        self.enemy_np_cache[i] = { tonumber(en[1]) or 0, tonumber(en[2]) or 0 }
+    end
     self:resolveVariant()
     self:refreshEnemyNames()
     if turn_no == 1 then
-        local friend_b = { false, false, false }
-        for i = 1, 3 do friend_b[i] = bh.is_servant_friend(i) end
+        local friend_b = { self.servant_is_friend[1], self.servant_is_friend[2], self.servant_is_friend[3] }
         bh.support_update_from_battle({
             ids = { self.servant_id[1], self.servant_id[2], self.servant_id[3] },
             classes = { self.servant_class[1], self.servant_class[2], self.servant_class[3] },
@@ -1014,12 +1184,13 @@ function Turn:runTurn(turn_no)
             local prev_tgt = self.last_target_damage_check
             local prev_hp = self.prev_enemy_hp[prev_tgt] or 0
             local cur_hp = self.enemy_hp[prev_tgt] or 0
-            local obs = planner.observe_immortal(prev_hp, cur_hp, skills.count_alive(self.enemy_hp) >= 2, self.immortal_zero_streak[prev_tgt] or 0)
+            local allow_solo = self.directive.focus_immortal_for_guts == true
+            local obs = planner.observe_immortal(prev_hp, cur_hp, skills.count_alive(self.enemy_hp) >= 2, self.immortal_zero_streak[prev_tgt] or 0, allow_solo)
             self.immortal_zero_streak[prev_tgt] = obs.streak
             if obs.clear then self.immortal_mask[prev_tgt] = false end
             if obs.mark and not self.immortal_mask[prev_tgt] then
                 self.immortal_mask[prev_tgt] = true
-                skills.tech_logf("info", "目标 %d 连续 %d 回合受击 HP 未下降(%d->%d)，判定疑似无限战续，优先清理其余目标", prev_tgt, obs.streak, prev_hp, cur_hp)
+                skills.tech_logf("info", "目标 %d 连续 %d 回合受击 HP 未下降(%d->%d)，判定疑似无限战续/高概率毅力", prev_tgt, obs.streak, prev_hp, cur_hp)
             end
         end
     end
@@ -1037,9 +1208,8 @@ function Turn:runTurn(turn_no)
     skills.ensure_battle_settings_optimal()
     local t_skill0 = Svc.now_ms()
     local enp_parts = {}
-    local enp_n = bh.enemy_grid() == 2 and 6 or 3
     for i = 1, enp_n do
-        local en = bh.enemy_np(i)
+        local en = self.enemy_np_cache[i] or { 0, 0 }
         enp_parts[#enp_parts + 1] = string.format("%d/%d", en[1] or 0, en[2] or 0)
     end
     skills.tech_logf("debug", "敌方充能: %s", table.concat(enp_parts, " "))
@@ -1054,6 +1224,35 @@ function Turn:runTurn(turn_no)
     self.prev_enemy_hp = copy_array6(self.enemy_hp)
     self.last_target_damage_check = self.target
     local t_end = Svc.now_ms()
+    if self.telemetry then
+        local wc_ms = math.max(0, math.floor(t_cards1 - t_skill1))
+        self.telemetry.wait_cards_ms[#self.telemetry.wait_cards_ms + 1] = wc_ms
+        if self.telemetry.enemy_sig == "" and self.stage == 1 then
+            local parts = {}
+            for i = 1, 6 do
+                if (self.enemy_hp[i] or 0) > 0 then
+                    parts[#parts + 1] = tostring(self.enemy_class[i] or -1) .. ":" .. tostring(math.floor(self.enemy_hp[i] or 0))
+                end
+            end
+            self.telemetry.enemy_sig = table.concat(parts, ",")
+        end
+        self.telemetry.turn_seq[#self.telemetry.turn_seq + 1] = {
+            wave = math.max(1, self.stage or 1),
+            turn = turn_no,
+            servant_skills = table.concat(self._turn_servant_skills or {}, ","),
+            master_skills = table.concat(self._turn_master_skills or {}, ","),
+            swap_skill = self._turn_swap or "",
+            noble_phantasm = self._turn_np or 0,
+            target = self._turn_target or 0,
+            cards = self._turn_cards or "",
+        }
+        self._turn_servant_skills = {}
+        self._turn_master_skills = {}
+        self._turn_swap = ""
+        self._turn_np = 0
+        self._turn_target = 0
+        self._turn_cards = ""
+    end
     bh.record_cycle(t_end - t_turn0, {
         t_settle1 - t_turn0,
         t_perceive1 - t_settle1,

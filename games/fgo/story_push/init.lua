@@ -817,8 +817,16 @@ local function run_battle_with_revive(args, policy, state)
     if br.outcome == "won" or br.outcome == "cancelled" then
         return br.outcome, 0
     end
+    if br.no_revive == true then
+        host.log("warn", string.format("攻略 %s 标记为禁续关（如 5-3 存活通关关），拒绝消耗令咒/灵脉石",
+            tostring(br.guide_id or "-")))
+        return br.outcome, 0
+    end
     if not revive.any_enabled(policy) then
         return br.outcome, 0
+    end
+    if type(br.guide_id) == "string" and br.guide_id ~= "" then
+        args._active_guide_id = br.guide_id
     end
     local revives = 0
     local outcome = br.outcome
@@ -1017,7 +1025,7 @@ local function run_flow()
         battle_profile = opts_mod.as_str(o.battle_profile, "fast"),
         config = opts_mod.as_str(o.config, ""),
         formation_mode = opts_mod.as_str(o.formation_mode, "smart"),
-        formation_id = opts_mod.as_str(o.formation_id, "1"),
+        formation_id = opts_mod.as_str(o.formation_id, ""),
         formation_fallback_auto = opts_mod.as_bool(o.formation_fallback_auto, false),
         formation_fallback_builtin = opts_mod.as_bool(o.formation_fallback_builtin, false),
         max_refresh = opts_mod.clamp(opts_mod.as_int(o.max_refresh, 5), 0, 5),

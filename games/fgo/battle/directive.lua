@@ -34,6 +34,10 @@ M.BOOL_FIELDS = {
     "disable_master_skills",
     "buff_remove_on_boss",
     "sync_buff_with_np",
+    "no_easy_kill_skip",
+    "skip_copyable_buff",
+    "prefer_stripper",
+    "no_revive",
 }
 
 local BOOL_KEY = {}
@@ -43,6 +47,9 @@ M.DIRECTIVE_KEYS = {
     "target_mode",
     "max_skills_per_turn",
     "hold_np_turns",
+    "boss_charge_per_turn",
+    "enemy_bars_total",
+    "enemy_phase",
     "card_combo",
     "limited_mystic_code",
     "name_priority",
@@ -78,6 +85,13 @@ M.DEFAULTS = {
     disable_master_skills = false,
     buff_remove_on_boss = false,
     sync_buff_with_np = false,
+    no_easy_kill_skip = false,
+    skip_copyable_buff = false,
+    prefer_stripper = false,
+    no_revive = false,
+    boss_charge_per_turn = 1,
+    enemy_bars_total = 0,
+    enemy_phase = 0,
     card_combo = "",
     limited_mystic_code = "",
     support_servant_id = 0,
@@ -212,6 +226,21 @@ local function apply_directive_field(out, key, val, allow_null)
         out[key] = val
         return true, nil
     end
+    if key == "boss_charge_per_turn" then
+        if not is_int(val) or val < 0 or val > 5 then return false, "boss_charge_per_turn 必须是 0..5 整数" end
+        out[key] = val
+        return true, nil
+    end
+    if key == "enemy_bars_total" then
+        if not is_int(val) or val < 0 or val > 12 then return false, "enemy_bars_total 必须是 0..12 整数" end
+        out[key] = val
+        return true, nil
+    end
+    if key == "enemy_phase" then
+        if not is_int(val) or val < 0 or val > 7 then return false, "enemy_phase 必须是 0..7 整数" end
+        out[key] = val
+        return true, nil
+    end
     if key == "card_combo" then
         if type(val) ~= "string" then return false, "card_combo 必须是字符串" end
         if #val ~= 0 and not is_card_combo(val) then return false, "card_combo 必须是 3 位 0..2 色序或空串" end
@@ -279,6 +308,9 @@ function M.apply_patch(d, p)
     end
     if set_if_changed_bool(d, "max_skills_per_turn", p.max_skills_per_turn) then changed = true end
     if set_if_changed_bool(d, "hold_np_turns", p.hold_np_turns) then changed = true end
+    if set_if_changed_bool(d, "boss_charge_per_turn", p.boss_charge_per_turn) then changed = true end
+    if set_if_changed_bool(d, "enemy_bars_total", p.enemy_bars_total) then changed = true end
+    if set_if_changed_bool(d, "enemy_phase", p.enemy_phase) then changed = true end
     if p.card_combo ~= nil and d.card_combo ~= p.card_combo then
         d.card_combo = p.card_combo
         changed = true
@@ -389,6 +421,9 @@ local function parse_variant(v)
         elseif k == "name" then
             if type(val) ~= "string" then return nil, "variant.name 必须是字符串" end
             out.name = val
+        elseif k == "guide_id" then
+            if type(val) ~= "string" then return nil, "variant.guide_id 必须是字符串" end
+            out.guide_id = val
         elseif k == "target_mode" then
             if is_null(val) then
                 -- 保持未设置
@@ -408,6 +443,9 @@ local function parse_variant(v)
     for _, k in ipairs(M.BOOL_FIELDS) do out[k] = p[k] end
     out.max_skills_per_turn = p.max_skills_per_turn
     out.hold_np_turns = p.hold_np_turns
+    out.boss_charge_per_turn = p.boss_charge_per_turn
+    out.enemy_bars_total = p.enemy_bars_total
+    out.enemy_phase = p.enemy_phase
     out.card_combo = p.card_combo
     out.limited_mystic_code = p.limited_mystic_code
     return out, nil
@@ -448,6 +486,9 @@ local function parse_stage_override(v)
     for _, k in ipairs(M.BOOL_FIELDS) do out[k] = p[k] end
     out.max_skills_per_turn = p.max_skills_per_turn
     out.hold_np_turns = p.hold_np_turns
+    out.boss_charge_per_turn = p.boss_charge_per_turn
+    out.enemy_bars_total = p.enemy_bars_total
+    out.enemy_phase = p.enemy_phase
     out.card_combo = p.card_combo
     return out, nil
 end
@@ -538,6 +579,15 @@ function M.validate_rule(val)
         elseif k == "max_skills_per_turn" or k == "hold_np_turns" then
             if not is_int(v) or v < 0 or v > 255 then return nil, k .. " 必须是 0..255 整数" end
             r[k] = v
+        elseif k == "boss_charge_per_turn" then
+            if not is_int(v) or v < 0 or v > 5 then return nil, "boss_charge_per_turn 必须是 0..5 整数" end
+            r[k] = v
+        elseif k == "enemy_bars_total" then
+            if not is_int(v) or v < 0 or v > 12 then return nil, "enemy_bars_total 必须是 0..12 整数" end
+            r[k] = v
+        elseif k == "enemy_phase" then
+            if not is_int(v) or v < 0 or v > 7 then return nil, "enemy_phase 必须是 0..7 整数" end
+            r[k] = v
         elseif k == "support_servant_id" then
             if not is_int(v) or v < 0 or v > 2000000000 then return nil, "support_servant_id 非法" end
             r.support_servant_id = v
@@ -613,11 +663,19 @@ function M.new_directive()
         disable_master_skills = false,
         buff_remove_on_boss = false,
         sync_buff_with_np = false,
+        no_easy_kill_skip = false,
+        skip_copyable_buff = false,
+        prefer_stripper = false,
+        no_revive = false,
+        boss_charge_per_turn = 1,
+        enemy_bars_total = 0,
+        enemy_phase = 0,
         card_combo = "",
         name_priority = {},
         limited_mystic_code = "",
         variants = {},
         stage_overrides = {},
+        guide_id = "",
         guide_category = "",
         guide_name = "",
         guide_status = "",
@@ -653,11 +711,19 @@ function M.directive_for(rule, is_forced_npc)
             disable_master_skills = r.disable_master_skills == true,
             buff_remove_on_boss = r.buff_remove_on_boss == true,
             sync_buff_with_np = r.sync_buff_with_np == true,
+            no_easy_kill_skip = r.no_easy_kill_skip == true,
+            skip_copyable_buff = r.skip_copyable_buff == true,
+            prefer_stripper = r.prefer_stripper == true,
+            no_revive = r.no_revive == true,
+            boss_charge_per_turn = r.boss_charge_per_turn or 1,
+            enemy_bars_total = r.enemy_bars_total or 0,
+            enemy_phase = r.enemy_phase or 0,
             card_combo = r.card_combo or "",
             name_priority = r.name_priority or {},
             limited_mystic_code = r.limited_mystic_code or "",
             variants = r.variants or {},
             stage_overrides = r.stage_overrides or {},
+            guide_id = r.id or "",
             guide_category = r.category or "",
             guide_name = r.name or "",
             guide_status = r.status or "",
@@ -706,12 +772,16 @@ end
 function M.apply_variant(d, v)
     if not v then return end
     if v.target_mode ~= nil then d.target_mode = v.target_mode end
+    if v.name ~= nil and v.name ~= "" then d.guide_name = v.name end
+    if v.guide_id ~= nil and v.guide_id ~= "" then d.guide_id = v.guide_id end
     local fields = {
         "force_safe", "prefer_arts_charge", "no_wave_hold", "allow_support_np",
         "detect_immortal_boss", "focus_danger_np", "avoid_aoe_when_adds",
         "focus_immortal_for_guts", "prefer_same_color_chain", "protect_support",
         "protect_shielder", "support_main_dps",
         "disable_order_change", "stagger_aoe_np", "boss_copies_last_buff",
+        "no_easy_kill_skip", "skip_copyable_buff", "prefer_stripper", "no_revive",
+        "boss_charge_per_turn", "enemy_bars_total", "enemy_phase",
         "max_skills_per_turn", "hold_np_turns", "avoid_buff_skills",
         "disable_master_skills", "buff_remove_on_boss", "sync_buff_with_np",
         "card_combo", "limited_mystic_code",
@@ -739,6 +809,8 @@ function M.apply_stage_override(d, o)
         "focus_immortal_for_guts", "prefer_same_color_chain", "protect_support",
         "protect_shielder", "support_main_dps",
         "disable_order_change", "stagger_aoe_np", "boss_copies_last_buff",
+        "no_easy_kill_skip", "skip_copyable_buff", "prefer_stripper", "no_revive",
+        "boss_charge_per_turn", "enemy_bars_total", "enemy_phase",
         "max_skills_per_turn", "hold_np_turns", "avoid_buff_skills",
         "disable_master_skills", "buff_remove_on_boss", "sync_buff_with_np",
         "card_combo",

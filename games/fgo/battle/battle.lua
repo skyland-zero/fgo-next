@@ -28,6 +28,7 @@ local classic_mod = require("battle.classic")
 local plan_turn_mod = require("battle.plan_turn")
 local turn_mod = require("battle.turn")
 local skills = require("battle.skills")
+local timing_mod = require("battle.timing")
 local directive_mod = require("battle.directive")
 local strategy_mod = require("battle.strategy")
 
@@ -107,6 +108,12 @@ function M.parse_opts(raw)
         preset = "",
         skills = "",
         formation_id = "",
+        guide_id = "",
+        timing = nil,
+        skip_mc_probe = false,
+        skip_mc_turns = {},
+        pruned_skills = {},
+        plan_data = nil,
     }
 
     local strategy = opt_get(opts, "strategy")
@@ -161,7 +168,7 @@ function M.parse_opts(raw)
     end
 
     local str_fields = {
-        "quest_title", "quest", "chapter", "config", "plan", "preset", "skills", "formation_id",
+        "quest_title", "quest", "chapter", "config", "plan", "preset", "skills", "formation_id", "guide_id",
     }
     for _, k in ipairs(str_fields) do
         local v = opt_get(opts, k)
@@ -169,6 +176,35 @@ function M.parse_opts(raw)
             if type(v) ~= "string" then return nil, k .. " must be string" end
             out[k] = v
         end
+    end
+    local tm_opt = opt_get(opts, "timing")
+    if tm_opt ~= nil then
+        if type(tm_opt) ~= "table" then return nil, "timing must be object" end
+        out.timing = tm_opt
+    end
+    local skip_mc = opt_get(opts, "skip_mc_probe")
+    if skip_mc ~= nil then
+        if type(skip_mc) ~= "boolean" then return nil, "skip_mc_probe must be bool" end
+        out.skip_mc_probe = skip_mc
+    end
+    local skip_mc_turns = opt_get(opts, "skip_mc_turns")
+    if skip_mc_turns ~= nil and type(skip_mc_turns) == "table" then
+        for i = 1, #skip_mc_turns do
+            local tn = tonumber(skip_mc_turns[i])
+            if tn and tn >= 1 then out.skip_mc_turns[math.floor(tn)] = true end
+        end
+    end
+    local pruned = opt_get(opts, "pruned_skills")
+    if pruned ~= nil and type(pruned) == "table" then
+        for i = 1, #pruned do
+            if type(pruned[i]) == "string" and pruned[i] ~= "" then
+                out.pruned_skills[pruned[i]] = true
+            end
+        end
+    end
+    local pd = opt_get(opts, "plan_data")
+    if pd ~= nil and type(pd) == "table" then
+        out.plan_data = pd
     end
     return out, nil
 end
@@ -222,7 +258,20 @@ local function fetch_team()
     return nil
 end
 
-local function match_rule(primary, secondary)
+local function match_rule(primary, secondary, guide_id)
+    if type(guide_id) == "string" and guide_id ~= "" then
+        local ok, parsed, err = pcall(strategy_mod.match_by_id, guide_id)
+        if not ok then
+            tech_log("error", "[TS] 按 guide_id 匹配策略失败: " .. tostring(parsed))
+        elseif err then
+            tech_log("error", "[TS] 按 guide_id 匹配策略失败: " .. tostring(err))
+        elseif parsed then
+            tech_logf("info", "[TS] 显式 guide_id 命中策略: %s", guide_id)
+            return parsed
+        else
+            tech_logf("warn", "[TS] 显式 guide_id 未找到对应策略: %s，回退标题匹配", guide_id)
+        end
+    end
     if primary == "" and secondary == "" then return nil end
     local ok, parsed, err = pcall(strategy_mod.match, primary, secondary)
     if not ok then
@@ -255,6 +304,18 @@ local function load_plan_and_preset(parsed, mode)
             else
                 logf("error", "plan 文件解析失败（%s）: %s", tostring(perr), parsed.plan)
             end
+        end
+    end
+
+    if not plan_owned and parsed.plan_data ~= nil then
+        local p, perr = plan_turn_mod.parse_plan_table(parsed.plan_data)
+        if p and ((#p.turns > 0) or (p.waves and #p.waves > 0)) then
+            plan = p
+            plan_owned = true
+            mode = "plan"
+            logf("info", "已加载自动固化剧本（turns=%d waves=%d）", #p.turns, p.waves and #p.waves or 0)
+        elseif perr then
+            logf("warn", "自动固化剧本解析失败（%s），回落智能策略", tostring(perr))
         end
     end
 
@@ -363,8 +424,11 @@ local function run_parsed(raw_opts, parsed)
 
     local team = fetch_team()
     local is_forced_npc = parsed.forced_npc or (team ~= nil and team.forced_npc == true)
-    local rule = match_rule(primary, secondary)
+    local rule = match_rule(primary, secondary, parsed.guide_id)
     local directive = directive_mod.directive_for(rule and rule.rule or nil, is_forced_npc)
+    if rule and (directive.guide_id == nil or directive.guide_id == "") then
+        directive.guide_id = rule.id or ""
+    end
 
     if rule or primary ~= "" or secondary ~= "" then
         if directive.guide_name ~= "" then
@@ -396,15 +460,53 @@ local function run_parsed(raw_opts, parsed)
     local eff_profile = directive.force_safe and "safe" or eff_profile_a
     local poll_ms = (eff_profile == "safe") and 160 or 65
 
+    local resolved_timing = timing_mod.resolve(eff_profile, parsed.timing or (plan and plan.timing or nil))
+    local team_servants = {}
+    local team_equips = {}
+    if type(team) == "table" then
+        if type(team.servant_ids) == "table" then
+            for i = 1, math.min(6, #team.servant_ids) do team_servants[i] = math.floor(tonumber(team.servant_ids[i]) or 0) end
+        end
+        if type(team.equip_ids) == "table" then
+            for i = 1, math.min(6, #team.equip_ids) do team_equips[i] = math.floor(tonumber(team.equip_ids[i]) or 0) end
+        end
+    end
+    local telemetry = {
+        won = false,
+        turns = 0,
+        elapsed_ms = 0,
+        wait_cards_ms = {},
+        attack_retaps = 0,
+        card_stalls = 0,
+        rc_neg2 = 0,
+        unexpected_modal = 0,
+        mc_used_count = 0,
+        mc_used_turns = {},
+        extra_cards_needed = false,
+        wave_mismatch = false,
+        servants = team_servants,
+        equips = team_equips,
+        mystic_code_id = (type(team) == "table" and math.floor(tonumber(team.mystic_code_id) or 0)) or 0,
+        enemy_sig = "",
+        turn_seq = {},
+        mode = mode,
+    }
+    skills.set_runtime_timing(resolved_timing)
+    skills.set_runtime_telemetry(telemetry)
+
     local classic_turn = classic_mod.new(cfg, eff_profile)
     local smart_turn = turn_mod.new({
         profile = eff_profile,
         directive = directive,
         rule = rule,
+        skip_mc_probe = parsed.skip_mc_probe,
+        skip_mc_turns = parsed.skip_mc_turns,
+        pruned_skills = parsed.pruned_skills,
+        telemetry = telemetry,
     })
     local plan_turn_obj = nil
     if mode == "plan" and plan then
-        plan_turn_obj = plan_turn_mod.new(plan, eff_profile)
+        plan_turn_obj = plan_turn_mod.new(plan, eff_profile, telemetry)
     end
 
     local turn_hook = nil
@@ -412,7 +514,7 @@ local function run_parsed(raw_opts, parsed)
         turn_hook = raw_opts.turn_hook
     end
 
-    local result = { won = false, turns = 0, rainbow = false, exceeded = false, aborted = false }
+    local result = { won = false, turns = 0, rainbow = false, exceeded = false, aborted = false, telemetry = telemetry }
     local poll_ticks = 0
     local card_stall_ticks = 0
     local card_recover_tries = 0
@@ -583,6 +685,7 @@ local function run_parsed(raw_opts, parsed)
                     return result
                 end
                 log("warn", "检测到选卡界面停滞（可能宝具封印或漏点），自动补选普通指令卡")
+                telemetry.card_stalls = telemetry.card_stalls + 1
                 skills.recover_card_selection(eff_profile, card_recover_tries)
                 card_recover_tries = card_recover_tries + 1
                 card_stall_ticks = 0
@@ -680,9 +783,21 @@ local function run_parsed(raw_opts, parsed)
         local tick = poll_ticks
         poll_ticks = poll_ticks + 1
         local done = tick_once(tick)
-        if done then return done end
+        if done then
+            telemetry.won = done.won == true
+            telemetry.turns = done.turns or 0
+            telemetry.elapsed_ms = math.max(0, math.floor(Svc.now_ms() - battle_start_ms))
+            skills.set_runtime_timing(nil)
+            skills.set_runtime_telemetry(nil)
+            return done
+        end
     end
     log("info", "战斗循环被取消")
+    telemetry.won = false
+    telemetry.turns = result.turns or 0
+    telemetry.elapsed_ms = math.max(0, math.floor(Svc.now_ms() - battle_start_ms))
+    skills.set_runtime_timing(nil)
+    skills.set_runtime_telemetry(nil)
     return result
 end
 
@@ -699,8 +814,15 @@ end
 M.run_once = M.run
 
 --- Lua VM 桥接入口：返回 1=获胜（未超回合/未中止），0=其他（失败/超回合/中止/参数无效）。
+--- 同时经宿主 `__result` 通道发布本场紧凑遥测 JSON，供周回优化器消费（不影响原有 bool 返回契约）。
 function M.run_code(opts)
     local r = M.run(opts)
+    if type(r) == "table" and type(r.telemetry) == "table" then
+        local ok, encoded = pcall(json.encode, r.telemetry)
+        if ok and type(encoded) == "string" then
+            pcall(H.rpc, "__result", encoded)
+        end
+    end
     if type(r) == "table" and r.won == true and not r.exceeded and not r.aborted then
         return 1
     end

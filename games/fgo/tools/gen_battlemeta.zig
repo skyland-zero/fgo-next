@@ -39,6 +39,14 @@ const BITS = struct {
     const debuff: u32 = 1 << 16;
     const sure_hit: u32 = 1 << 17;
     const enemy_buff_remove: u32 = 1 << 18;
+    const guts: u32 = 1 << 19;
+    const anti_purge: u32 = 1 << 20;
+    const taunt: u32 = 1 << 21;
+    const special_mod: u32 = 1 << 22;
+    const dmg_plus: u32 = 1 << 23;
+    const hits_up: u32 = 1 << 24;
+    const guts_remove: u32 = 1 << 25;
+    const invincible: u32 = 1 << 26;
 };
 
 const NP_DAMAGE: u32 = 1;
@@ -570,7 +578,11 @@ fn analyzeSkill(alloc: std.mem.Allocator, variant: ?tc.Value) !SkillMeta {
                 tags |= BITS.debuff;
             }
         } else if (inList(etype, &.{ "upDamage", "upDamageIndividuality", "upDamageIndividualityActiveonly" })) {
-            tags |= BITS.atk_up;
+            tags |= BITS.atk_up | BITS.special_mod;
+        } else if (inList(etype, &.{ "upDamagevalue", "addDamage", "damagePlus" })) {
+            tags |= BITS.dmg_plus;
+        } else if (inList(etype, &.{ "multiplyHit", "upHit", "hitCount" })) {
+            tags |= BITS.hits_up;
         } else if (inList(etype, &.{ "upCommandall", "upCommandatk" })) {
             tags |= BITS.card_up;
         } else if (std.mem.eql(u8, etype, "downDefencecommandall")) {
@@ -593,8 +605,12 @@ fn analyzeSkill(alloc: std.mem.Allocator, variant: ?tc.Value) !SkillMeta {
             tags |= BITS.np_gain;
         } else if (inList(etype, &.{ "gainStar", "regainStar" })) {
             tags |= BITS.star;
+        } else if (std.mem.eql(u8, etype, "invincible")) {
+            tags |= BITS.survive | BITS.invincible;
+        } else if (std.mem.eql(u8, etype, "upHate")) {
+            tags |= BITS.survive | BITS.taunt;
         } else if (inList(etype, &.{
-            "invincible",    "avoidance", "upDefence", "upHate", "avoidState", "upToleranceSubstate",
+            "avoidance", "upDefence", "avoidState", "upToleranceSubstate",
             "subSelfdamage", "addMaxhp",
         })) {
             tags |= BITS.survive;
@@ -635,8 +651,15 @@ fn analyzeSkill(alloc: std.mem.Allocator, variant: ?tc.Value) !SkillMeta {
             if (containsAny(o, &.{ "pierceinvincible", "piercespecialinvincible" })) tags |= BITS.pierce_invincible;
             if (std.mem.indexOf(u8, o, "piercedefence") != null) tags |= BITS.ignore_defence | BITS.survive;
             if (containsAny(o, &.{ "breakavoidance", "surehit" })) tags |= BITS.sure_hit;
-            if (std.mem.indexOf(u8, o, "guts") != null) tags |= BITS.survive;
-            if (std.mem.startsWith(u8, o, "specialinvincible") or std.mem.indexOf(u8, o, "/specialinvincible") != null) tags |= BITS.survive;
+            if (std.mem.indexOf(u8, o, "guts") != null and !enemy) tags |= BITS.survive | BITS.guts;
+            if (std.mem.startsWith(u8, o, "specialinvincible") or std.mem.indexOf(u8, o, "/specialinvincible") != null) tags |= BITS.survive | BITS.anti_purge;
+            if (std.mem.indexOf(u8, o, "uphate") != null) tags |= BITS.survive | BITS.taunt;
+            if (std.mem.indexOf(u8, o, "updamageindividuality") != null or std.mem.indexOf(u8, o, "updamagevalue") != null) {
+                if (std.mem.indexOf(u8, o, "updamagevalue") != null) tags |= BITS.dmg_plus else tags |= BITS.atk_up | BITS.special_mod;
+            }
+            if (containsAny(o, &.{ "adddamage", "damageplus" })) tags |= BITS.dmg_plus;
+            if (containsAny(o, &.{ "hitcount", "multiplyhit" })) tags |= BITS.hits_up;
+            if (std.mem.indexOf(u8, o, "substate") != null and enemy and hasTrait(e, "buffGuts")) tags |= BITS.guts_remove | BITS.enemy_buff_remove;
             if (std.mem.indexOf(u8, o, "substate") != null and !enemy and hasTrait(e, "buffNegativeEffect")) tags |= BITS.cleanse;
             if (std.mem.indexOf(u8, o, "upcommandall") != null) tags |= BITS.card_up;
             if (std.mem.indexOf(u8, o, "upnpdamage") != null) tags |= BITS.np_dmg;
@@ -651,7 +674,9 @@ fn analyzeSkill(alloc: std.mem.Allocator, variant: ?tc.Value) !SkillMeta {
 
     if (gapMatch(detail, &.{ "攻击力", "攻撃力" }, &excl_std, 8, &.{ "提升", "アップ", "上升" })) tags |= BITS.atk_up;
     if (has_enemy_word and gapMatch(detail, &.{"防御力"}, &excl_std, 8, &.{ "降低", "下降", "ダウン" })) tags |= BITS.atk_up;
-    if (std.mem.indexOf(u8, detail, "特攻") != null) tags |= BITS.atk_up;
+    if (std.mem.indexOf(u8, detail, "特攻") != null or std.mem.indexOf(u8, detail, "特殊威力") != null) tags |= BITS.atk_up | BITS.special_mod;
+    if (containsAny(detail, &.{ "伤害附加", "附加伤害", "追加伤害", "ダメージプラス" })) tags |= BITS.dmg_plus;
+    if (containsAny(detail, &.{ "Hits数", "Hits 数", "攻击次数提升", "攻击次数增加", "ヒット数" })) tags |= BITS.hits_up;
 
     const card_prefixes = [_][]const u8{ "指令卡", "技指令卡", "力指令卡", "迅指令卡", "カード", "Arts", "Buster", "Quick" };
     const card_resist_prefixes = [_][]const u8{ "指令卡", "技攻击", "力攻击", "迅攻击", "カード", "Arts", "Buster", "Quick" };
@@ -714,6 +739,27 @@ fn analyzeSkill(alloc: std.mem.Allocator, variant: ?tc.Value) !SkillMeta {
 
     const survive_text = try buildSurviveText(alloc, detail);
     if (surviveMatch(survive_text)) tags |= BITS.survive;
+    if (survivesNotFollow(survive_text, "无敌", &.{ "贯通", "穿透", "无效" }) or
+        survivesNotFollow(survive_text, "無敵", &.{"貫通"}))
+    {
+        tags |= BITS.invincible;
+    }
+    if (survivesNotFollow(survive_text, "对肃正防御", &.{ "贯通", "貫通" }) or
+        survivesNotFollow(survive_text, "対粛正防御", &.{ "贯通", "貫通" }))
+    {
+        tags |= BITS.anti_purge;
+    }
+    if (containsAny(survive_text, &.{ "目标集中", "目標集中", "ターゲット集中" })) tags |= BITS.taunt;
+    if (survivesNotFollow(survive_text, "毅力", &.{ "解除", "无效", "無効" }) or
+        survivesNotFollow(survive_text, "ガッツ", &.{ "解除", "無効" }))
+    {
+        if (!containsAny(survive_text, &.{ "无视毅力", "無視ガッツ" })) tags |= BITS.guts;
+    }
+    if (containsAny(detail, &.{ "毅力解除", "解除毅力", "ガッツ解除" }) or
+        gapMatch(detail, &.{"解除"}, &excl_std, 12, &.{ "毅力", "ガッツ" }))
+    {
+        tags |= BITS.guts_remove;
+    }
 
     if (try detailEnemyContextMatch(alloc, detail, controlPred)) tags |= BITS.control;
     if (try detailEnemyContextMatch(alloc, detail, chargeDownPred)) tags |= BITS.enemy_charge_down;

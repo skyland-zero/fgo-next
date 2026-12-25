@@ -247,6 +247,8 @@ pub fn build(b: *std.Build) void {
         .{ .name = "automation-roster-report", .src = "games/fgo/tools/roster_report.zig", .step = "roster-report", .desc = "Generate servant-details.md from servant_details.json (roster_report.zig; args: [servant_details.json] [out.md])" },
         .{ .name = "automation-interlude-watch", .src = "games/fgo/tools/interlude_watch.zig", .step = "interlude-watch", .desc = "Run interlude long-term watcher over automation-mcp stdio (interlude_watch.zig)" },
         .{ .name = "automation-watch-supervisor", .src = "games/fgo/tools/watch_supervisor.zig", .step = "watch-supervisor", .desc = "Supervise/restart interlude-watch process (watch_supervisor.zig)" },
+        .{ .name = "automation-fga-import", .src = "games/fgo/tools/fga_import.zig", .step = "fga-import", .desc = "Convert FGA AutoSkillCommand string into neo-fgo plan JSON (fga_import.zig)" },
+        .{ .name = "automation-laplace-check", .src = "games/fgo/tools/laplace_check.zig", .step = "laplace-check", .desc = "Offline 0.9x damage/NP check and safe skill pruning advisor (laplace_check.zig)" },
     };
     inline for (fgo_tool_defs) |def| {
         const tool_exe = b.addExecutable(.{

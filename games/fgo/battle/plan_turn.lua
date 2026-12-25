@@ -31,6 +31,7 @@ local function parse_turn_obj(o)
         noble_phantasm = 0,
         target = 0,
         cards = type(o.cards) == "string" and o.cards or "",
+        skip_mc_probe = o.skip_mc_probe == true,
     }
     if type(o.noble_phantasm) == "number" and o.noble_phantasm == math.floor(o.noble_phantasm) then
         t.noble_phantasm = o.noble_phantasm
@@ -43,29 +44,57 @@ local function parse_turn_obj(o)
     return t
 end
 
+--- 从已解码的 Lua table 归一化 plan（兼容 flat turns[] 与 FGA 风格波次 waves[w][t]）。
+function M.parse_plan_table(v)
+    if not is_json_object(v) then return nil, "InvalidPlan" end
+    local turns = {}
+    if type(v.turns) == "table" and v.turns ~= json.null and getmetatable(v.turns) ~= json.object_mt then
+        for i = 1, #v.turns do
+            local item = v.turns[i]
+            if is_json_object(item) then
+                local t, terr = parse_turn_obj(item)
+                if not t then return nil, terr end
+                turns[#turns + 1] = t
+            end
+        end
+    end
+    local waves = {}
+    if type(v.waves) == "table" and v.waves ~= json.null and getmetatable(v.waves) ~= json.object_mt then
+        for w = 1, #v.waves do
+            local warr = v.waves[w]
+            if type(warr) == "table" and warr ~= json.null and getmetatable(warr) ~= json.object_mt then
+                local wturns = {}
+                for ti = 1, #warr do
+                    local item = warr[ti]
+                    if is_json_object(item) then
+                        local t, terr = parse_turn_obj(item)
+                        if not t then return nil, terr end
+                        wturns[#wturns + 1] = t
+                    end
+                end
+                waves[w] = wturns
+            end
+        end
+    end
+    if #turns == 0 and #waves == 0 then
+        if type(v.turns) ~= "table" or v.turns == json.null or getmetatable(v.turns) == json.object_mt then
+            return nil, "InvalidPlan"
+        end
+    end
+    return {
+        turns = turns,
+        waves = waves,
+        skip_mc_probe = v.skip_mc_probe == true,
+        timing = type(v.timing) == "table" and v.timing ~= json.null and v.timing or nil,
+    }, nil
+end
+
 --- 解析 plan JSON 文本；失败返回 nil, err（与 plan.parsePlanJson 校验一致）。
 function M.parse_plan_json(text)
     if type(text) ~= "string" then return nil, "InvalidPlan" end
     local v, err = json.decode(text)
     if v == nil then return nil, err or "BadJson" end
-    if not is_json_object(v) then return nil, "InvalidPlan" end
-    if type(v.turns) ~= "table" or v.turns == json.null or getmetatable(v.turns) == json.object_mt then
-        return nil, "InvalidPlan"
-    end
-    local turns = {}
-    for i = 1, #v.turns do
-        local item = v.turns[i]
-        if is_json_object(item) then
-            local t, terr = parse_turn_obj(item)
-            if not t then return nil, terr end
-            turns[#turns + 1] = t
-        elseif type(item) == "table" and item ~= json.null and getmetatable(item) == json.array_mt then
-            -- turns 中非对象项被忽略
-        elseif type(item) ~= "table" or item == json.null then
-            -- 非对象标量同样忽略（解析器只收集顶层对象）
-        end
-    end
-    return { turns = turns }, nil
+    return M.parse_plan_table(v)
 end
 
 --- 由宿主 presets_list 条目构造 plan（字段已是解析后的 Lua 表）。
@@ -107,17 +136,32 @@ end
 local PlanTurn = {}
 PlanTurn.__index = PlanTurn
 
-function M.new(plan, profile)
+function M.new(plan, profile, telemetry)
     local self = setmetatable({}, PlanTurn)
-    self.plan = plan or { turns = {} }
+    self.plan = plan or { turns = {}, waves = {} }
     self.profile = profile or "fast"
     self.speed_checked = false
+    self.telemetry = telemetry or nil
+    self.last_wave = 0
+    self.wave_turn = 0
     return self
 end
 
-function PlanTurn:turn_for(turn_no)
+function M.turn_for_wave(plan, turn_no, wave_no, wave_turn_no)
+    if not plan then return nil end
+    if type(plan.waves) == "table" and wave_no and wave_no >= 1 then
+        local w = plan.waves[wave_no]
+        if type(w) == "table" and #w > 0 then
+            local wt = wave_turn_no or 1
+            if w[wt] then return w[wt] end
+        end
+    end
     if type(turn_no) ~= "number" or turn_no < 1 then return nil end
-    return self.plan.turns[turn_no]
+    return plan.turns and plan.turns[turn_no] or nil
+end
+
+function PlanTurn:turn_for(turn_no, wave_no, wave_turn_no)
+    return M.turn_for_wave(self.plan, turn_no, wave_no, wave_turn_no)
 end
 
 function PlanTurn:cast_one_skill(pos, skill, target)
@@ -252,9 +296,19 @@ end
 
 function PlanTurn:run_turn(turn_no)
     if not bh.has_frame() then skills.refresh_or_log() end
-    local tp = self:turn_for(turn_no)
+    local wave = math.max(1, tonumber(bh.stage()) or 1)
+    if wave ~= self.last_wave then
+        if self.last_wave > 0 and wave < self.last_wave and self.telemetry then
+            self.telemetry.wave_mismatch = true
+        end
+        self.last_wave = wave
+        self.wave_turn = 1
+    else
+        self.wave_turn = self.wave_turn + 1
+    end
+    local tp = self:turn_for(turn_no, wave, self.wave_turn)
     if not tp then
-        bh.tech_logf("info", "回合 %d 无计划，回落评分打法", turn_no)
+        bh.tech_logf("info", "回合 %d（波 %d）无计划，回落评分打法", turn_no, wave)
         skills.ensure_battle_settings_optimal()
         if skills.enter_command_cards(self.profile) then
             skills.ensure_battle_speed_2x(self.profile, self)
@@ -262,12 +316,28 @@ function PlanTurn:run_turn(turn_no)
         end
         return
     end
-    bh.tech_logf("info", "回合 %d 执行计划（技能 %s，宝具 %d，卡 %s）", turn_no, tp.servant_skills, tp.noble_phantasm, tp.cards)
+    bh.tech_logf("info", "回合 %d（波 %d-%d）执行计划（技能 %s，宝具 %d，卡 %s）", turn_no, wave, self.wave_turn, tp.servant_skills, tp.noble_phantasm, tp.cards)
     skills.ensure_battle_settings_optimal()
     self:run_servant_skills(tp.servant_skills, tp.target)
-    self:run_master_skills(tp.master_skills)
-    if tp.swap_skill ~= "" then self:run_swap(tp.swap_skill) end
+    if (not self.plan.skip_mc_probe) and (not tp.skip_mc_probe) then
+        self:run_master_skills(tp.master_skills)
+        if tp.master_skills ~= "" and self.telemetry then
+            self.telemetry.mc_used_count = (self.telemetry.mc_used_count or 0) + 1
+            self.telemetry.mc_used_turns[#self.telemetry.mc_used_turns + 1] = turn_no
+        end
+    end
+    if tp.swap_skill ~= "" then
+        self:run_swap(tp.swap_skill)
+        if self.telemetry then
+            self.telemetry.mc_used_count = (self.telemetry.mc_used_count or 0) + 1
+            self.telemetry.mc_used_turns[#self.telemetry.mc_used_turns + 1] = turn_no
+        end
+    end
+    local t_wc0 = Svc.now_ms()
     if not skills.enter_command_cards(self.profile) then return end
+    if self.telemetry then
+        self.telemetry.wait_cards_ms[#self.telemetry.wait_cards_ms + 1] = math.max(0, math.floor(Svc.now_ms() - t_wc0))
+    end
     skills.refresh_or_log()
     skills.ensure_battle_speed_2x(self.profile, self)
     if tp.noble_phantasm > 0 then
@@ -299,10 +369,11 @@ function PlanTurn:run_turn(turn_no)
             end
         else
             bh.logf("warn", "计划宝具 %d 未就绪，跳过（不猜）", tp.noble_phantasm)
+            if self.telemetry then self.telemetry.wave_mismatch = true end
         end
     end
     if tp.cards ~= "" then
-        local pick_delay = self.profile == "fast" and 110 or 180
+        local pick_delay = skills.tm(self.profile, "card_pick_delay_ms")
         local tapped = 0
         for tok_raw in string.gmatch(tp.cards, "([^,]*)") do
             local tok = trim(tok_raw)
@@ -321,10 +392,12 @@ function PlanTurn:run_turn(turn_no)
                 end
             end
         end
-        skills.sleep(self.profile == "fast" and 40 or 90)
+        skills.sleep(skills.tm(self.profile, "card_tail_delay_ms"))
     else
         skills.score_and_tap_cards(self.profile)
     end
 end
+
+PlanTurn.runTurn = PlanTurn.run_turn
 
 return M

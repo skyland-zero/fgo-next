@@ -58,8 +58,22 @@ pub const SkillBits = struct {
     pub const sure_hit: u32 = 1 << 17;
     /// 262144: 对敌强化解除（敌方 buff 清除，如伊凡幕间魔导书结界）。
     pub const enemy_buff_remove: u32 = 1 << 18;
-    /// 保留未用。
-    pub const reserved_unused: u32 = 1 << 19;
+    /// 524288: 毅力/战续（同时置位 survive）。
+    pub const guts: u32 = 1 << 19;
+    /// 1048576: 对肃正防御（同时置位 survive）。
+    pub const anti_purge: u32 = 1 << 20;
+    /// 2097152: 目标集中/嘲讽（同时置位 survive）。
+    pub const taunt: u32 = 1 << 21;
+    /// 4194304: 特攻/特殊威力提升（同时置位 atk_up）。
+    pub const special_mod: u32 = 1 << 22;
+    /// 8388608: 伤害附加（dmg plus）。
+    pub const dmg_plus: u32 = 1 << 23;
+    /// 16777216: Hits 数提升 / 攻击次数增加。
+    pub const hits_up: u32 = 1 << 24;
+    /// 33554432: 对敌毅力解除。
+    pub const guts_remove: u32 = 1 << 25;
+    /// 67108864: 无敌（不含无敌贯通/解除/对肃正；同时置位 survive）。
+    pub const invincible: u32 = 1 << 26;
 };
 
 /// 宝具 np_flags 位掩码。

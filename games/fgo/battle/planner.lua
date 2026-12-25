@@ -96,12 +96,20 @@ function M.target_column_for_active(active, slot)
     return col
 end
 
+--- 敌方宝具是否即将在下一次充能后释放（含每回合多格充能如 7-2 的 +2）。
+function M.is_enemy_np_imminent(cur, max, charge_per_turn)
+    if type(cur) ~= "number" or type(max) ~= "number" or max <= 0 then return false end
+    local step = (type(charge_per_turn) == "number" and charge_per_turn > 0) and charge_per_turn or 1
+    return cur >= max or (cur + step >= max)
+end
+
 --- 无限战续观察（返回 { streak, mark, clear }）。
-function M.observe_immortal(prev_hp, cur_hp, other_alive, prev_streak)
+--- allow_solo=true 时允许单体 Boss（如 2-8/5-2/7-2）触发疑似战续追踪。
+function M.observe_immortal(prev_hp, cur_hp, other_alive, prev_streak, allow_solo)
     if prev_hp > 0 and cur_hp > 0 and cur_hp < prev_hp then
         return { streak = 0, mark = false, clear = true }
     end
-    if prev_hp > 0 and cur_hp >= prev_hp and other_alive then
+    if prev_hp > 0 and cur_hp >= prev_hp and (other_alive or allow_solo == true) then
         local s = math.min(3, prev_streak + 1)
         return { streak = s, mark = s >= 2, clear = false }
     end

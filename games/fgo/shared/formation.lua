@@ -10,6 +10,8 @@ local json = require("shared.json")
 local list_scale = require("shared.list_scale")
 local scrollbar = require("shared.scrollbar")
 local guide_data = require("shared.quest_guides_data")
+local quest_specs = require("shared.quest_specs")
+local team_solver = require("shared.team_solver")
 
 local M = {}
 
@@ -394,8 +396,7 @@ local function load_owned_collection_map()
     return map
 end
 
---- 读取 4/5★ 从者练度（servant_details.json）；用于攻略编队拒绝 1 级仓管。
-local function load_servant_level_map()
+local function load_servant_details_map()
     local ok, raw = pcall(host.read_data, "servant_details.json")
     if not ok or type(raw) ~= "string" or raw == "" then return nil end
     local obj = json.decode(raw)
@@ -405,9 +406,19 @@ local function load_servant_level_map()
     local map = {}
     for _, item in ipairs(arr) do
         if type(item) == "table" and item ~= json.null and type(item.id) == "string" then
-            local lv = tonumber(item.level) or 0
-            map[item.id] = lv
+            map[item.id] = item
         end
+    end
+    return map
+end
+
+--- 读取 4/5★ 从者练度（servant_details.json）；用于攻略编队拒绝 1 级仓管。
+local function load_servant_level_map()
+    local details = load_servant_details_map()
+    if not details then return nil end
+    local map = {}
+    for id, item in pairs(details) do
+        map[id] = tonumber(item.level) or 0
     end
     return map
 end
@@ -530,88 +541,136 @@ function M.select_guide_formation(quest_titles)
         local nt = normalize_guide_text(title)
         if nt ~= "" then norm_titles[#norm_titles + 1] = nt end
     end
-    local best_len = 0
-    local candidates = {}
-    local seen_guide = {}
-    for _, guide in ipairs(guide_data.GUIDES) do
-        local context_keys = type(guide.context_keys) == "table" and guide.context_keys or nil
-        local context_ok = true
-        if context_keys and #context_keys > 0 then
-            context_ok = false
-            for _, key in ipairs(context_keys) do
-                if type(key) == "string" and key ~= "" then
-                    local nk = normalize_guide_text(key)
-                    if nk ~= "" then
-                        for _, title in ipairs(norm_titles) do
-                            if string.find(title, nk, 1, true) then
-                                context_ok = true
-                                break
-                            end
-                        end
-                    end
-                end
-                if context_ok then break end
-            end
-        end
-        if context_ok then
-            local keys = type(guide.keys) == "table" and guide.keys or {}
-            local guide_len = 0
-            for _, key in ipairs(keys) do
-                if type(key) == "string" and key ~= "" then
-                    local nk = normalize_guide_text(key)
-                    if nk ~= "" then
-                        for _, title in ipairs(norm_titles) do
-                            if string.find(title, nk, 1, true) then
-                                local kl = utf8_len(nk)
-                                if kl > guide_len then guide_len = kl end
-                            end
-                        end
-                    end
-                end
-            end
-            if guide_len > 0 then
-                if guide_len > best_len then
-                    best_len = guide_len
-                    candidates = { guide }
-                    seen_guide = { [guide] = true }
-                elseif guide_len == best_len and not seen_guide[guide] then
-                    candidates[#candidates + 1] = guide
-                    seen_guide[guide] = true
-                end
-            end
-        end
-    end
-    if #candidates == 0 then return nil end
-    local guide = candidates[1]
-    if #candidates > 1 then
-        local ledger = load_guide_progress()
-        local picked = nil
-        for _, cand in ipairs(candidates) do
-            if not ledger.cleared[tostring(cand.id or "")] then
-                picked = cand
+    local ledger = load_guide_progress()
+    local matched_spec = quest_specs.match_spec(norm_titles, ledger.cleared)
+    local guide = nil
+    if matched_spec then
+        for _, g in ipairs(guide_data.GUIDES) do
+            if g.id == matched_spec.id then
+                guide = g
                 break
             end
         end
-        guide = picked or candidates[1]
-        local ids = {}
-        for _, cand in ipairs(candidates) do ids[#ids + 1] = tostring(cand.id or "-") end
-        host.log("info", string.format("formation: 同名节点候选 %s -> 选择 %s", table.concat(ids, "/"), tostring(guide.id)))
+        if guide then
+            host.log("info", "formation: QuestSpec 命中攻略 " .. tostring(matched_spec.id))
+        end
+    end
+    if not guide then
+        local best_len = 0
+        local candidates = {}
+        local seen_guide = {}
+        for _, g in ipairs(guide_data.GUIDES) do
+            local context_keys = type(g.context_keys) == "table" and g.context_keys or nil
+            local context_ok = true
+            if context_keys and #context_keys > 0 then
+                context_ok = false
+                for _, key in ipairs(context_keys) do
+                    if type(key) == "string" and key ~= "" then
+                        local nk = normalize_guide_text(key)
+                        if nk ~= "" then
+                            for _, title in ipairs(norm_titles) do
+                                if string.find(title, nk, 1, true) then
+                                    context_ok = true
+                                    break
+                                end
+                            end
+                        end
+                    end
+                    if context_ok then break end
+                end
+            end
+            if context_ok then
+                local keys = type(g.keys) == "table" and g.keys or {}
+                local guide_len = 0
+                for _, key in ipairs(keys) do
+                    if type(key) == "string" and key ~= "" then
+                        local nk = normalize_guide_text(key)
+                        if nk ~= "" then
+                            for _, title in ipairs(norm_titles) do
+                                if string.find(title, nk, 1, true) then
+                                    local kl = utf8_len(nk)
+                                    if kl > guide_len then guide_len = kl end
+                                end
+                            end
+                        end
+                    end
+                end
+                if guide_len > 0 then
+                    if guide_len > best_len then
+                        best_len = guide_len
+                        candidates = { g }
+                        seen_guide = { [g] = true }
+                    elseif guide_len == best_len and not seen_guide[g] then
+                        candidates[#candidates + 1] = g
+                        seen_guide[g] = true
+                    end
+                end
+            end
+        end
+        if #candidates == 0 then return nil end
+        guide = candidates[1]
+        if #candidates > 1 then
+            local picked = nil
+            for _, cand in ipairs(candidates) do
+                if not ledger.cleared[tostring(cand.id or "")] then
+                    picked = cand
+                    break
+                end
+            end
+            guide = picked or candidates[1]
+            local ids = {}
+            for _, cand in ipairs(candidates) do ids[#ids + 1] = tostring(cand.id or "-") end
+            host.log("info", string.format("formation: 同名节点候选 %s -> 选择 %s", table.concat(ids, "/"), tostring(guide.id)))
+        end
+        matched_spec = matched_spec or quest_specs.get(tostring(guide.id or ""))
     end
     local owned_s = load_owned_ids("servant_inventory.json", "servants")
     if not owned_s then
         host.log("warn", "formation: 从者库存未就绪，跳过攻略梯度编队")
         return nil
     end
-    local levels = load_servant_level_map()
-    if not levels then
+    local details = load_servant_details_map()
+    local levels = nil
+    if details then
+        levels = {}
+        for id, item in pairs(details) do levels[id] = tonumber(item.level) or 0 end
+    else
         host.log("warn", "formation: 从者练度数据未就绪，攻略梯度仍会排除已知 1 级并优先 T1")
     end
     local tiers = type(guide.tiers) == "table" and guide.tiers or {}
     for _, tier in ipairs(tiers) do
         if type(tier) == "table" and is_array_table(tier.servants) and #tier.servants > 0 then
             if all_servants_usable(tier.servants, owned_s, levels) then
-                return { guide = guide, tier = tier }
+                return { guide = guide, tier = tier, spec = matched_spec }
             end
+        end
+    end
+    -- 所有手工档位都缺人时，调用多账号通用 TeamSolver 动态求解。
+    if matched_spec then
+        local plan, serr = team_solver.solve(matched_spec, {
+            owned_servants = owned_s,
+            servant_details = details,
+        })
+        if plan and #plan.servants > 0 then
+            host.log("info", string.format("formation: 攻略「%s」固定档位缺人，TeamSolver 动态生成 %s (%d 骑, 礼装=%d)",
+                tostring(guide.name), tostring(plan.route_id), #plan.servants, plan.mystic_code_id or 0))
+            return {
+                guide = guide,
+                spec = matched_spec,
+                team_plan = plan,
+                tier = {
+                    id = "solver_" .. tostring(plan.route_id),
+                    label = plan.route_label,
+                    servants = plan.servants,
+                    support_servant_ids = plan.support_servant_ids,
+                    mystic_code_id = plan.mystic_code_id,
+                    no_support = plan.no_support,
+                    no_revive = plan.no_revive,
+                    formation_skip = matched_spec.formation_skip == true,
+                },
+            }
+        elseif serr then
+            host.log("warn", "formation: TeamSolver 求解失败: " .. tostring(serr))
         end
     end
     host.log("warn", string.format("formation: 攻略「%s」所有档位均缺可用从者（未持有或 1 级），回退常规编队", tostring(guide.name)))
@@ -1409,7 +1468,20 @@ function M.prepare_formation(opts)
         end
     end
 
-    if cfg then
+    if mode == "smart" or mode == "auto" then
+        -- 智能编队默认统一使用队伍 10（M.SMART_SLOT），不静默回落到指定编队 1。
+        if M.switch_game_team_tab(M.SMART_SLOT) then
+            local smart_entry = find_formation_entry(cfg, M.SMART_SLOT)
+            host.log("info", "formation: 智能编队未命中关卡梯度，切换至队伍 10 继续（不回落编队 1）")
+            try_ensure_mystic_code(smart_entry and smart_entry.mystic_code_id or nil)
+            M.cache_current_formation_profile(false, {
+                formation_slot = M.SMART_SLOT,
+                expected_mystic_code_id = expected_mystic_code_of(smart_entry),
+            })
+            return true
+        end
+    end
+    if cfg and mode ~= "smart" then
         local fallback_slot = M.parse_formation_slot_id(cfg, coalesce(opts.formation_id, "1"))
         if fallback_slot ~= nil and M.switch_game_team_tab(fallback_slot) then
             local entry = find_formation_entry(cfg, fallback_slot)

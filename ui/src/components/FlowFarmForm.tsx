@@ -20,6 +20,7 @@ import { appendLog, backendBaseUrl, backendToken, setTaskOption } from "../store
 import { pushToast } from "../toast";
 import type { Formation } from "../types";
 import { QuestTargetControl } from "./QuestTargetPicker";
+import { FarmOptimizerPanel } from "./FarmOptimizerPanel";
 import {
   ActionButton,
   CompactNumberInput,
@@ -589,6 +590,42 @@ export function FlowFarmForm(props: {
         onChange={(e) => accordionOpen.set(e.value)}
         class="gap-2"
       >
+        <AccordionItem value="optimizer" class={GROUP_CARD_CLASS}>
+          <AccordionHeader level={3}>
+            <AccordionTrigger class="w-full min-h-[38px] px-3.5 py-1.5 bg-transparent hover:bg-black/[0.025] dark:hover:bg-white/[0.04] flex-row items-center justify-between transition-colors">
+              <View class="flex-row items-center gap-2">
+                <Text class="text-[13px] leading-[18px] font-medium text-foreground">
+                  编队自动调速
+                </Text>
+                <StatusBadge
+                  text={val("auto_optimize") !== "false" ? "已开启" : "已关闭"}
+                  tone={val("auto_optimize") !== "false" ? "ok" : "neutral"}
+                  class="px-1.5 py-0"
+                />
+              </View>
+              <View class="flex-row items-center gap-1">
+                <Text class="text-[12px] leading-[16px] text-muted-foreground">
+                  {accordionOpen().includes("optimizer") ? "收起" : "P95+AIMD · 固化剧本 · 离线剪枝"}
+                </Text>
+                <Text
+                  class={`text-[12px] leading-[16px] text-muted-foreground transition-transform duration-150 ${
+                    accordionOpen().includes("optimizer") ? "rotate-180" : "rotate-0"
+                  }`}
+                >
+                  ▾
+                </Text>
+              </View>
+            </AccordionTrigger>
+          </AccordionHeader>
+          <AccordionPanel reveal>
+            <FarmOptimizerPanel
+              enabled={() => val("auto_optimize") !== "false"}
+              disabled={props.disabled}
+              onToggle={(c) => set("auto_optimize", c ? "true" : "false")}
+            />
+          </AccordionPanel>
+        </AccordionItem>
+
         <AccordionItem value="advanced" class={GROUP_CARD_CLASS}>
           <AccordionHeader level={3}>
             <AccordionTrigger class="w-full min-h-[38px] px-3.5 py-1.5 bg-transparent hover:bg-black/[0.025] dark:hover:bg-white/[0.04] flex-row items-center justify-between transition-colors">
